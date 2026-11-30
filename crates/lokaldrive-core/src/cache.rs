@@ -1,0 +1,546 @@
+//! Content cache: on-demand downloads, readable while in progress, and LRU eviction.
+//!
+//! Each file's content lives in `<dir>/<fileId>`. A download writes `<dir>/<fileId>.<n>.part`,
+//! verifies the md5 announced by Drive, then renames it into place. Readers open the part file
+//! as soon as the download starts and wait only for the bytes they need; since a rename keeps
+//! the inode, their descriptor stays valid once the download completes.
+
+use std::collections::HashMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use md5::{Digest, Md5};
+use tokio::runtime::Handle;
+use tokio::sync::watch;
+
+use crate::remote::RemoteDrive;
+use crate::store::{Inode, Node, Store};
+
+/// State of a running download.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Progress {
+    /// Bytes written to the part file so far.
+    Running(u64),
+    Done,
+    Failed(String),
+}
+
+/// A download that readers can wait on.
+#[derive(Debug)]
+pub struct Transfer {
+    progress: watch::Receiver<Progress>,
+    content_key: String,
+    part_path: PathBuf,
+    handle: Handle,
+}
+
+impl Transfer {
+    /// Blocks until bytes `[0, end)` are on disk, or the download ends.
+    ///
+    /// Must be called from a thread outside the async runtime (FUSE worker threads).
+    pub fn wait_until(&self, end: u64) -> io::Result<()> {
+        let mut rx = self.progress.clone();
+        let reached = self.handle.block_on(rx.wait_for(|p| match p {
+            Progress::Running(written) => *written >= end,
+            Progress::Done | Progress::Failed(_) => true,
+        }));
+        let state = match reached {
+            Ok(state) => state.clone(),
+            Err(_) => Progress::Failed("download abandoned".to_owned()),
+        };
+        match state {
+            Progress::Running(_) | Progress::Done => Ok(()),
+            Progress::Failed(e) => Err(io::Error::other(e)),
+        }
+    }
+
+    #[must_use]
+    pub fn progress(&self) -> Progress {
+        self.progress.borrow().clone()
+    }
+}
+
+/// Opened content of a file.
+pub enum Content {
+    /// Fully cached: plain reads.
+    Local(File),
+    /// Still downloading: wait on the transfer before reading.
+    Downloading { file: File, transfer: Arc<Transfer> },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CacheError {
+    #[error("cache I/O error: {0}")]
+    Io(#[from] io::Error),
+    #[error(transparent)]
+    Store(#[from] crate::store::StoreError),
+    #[error("this item has no downloadable content")]
+    NoContent,
+}
+
+/// Downloads and caches file contents.
+pub struct Downloads<R> {
+    remote: Arc<R>,
+    store: Arc<Mutex<Store>>,
+    dir: PathBuf,
+    max_bytes: u64,
+    handle: Handle,
+    inflight: Mutex<HashMap<String, Arc<Transfer>>>,
+    next_part: AtomicU64,
+}
+
+impl<R: RemoteDrive> Downloads<R> {
+    /// Creates the cache directory and removes parts left by an interrupted run.
+    pub fn new(
+        remote: Arc<R>,
+        store: Arc<Mutex<Store>>,
+        dir: PathBuf,
+        max_bytes: u64,
+        handle: Handle,
+    ) -> io::Result<Self> {
+        fs::create_dir_all(&dir)?;
+        for entry in fs::read_dir(&dir)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|e| e == "part") {
+                fs::remove_file(path)?;
+            }
+        }
+        Ok(Self {
+            remote,
+            store,
+            dir,
+            max_bytes,
+            handle,
+            inflight: Mutex::default(),
+            next_part: AtomicU64::new(0),
+        })
+    }
+
+    fn store(&self) -> MutexGuard<'_, Store> {
+        self.store.lock().expect("store mutex poisoned")
+    }
+
+    fn inflight(&self) -> MutexGuard<'_, HashMap<String, Arc<Transfer>>> {
+        self.inflight.lock().expect("inflight mutex poisoned")
+    }
+
+    /// Path of the cached content. Drive IDs are `[A-Za-z0-9_-]`; anything else is rejected so
+    /// a hostile ID can never escape the cache directory.
+    fn blob_path(&self, file_id: &str) -> io::Result<PathBuf> {
+        if file_id.is_empty()
+            || !file_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unexpected Drive file ID {file_id:?}"),
+            ));
+        }
+        Ok(self.dir.join(file_id))
+    }
+
+    /// Opens the content of `node`, starting a download if it is not cached.
+    pub fn open(self: &Arc<Self>, node: &Node) -> Result<Content, CacheError> {
+        let key = node.content_key().ok_or(CacheError::NoContent)?;
+        let blob = self.blob_path(&node.file_id)?;
+        let mut inflight = self.inflight();
+
+        let current = self.store().get(node.inode)?;
+        if current.as_ref().is_some_and(Node::is_cached) {
+            match File::open(&blob) {
+                Ok(file) => {
+                    self.store().touch(node.inode)?;
+                    return Ok(Content::Local(file));
+                }
+                // Removed behind our back: forget it and download again.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    self.store().clear_cached(node.inode)?;
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+
+        if let Some(transfer) = inflight.get(&node.file_id)
+            && transfer.content_key == key
+        {
+            let file = File::open(&transfer.part_path)?;
+            return Ok(Content::Downloading {
+                file,
+                transfer: Arc::clone(transfer),
+            });
+        }
+
+        let n = self.next_part.fetch_add(1, Ordering::Relaxed);
+        let part_path = self.dir.join(format!("{}.{n}.part", node.file_id));
+        let writer = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&part_path)?;
+        let reader = File::open(&part_path)?;
+        let (tx, rx) = watch::channel(Progress::Running(0));
+        let transfer = Arc::new(Transfer {
+            progress: rx,
+            content_key: key,
+            part_path,
+            handle: self.handle.clone(),
+        });
+        inflight.insert(node.file_id.clone(), Arc::clone(&transfer));
+        drop(inflight);
+
+        let this = Arc::clone(self);
+        let node = node.clone();
+        let task_transfer = Arc::clone(&transfer);
+        self.handle.spawn(async move {
+            this.run(node, writer, tx, task_transfer).await;
+        });
+        Ok(Content::Downloading {
+            file: reader,
+            transfer,
+        })
+    }
+
+    async fn run(
+        self: Arc<Self>,
+        node: Node,
+        writer: File,
+        tx: watch::Sender<Progress>,
+        transfer: Arc<Transfer>,
+    ) {
+        let result = self.fetch(&node, writer, &tx).await;
+        let mut inflight = self.inflight();
+        let outcome = result.and_then(|size| {
+            let blob = self.blob_path(&node.file_id).map_err(|e| e.to_string())?;
+            fs::rename(&transfer.part_path, &blob).map_err(|e| e.to_string())?;
+            self.store()
+                .set_cached(node.inode, &transfer.content_key, size)
+                .map_err(|e| e.to_string())
+        });
+        if inflight
+            .get(&node.file_id)
+            .is_some_and(|t| Arc::ptr_eq(t, &transfer))
+        {
+            inflight.remove(&node.file_id);
+        }
+        drop(inflight);
+        match outcome {
+            Ok(()) => {
+                tx.send_replace(Progress::Done);
+                if let Err(e) = self.evict(node.inode) {
+                    tracing::warn!("cache eviction failed: {e}");
+                }
+            }
+            Err(e) => {
+                tracing::warn!(file = %node.local_name.as_deref().unwrap_or(&node.name), "download failed: {e}");
+                let _ = fs::remove_file(&transfer.part_path);
+                tx.send_replace(Progress::Failed(e));
+            }
+        }
+    }
+
+    /// Streams the content into the part file, publishing progress; returns the size.
+    async fn fetch(
+        &self,
+        node: &Node,
+        mut writer: File,
+        tx: &watch::Sender<Progress>,
+    ) -> Result<u64, String> {
+        let mut hasher = Md5::new();
+        let mut written = 0u64;
+        let mut sink = |chunk: &[u8]| -> io::Result<()> {
+            writer.write_all(chunk)?;
+            hasher.update(chunk);
+            written += chunk.len() as u64;
+            tx.send_replace(Progress::Running(written));
+            Ok(())
+        };
+        self.remote
+            .download(&node.file_id, &mut sink)
+            .await
+            .map_err(|e| e.message)?;
+        // The rename must never expose a blob whose data is not on disk.
+        writer.sync_data().map_err(|e| e.to_string())?;
+        if let Some(expected) = &node.md5 {
+            let actual = crate::hex(&hasher.finalize());
+            if &actual != expected {
+                return Err(format!(
+                    "checksum mismatch (expected {expected}, got {actual})"
+                ));
+            }
+        }
+        Ok(written)
+    }
+
+    /// Deletes least recently used content until the cache fits in its budget.
+    /// Open files keep working: their descriptors outlive the unlink.
+    pub fn evict(&self, keep: Inode) -> Result<(), CacheError> {
+        let store = self.store();
+        let mut usage = store.cache_usage()?;
+        if usage <= self.max_bytes {
+            return Ok(());
+        }
+        for entry in store.cached_lru()? {
+            if usage <= self.max_bytes {
+                break;
+            }
+            if entry.inode == keep {
+                continue;
+            }
+            remove_if_exists(&self.blob_path(&entry.file_id)?)?;
+            store.clear_cached(entry.inode)?;
+            usage = usage.saturating_sub(entry.size);
+            tracing::debug!(file_id = entry.file_id, "evicted from cache");
+        }
+        Ok(())
+    }
+
+    /// Deletes cached contents of items removed remotely.
+    pub fn drop_blobs(&self, file_ids: &[String]) {
+        for file_id in file_ids {
+            if let Ok(path) = self.blob_path(file_id)
+                && let Err(e) = remove_if_exists(&path)
+            {
+                tracing::warn!("cannot delete cached {file_id}: {e}");
+            }
+        }
+    }
+}
+
+fn remove_if_exists(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read as _;
+    use std::os::unix::fs::FileExt as _;
+
+    use super::*;
+    use crate::sync::{initial_sync, poll_changes};
+    use crate::testing::{FakeDrive, ROOT_ID};
+
+    struct Fixture {
+        drive: Arc<FakeDrive>,
+        store: Arc<Mutex<Store>>,
+        downloads: Arc<Downloads<FakeDrive>>,
+        dir: tempfile::TempDir,
+        runtime: tokio::runtime::Runtime,
+    }
+
+    fn fixture(drive: FakeDrive, files: &[(&str, &[u8])], max_bytes: u64) -> Fixture {
+        for (name, content) in files {
+            drive.create_file(ROOT_ID, name, content);
+        }
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let drive = Arc::new(drive);
+        let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+        runtime.block_on(initial_sync(&*drive, &store)).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let downloads = Arc::new(
+            Downloads::new(
+                Arc::clone(&drive),
+                Arc::clone(&store),
+                dir.path().join("blobs"),
+                max_bytes,
+                runtime.handle().clone(),
+            )
+            .unwrap(),
+        );
+        Fixture {
+            drive,
+            store,
+            downloads,
+            dir,
+            runtime,
+        }
+    }
+
+    impl Fixture {
+        fn node(&self, name: &str) -> Node {
+            let store = self.store.lock().unwrap();
+            store.lookup(crate::ROOT_INODE, name).unwrap().unwrap()
+        }
+
+        fn read_all(&self, name: &str) -> Vec<u8> {
+            let node = self.node(name);
+            match self.downloads.open(&node).unwrap() {
+                Content::Local(mut f) => {
+                    let mut out = Vec::new();
+                    f.read_to_end(&mut out).unwrap();
+                    out
+                }
+                Content::Downloading { file, transfer } => {
+                    transfer.wait_until(node.size).unwrap();
+                    let mut out = vec![0; usize::try_from(node.size).unwrap()];
+                    file.read_exact_at(&mut out, 0).unwrap();
+                    out
+                }
+            }
+        }
+
+        fn wait_done(&self, name: &str) {
+            let node = self.node(name);
+            for _ in 0..200 {
+                if self
+                    .store
+                    .lock()
+                    .unwrap()
+                    .get(node.inode)
+                    .unwrap()
+                    .unwrap()
+                    .is_cached()
+                {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!("{name} never became cached");
+        }
+    }
+
+    #[test]
+    fn downloads_then_serves_from_cache() {
+        let f = fixture(FakeDrive::default(), &[("a.txt", b"hello world")], 1 << 20);
+        assert_eq!(f.read_all("a.txt"), b"hello world");
+        f.wait_done("a.txt");
+        let node = f.node("a.txt");
+        assert!(matches!(
+            f.downloads.open(&node).unwrap(),
+            Content::Local(_)
+        ));
+        assert_eq!(f.read_all("a.txt"), b"hello world");
+        assert!(f.dir.path().join("blobs").join(&node.file_id).exists());
+    }
+
+    #[test]
+    fn readers_only_wait_for_the_bytes_they_need() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let mut drive = FakeDrive::default();
+        drive.chunk_size = 4;
+        drive.chunk_gate = Some(Arc::clone(&gate));
+        let f = fixture(drive, &[("big", b"0123456789abcdef")], 1 << 20);
+        let node = f.node("big");
+        let Content::Downloading { file, transfer } = f.downloads.open(&node).unwrap() else {
+            panic!("expected a download");
+        };
+        // A second reader joins the same transfer.
+        assert!(matches!(
+            f.downloads.open(&node).unwrap(),
+            Content::Downloading { .. }
+        ));
+
+        gate.add_permits(1);
+        transfer.wait_until(4).unwrap();
+        let mut head = [0u8; 4];
+        file.read_exact_at(&mut head, 0).unwrap();
+        assert_eq!(&head, b"0123");
+        assert_eq!(transfer.progress(), Progress::Running(4));
+
+        gate.add_permits(3);
+        transfer.wait_until(16).unwrap();
+        let mut tail = [0u8; 4];
+        file.read_exact_at(&mut tail, 12).unwrap();
+        assert_eq!(&tail, b"cdef");
+        f.wait_done("big");
+    }
+
+    #[test]
+    fn failed_downloads_report_errors_and_can_be_retried() {
+        let f = fixture(FakeDrive::default(), &[("a", b"data")], 1 << 20);
+        f.drive.fail_downloads(true);
+        let node = f.node("a");
+        let Content::Downloading { transfer, .. } = f.downloads.open(&node).unwrap() else {
+            panic!("expected a download");
+        };
+        assert!(transfer.wait_until(4).is_err());
+        f.drive.fail_downloads(false);
+        assert_eq!(f.read_all("a"), b"data");
+    }
+
+    #[test]
+    fn corrupted_content_is_rejected() {
+        let f = fixture(FakeDrive::default(), &[("a", b"data")], 1 << 20);
+        let mut node = f.node("a");
+        node.md5 = Some("00000000000000000000000000000000".into());
+        let Content::Downloading { transfer, .. } = f.downloads.open(&node).unwrap() else {
+            panic!("expected a download");
+        };
+        let err = transfer.wait_until(u64::MAX).unwrap_err();
+        assert!(err.to_string().contains("checksum mismatch"));
+        assert!(
+            !f.store
+                .lock()
+                .unwrap()
+                .get(node.inode)
+                .unwrap()
+                .unwrap()
+                .is_cached()
+        );
+    }
+
+    #[test]
+    fn remote_edits_invalidate_the_cached_copy() {
+        let f = fixture(FakeDrive::default(), &[("a", b"v1")], 1 << 20);
+        assert_eq!(f.read_all("a"), b"v1");
+        f.wait_done("a");
+        let id = f.node("a").file_id;
+        f.drive.update_content(&id, b"version 2");
+        f.runtime
+            .block_on(poll_changes(&*f.drive, &f.store))
+            .unwrap();
+        assert_eq!(f.read_all("a"), b"version 2");
+    }
+
+    #[test]
+    fn least_recently_used_content_is_evicted() {
+        let f = fixture(
+            FakeDrive::default(),
+            &[("a", b"aaaaaaaa"), ("b", b"bbbbbbbb"), ("c", b"cccccccc")],
+            20,
+        );
+        for name in ["a", "b", "c"] {
+            f.read_all(name);
+            f.wait_done(name);
+            // Distinct access times for a deterministic LRU order.
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+        }
+        let cached = |name: &str| {
+            let inode = f.node(name).inode;
+            f.store
+                .lock()
+                .unwrap()
+                .get(inode)
+                .unwrap()
+                .unwrap()
+                .is_cached()
+        };
+        assert!(!cached("a"), "oldest entry evicted");
+        assert!(cached("b") && cached("c"));
+        assert!(f.store.lock().unwrap().cache_usage().unwrap() <= 20);
+        assert!(
+            !f.dir
+                .path()
+                .join("blobs")
+                .join(f.node("a").file_id)
+                .exists()
+        );
+    }
+
+    #[test]
+    fn hostile_ids_cannot_escape_the_cache() {
+        let f = fixture(FakeDrive::default(), &[], 1);
+        assert!(f.downloads.blob_path("../../etc/passwd").is_err());
+        assert!(f.downloads.blob_path("").is_err());
+        assert!(f.downloads.blob_path("1AbC_d-9").is_ok());
+    }
+}

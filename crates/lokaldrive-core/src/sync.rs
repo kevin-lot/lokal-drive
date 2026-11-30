@@ -1,0 +1,153 @@
+//! Remote → local metadata synchronisation (`PLAN.md` §5.3).
+
+use std::sync::Mutex;
+
+use crate::remote::{RemoteDrive, RemoteError};
+use crate::store::{ApplyOutcome, Store, StoreError};
+
+#[derive(Debug, thiserror::Error)]
+pub enum SyncError {
+    #[error("Google Drive: {0}")]
+    Remote(#[from] RemoteError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+impl SyncError {
+    /// Worth retrying at the next poll.
+    #[must_use]
+    pub fn is_transient(&self) -> bool {
+        matches!(self, Self::Remote(e) if e.transient)
+    }
+}
+
+fn lock(store: &Mutex<Store>) -> std::sync::MutexGuard<'_, Store> {
+    store.lock().expect("store mutex poisoned")
+}
+
+/// Loads the whole of My Drive into an empty store.
+///
+/// The change-log position is taken *before* listing, so changes made during the listing are
+/// replayed by the next poll instead of being lost.
+pub async fn initial_sync<R: RemoteDrive>(
+    remote: &R,
+    store: &Mutex<Store>,
+) -> Result<(), SyncError> {
+    let token = remote.start_page_token().await?;
+    let root_id = remote.root_id().await?;
+    let items = remote.list_all().await?;
+    tracing::info!(items = items.len(), "initial listing received");
+    lock(store).load_initial(&root_id, items, &token)?;
+    Ok(())
+}
+
+/// Fetches every pending change and applies them in one transaction.
+pub async fn poll_changes<R: RemoteDrive>(
+    remote: &R,
+    store: &Mutex<Store>,
+) -> Result<ApplyOutcome, SyncError> {
+    let mut token = lock(store)
+        .change_token()?
+        .ok_or(StoreError::NotInitialised)?;
+    let mut changes = Vec::new();
+    loop {
+        let page = remote.changes(&token).await?;
+        changes.extend(page.changes);
+        match (page.next_page_token, page.new_start_page_token) {
+            (Some(next), _) => token = next,
+            (None, Some(resume)) => {
+                if !changes.is_empty() {
+                    tracing::debug!(count = changes.len(), "applying remote changes");
+                }
+                return Ok(lock(store).apply_changes(&changes, &resume)?);
+            }
+            (None, None) => {
+                return Err(
+                    RemoteError::permanent("change page without continuation token").into(),
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::{Invalidation, ROOT_INODE};
+    use crate::testing::{FakeDrive, ROOT_ID};
+
+    fn names(store: &Mutex<Store>, parent: u64) -> Vec<String> {
+        let mut names: Vec<_> = lock(store)
+            .children(parent)
+            .unwrap()
+            .into_iter()
+            .filter_map(|n| n.local_name)
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[tokio::test]
+    async fn initial_sync_then_paginated_changes() {
+        let drive = FakeDrive::default();
+        let docs = drive.create_folder(ROOT_ID, "Documents");
+        drive.create_file(&docs, "a.txt", b"hello");
+        let store = Mutex::new(Store::open_in_memory().unwrap());
+
+        initial_sync(&drive, &store).await.unwrap();
+        assert_eq!(names(&store, ROOT_INODE), ["Documents"]);
+        let docs_inode = lock(&store).get_by_file_id(&docs).unwrap().unwrap().inode;
+        assert_eq!(names(&store, docs_inode), ["a.txt"]);
+
+        // Five changes over three pages (page size 2).
+        let b = drive.create_file(&docs, "b.txt", b"b");
+        drive.create_file(&docs, "b.txt", b"dup");
+        drive.rename(&b, "c.txt");
+        drive.create_google_doc(ROOT_ID, "Plan");
+        let sub = drive.create_folder(&docs, "Sub");
+        let outcome = poll_changes(&drive, &store).await.unwrap();
+        assert_eq!(names(&store, ROOT_INODE), ["Documents", "Plan.gdoc"]);
+        // The duplicate keeps its name when the original is renamed away (stability).
+        assert_eq!(
+            names(&store, docs_inode),
+            ["Sub", "a.txt", "b (2).txt", "c.txt"]
+        );
+        assert!(
+            outcome
+                .invalidations
+                .contains(&Invalidation::Inode(docs_inode))
+        );
+        assert!(lock(&store).get_by_file_id(&sub).unwrap().is_some());
+
+        // Nothing new: nothing to invalidate.
+        let outcome = poll_changes(&drive, &store).await.unwrap();
+        assert_eq!(outcome.invalidations, []);
+    }
+
+    #[tokio::test]
+    async fn trash_and_restore_round_trip() {
+        let drive = FakeDrive::default();
+        let folder = drive.create_folder(ROOT_ID, "F");
+        drive.create_file(&folder, "x", b"x");
+        let store = Mutex::new(Store::open_in_memory().unwrap());
+        initial_sync(&drive, &store).await.unwrap();
+
+        drive.trash(&folder);
+        poll_changes(&drive, &store).await.unwrap();
+        assert_eq!(names(&store, ROOT_INODE), Vec::<String>::new());
+
+        drive.untrash(&folder);
+        poll_changes(&drive, &store).await.unwrap();
+        let inode = lock(&store).get_by_file_id(&folder).unwrap().unwrap().inode;
+        assert_eq!(names(&store, inode), ["x"]);
+    }
+
+    #[tokio::test]
+    async fn polling_before_initial_sync_fails() {
+        let drive = FakeDrive::default();
+        let store = Mutex::new(Store::open_in_memory().unwrap());
+        let err = poll_changes(&drive, &store).await.unwrap_err();
+        assert!(matches!(err, SyncError::Store(StoreError::NotInitialised)));
+        assert!(!err.is_transient());
+    }
+}

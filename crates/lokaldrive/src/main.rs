@@ -1,5 +1,8 @@
 //! `lokaldrive`: on-demand Google Drive sync for Linux.
 
+mod config;
+mod mount;
+
 use std::io::{IsTerminal as _, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -41,6 +44,11 @@ enum Command {
         #[arg(short, long)]
         long: bool,
     },
+    /// Mount My Drive (read-only for now) and keep it in sync until interrupted.
+    Mount {
+        /// Overrides `mount_point` from the configuration file.
+        mount_point: Option<PathBuf>,
+    },
     /// Check that this system supports what Lokal Drive needs.
     Doctor,
 }
@@ -79,20 +87,15 @@ async fn run(command: Command) -> Result<()> {
         } => login(client_id, client_secret).await,
         Command::Logout => logout().await,
         Command::Ls { path, long } => ls(&path, long).await,
+        Command::Mount { mount_point } => {
+            mount::run(authenticated_client().await?, mount_point).await
+        }
         Command::Doctor => doctor().await,
     }
 }
 
-fn config_dir() -> Result<PathBuf> {
-    let base = match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-        Some(dir) => PathBuf::from(dir),
-        None => PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?).join(".config"),
-    };
-    Ok(base.join("lokaldrive"))
-}
-
 async fn credential_store() -> Result<CredentialStore> {
-    let fallback = config_dir()?.join("credentials.json");
+    let fallback = config::config_dir()?.join("credentials.json");
     Ok(tokio::task::spawn_blocking(move || CredentialStore::detect(fallback)).await?)
 }
 

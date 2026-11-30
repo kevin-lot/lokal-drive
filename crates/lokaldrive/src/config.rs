@@ -1,0 +1,203 @@
+//! User configuration (`~/.config/lokaldrive/config.toml`) and XDG paths.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{Context as _, Result, bail};
+use serde::Deserialize;
+
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    /// Where My Drive is mounted; `~/` is expanded.
+    pub mount_point: String,
+    /// How often the change log is polled (e.g. `15s`).
+    pub poll_interval: String,
+    pub cache: CacheConfig,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CacheConfig {
+    /// Budget of the content cache (e.g. `10G`, `500M`).
+    pub max_size: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            mount_point: "~/LokalDrive".to_owned(),
+            poll_interval: "15s".to_owned(),
+            cache: CacheConfig::default(),
+        }
+    }
+}
+
+impl Default for CacheConfig {
+    fn default() -> Self {
+        Self {
+            max_size: "10G".to_owned(),
+        }
+    }
+}
+
+impl Config {
+    /// Reads the configuration file; a missing file means defaults.
+    pub fn load(path: &Path) -> Result<Self> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => {
+                let config: Self =
+                    toml::from_str(&text).with_context(|| format!("invalid {}", path.display()))?;
+                config.validate()?;
+                Ok(config)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
+        }
+    }
+
+    fn validate(&self) -> Result<()> {
+        self.poll_interval()?;
+        self.cache_max_bytes()?;
+        Ok(())
+    }
+
+    pub fn mount_point(&self) -> Result<PathBuf> {
+        expand_home(&self.mount_point)
+    }
+
+    pub fn poll_interval(&self) -> Result<Duration> {
+        let interval = humantime::parse_duration(&self.poll_interval)
+            .with_context(|| format!("invalid poll_interval {:?}", self.poll_interval))?;
+        if interval < Duration::from_secs(5) {
+            bail!("poll_interval must be at least 5s");
+        }
+        Ok(interval)
+    }
+
+    pub fn cache_max_bytes(&self) -> Result<u64> {
+        parse_size(&self.cache.max_size)
+    }
+}
+
+/// Parses `10G`, `500M`, `1.5T`, `4096`… (binary units; optional `B`/`iB` suffix).
+pub fn parse_size(text: &str) -> Result<u64> {
+    let trimmed = text.trim();
+    let upper = trimmed.to_ascii_uppercase();
+    let without_b = upper
+        .strip_suffix("IB")
+        .or_else(|| upper.strip_suffix('B'))
+        .unwrap_or(&upper);
+    let (number, unit) = match without_b
+        .char_indices()
+        .find(|(_, c)| c.is_ascii_alphabetic())
+    {
+        Some((i, _)) => without_b.split_at(i),
+        None => (without_b, ""),
+    };
+    let multiplier: u64 = match unit {
+        "" => 1,
+        "K" => 1 << 10,
+        "M" => 1 << 20,
+        "G" => 1 << 30,
+        "T" => 1 << 40,
+        _ => bail!("invalid size {text:?} (expected e.g. 500M or 10G)"),
+    };
+    let value: f64 = number
+        .trim()
+        .parse()
+        .with_context(|| format!("invalid size {text:?}"))?;
+    if !value.is_finite() || value < 0.0 {
+        bail!("invalid size {text:?}");
+    }
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
+    Ok((value * multiplier as f64) as u64)
+}
+
+fn home() -> Result<PathBuf> {
+    Ok(PathBuf::from(
+        std::env::var_os("HOME").context("HOME is not set")?,
+    ))
+}
+
+fn expand_home(path: &str) -> Result<PathBuf> {
+    Ok(match path.strip_prefix("~/") {
+        Some(rest) => home()?.join(rest),
+        None if path == "~" => home()?,
+        None => PathBuf::from(path),
+    })
+}
+
+fn xdg(var: &str, fallback: &str) -> Result<PathBuf> {
+    let base = match std::env::var_os(var).filter(|v| !v.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => home()?.join(fallback),
+    };
+    Ok(base.join("lokaldrive"))
+}
+
+pub fn config_dir() -> Result<PathBuf> {
+    xdg("XDG_CONFIG_HOME", ".config")
+}
+
+pub fn data_dir() -> Result<PathBuf> {
+    xdg("XDG_DATA_HOME", ".local/share")
+}
+
+pub fn cache_dir() -> Result<PathBuf> {
+    xdg("XDG_CACHE_HOME", ".cache")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes() {
+        assert_eq!(parse_size("4096").unwrap(), 4096);
+        assert_eq!(parse_size("500M").unwrap(), 500 << 20);
+        assert_eq!(parse_size("10G").unwrap(), 10 << 30);
+        assert_eq!(parse_size("10GiB").unwrap(), 10 << 30);
+        assert_eq!(parse_size(" 2gb ").unwrap(), 2 << 30);
+        assert_eq!(parse_size("1.5T").unwrap(), 3 << 39);
+        assert!(parse_size("10X").is_err());
+        assert!(parse_size("-1G").is_err());
+        assert!(parse_size("G").is_err());
+    }
+
+    #[test]
+    fn missing_file_means_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::load(&dir.path().join("absent.toml")).unwrap();
+        assert_eq!(config.poll_interval().unwrap(), Duration::from_secs(15));
+        assert_eq!(config.cache_max_bytes().unwrap(), 10 << 30);
+        assert!(config.mount_point().unwrap().ends_with("LokalDrive"));
+    }
+
+    #[test]
+    fn parses_and_validates_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "mount_point = \"/mnt/drive\"\npoll_interval = \"1m\"\n[cache]\nmax_size = \"2G\"\n",
+        )
+        .unwrap();
+        let config = Config::load(&path).unwrap();
+        assert_eq!(config.mount_point().unwrap(), PathBuf::from("/mnt/drive"));
+        assert_eq!(config.poll_interval().unwrap(), Duration::from_secs(60));
+        assert_eq!(config.cache_max_bytes().unwrap(), 2 << 30);
+
+        std::fs::write(&path, "poll_interval = \"1s\"\n").unwrap();
+        assert!(
+            Config::load(&path).is_err(),
+            "too frequent polling is rejected"
+        );
+        std::fs::write(&path, "mount_pont = \"typo\"\n").unwrap();
+        assert!(Config::load(&path).is_err(), "unknown keys are rejected");
+    }
+}

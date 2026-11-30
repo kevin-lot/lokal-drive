@@ -10,5 +10,13 @@ workspace = true
 
 [dependencies]
 fuser = "0.19"
+lokaldrive-core = { version = "0.1.0", path = "../lokaldrive-core" }
 tempfile = "3"
 thiserror = "2"
+tokio = { version = "1", features = ["rt"] }
+tracing = "0.1"
+
+[dev-dependencies]
+fuser = "0.19"
+lokaldrive-core = { path = "../lokaldrive-core", features = ["testing"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }

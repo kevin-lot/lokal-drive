@@ -44,7 +44,7 @@ impl DriveFile {
     }
 }
 
-fn de_opt_u64<'de, D: serde::Deserializer<'de>>(
+pub(crate) fn de_opt_u64<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Option<u64>, D::Error> {
     Option::<String>::deserialize(d)?
@@ -153,12 +153,22 @@ impl DriveClient {
         *self.token.lock().await = None;
     }
 
-    /// GET a Drive endpoint, retrying rate limits and server errors with exponential backoff.
-    async fn get_json<T: serde::de::DeserializeOwned>(
+    /// GET a Drive endpoint and parse its JSON response.
+    pub(crate) async fn get_json<T: serde::de::DeserializeOwned>(
         &self,
         endpoint: &str,
         query: &[(&str, &str)],
     ) -> Result<T> {
+        Ok(self.get(endpoint, query).await?.json().await?)
+    }
+
+    /// GET a Drive endpoint, retrying rate limits and server errors with exponential backoff.
+    /// Returns the successful response with its body unread.
+    pub(crate) async fn get(
+        &self,
+        endpoint: &str,
+        query: &[(&str, &str)],
+    ) -> Result<reqwest::Response> {
         let url = self.api_base.join(endpoint).expect("static endpoint");
         let mut backoff = self.initial_backoff;
         let mut attempt = 1;
@@ -171,26 +181,23 @@ impl DriveClient {
                 .query(query)
                 .send()
                 .await;
-            let retryable = match response {
-                Ok(r) if r.status().is_success() => return Ok(r.json().await?),
+            match response {
+                Ok(r) if r.status().is_success() => return Ok(r),
                 Ok(r) => {
                     let status = r.status().as_u16();
                     let body: Option<ApiErrorBody> = r.json().await.ok();
-                    let retryable = is_retryable(status, body.as_ref());
                     if status == 401 && attempt == 1 {
                         // Access token revoked or expired early: renew it once.
                         self.invalidate_token().await;
-                    } else if !retryable || attempt >= MAX_ATTEMPTS {
+                    } else if !is_retryable(status, body.as_ref()) || attempt >= MAX_ATTEMPTS {
                         let message =
                             body.map_or_else(|| format!("HTTP {status}"), |b| b.error.message);
                         return Err(Error::Api { status, message });
                     }
-                    true
                 }
-                Err(e) if (e.is_timeout() || e.is_connect()) && attempt < MAX_ATTEMPTS => true,
+                Err(e) if (e.is_timeout() || e.is_connect()) && attempt < MAX_ATTEMPTS => {}
                 Err(e) => return Err(e.into()),
-            };
-            debug_assert!(retryable);
+            }
             tracing::debug!(attempt, ?backoff, "retrying Drive request");
             tokio::time::sleep(jittered(backoff)).await;
             backoff = backoff.saturating_mul(2);

@@ -4,6 +4,7 @@
 pub mod auth;
 pub mod credentials;
 pub mod drive;
+pub mod remote;
 
 pub use auth::{ClientCredentials, OAuthEndpoints};
 pub use credentials::{CredentialStore, StoredCredentials};
