@@ -1,16 +1,40 @@
-# Lokal Drive extension for Nautilus (GNOME Files), installed by `lokaldrive install`.
+# Lokal Drive extension for Nautilus (GNOME Files) and Nemo (Cinnamon Files), installed by
+# `lokaldrive install`.
 #
 # Adds, for items inside the Lokal Drive mount:
 #   - a context menu: always keep on this device / follow the folder / free up space;
 #   - an "Availability" column (list view) showing where the content is.
-# Requires nautilus-python. Talks to the daemon over D-Bus; reads states from xattrs.
+# Requires nautilus-python or nemo-python. Talks to the daemon over D-Bus; reads states from
+# extended attributes.
 
 import os
 
 import gi
 
-gi.require_version("Nautilus", "4.0")
-from gi.repository import Gio, GLib, GObject, Nautilus  # noqa: E402
+# Set per file manager at install time: both may be installed side by side.
+HOST = "nautilus"
+
+
+
+def _require(namespace, versions):
+    """Accepts the first available version: Nautilus 43-50 ship API 4.0, Nautilus 51+ 4.1."""
+    for version in versions:
+        try:
+            gi.require_version(namespace, version)
+            return
+        except ValueError:
+            continue
+    raise ImportError(f"{namespace} {' or '.join(versions)} not available")
+
+
+if HOST == "nemo":
+    _require("Nemo", ("3.0",))
+    from gi.repository import Nemo as FileManager  # noqa: E402
+else:
+    _require("Nautilus", ("4.1", "4.0"))
+    from gi.repository import Nautilus as FileManager  # noqa: E402
+
+from gi.repository import Gio, GLib, GObject  # noqa: E402
 
 BUS_NAME = "org.lokaldrive.Daemon"
 OBJECT_PATH = "/org/lokaldrive/Daemon"
@@ -63,11 +87,14 @@ def _drive_paths(files):
 
 
 class LokalDriveExtension(
-    GObject.GObject, Nautilus.MenuProvider, Nautilus.InfoProvider, Nautilus.ColumnProvider
+    GObject.GObject,
+    FileManager.MenuProvider,
+    FileManager.InfoProvider,
+    FileManager.ColumnProvider,
 ):
     def get_columns(self):
         return [
-            Nautilus.Column(
+            FileManager.Column(
                 name="LokalDrive::availability",
                 attribute="lokaldrive_availability",
                 label=_("column"),
@@ -82,15 +109,17 @@ class LokalDriveExtension(
         if state in _TEXT:
             file.add_string_attribute("lokaldrive_availability", _(state))
 
-    def get_file_items(self, files):
+    def get_file_items(self, *args):
+        # Nautilus 43+: (files); Nemo: (window, files).
+        files = args[-1]
         paths = _drive_paths(files)
         if not paths:
             return []
-        top = Nautilus.MenuItem(name="LokalDrive::menu", label=_("menu"))
-        submenu = Nautilus.Menu()
+        top = FileManager.MenuItem(name="LokalDrive::menu", label=_("menu"))
+        submenu = FileManager.Menu()
         top.set_submenu(submenu)
         for state, key in (("pinned", "pin"), ("inherit", "inherit"), ("online-only", "free")):
-            item = Nautilus.MenuItem(name=f"LokalDrive::{state}", label=_(key))
+            item = FileManager.MenuItem(name=f"LokalDrive::{state}", label=_(key))
             item.connect("activate", self._set_pin, files, paths, state)
             submenu.append_item(item)
         return [top]

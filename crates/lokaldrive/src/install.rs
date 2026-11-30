@@ -15,8 +15,52 @@ const MIME_TYPE: &str = "application/x-lokaldrive-link";
 const LINK_EXTENSIONS: &[&str] = &[
     "gdoc", "gsheet", "gslides", "gdraw", "gform", "gjam", "gmap", "gsite", "glink",
 ];
-const NAUTILUS_EXTENSION: &str = include_str!("../integrations/nautilus/lokaldrive.py");
-const DOLPHIN_MENU: &str = include_str!("../integrations/dolphin/lokaldrive.desktop");
+/// One extension for Nautilus and Nemo: they share the API, not the module name.
+const FILE_MANAGER_EXTENSION: &str = include_str!("../integrations/filemanager.py");
+
+/// File managers with an integration: program, Python bindings package hints, and where the
+/// bindings library lives (to tell whether they are installed).
+struct FileManager {
+    program: &'static str,
+    host: &'static str,
+    label: &'static str,
+    install_hint: &'static str,
+    bindings: &'static [&'static str],
+}
+
+const FILE_MANAGERS: &[FileManager] = &[
+    FileManager {
+        program: "nautilus",
+        host: "nautilus",
+        label: "Nautilus (GNOME Files)",
+        install_hint: "`sudo dnf install nautilus-python` (Fedora) or \
+                       `sudo apt install python3-nautilus` (Debian, Ubuntu), then `nautilus -q`",
+        bindings: &[
+            "/usr/lib64/nautilus/extensions-4/libnautilus-python.so",
+            "/usr/lib/nautilus/extensions-4/libnautilus-python.so",
+            "/usr/lib/x86_64-linux-gnu/nautilus/extensions-4/libnautilus-python.so",
+            "/usr/lib/aarch64-linux-gnu/nautilus/extensions-4/libnautilus-python.so",
+        ],
+    },
+    FileManager {
+        program: "nemo",
+        host: "nemo",
+        label: "Nemo (Cinnamon Files)",
+        install_hint: "`sudo dnf install nemo-python` (Fedora) or \
+                       `sudo apt install nemo-python` (Debian, Ubuntu, Mint), then `nemo -q`",
+        bindings: &[
+            "/usr/lib64/nemo/extensions-3.0/libnemo-python.so",
+            "/usr/lib/nemo/extensions-3.0/libnemo-python.so",
+            "/usr/lib/x86_64-linux-gnu/nemo/extensions-3.0/libnemo-python.so",
+            "/usr/lib/aarch64-linux-gnu/nemo/extensions-3.0/libnemo-python.so",
+        ],
+    },
+];
+
+/// The extension source configured for one file manager.
+fn extension_for(host: &str) -> String {
+    FILE_MANAGER_EXTENSION.replace("HOST = \"nautilus\"", &format!("HOST = \"{host}\""))
+}
 
 /// Where each installed file goes.
 #[derive(Debug, Clone)]
@@ -25,8 +69,16 @@ pub struct Layout {
     pub unit: PathBuf,
     pub applications: PathBuf,
     pub mime: PathBuf,
-    pub nautilus_extensions: PathBuf,
-    pub dolphin_menus: PathBuf,
+    /// `<data>/nautilus-python/extensions`, `<data>/nemo-python/extensions`…
+    pub data: PathBuf,
+}
+
+impl Layout {
+    fn extension(&self, host: &str) -> PathBuf {
+        self.data
+            .join(format!("{host}-python/extensions"))
+            .join("lokaldrive.py")
+    }
 }
 
 impl Layout {
@@ -45,8 +97,7 @@ impl Layout {
             unit: config.join("systemd/user").join(UNIT_NAME),
             applications: data.join("applications"),
             mime: data.join("mime"),
-            nautilus_extensions: data.join("nautilus-python/extensions"),
-            dolphin_menus: data.join("kio/servicemenus"),
+            data,
         })
     }
 }
@@ -178,31 +229,25 @@ pub fn install(layout: &Layout, options: &Options) -> Result<Report> {
         .done
         .push("Google Docs links (.gdoc…) open in the browser".to_owned());
 
-    if command_exists("nautilus") {
+    for manager in FILE_MANAGERS {
+        if !command_exists(manager.program) {
+            continue;
+        }
         write_atomic(
-            &layout.nautilus_extensions.join("lokaldrive.py"),
-            NAUTILUS_EXTENSION.as_bytes(),
+            &layout.extension(manager.host),
+            extension_for(manager.host).as_bytes(),
             0o644,
         )?;
-        report
-            .done
-            .push("Nautilus extension (menu and status column)".to_owned());
-        if !nautilus_python_installed() {
-            report.hints.push(
-                "the Nautilus extension needs nautilus-python: `sudo dnf install nautilus-python` \
-                 (Fedora) or `sudo apt install python3-nautilus` (Debian, Ubuntu), then \
-                 `nautilus -q`"
-                    .to_owned(),
-            );
+        report.done.push(format!(
+            "{} extension (menu and Availability column)",
+            manager.label
+        ));
+        if !manager.bindings.iter().any(|p| Path::new(p).exists()) {
+            report.hints.push(format!(
+                "the {} extension needs its Python bindings: {}",
+                manager.label, manager.install_hint
+            ));
         }
-    }
-    if command_exists("dolphin") {
-        write_atomic(
-            &layout.dolphin_menus.join("lokaldrive.desktop"),
-            DOLPHIN_MENU.as_bytes(),
-            0o755,
-        )?;
-        report.done.push("Dolphin service menu".to_owned());
     }
 
     if options.systemctl {
@@ -227,8 +272,8 @@ pub fn uninstall(layout: &Layout, options: &Options) -> Result<Report> {
         layout.unit.clone(),
         layout.applications.join(DESKTOP_FILE),
         layout.mime.join("packages/lokaldrive.xml"),
-        layout.nautilus_extensions.join("lokaldrive.py"),
-        layout.dolphin_menus.join("lokaldrive.desktop"),
+        layout.extension("nautilus"),
+        layout.extension("nemo"),
     ] {
         match std::fs::remove_file(&path) {
             Ok(()) => report.done.push(format!("removed {}", path.display())),
@@ -294,17 +339,6 @@ fn path_contains(dir: &Path) -> bool {
     std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|p| p == dir))
 }
 
-fn nautilus_python_installed() -> bool {
-    [
-        "/usr/lib64/nautilus/extensions-4/libnautilus-python.so",
-        "/usr/lib/nautilus/extensions-4/libnautilus-python.so",
-        "/usr/lib/x86_64-linux-gnu/nautilus/extensions-4/libnautilus-python.so",
-        "/usr/lib/aarch64-linux-gnu/nautilus/extensions-4/libnautilus-python.so",
-    ]
-    .iter()
-    .any(|p| Path::new(p).exists())
-}
-
 /// `lokaldrive open FILE`: opens a Google Docs link file in the browser.
 pub fn open_link(path: &Path) -> Result<()> {
     let text =
@@ -340,8 +374,7 @@ mod tests {
             unit: root.join("config/systemd/user").join(UNIT_NAME),
             applications: root.join("share/applications"),
             mime: root.join("share/mime"),
-            nautilus_extensions: root.join("share/nautilus-python/extensions"),
-            dolphin_menus: root.join("share/kio/servicemenus"),
+            data: root.join("share"),
         }
     }
 
@@ -385,6 +418,20 @@ mod tests {
         assert!(!layout.unit.exists());
         assert!(!layout.applications.join(DESKTOP_FILE).exists());
         assert!(layout.bin.exists(), "the program is kept");
+    }
+
+    #[test]
+    fn the_extension_is_configured_per_file_manager() {
+        assert!(extension_for("nemo").contains("HOST = \"nemo\"\n"));
+        assert!(!extension_for("nemo").contains("HOST = \"nautilus\""));
+        assert!(extension_for("nautilus").contains("HOST = \"nautilus\"\n"));
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout(dir.path());
+        assert_eq!(
+            layout.extension("nemo"),
+            dir.path()
+                .join("share/nemo-python/extensions/lokaldrive.py")
+        );
     }
 
     #[test]
