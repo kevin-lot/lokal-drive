@@ -1,0 +1,291 @@
+//! `lokaldrive`: on-demand Google Drive sync for Linux.
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use anyhow::{Context as _, Result, bail};
+use clap::{Parser, Subcommand};
+use lokaldrive_gdrive::auth::{self, OAuthEndpoints, Pkce};
+use lokaldrive_gdrive::{
+    ClientCredentials, CredentialStore, DriveClient, DriveFile, StoredCredentials,
+};
+use tokio::net::TcpListener;
+
+#[derive(Parser)]
+#[command(version, about = "On-demand Google Drive sync for Linux")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Connect a Google account (opens the browser).
+    Login {
+        /// OAuth client ID of your own Google Cloud project ("Desktop app" type).
+        #[arg(long, env = "LOKALDRIVE_CLIENT_ID")]
+        client_id: Option<String>,
+        /// OAuth client secret matching the client ID.
+        #[arg(long, env = "LOKALDRIVE_CLIENT_SECRET", hide_env_values = true)]
+        client_secret: Option<String>,
+    },
+    /// Revoke access and forget the stored credentials.
+    Logout,
+    /// List a Drive folder.
+    Ls {
+        /// Path from the root of My Drive.
+        #[arg(default_value = "/")]
+        path: String,
+        /// Show size and modification time.
+        #[arg(short, long)]
+        long: bool,
+    },
+    /// Check that this system supports what Lokal Drive needs.
+    Doctor,
+}
+
+fn main() -> ExitCode {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "lokaldrive=info,fuser=error,warn".into()),
+        )
+        .with_writer(std::io::stderr)
+        .init();
+
+    let cli = Cli::parse();
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("error: cannot start the async runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(run(cli.command)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run(command: Command) -> Result<()> {
+    match command {
+        Command::Login {
+            client_id,
+            client_secret,
+        } => login(client_id, client_secret).await,
+        Command::Logout => logout().await,
+        Command::Ls { path, long } => ls(&path, long).await,
+        Command::Doctor => doctor().await,
+    }
+}
+
+fn config_dir() -> Result<PathBuf> {
+    let base = match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?).join(".config"),
+    };
+    Ok(base.join("lokaldrive"))
+}
+
+async fn credential_store() -> Result<CredentialStore> {
+    let fallback = config_dir()?.join("credentials.json");
+    Ok(tokio::task::spawn_blocking(move || CredentialStore::detect(fallback)).await?)
+}
+
+async fn load_credentials(
+    store: CredentialStore,
+) -> Result<(CredentialStore, Option<StoredCredentials>)> {
+    Ok(tokio::task::spawn_blocking(move || {
+        let creds = store.load();
+        creds.map(|c| (store, c))
+    })
+    .await??)
+}
+
+async fn authenticated_client() -> Result<DriveClient> {
+    let (_, creds) = load_credentials(credential_store().await?).await?;
+    let creds = creds.ok_or(lokaldrive_gdrive::Error::NotLoggedIn)?;
+    Ok(DriveClient::new(lokaldrive_gdrive::http_client()?, creds))
+}
+
+async fn login(client_id: Option<String>, client_secret: Option<String>) -> Result<()> {
+    let (store, existing) = load_credentials(credential_store().await?).await?;
+    let client = match (client_id, client_secret) {
+        (Some(client_id), Some(client_secret)) => ClientCredentials {
+            client_id,
+            client_secret,
+        },
+        (None, None) => match existing {
+            Some(creds) => creds.client,
+            None => bail!(
+                "no OAuth client configured: pass --client-id and --client-secret \
+                 (see docs/google-cloud-setup.md)"
+            ),
+        },
+        _ => bail!("--client-id and --client-secret must be given together"),
+    };
+
+    let http = lokaldrive_gdrive::http_client()?;
+    let endpoints = OAuthEndpoints::default();
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let redirect_uri = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
+    let pkce = Pkce::generate()?;
+    let state = auth::random_token()?;
+    let url = auth::authorize_url(&endpoints, &client, &redirect_uri, &pkce, &state);
+
+    println!("Open this URL to authorize Lokal Drive:\n\n  {url}\n");
+    if std::process::Command::new("xdg-open")
+        .arg(url.as_str())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .is_err()
+    {
+        println!("(could not open a browser automatically)");
+    }
+
+    let code = tokio::time::timeout(auth::LOGIN_TIMEOUT, auth::receive_code(&listener, &state))
+        .await
+        .context("timed out waiting for the browser authorization")??;
+    let tokens =
+        auth::exchange_code(&http, &endpoints, &client, &code, &redirect_uri, &pkce).await?;
+    let refresh_token = tokens
+        .refresh_token
+        .context("Google returned no refresh token; revoke the app's access and retry")?;
+    let creds = StoredCredentials {
+        client,
+        refresh_token,
+    };
+
+    let email = DriveClient::new(http, creds.clone())
+        .account_email()
+        .await?;
+    let location = store.describe();
+    tokio::task::spawn_blocking(move || store.save(&creds)).await??;
+    println!("Connected as {email}. Credentials stored in the {location}.");
+    Ok(())
+}
+
+async fn logout() -> Result<()> {
+    let (store, creds) = load_credentials(credential_store().await?).await?;
+    let Some(creds) = creds else {
+        println!("Not logged in.");
+        return Ok(());
+    };
+    let http = lokaldrive_gdrive::http_client()?;
+    if let Err(e) = auth::revoke(&http, &OAuthEndpoints::default(), &creds.refresh_token).await {
+        eprintln!(
+            "warning: could not revoke the token at Google ({e}); forgetting it locally anyway"
+        );
+    }
+    tokio::task::spawn_blocking(move || store.delete()).await??;
+    println!("Logged out.");
+    Ok(())
+}
+
+async fn ls(path: &str, long: bool) -> Result<()> {
+    let client = authenticated_client().await?;
+    let entries = match client.resolve_path(path).await? {
+        None => client.list_children("root").await?,
+        Some(folder) if folder.is_folder() => client.list_children(&folder.id).await?,
+        Some(file) => vec![file],
+    };
+    for entry in &entries {
+        println!("{}", format_entry(entry, long));
+    }
+    Ok(())
+}
+
+fn format_entry(entry: &DriveFile, long: bool) -> String {
+    let name = if entry.is_folder() {
+        format!("{}/", entry.name)
+    } else {
+        entry.name.clone()
+    };
+    if !long {
+        return name;
+    }
+    let size = match entry.size {
+        Some(bytes) => human_size(bytes),
+        None if entry.is_google_app() => "gdoc".to_owned(),
+        None => "-".to_owned(),
+    };
+    let modified = entry
+        .modified_time
+        .as_deref()
+        .and_then(|t| t.get(..16))
+        .map_or_else(|| "-".to_owned(), |t| t.replace('T', " "));
+    format!("{size:>9}  {modified:<16}  {name}")
+}
+
+fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "K", "M", "G", "T"];
+    #[allow(clippy::cast_precision_loss)] // display only
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes}{}", UNITS[0])
+    } else {
+        format!("{value:.1}{}", UNITS[unit])
+    }
+}
+
+async fn doctor() -> Result<()> {
+    print!("FUSE mount ... ");
+    match tokio::task::spawn_blocking(lokaldrive_fs::mount_check::check).await? {
+        Ok(()) => {
+            println!("ok");
+            Ok(())
+        }
+        Err(e) => {
+            println!("FAILED");
+            bail!("{e}")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(name: &str, mime: &str, size: Option<u64>) -> DriveFile {
+        DriveFile {
+            id: "x".to_owned(),
+            name: name.to_owned(),
+            mime_type: mime.to_owned(),
+            size,
+            modified_time: Some("2026-11-30T14:05:09.123Z".to_owned()),
+            md5_checksum: None,
+        }
+    }
+
+    #[test]
+    fn formats_entries() {
+        let folder = entry("Documents", lokaldrive_gdrive::drive::FOLDER_MIME, None);
+        assert_eq!(format_entry(&folder, false), "Documents/");
+        let doc = entry("Plan", "application/vnd.google-apps.document", None);
+        assert_eq!(
+            format_entry(&doc, true),
+            "     gdoc  2026-11-30 14:05  Plan"
+        );
+        let pdf = entry("a.pdf", "application/pdf", Some(1536));
+        assert_eq!(
+            format_entry(&pdf, true),
+            "     1.5K  2026-11-30 14:05  a.pdf"
+        );
+    }
+
+    #[test]
+    fn human_sizes() {
+        assert_eq!(human_size(0), "0B");
+        assert_eq!(human_size(1023), "1023B");
+        assert_eq!(human_size(10 * 1024 * 1024 * 1024), "10.0G");
+    }
+}

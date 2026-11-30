@@ -1,0 +1,484 @@
+//! Minimal Google Drive v3 client: token management, retries and folder listing.
+
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+use tokio::sync::Mutex;
+use url::Url;
+
+use crate::auth::{self, OAuthEndpoints};
+use crate::credentials::StoredCredentials;
+use crate::{Error, Result};
+
+pub const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
+const GOOGLE_APPS_PREFIX: &str = "application/vnd.google-apps.";
+const FILE_FIELDS: &str = "id,name,mimeType,size,modifiedTime,md5Checksum";
+const MAX_ATTEMPTS: u32 = 6;
+/// Renew access tokens slightly before Google expires them.
+const EXPIRY_MARGIN: Duration = Duration::from_secs(60);
+
+/// Metadata of a Drive item, as returned by `files.list`.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DriveFile {
+    pub id: String,
+    pub name: String,
+    pub mime_type: String,
+    /// Absent for folders and Google Docs; Drive encodes it as a string.
+    #[serde(default, deserialize_with = "de_opt_u64")]
+    pub size: Option<u64>,
+    pub modified_time: Option<String>,
+    pub md5_checksum: Option<String>,
+}
+
+impl DriveFile {
+    #[must_use]
+    pub fn is_folder(&self) -> bool {
+        self.mime_type == FOLDER_MIME
+    }
+
+    /// Google Docs/Sheets/Slides… have no binary content.
+    #[must_use]
+    pub fn is_google_app(&self) -> bool {
+        self.mime_type.starts_with(GOOGLE_APPS_PREFIX) && !self.is_folder()
+    }
+}
+
+fn de_opt_u64<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<u64>, D::Error> {
+    Option::<String>::deserialize(d)?
+        .map(|s| s.parse().map_err(serde::de::Error::custom))
+        .transpose()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FileList {
+    #[serde(default)]
+    files: Vec<DriveFile>,
+    next_page_token: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ApiErrorBody {
+    error: ApiError,
+}
+
+#[derive(Debug, Deserialize)]
+struct ApiError {
+    message: String,
+    #[serde(default)]
+    errors: Vec<ApiErrorDetail>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ApiErrorDetail {
+    reason: String,
+}
+
+struct AccessToken {
+    value: String,
+    expires_at: Instant,
+}
+
+/// Authenticated Drive client. Cheap to share behind an `Arc`.
+pub struct DriveClient {
+    http: reqwest::Client,
+    api_base: Url,
+    endpoints: OAuthEndpoints,
+    credentials: StoredCredentials,
+    token: Mutex<Option<AccessToken>>,
+    initial_backoff: Duration,
+}
+
+impl DriveClient {
+    #[must_use]
+    pub fn new(http: reqwest::Client, credentials: StoredCredentials) -> Self {
+        Self::with_endpoints(
+            http,
+            credentials,
+            Url::parse("https://www.googleapis.com/drive/v3/").expect("valid"),
+            OAuthEndpoints::default(),
+        )
+    }
+
+    /// Overrides Google's URLs, for tests.
+    #[must_use]
+    pub fn with_endpoints(
+        http: reqwest::Client,
+        credentials: StoredCredentials,
+        api_base: Url,
+        endpoints: OAuthEndpoints,
+    ) -> Self {
+        Self {
+            http,
+            api_base,
+            endpoints,
+            credentials,
+            token: Mutex::new(None),
+            initial_backoff: Duration::from_millis(500),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_initial_backoff(mut self, backoff: Duration) -> Self {
+        self.initial_backoff = backoff;
+        self
+    }
+
+    async fn access_token(&self) -> Result<String> {
+        let mut token = self.token.lock().await;
+        if let Some(t) = token.as_ref()
+            && Instant::now() < t.expires_at
+        {
+            return Ok(t.value.clone());
+        }
+        let fresh = auth::refresh_access_token(
+            &self.http,
+            &self.endpoints,
+            &self.credentials.client,
+            &self.credentials.refresh_token,
+        )
+        .await?;
+        let lifetime = Duration::from_secs(fresh.expires_in).saturating_sub(EXPIRY_MARGIN);
+        *token = Some(AccessToken {
+            value: fresh.access_token.clone(),
+            expires_at: Instant::now() + lifetime,
+        });
+        Ok(fresh.access_token)
+    }
+
+    async fn invalidate_token(&self) {
+        *self.token.lock().await = None;
+    }
+
+    /// GET a Drive endpoint, retrying rate limits and server errors with exponential backoff.
+    async fn get_json<T: serde::de::DeserializeOwned>(
+        &self,
+        endpoint: &str,
+        query: &[(&str, &str)],
+    ) -> Result<T> {
+        let url = self.api_base.join(endpoint).expect("static endpoint");
+        let mut backoff = self.initial_backoff;
+        let mut attempt = 1;
+        loop {
+            let token = self.access_token().await?;
+            let response = self
+                .http
+                .get(url.clone())
+                .bearer_auth(token)
+                .query(query)
+                .send()
+                .await;
+            let retryable = match response {
+                Ok(r) if r.status().is_success() => return Ok(r.json().await?),
+                Ok(r) => {
+                    let status = r.status().as_u16();
+                    let body: Option<ApiErrorBody> = r.json().await.ok();
+                    let retryable = is_retryable(status, body.as_ref());
+                    if status == 401 && attempt == 1 {
+                        // Access token revoked or expired early: renew it once.
+                        self.invalidate_token().await;
+                    } else if !retryable || attempt >= MAX_ATTEMPTS {
+                        let message =
+                            body.map_or_else(|| format!("HTTP {status}"), |b| b.error.message);
+                        return Err(Error::Api { status, message });
+                    }
+                    true
+                }
+                Err(e) if (e.is_timeout() || e.is_connect()) && attempt < MAX_ATTEMPTS => true,
+                Err(e) => return Err(e.into()),
+            };
+            debug_assert!(retryable);
+            tracing::debug!(attempt, ?backoff, "retrying Drive request");
+            tokio::time::sleep(jittered(backoff)).await;
+            backoff = backoff.saturating_mul(2);
+            attempt += 1;
+        }
+    }
+
+    /// Email address of the connected account.
+    pub async fn account_email(&self) -> Result<String> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct About {
+            user: User,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct User {
+            email_address: String,
+        }
+        let about: About = self
+            .get_json("about", &[("fields", "user(emailAddress)")])
+            .await?;
+        Ok(about.user.email_address)
+    }
+
+    /// Lists the non-trashed children of a folder (`"root"` for the top of My Drive),
+    /// folders first, following pagination.
+    pub async fn list_children(&self, folder_id: &str) -> Result<Vec<DriveFile>> {
+        let q = format!(
+            "'{}' in parents and trashed = false",
+            escape_query(folder_id)
+        );
+        let fields = format!("nextPageToken,files({FILE_FIELDS})");
+        let mut files = Vec::new();
+        let mut page_token: Option<String> = None;
+        loop {
+            let mut query = vec![
+                ("q", q.as_str()),
+                ("fields", fields.as_str()),
+                ("pageSize", "1000"),
+                ("orderBy", "folder,name"),
+                ("spaces", "drive"),
+            ];
+            if let Some(token) = page_token.as_deref() {
+                query.push(("pageToken", token));
+            }
+            let page: FileList = self.get_json("files", &query).await?;
+            files.extend(page.files);
+            match page.next_page_token {
+                Some(next) => page_token = Some(next),
+                None => return Ok(files),
+            }
+        }
+    }
+
+    /// Resolves a `/`-separated path from the root of My Drive.
+    ///
+    /// Returns `None` for the root itself. Fails on duplicate names: local disambiguation
+    /// (`PLAN.md` §5.1) arrives with the metadata store in M1.
+    pub async fn resolve_path(&self, path: &str) -> Result<Option<DriveFile>> {
+        let mut current: Option<DriveFile> = None;
+        for component in path.split('/').filter(|c| !c.is_empty() && *c != ".") {
+            let parent_id = match &current {
+                None => "root".to_owned(),
+                Some(f) if f.is_folder() => f.id.clone(),
+                Some(_) => return Err(Error::NotFound(path.to_owned())),
+            };
+            let mut matches: Vec<_> = self
+                .list_children(&parent_id)
+                .await?
+                .into_iter()
+                .filter(|f| f.name == component)
+                .collect();
+            current = match matches.len() {
+                0 => return Err(Error::NotFound(path.to_owned())),
+                1 => matches.pop(),
+                count => {
+                    return Err(Error::Ambiguous {
+                        name: component.to_owned(),
+                        count,
+                    });
+                }
+            };
+        }
+        Ok(current)
+    }
+}
+
+fn is_retryable(status: u16, body: Option<&ApiErrorBody>) -> bool {
+    match status {
+        429 | 500 | 502 | 503 | 504 => true,
+        403 => body.is_some_and(|b| {
+            b.error.errors.iter().any(|d| {
+                matches!(
+                    d.reason.as_str(),
+                    "rateLimitExceeded" | "userRateLimitExceeded"
+                )
+            })
+        }),
+        _ => false,
+    }
+}
+
+/// Adds up to 25 % random jitter so concurrent clients do not retry in lockstep.
+fn jittered(base: Duration) -> Duration {
+    let mut byte = [0u8; 1];
+    let _ = getrandom::fill(&mut byte);
+    base + base.mul_f64(f64::from(byte[0]) / 255.0 / 4.0)
+}
+
+/// Escapes a literal for the Drive query language.
+fn escape_query(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('\'', "\\'")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::ClientCredentials;
+    use wiremock::matchers::{header, method, path, query_param, query_param_is_missing};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn file(id: &str, name: &str, mime: &str) -> serde_json::Value {
+        serde_json::json!({ "id": id, "name": name, "mimeType": mime })
+    }
+
+    async fn client_for(server: &MockServer) -> DriveClient {
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "at", "expires_in": 3599
+            })))
+            .mount(server)
+            .await;
+        let base = Url::parse(&server.uri()).unwrap();
+        DriveClient::with_endpoints(
+            reqwest::Client::new(),
+            StoredCredentials {
+                client: ClientCredentials {
+                    client_id: "id".to_owned(),
+                    client_secret: "cs".to_owned(),
+                },
+                refresh_token: "rt".to_owned(),
+            },
+            base.join("/drive/v3/").unwrap(),
+            OAuthEndpoints {
+                authorize: base.join("/auth").unwrap(),
+                token: base.join("/token").unwrap(),
+                revoke: base.join("/revoke").unwrap(),
+            },
+        )
+        .with_initial_backoff(Duration::from_millis(1))
+    }
+
+    #[test]
+    fn parses_string_sizes_and_kinds() {
+        let f: DriveFile = serde_json::from_value(serde_json::json!({
+            "id": "1", "name": "a.pdf", "mimeType": "application/pdf", "size": "1234"
+        }))
+        .unwrap();
+        assert_eq!(f.size, Some(1234));
+        assert!(!f.is_folder() && !f.is_google_app());
+        let doc: DriveFile =
+            serde_json::from_value(file("2", "Doc", "application/vnd.google-apps.document"))
+                .unwrap();
+        assert!(doc.is_google_app() && doc.size.is_none());
+    }
+
+    #[test]
+    fn escapes_query_literals() {
+        assert_eq!(escape_query(r"it's a\b"), r"it\'s a\\b");
+    }
+
+    #[tokio::test]
+    async fn list_children_follows_pagination_with_bearer_token() {
+        let server = MockServer::start().await;
+        let client = client_for(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/drive/v3/files"))
+            .and(header("authorization", "Bearer at"))
+            .and(query_param("q", "'root' in parents and trashed = false"))
+            .and(query_param_is_missing("pageToken"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "files": [file("1", "Documents", FOLDER_MIME)], "nextPageToken": "p2"
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/drive/v3/files"))
+            .and(query_param("pageToken", "p2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "files": [file("2", "notes.txt", "text/plain")]
+            })))
+            .mount(&server)
+            .await;
+
+        let names: Vec<_> = client
+            .list_children("root")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|f| f.name)
+            .collect();
+        assert_eq!(names, ["Documents", "notes.txt"]);
+    }
+
+    #[tokio::test]
+    async fn retries_rate_limits_then_succeeds() {
+        let server = MockServer::start().await;
+        let client = client_for(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/drive/v3/files"))
+            .respond_with(ResponseTemplate::new(403).set_body_json(serde_json::json!({
+                "error": { "code": 403, "message": "Rate Limit Exceeded",
+                           "errors": [{ "reason": "userRateLimitExceeded" }] }
+            })))
+            .up_to_n_times(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/drive/v3/files"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "files": [] })),
+            )
+            .mount(&server)
+            .await;
+        assert_eq!(
+            client.list_children("root").await.unwrap(),
+            Vec::<DriveFile>::new()
+        );
+    }
+
+    #[tokio::test]
+    async fn does_not_retry_permission_errors() {
+        let server = MockServer::start().await;
+        let client = client_for(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/drive/v3/files"))
+            .respond_with(ResponseTemplate::new(403).set_body_json(serde_json::json!({
+                "error": { "code": 403, "message": "Insufficient permissions",
+                           "errors": [{ "reason": "insufficientFilePermissions" }] }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let err = client.list_children("root").await.unwrap_err();
+        assert!(matches!(err, Error::Api { status: 403, .. }));
+    }
+
+    #[tokio::test]
+    async fn resolve_path_walks_folders_and_reports_duplicates() {
+        let server = MockServer::start().await;
+        let client = client_for(&server).await;
+        Mock::given(method("GET"))
+            .and(query_param("q", "'root' in parents and trashed = false"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "files": [file("d1", "Documents", FOLDER_MIME)]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(query_param("q", "'d1' in parents and trashed = false"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "files": [file("a", "rapport.pdf", "application/pdf"),
+                          file("b", "rapport.pdf", "application/pdf"),
+                          file("c", "notes.txt", "text/plain")]
+            })))
+            .mount(&server)
+            .await;
+
+        assert_eq!(client.resolve_path("/").await.unwrap(), None);
+        let notes = client
+            .resolve_path("Documents/notes.txt")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(notes.id, "c");
+        assert!(matches!(
+            client.resolve_path("Documents/rapport.pdf").await,
+            Err(Error::Ambiguous { count: 2, .. })
+        ));
+        assert!(matches!(
+            client.resolve_path("Documents/absent").await,
+            Err(Error::NotFound(_))
+        ));
+        assert!(matches!(
+            client.resolve_path("Documents/notes.txt/x").await,
+            Err(Error::NotFound(_))
+        ));
+    }
+}

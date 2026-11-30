@@ -1,0 +1,18 @@
+[package]
+name = "lokaldrive"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+lokaldrive-fs = { version = "0.1.0", path = "../lokaldrive-fs" }
+lokaldrive-gdrive = { version = "0.1.0", path = "../lokaldrive-gdrive" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+

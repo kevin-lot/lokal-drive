@@ -1,0 +1,214 @@
+//! Persistent storage of the OAuth client and refresh token.
+//!
+//! The Secret Service (GNOME Keyring, `KWallet`, `KeePassXC`) is preferred. When none is reachable,
+//! a `0600` JSON file under the user's config directory is used instead.
+
+use std::fs::{self, OpenOptions};
+use std::io::Write as _;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use keyring_core::{CredentialStore as KeyringBackend, Entry};
+use serde::{Deserialize, Serialize};
+
+use crate::auth::ClientCredentials;
+use crate::{Error, Result};
+
+const KEYRING_SERVICE: &str = "lokaldrive";
+const KEYRING_USER: &str = "google-drive";
+
+/// Everything needed to obtain access tokens without user interaction.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StoredCredentials {
+    pub client: ClientCredentials,
+    pub refresh_token: String,
+}
+
+impl std::fmt::Debug for StoredCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredCredentials")
+            .field("client", &self.client)
+            .field("refresh_token", &"<redacted>")
+            .finish()
+    }
+}
+
+/// Where credentials are kept.
+pub enum CredentialStore {
+    Keyring(Entry),
+    File(PathBuf),
+}
+
+impl std::fmt::Debug for CredentialStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Keyring(_) => f.write_str("Keyring"),
+            Self::File(path) => f.debug_tuple("File").field(path).finish(),
+        }
+    }
+}
+
+impl CredentialStore {
+    /// Uses the Secret Service when reachable, otherwise the given file.
+    ///
+    /// Blocking (D-Bus round trips): call from a blocking context.
+    #[must_use]
+    pub fn detect(fallback_file: PathBuf) -> Self {
+        match Self::keyring() {
+            Ok(store) => store,
+            Err(e) => {
+                tracing::warn!(
+                    "Secret Service unavailable ({e}); storing credentials in {}",
+                    fallback_file.display()
+                );
+                Self::File(fallback_file)
+            }
+        }
+    }
+
+    fn keyring() -> Result<Self> {
+        let backend: Arc<KeyringBackend> = zbus_secret_service_keyring_store::Store::new()
+            .map_err(|e| Error::Credentials(e.to_string()))?;
+        let entry = Entry::new_in_store(&backend, KEYRING_SERVICE, KEYRING_USER)
+            .map_err(|e| Error::Credentials(e.to_string()))?;
+        // Probe access now, so an unreachable or locked-out service selects the fallback.
+        match entry.get_password() {
+            Ok(_) | Err(keyring_core::Error::NoEntry) => Ok(Self::Keyring(entry)),
+            Err(e) => Err(Error::Credentials(e.to_string())),
+        }
+    }
+
+    /// Human-readable location, for status output.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Keyring(_) => "system keyring (Secret Service)".to_owned(),
+            Self::File(path) => path.display().to_string(),
+        }
+    }
+
+    pub fn load(&self) -> Result<Option<StoredCredentials>> {
+        let json = match self {
+            Self::Keyring(entry) => match entry.get_password() {
+                Ok(json) => json,
+                Err(keyring_core::Error::NoEntry) => return Ok(None),
+                Err(e) => return Err(Error::Credentials(e.to_string())),
+            },
+            Self::File(path) => match fs::read_to_string(path) {
+                Ok(json) => {
+                    warn_if_readable_by_others(path);
+                    json
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(e.into()),
+            },
+        };
+        serde_json::from_str(&json)
+            .map(Some)
+            .map_err(|e| Error::Credentials(format!("corrupted credentials: {e}")))
+    }
+
+    pub fn save(&self, credentials: &StoredCredentials) -> Result<()> {
+        let json =
+            serde_json::to_string(credentials).map_err(|e| Error::Credentials(e.to_string()))?;
+        match self {
+            Self::Keyring(entry) => entry
+                .set_password(&json)
+                .map_err(|e| Error::Credentials(e.to_string())),
+            Self::File(path) => write_private(path, json.as_bytes()),
+        }
+    }
+
+    pub fn delete(&self) -> Result<()> {
+        match self {
+            Self::Keyring(entry) => match entry.delete_credential() {
+                Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
+                Err(e) => Err(Error::Credentials(e.to_string())),
+            },
+            Self::File(path) => match fs::remove_file(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+                _ => Ok(()),
+            },
+        }
+    }
+}
+
+/// Writes `data` atomically to a file only the owner can read.
+fn write_private(path: &Path, data: &[u8]) -> Result<()> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(dir)?;
+    let tmp = path.with_extension("tmp");
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    // `mode` only applies on creation: enforce it on a pre-existing temp file too.
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    file.write_all(data)?;
+    file.sync_all()?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+fn warn_if_readable_by_others(path: &Path) {
+    if let Ok(meta) = fs::metadata(path)
+        && meta.permissions().mode() & 0o077 != 0
+    {
+        tracing::warn!(
+            "{} is accessible by other users; run `chmod 600` on it",
+            path.display()
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> StoredCredentials {
+        StoredCredentials {
+            client: ClientCredentials {
+                client_id: "id".to_owned(),
+                client_secret: "cs".to_owned(),
+            },
+            refresh_token: "rt".to_owned(),
+        }
+    }
+
+    #[test]
+    fn file_store_round_trips_with_private_permissions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested/credentials.json");
+        let store = CredentialStore::File(path.clone());
+
+        assert_eq!(store.load().unwrap(), None);
+        store.save(&sample()).unwrap();
+        assert_eq!(store.load().unwrap(), Some(sample()));
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        store.delete().unwrap();
+        assert_eq!(store.load().unwrap(), None);
+        store.delete().unwrap();
+    }
+
+    #[test]
+    fn corrupted_file_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("credentials.json");
+        fs::write(&path, "{not json").unwrap();
+        let err = CredentialStore::File(path).load().unwrap_err();
+        assert!(err.to_string().contains("corrupted"));
+    }
+
+    #[test]
+    fn debug_output_redacts_secrets() {
+        let debug = format!("{:?}", sample());
+        assert!(!debug.contains("\"rt\"") && !debug.contains("\"cs\""));
+    }
+}
