@@ -13,6 +13,7 @@ anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
 lokaldrive-fs = { version = "0.1.0", path = "../lokaldrive-fs" }
 lokaldrive-gdrive = { version = "0.1.0", path = "../lokaldrive-gdrive" }
+rpassword = "7"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 

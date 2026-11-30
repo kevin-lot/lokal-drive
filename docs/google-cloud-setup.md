@@ -16,17 +16,15 @@ D'après l'aide Google (*Manage App Audience*), une app en audience **Personnel*
    - coordonnées : ton adresse.
    Inutile d'ajouter un logo ou des liens : le branding n'est vérifié que pour les apps externes en production.
 4. **Clients → Créer un client** → type **Application de bureau** → Créer.
-5. Récupérer l'ID client et le code secret, puis se connecter sans les laisser dans l'historique du shell :
-
-   ```bash
-   read -r LOKALDRIVE_CLIENT_ID && read -rs LOKALDRIVE_CLIENT_SECRET && export LOKALDRIVE_CLIENT_ID LOKALDRIVE_CLIENT_SECRET
-   ```
+5. Lancer la connexion. La commande demande l'ID client, puis le code secret (saisi sans affichage, il ne finit donc pas dans l'historique du shell) :
 
    ```bash
    lokaldrive login
    ```
 
-Le navigateur s'ouvre ; une fois l'accès accordé, le jeton est rangé dans le trousseau système. `lokaldrive logout` le révoque et l'efface.
+   En usage non interactif, on peut passer `--client-id` / `--client-secret`, ou les variables `LOKALDRIVE_CLIENT_ID` / `LOKALDRIVE_CLIENT_SECRET`.
+
+Le navigateur s'ouvre. Une fois l'accès accordé, le client et le jeton sont rangés dans le trousseau système, et les `login` suivants ne redemandent rien. `lokaldrive logout` le révoque et l'efface.
 
 ## Si « Personnel » n'est pas proposé : audience « Externe »
 

@@ -1,5 +1,6 @@
 //! `lokaldrive`: on-demand Google Drive sync for Linux.
 
+use std::io::{IsTerminal as _, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -113,19 +114,13 @@ async fn authenticated_client() -> Result<DriveClient> {
 
 async fn login(client_id: Option<String>, client_secret: Option<String>) -> Result<()> {
     let (store, existing) = load_credentials(credential_store().await?).await?;
-    let client = match (client_id, client_secret) {
-        (Some(client_id), Some(client_secret)) => ClientCredentials {
+    let client = match (client_id, client_secret, existing) {
+        (Some(client_id), Some(client_secret), _) => ClientCredentials {
             client_id,
             client_secret,
         },
-        (None, None) => match existing {
-            Some(creds) => creds.client,
-            None => bail!(
-                "no OAuth client configured: pass --client-id and --client-secret \
-                 (see docs/google-cloud-setup.md)"
-            ),
-        },
-        _ => bail!("--client-id and --client-secret must be given together"),
+        (None, None, Some(creds)) => creds.client,
+        (client_id, client_secret, _) => prompt_client(client_id, client_secret)?,
     };
 
     let http = lokaldrive_gdrive::http_client()?;
@@ -167,6 +162,52 @@ async fn login(client_id: Option<String>, client_secret: Option<String>) -> Resu
     tokio::task::spawn_blocking(move || store.save(&creds)).await??;
     println!("Connected as {email}. Credentials stored in the {location}.");
     Ok(())
+}
+
+/// Asks for whatever part of the OAuth client was not given on the command line.
+fn prompt_client(
+    client_id: Option<String>,
+    client_secret: Option<String>,
+) -> Result<ClientCredentials> {
+    if !std::io::stdin().is_terminal() {
+        bail!(
+            "no OAuth client configured: pass --client-id and --client-secret \
+             (see docs/google-cloud-setup.md)"
+        );
+    }
+    println!("No OAuth client configured yet (see docs/google-cloud-setup.md).");
+    let client_id = if let Some(id) = client_id {
+        id
+    } else {
+        print!("OAuth client ID: ");
+        std::io::stdout().flush()?;
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        line
+    };
+    let client_secret = match client_secret {
+        Some(secret) => secret,
+        None => rpassword::prompt_password("OAuth client secret (hidden): ")?,
+    };
+    validated_client(&client_id, &client_secret)
+}
+
+/// Trims pasted values and rejects obviously wrong ones before opening the browser.
+fn validated_client(client_id: &str, client_secret: &str) -> Result<ClientCredentials> {
+    let client_id = client_id.trim();
+    let client_secret = client_secret.trim();
+    if !client_id.ends_with(".apps.googleusercontent.com")
+        || client_id.contains(char::is_whitespace)
+    {
+        bail!("this does not look like a Google OAuth client ID (…apps.googleusercontent.com)");
+    }
+    if client_secret.is_empty() || client_secret.contains(char::is_whitespace) {
+        bail!("the OAuth client secret is empty or malformed");
+    }
+    Ok(ClientCredentials {
+        client_id: client_id.to_owned(),
+        client_secret: client_secret.to_owned(),
+    })
 }
 
 async fn logout() -> Result<()> {
@@ -280,6 +321,15 @@ mod tests {
             format_entry(&pdf, true),
             "     1.5K  2026-11-30 14:05  a.pdf"
         );
+    }
+
+    #[test]
+    fn validates_pasted_client_credentials() {
+        let ok = validated_client(" 123-abc.apps.googleusercontent.com\n", "GOCSPX-x\r\n").unwrap();
+        assert_eq!(ok.client_id, "123-abc.apps.googleusercontent.com");
+        assert_eq!(ok.client_secret, "GOCSPX-x");
+        assert!(validated_client("not-an-id", "s").is_err());
+        assert!(validated_client("1-a.apps.googleusercontent.com", "  ").is_err());
     }
 
     #[test]
