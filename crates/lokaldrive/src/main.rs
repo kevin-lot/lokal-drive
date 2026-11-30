@@ -2,7 +2,9 @@
 
 mod config;
 mod dbus;
+mod install;
 mod mount;
+mod notify;
 
 use std::io::{IsTerminal as _, Write as _};
 use std::path::PathBuf;
@@ -73,6 +75,16 @@ enum Command {
         #[arg(long, required = true)]
         confirm: bool,
     },
+    /// Install the systemd user service and the desktop integrations, then start the service.
+    Install {
+        /// Write the files without enabling or starting the service.
+        #[arg(long)]
+        no_start: bool,
+    },
+    /// Stop the service and remove what `install` added (settings and data are kept).
+    Uninstall,
+    /// Open a Google Docs link file (`.gdoc`…) in the browser.
+    Open { file: PathBuf },
     /// Check that this system supports what Lokal Drive needs.
     Doctor,
 }
@@ -127,6 +139,29 @@ async fn run(command: Command) -> Result<()> {
             println!("Pending deletions will be sent to the Drive trash.");
             Ok(())
         }
+        Command::Install { no_start } => {
+            let report = install::install(
+                &install::Layout::from_env()?,
+                &install::Options {
+                    systemctl: !no_start,
+                    copy_binary: true,
+                },
+            )?;
+            print_report(&report);
+            Ok(())
+        }
+        Command::Uninstall => {
+            let report = install::uninstall(
+                &install::Layout::from_env()?,
+                &install::Options {
+                    systemctl: true,
+                    copy_binary: false,
+                },
+            )?;
+            print_report(&report);
+            Ok(())
+        }
+        Command::Open { file } => install::open_link(&file),
         Command::Doctor => doctor().await,
     }
 }
@@ -452,6 +487,15 @@ async fn status() -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn print_report(report: &install::Report) {
+    for line in &report.done {
+        println!("✓ {line}");
+    }
+    for hint in &report.hints {
+        println!("! {hint}");
+    }
 }
 
 async fn doctor() -> Result<()> {

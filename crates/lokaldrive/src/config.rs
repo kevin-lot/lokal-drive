@@ -39,6 +39,8 @@ impl Default for SafetyConfig {
 pub struct CacheConfig {
     /// Budget of the content cache (e.g. `10G`, `500M`).
     pub max_size: String,
+    /// Largest online-only file a thumbnailer may download (`0` never downloads).
+    pub thumbnail_max_size: String,
 }
 
 impl Default for Config {
@@ -58,6 +60,7 @@ impl Default for CacheConfig {
     fn default() -> Self {
         Self {
             max_size: "10G".to_owned(),
+            thumbnail_max_size: "10M".to_owned(),
         }
     }
 }
@@ -78,6 +81,7 @@ impl Config {
     }
 
     fn validate(&self) -> Result<()> {
+        self.thumbnail_max_bytes()?;
         self.poll_interval()?;
         self.full_resync_interval()?;
         self.cache_max_bytes()?;
@@ -109,6 +113,10 @@ impl Config {
             bail!("full_resync_interval must be at least 1h");
         }
         Ok(interval)
+    }
+
+    pub fn thumbnail_max_bytes(&self) -> Result<u64> {
+        parse_size(&self.cache.thumbnail_max_size)
     }
 
     pub fn cache_max_bytes(&self) -> Result<u64> {

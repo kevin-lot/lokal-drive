@@ -20,6 +20,7 @@ use zbus::fdo::{RequestNameFlags, RequestNameReply};
 
 use crate::config::{self, Config};
 use crate::dbus::{self, Api, SyncState};
+use crate::notify::{Notifier, Snapshot};
 
 /// Long kernel cache lifetime: remote changes are invalidated explicitly.
 const KERNEL_TTL: Duration = Duration::from_secs(3600);
@@ -148,6 +149,7 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
             uid: std::os::unix::fs::MetadataExt::uid(&owner),
             gid: std::os::unix::fs::MetadataExt::gid(&owner),
             writable,
+            thumbnail_max_bytes: config.thumbnail_max_bytes()?,
         },
         Arc::new(DaemonHooks {
             keeper: Arc::clone(&keeper),
@@ -178,6 +180,26 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
         if writable { "read-write" } else { "read-only" },
         mount_point.display()
     );
+
+    systemd(&[
+        sd_notify::NotifyState::Ready,
+        sd_notify::NotifyState::Status(&format!("mounted at {}", mount_point.display())),
+    ]);
+    let watchdog_task = sd_notify::watchdog_enabled().map(|period| {
+        // Pinged from the async runtime: a stuck runtime gets the daemon restarted.
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(period / 2);
+            loop {
+                ticker.tick().await;
+                systemd(&[sd_notify::NotifyState::Watchdog]);
+            }
+        })
+    });
+    let notify_task = tokio::spawn(notify_loop(
+        Notifier::new(&bus).await,
+        Arc::clone(&keeper),
+        uploader.clone(),
+    ));
 
     let keeper_task = tokio::spawn(Arc::clone(&keeper).run(PIN_RETRY));
     let uploader_task = uploader.as_ref().map(|uploader| {
@@ -210,7 +232,12 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
         }
     }
 
+    systemd(&[sd_notify::NotifyState::Stopping]);
     keeper_task.abort();
+    notify_task.abort();
+    if let Some(task) = watchdog_task {
+        task.abort();
+    }
     if let Some(task) = uploader_task {
         // Pending changes are in the local state: they are sent at the next start.
         task.abort();
@@ -271,9 +298,44 @@ async fn sync_loop(ctx: SyncLoop) -> Result<()> {
             poll_changes(&*ctx.remote, &ctx.store).await
         };
         record(&ctx.state, &result);
+        let pending = ctx.store.lock().expect("store").pending_stats()?;
+        let waiting = pending.folders + pending.uploads + pending.renames + pending.deletions;
+        let link = if result.is_ok() { "online" } else { "offline" };
+        systemd(&[sd_notify::NotifyState::Status(&format!(
+            "{link}, {waiting} local changes to send"
+        ))]);
         if let Ok(outcome) = result {
             apply(&ctx.invalidator, &ctx.notifier, outcome, &ctx.keeper).await?;
         }
+    }
+}
+
+/// Tells systemd about the daemon's state; a no-op outside systemd.
+fn systemd(states: &[sd_notify::NotifyState<'_>]) {
+    if let Err(e) = sd_notify::notify(states) {
+        tracing::debug!("cannot notify systemd: {e}");
+    }
+}
+
+/// Shows desktop notifications when something needs the user's attention.
+async fn notify_loop(
+    notifier: Notifier,
+    keeper: Arc<PinKeeper<DriveClient>>,
+    uploader: Option<Arc<Uploader<DriveClient>>>,
+) {
+    let mut before = Snapshot::default();
+    let mut ticker = tokio::time::interval(Duration::from_secs(5));
+    loop {
+        ticker.tick().await;
+        let uploads = uploader.as_ref().map(|u| u.report()).unwrap_or_default();
+        let now = Snapshot {
+            conflicts: uploads.conflicts,
+            deletions_paused: uploads.deletions_paused,
+            upload_failures: uploads.failures.len(),
+            pin_failures: keeper.report().failures.len(),
+        };
+        notifier.report(&before, &now).await;
+        before = now;
     }
 }
 

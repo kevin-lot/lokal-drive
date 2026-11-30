@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
+use futures_util::stream::{self, StreamExt as _};
 use tokio::sync::Notify;
 
 use crate::cache::Downloads;
@@ -18,6 +19,20 @@ use crate::store::{ApplyOutcome, Node, Store, StoreError};
 
 /// Failures and conflicts kept for `status`.
 const MAX_REPORTED: usize = 20;
+/// Uploads and deletions in flight at once: each is mostly network latency.
+const PARALLEL: usize = 8;
+/// Longest wait for a burst of writes to settle before uploading what is already idle.
+const MAX_SETTLE: Duration = Duration::from_secs(10);
+
+/// What sending one file did.
+enum Sent {
+    Plain,
+    /// Both sides had changed: the local version went to a conflict copy.
+    Conflict {
+        copy: String,
+        outcome: ApplyOutcome,
+    },
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UploadReport {
@@ -109,11 +124,33 @@ impl<R: RemoteDrive> Uploader<R> {
             if outcome != ApplyOutcome::default() {
                 on_outcome(outcome);
             }
+            // Files skipped for being written too recently: come back once the burst of
+            // writes is over, so they all leave together. Failures wait for `retry`.
+            if self.report().failures.is_empty()
+                && let Some(wait) = self.settle_delay()
+            {
+                tokio::time::sleep(wait).await;
+                continue;
+            }
             tokio::select! {
-                () = self.wake.notified() => tokio::time::sleep(self.config.idle).await,
+                () = self.wake.notified() => {
+                    tokio::time::sleep(self.settle_delay().unwrap_or(self.config.idle)).await;
+                }
                 () = tokio::time::sleep(retry) => {}
             }
         }
+    }
+
+    /// Time until the latest pending write is idle, capped so that a file written without
+    /// pause never holds back the others. `None` when nothing waits to be uploaded.
+    fn settle_delay(&self) -> Option<Duration> {
+        let last_ms = self.store().last_pending_write().ok()??;
+        let last = SystemTime::UNIX_EPOCH + Duration::from_millis(u64::try_from(last_ms).ok()?);
+        let quiet_at = last + self.config.idle;
+        let wait = quiet_at
+            .duration_since(SystemTime::now())
+            .unwrap_or(Duration::ZERO);
+        Some(wait.min(MAX_SETTLE))
     }
 
     /// Sends every pending local change once.
@@ -169,11 +206,23 @@ impl<R: RemoteDrive> Uploader<R> {
         let idle_since = SystemTime::now()
             .checked_sub(self.config.idle)
             .unwrap_or(SystemTime::UNIX_EPOCH);
-        // Bound first: a guard in the `for` expression would stay locked for the whole loop.
         let uploads = self.store().pending_uploads(idle_since)?;
-        for file in uploads {
-            match self.upload(&file, report, outcome).await {
-                Ok(()) => report.sent += 1,
+        let results: Vec<_> = stream::iter(uploads)
+            .map(|file| async move {
+                let result = self.upload(&file).await;
+                (file, result)
+            })
+            .buffer_unordered(PARALLEL)
+            .collect()
+            .await;
+        for (file, result) in results {
+            match result {
+                Ok(Sent::Plain) => report.sent += 1,
+                Ok(Sent::Conflict { copy, outcome: o }) => {
+                    report.sent += 1;
+                    report.conflicts.insert(0, copy);
+                    merge(outcome, o);
+                }
                 Err(e) => record(report, &file, &e),
             }
         }
@@ -195,8 +244,16 @@ impl<R: RemoteDrive> Uploader<R> {
             );
             report.deletions_paused = Some(tombstones.len());
         } else {
-            for tombstone in tombstones {
-                match self.remote.trash(&tombstone.file_id).await {
+            let results: Vec<_> = stream::iter(tombstones)
+                .map(|tombstone| async move {
+                    let result = self.remote.trash(&tombstone.file_id).await;
+                    (tombstone, result)
+                })
+                .buffer_unordered(PARALLEL)
+                .collect()
+                .await;
+            for (tombstone, result) in results {
+                match result {
                     Ok(()) => {
                         self.store().clear_tombstone(&tombstone.file_id)?;
                         report.sent += 1;
@@ -219,12 +276,7 @@ impl<R: RemoteDrive> Uploader<R> {
         Ok(())
     }
 
-    async fn upload(
-        &self,
-        file: &Node,
-        report: &mut UploadReport,
-        outcome: &mut ApplyOutcome,
-    ) -> Result<(), SendError> {
+    async fn upload(&self, file: &Node) -> Result<Sent, SendError> {
         let parent = self
             .store()
             .remote_parent(file.inode)?
@@ -236,7 +288,7 @@ impl<R: RemoteDrive> Uploader<R> {
             let item = self.remote.upload_new(&parent, &file.name, &source).await?;
             self.store().finish_upload(file.inode, &item, written_at)?;
             tracing::info!(file = file.name, "created on Drive");
-            return Ok(());
+            return Ok(Sent::Plain);
         }
 
         let remote = self
@@ -248,23 +300,20 @@ impl<R: RemoteDrive> Uploader<R> {
             // Gone from Drive meanwhile: the local version becomes a new file.
             let item = self.remote.upload_new(&parent, &file.name, &source).await?;
             self.store().finish_upload(file.inode, &item, written_at)?;
-            tracing::warn!(
-                file = file.name,
-                "deleted on Drive: uploaded again as a new file"
-            );
-            return Ok(());
+            tracing::warn!(file = file.name, "deleted on Drive: uploaded again as new");
+            return Ok(Sent::Plain);
         };
         let remote_key = remote
             .md5
             .clone()
             .or_else(|| remote.version.map(|v| format!("v{v}")));
         if file.base_key.is_some() && remote_key != file.base_key {
-            return self.split_conflict(file, remote, report, outcome).await;
+            return self.split_conflict(file, remote).await;
         }
         let item = self.remote.upload_content(&file.file_id, &source).await?;
         self.store().finish_upload(file.inode, &item, written_at)?;
         tracing::info!(file = file.name, "uploaded");
-        Ok(())
+        Ok(Sent::Plain)
     }
 
     /// Both sides changed: the local version becomes a conflict copy next to the original,
@@ -273,25 +322,25 @@ impl<R: RemoteDrive> Uploader<R> {
         &self,
         file: &Node,
         remote: crate::remote::RemoteItem,
-        report: &mut UploadReport,
-        outcome: &mut ApplyOutcome,
-    ) -> Result<(), SendError> {
+    ) -> Result<Sent, SendError> {
         let date = jiff::Zoned::now().strftime("%Y-%m-%d %Hh%M").to_string();
         let local_name = file.local_name.as_deref().unwrap_or(&file.name);
-        let conflict_name = naming::with_label(
-            local_name,
-            &format!("conflict {} {date}", self.config.device),
-        );
+        let label = format!("conflict {} {date}", self.config.device);
+        let conflict_name = naming::with_label(local_name, &label);
         tracing::warn!(
             file = local_name,
             copy = conflict_name,
-            "edited on both sides: conflict copy"
+            "edited on both sides"
         );
+        let mut outcome = ApplyOutcome::default();
         {
             let mut store = self.store();
-            merge(outcome, store.split_conflict(file.inode, &conflict_name)?);
             merge(
-                outcome,
+                &mut outcome,
+                store.split_conflict(file.inode, &conflict_name)?,
+            );
+            merge(
+                &mut outcome,
                 store.apply_remote(&[RemoteChange::Changed(remote)])?,
             );
         }
@@ -299,9 +348,7 @@ impl<R: RemoteDrive> Uploader<R> {
             .store()
             .get(file.inode)?
             .ok_or(StoreError::UnknownNode(file.inode))?;
-        report
-            .conflicts
-            .insert(0, copy.local_name.clone().unwrap_or(conflict_name));
+        let copy_name = copy.local_name.clone().unwrap_or(conflict_name);
         let parent = self
             .store()
             .remote_parent(copy.inode)?
@@ -310,7 +357,10 @@ impl<R: RemoteDrive> Uploader<R> {
         let source = self.downloads.blob_path(copy.inode);
         let item = self.remote.upload_new(&parent, &copy.name, &source).await?;
         self.store().finish_upload(copy.inode, &item, written_at)?;
-        Ok(())
+        Ok(Sent::Conflict {
+            copy: copy_name,
+            outcome,
+        })
     }
 
     async fn rename(&self, node: &Node) -> Result<(), SendError> {

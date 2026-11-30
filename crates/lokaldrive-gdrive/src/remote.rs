@@ -126,7 +126,49 @@ fn check_file_id(file_id: &str) -> Result<(), RemoteError> {
     }
 }
 
+/// Files up to this size are sent in one multipart request; larger ones use a resumable
+/// session that streams them from disk.
+const MULTIPART_MAX: u64 = 5 << 20;
+
 impl DriveClient {
+    /// Picks the cheapest upload: one multipart request for small files, a resumable session
+    /// otherwise.
+    async fn upload(
+        &self,
+        method: Method,
+        url: Url,
+        metadata: &serde_json::Value,
+        source: &Path,
+    ) -> Result<RemoteItem, RemoteError> {
+        let io = |e: std::io::Error| RemoteError::permanent(format!("{}: {e}", source.display()));
+        let size = tokio::fs::metadata(source).await.map_err(io)?.len();
+        if size > MULTIPART_MAX {
+            return self.resumable_upload(method, url, metadata, source).await;
+        }
+        let content = tokio::fs::read(source).await.map_err(io)?;
+        let boundary = format!("lokaldrive-{}", crate::auth::random_token()?);
+        let mut body = format!(
+            "--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{metadata}\r\n\
+             --{boundary}\r\nContent-Type: application/octet-stream\r\n\r\n"
+        )
+        .into_bytes();
+        body.extend_from_slice(&content);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let item: ApiItem = self
+            .send_bytes(
+                method,
+                url,
+                &[("uploadType", "multipart"), ("fields", ITEM_FIELDS)],
+                &format!("multipart/related; boundary={boundary}"),
+                &body,
+            )
+            .await?
+            .json()
+            .await
+            .map_err(Error::from)?;
+        Ok(item.into())
+    }
+
     /// Resumable upload: one request creates the session with the metadata, a second streams
     /// the content (never loaded in memory).
     async fn resumable_upload(
@@ -292,8 +334,7 @@ impl RemoteDrive for DriveClient {
     ) -> Result<RemoteItem, RemoteError> {
         let metadata = serde_json::json!({ "name": name, "parents": [parent_id] });
         let url = self.upload_base().join("files").expect("static endpoint");
-        self.resumable_upload(Method::POST, url, &metadata, source)
-            .await
+        self.upload(Method::POST, url, &metadata, source).await
     }
 
     async fn upload_content(
@@ -306,7 +347,7 @@ impl RemoteDrive for DriveClient {
             .upload_base()
             .join(&format!("files/{file_id}"))
             .expect("checked file id");
-        self.resumable_upload(Method::PATCH, url, &serde_json::json!({}), source)
+        self.upload(Method::PATCH, url, &serde_json::json!({}), source)
             .await
     }
 
@@ -547,7 +588,10 @@ mod tests {
             .await;
         Mock::given(method("PUT"))
             .and(path("/session/1"))
-            .and(body_bytes(b"hello".to_vec()))
+            .and(body_bytes(vec![
+                b'x';
+                usize::try_from(MULTIPART_MAX).unwrap() + 1
+            ]))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "id": "new", "name": "a.txt", "mimeType": "text/plain", "parents": ["p"],
                 "size": "5", "md5Checksum": "5d41402abc4b2a76b9719d911017c592", "version": "1"
@@ -556,7 +600,8 @@ mod tests {
             .await;
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("a.txt");
-        std::fs::write(&source, b"hello").unwrap();
+        let big = vec![b'x'; usize::try_from(MULTIPART_MAX).unwrap() + 1];
+        std::fs::write(&source, &big).unwrap();
         let item = drive.upload_new("p", "a.txt", &source).await.unwrap();
         assert_eq!(item.id, "new");
         assert_eq!(item.size, Some(5));
@@ -603,7 +648,11 @@ mod tests {
             .await;
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("b");
-        std::fs::write(&source, b"").unwrap();
+        std::fs::write(
+            &source,
+            vec![0u8; usize::try_from(MULTIPART_MAX).unwrap() + 1],
+        )
+        .unwrap();
         assert_eq!(drive.upload_content("f", &source).await.unwrap().id, "f");
         let moved = drive
             .update_metadata("f", "b.txt", Some(("old-parent", "new-parent")))
@@ -612,6 +661,43 @@ mod tests {
         assert_eq!(moved.name, "b.txt");
         drive.trash("f").await.unwrap();
         drive.trash("gone").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn small_files_are_sent_in_one_multipart_request() {
+        use wiremock::matchers::header_regex;
+        let server = MockServer::start().await;
+        let drive = client(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/upload/drive/v3/files"))
+            .and(query_param("uploadType", "multipart"))
+            .and(header_regex(
+                "content-type",
+                "^multipart/related; boundary=lokaldrive-",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": "small", "name": "s.txt", "mimeType": "text/plain"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("s.txt");
+        std::fs::write(&source, b"tiny content").unwrap();
+        let item = drive.upload_new("p", "s.txt", &source).await.unwrap();
+        assert_eq!(item.id, "small");
+        let requests = server.received_requests().await.unwrap();
+        let upload = requests
+            .iter()
+            .find(|r| r.url.path() == "/upload/drive/v3/files")
+            .unwrap();
+        let body = String::from_utf8_lossy(&upload.body);
+        assert!(
+            body.contains(r#"{"name":"s.txt","parents":["p"]}"#),
+            "{body}"
+        );
+        assert!(body.contains("tiny content"));
+        assert!(body.trim_end().ends_with("--"));
     }
 
     #[tokio::test]

@@ -970,6 +970,16 @@ impl Store {
             .optional()?)
     }
 
+    /// Latest write (milliseconds) among files waiting to be uploaded.
+    pub fn last_pending_write(&self) -> Result<Option<i64>> {
+        Ok(self.conn.query_row(
+            "SELECT MAX(last_write) FROM nodes WHERE kind = ?1 AND ignored = 0 \
+             AND (local_only = 1 OR dirty_content = 1)",
+            [NodeKind::File.to_db()],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Time of the last local write (milliseconds), to detect writes during an upload.
     pub fn last_write(&self, inode: Inode) -> Result<Option<i64>> {
         Ok(self

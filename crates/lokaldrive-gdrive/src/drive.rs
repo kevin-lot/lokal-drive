@@ -193,19 +193,47 @@ impl DriveClient {
         query: &[(&str, &str)],
         json: Option<&serde_json::Value>,
     ) -> Result<reqwest::Response> {
+        self.send_with(method, url, query, |request| match json {
+            Some(body) => request.json(body),
+            None => request,
+        })
+        .await
+    }
+
+    /// Like [`Self::send`] with a raw body (multipart uploads), resent on each retry.
+    pub(crate) async fn send_bytes(
+        &self,
+        method: reqwest::Method,
+        url: Url,
+        query: &[(&str, &str)],
+        content_type: &str,
+        body: &[u8],
+    ) -> Result<reqwest::Response> {
+        self.send_with(method, url, query, |request| {
+            request
+                .header(reqwest::header::CONTENT_TYPE, content_type)
+                .body(body.to_vec())
+        })
+        .await
+    }
+
+    async fn send_with(
+        &self,
+        method: reqwest::Method,
+        url: Url,
+        query: &[(&str, &str)],
+        attach: impl Fn(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
+    ) -> Result<reqwest::Response> {
         let mut backoff = self.initial_backoff;
         let mut attempt = 1;
         loop {
             let token = self.access_token().await?;
-            let mut request = self
+            let request = self
                 .http
                 .request(method.clone(), url.clone())
                 .bearer_auth(token)
                 .query(query);
-            if let Some(body) = json {
-                request = request.json(body);
-            }
-            match request.send().await {
+            match attach(request).send().await {
                 Ok(r) if r.status().is_success() => return Ok(r),
                 Ok(r) => {
                     let status = r.status().as_u16();

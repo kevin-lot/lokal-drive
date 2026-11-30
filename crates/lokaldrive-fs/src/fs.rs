@@ -68,6 +68,9 @@ pub struct FsOptions {
     pub gid: u32,
     /// Local changes allowed (and sent to Drive); otherwise every write fails with `EROFS`.
     pub writable: bool,
+    /// Thumbnailers may download online-only files up to this size; larger ones are refused,
+    /// so browsing a folder of videos does not fetch them all.
+    pub thumbnail_max_bytes: u64,
 }
 
 /// State shared between the filesystem and the change poller.
@@ -342,6 +345,20 @@ fn relative_path(from: &[String], to: &[String]) -> String {
     } else {
         parts.join("/")
     }
+}
+
+/// Whether `pid` is a thumbnail generator (GNOME, KDE, XFCE and the common backends).
+/// Reads the program name from the command line: `comm` is truncated to 15 bytes.
+fn is_thumbnailer(pid: u32) -> bool {
+    std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|cmdline| {
+        let program = cmdline.split(|b| *b == 0).next().unwrap_or_default();
+        let name = program.rsplit(|b| *b == b'/').next().unwrap_or_default();
+        is_thumbnailer_name(&String::from_utf8_lossy(name))
+    })
+}
+
+fn is_thumbnailer_name(program: &str) -> bool {
+    program.contains("thumbnail") || program == "tumblerd"
 }
 
 /// Availability of a node's content, as exposed in [`XATTR_STATE`].
@@ -724,7 +741,7 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
 
     fn open(
         &self,
-        _req: &Request,
+        req: &Request,
         ino: INodeNo,
         flags: OpenFlags,
         _kill_suid_gid: bool,
@@ -740,7 +757,18 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
                 Err(e) => reply.error(e),
             };
         }
-        let opened = self.node(ino).and_then(|node| self.open_content(&node));
+        let opened = self.node(ino).and_then(|node| {
+            let remote_only =
+                node.kind == NodeKind::File && !node.is_cached() && !node.has_local_content();
+            if remote_only
+                && node.size > self.options.thumbnail_max_bytes
+                && is_thumbnailer(req.pid())
+            {
+                tracing::debug!(file = node.name, "not downloaded for a thumbnail");
+                return Err(Errno::EACCES);
+            }
+            self.open_content(&node)
+        });
         match opened {
             Ok((file, flags)) => {
                 let fh = self.next_fh.fetch_add(1, Ordering::Relaxed);
@@ -1150,6 +1178,23 @@ mod tests {
 
     fn v(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|p| (*p).to_owned()).collect()
+    }
+
+    #[test]
+    fn thumbnailers_are_recognised() {
+        use super::is_thumbnailer_name;
+        for comm in [
+            "gdk-pixbuf-thumbnailer",
+            "totem-video-thumbnailer",
+            "ffmpegthumbnailer",
+            "papers-thumbnailer",
+            "tumblerd",
+        ] {
+            assert!(is_thumbnailer_name(comm), "{comm}");
+        }
+        for comm in ["nautilus", "thunar", "eog", "vlc", "cp"] {
+            assert!(!is_thumbnailer_name(comm), "{comm}");
+        }
     }
 
     #[test]
