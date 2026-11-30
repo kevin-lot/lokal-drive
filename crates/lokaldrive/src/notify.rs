@@ -125,23 +125,44 @@ impl Notifier {
 
     pub async fn report(&self, before: &Snapshot, now: &Snapshot) {
         for (summary, body) in events(before, now, self.fr) {
-            tracing::info!("{summary}: {body}");
-            if let Some(proxy) = &self.proxy
-                && let Err(e) = proxy
-                    .notify(
-                        "Lokal Drive",
-                        0,
-                        "folder-remote",
-                        &summary,
-                        &body,
-                        &[],
-                        &HashMap::new(),
-                        -1,
-                    )
-                    .await
-            {
-                tracing::debug!("cannot show a notification: {e}");
-            }
+            self.send(&summary, &body).await;
+        }
+    }
+
+    /// The daemon stopped because its folder was ejected from the file manager.
+    pub async fn ejected(&self) {
+        if self.fr {
+            self.send(
+                "Lokal Drive arrêté",
+                "Le dossier a été éjecté. Relancez Lokal Drive depuis le menu des applications.",
+            )
+            .await;
+        } else {
+            self.send(
+                "Lokal Drive stopped",
+                "The folder was ejected. Start Lokal Drive again from the applications menu.",
+            )
+            .await;
+        }
+    }
+
+    async fn send(&self, summary: &str, body: &str) {
+        tracing::info!("{summary}: {body}");
+        if let Some(proxy) = &self.proxy
+            && let Err(e) = proxy
+                .notify(
+                    "Lokal Drive",
+                    0,
+                    "folder-remote",
+                    summary,
+                    body,
+                    &[],
+                    &HashMap::new(),
+                    -1,
+                )
+                .await
+        {
+            tracing::debug!("cannot show a notification: {e}");
         }
     }
 }

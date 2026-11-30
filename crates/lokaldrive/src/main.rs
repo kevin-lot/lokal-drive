@@ -83,6 +83,14 @@ enum Command {
     },
     /// Stop the service and remove what `install` added (settings and data are kept).
     Uninstall,
+    /// Start the service (after an eject, for instance) and wait until the folder is mounted.
+    Start {
+        /// Then open the folder in the file manager.
+        #[arg(long)]
+        open: bool,
+    },
+    /// Stop the service: the folder is unmounted, pending changes are kept for the next start.
+    Stop,
     /// Open a Google Docs link file (`.gdoc`…) in the browser.
     Open { file: PathBuf },
     /// Check that this system supports what Lokal Drive needs.
@@ -162,6 +170,19 @@ async fn run(command: Command) -> Result<()> {
             Ok(())
         }
         Command::Open { file } => install::open_link(&file),
+        Command::Start { open } => {
+            // `Type=notify`: returns once the folder is mounted.
+            install::systemctl(&["start", install::UNIT_NAME])?;
+            if open {
+                let config = config::Config::load(&config::config_dir()?.join("config.toml"))?;
+                std::process::Command::new("xdg-open")
+                    .arg(config.mount_point()?)
+                    .spawn()
+                    .context("cannot open the folder")?;
+            }
+            Ok(())
+        }
+        Command::Stop => install::systemctl(&["stop", install::UNIT_NAME]),
         Command::Doctor => doctor().await,
     }
 }

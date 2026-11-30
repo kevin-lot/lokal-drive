@@ -506,7 +506,11 @@ mod tests {
         let started = Instant::now();
         let err = client.list_children("root").await.unwrap_err();
         assert!(matches!(err, Error::Http(ref e) if e.is_connect()), "{err}");
-        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[tokio::test]

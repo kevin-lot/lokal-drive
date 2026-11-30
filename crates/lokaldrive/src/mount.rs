@@ -213,6 +213,7 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
             }
         })
     });
+    let notifier_for_eject = Notifier::new(&bus).await;
     let notify_task = tokio::spawn(notify_loop(
         Notifier::new(&bus).await,
         Arc::clone(&keeper),
@@ -241,14 +242,16 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
         full_resync_interval,
     }));
     let mut terminate = signal(SignalKind::terminate())?;
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {}
-        _ = terminate.recv() => {}
+    let ejected = tokio::select! {
+        _ = tokio::signal::ctrl_c() => false,
+        _ = terminate.recv() => false,
+        () = wait_for_unmount(mount_point.clone()) => true,
         result = sync_task => {
             // The loop only ends on an internal failure.
             result??;
+            false
         }
-    }
+    };
 
     systemd(&[sd_notify::NotifyState::Stopping]);
     keeper_task.abort();
@@ -259,6 +262,18 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
     if let Some(task) = uploader_task {
         // Pending changes are in the local state: they are sent at the next start.
         task.abort();
+    }
+    if ejected {
+        // Unmounted from outside (the file manager's eject button): stop for good, with
+        // success, so that systemd does not mount it again behind the user's back.
+        println!(
+            "{} was unmounted from outside: stopping.",
+            mount_point.display()
+        );
+        notifier_for_eject.ejected().await;
+        drop(bus);
+        tokio::task::spawn_blocking(move || session.join()).await??;
+        return Ok(());
     }
     drop(bus);
     println!("Unmounting…");
@@ -272,6 +287,52 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
             )
         })?;
     Ok(())
+}
+
+/// Returns once `mount_point` is no longer mounted (checked every 2 seconds).
+async fn wait_for_unmount(mount_point: PathBuf) {
+    let mut ticker = tokio::time::interval(Duration::from_secs(2));
+    loop {
+        ticker.tick().await;
+        match std::fs::read_to_string("/proc/self/mountinfo") {
+            Ok(table) if !is_mounted(&table, &mount_point) => return,
+            _ => {}
+        }
+    }
+}
+
+/// Whether `mountinfo` lists `path` as a FUSE mount point.
+fn is_mounted(mountinfo: &str, path: &Path) -> bool {
+    mountinfo.lines().any(|line| {
+        let mut fields = line.split(' ');
+        let point = fields.nth(4).map(unescape_mountinfo);
+        let fs_type = line
+            .split(" - ")
+            .nth(1)
+            .and_then(|rest| rest.split(' ').next());
+        point.is_some_and(|p| Path::new(&p) == path)
+            && fs_type.is_some_and(|t| t.starts_with("fuse"))
+    })
+}
+
+/// Undoes the octal escapes of `/proc/self/mountinfo` (`\040` for a space…).
+fn unescape_mountinfo(field: &str) -> String {
+    let bytes = field.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\'
+            && i + 3 < bytes.len()
+            && let Ok(code) = u8::from_str_radix(&field[i + 1..i + 4], 8)
+        {
+            out.push(code);
+            i += 4;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 struct SyncLoop {
@@ -439,6 +500,20 @@ fn prepare_mount_point(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mountinfo_is_parsed() {
+        let table = "36 25 0:32 / /home/u/Google\\040Drive rw,nosuid shared:1 - fuse.lokaldrive \
+                     lokaldrive rw,user_id=1000\n\
+                     37 25 0:33 / /home/u/other rw shared:2 - ext4 /dev/sda1 rw\n";
+        assert!(is_mounted(table, Path::new("/home/u/Google Drive")));
+        assert!(
+            !is_mounted(table, Path::new("/home/u/other")),
+            "not a FUSE mount"
+        );
+        assert!(!is_mounted(table, Path::new("/home/u/GoogleDrive")));
+        assert_eq!(unescape_mountinfo("a\\040b\\134c"), "a b\\c");
+    }
 
     #[test]
     fn mount_point_is_created_and_must_be_empty() {

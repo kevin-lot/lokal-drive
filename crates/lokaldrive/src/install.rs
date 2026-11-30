@@ -11,6 +11,7 @@ use anyhow::{Context as _, Result, bail};
 
 pub const UNIT_NAME: &str = "lokaldrive.service";
 const DESKTOP_FILE: &str = "lokaldrive-open.desktop";
+const LAUNCHER_FILE: &str = "lokaldrive.desktop";
 const MIME_TYPE: &str = "application/x-lokaldrive-link";
 const LINK_EXTENSIONS: &[&str] = &[
     "gdoc", "gsheet", "gslides", "gdraw", "gform", "gjam", "gmap", "gsite", "glink",
@@ -166,6 +167,27 @@ pub fn desktop_entry(bin: &Path) -> String {
     )
 }
 
+/// Applications menu entry: starts the service (if stopped, e.g. after an eject) and opens
+/// the Drive folder.
+#[must_use]
+pub fn launcher_entry(bin: &Path) -> String {
+    format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Name=Lokal Drive\n\
+         GenericName=Cloud storage\n\
+         GenericName[fr]=Stockage en ligne\n\
+         Comment=Start Lokal Drive and open your Drive folder\n\
+         Comment[fr]=Démarrer Lokal Drive et ouvrir votre dossier Drive\n\
+         Exec={} start --open\n\
+         Icon=folder-remote\n\
+         Categories=Network;FileTransfer;\n\
+         Keywords=drive;google;sync;cloud;\n\
+         Terminal=false\n",
+        bin.display()
+    )
+}
+
 /// What `install` did, step by step.
 #[derive(Debug, Default)]
 pub struct Report {
@@ -212,6 +234,14 @@ pub fn install(layout: &Layout, options: &Options) -> Result<Report> {
         desktop_entry(&layout.bin).as_bytes(),
         0o644,
     )?;
+    write_atomic(
+        &layout.applications.join(LAUNCHER_FILE),
+        launcher_entry(&layout.bin).as_bytes(),
+        0o644,
+    )?;
+    report.done.push(
+        "\"Lokal Drive\" in the applications menu (starts it and opens the folder)".to_owned(),
+    );
     run_optional("update-mime-database", &[layout.mime.as_os_str()]);
     run_optional(
         "update-desktop-database",
@@ -271,6 +301,7 @@ pub fn uninstall(layout: &Layout, options: &Options) -> Result<Report> {
     for path in [
         layout.unit.clone(),
         layout.applications.join(DESKTOP_FILE),
+        layout.applications.join(LAUNCHER_FILE),
         layout.mime.join("packages/lokaldrive.xml"),
         layout.extension("nautilus"),
         layout.extension("nemo"),
@@ -309,7 +340,7 @@ fn write_atomic(path: &Path, data: &[u8], mode: u32) -> Result<()> {
     Ok(())
 }
 
-fn systemctl(args: &[&str]) -> Result<()> {
+pub fn systemctl(args: &[&str]) -> Result<()> {
     let status = Command::new("systemctl")
         .arg("--user")
         .args(args)
@@ -409,6 +440,8 @@ mod tests {
         let report = install(&layout, &options).unwrap();
         assert!(layout.bin.is_file() && layout.unit.is_file());
         assert!(layout.applications.join(DESKTOP_FILE).is_file());
+        let launcher = std::fs::read_to_string(layout.applications.join(LAUNCHER_FILE)).unwrap();
+        assert!(launcher.contains(&format!("Exec={} start --open", layout.bin.display())));
         assert!(layout.mime.join("packages/lokaldrive.xml").is_file());
         assert_ne!(report.done, Vec::<String>::new());
         let unit = std::fs::read_to_string(&layout.unit).unwrap();
@@ -417,6 +450,7 @@ mod tests {
         uninstall(&layout, &options).unwrap();
         assert!(!layout.unit.exists());
         assert!(!layout.applications.join(DESKTOP_FILE).exists());
+        assert!(!layout.applications.join(LAUNCHER_FILE).exists());
         assert!(layout.bin.exists(), "the program is kept");
     }
 
