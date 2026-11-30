@@ -347,18 +347,36 @@ fn relative_path(from: &[String], to: &[String]) -> String {
     }
 }
 
-/// Whether `pid` is a thumbnail generator (GNOME, KDE, XFCE and the common backends).
-/// Reads the program name from the command line: `comm` is truncated to 15 bytes.
-fn is_thumbnailer(pid: u32) -> bool {
-    std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|cmdline| {
-        let program = cmdline.split(|b| *b == 0).next().unwrap_or_default();
-        let name = program.rsplit(|b| *b == b'/').next().unwrap_or_default();
-        is_thumbnailer_name(&String::from_utf8_lossy(name))
-    })
+/// Programs that read files on their own, without the user asking for a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BackgroundReader {
+    /// Thumbnail generators: allowed to download small files only.
+    Thumbnailer,
+    /// Desktop search indexers: never trigger a download (they would fetch the whole Drive).
+    Indexer,
 }
 
-fn is_thumbnailer_name(program: &str) -> bool {
-    program.contains("thumbnail") || program == "tumblerd"
+/// Classifies the process behind a request. Reads the program name from the command line:
+/// `comm` is truncated to 15 bytes.
+fn background_reader(pid: u32) -> Option<BackgroundReader> {
+    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let program = cmdline.split(|b| *b == 0).next().unwrap_or_default();
+    let name = program.rsplit(|b| *b == b'/').next().unwrap_or_default();
+    classify_program(&String::from_utf8_lossy(name))
+}
+
+fn classify_program(program: &str) -> Option<BackgroundReader> {
+    if program.contains("thumbnail") || program == "tumblerd" {
+        Some(BackgroundReader::Thumbnailer)
+    } else if program.starts_with("localsearch")
+        || program.starts_with("tracker-extract")
+        || program.starts_with("tracker-miner")
+        || program.starts_with("baloo")
+    {
+        Some(BackgroundReader::Indexer)
+    } else {
+        None
+    }
 }
 
 /// Availability of a node's content, as exposed in [`XATTR_STATE`].
@@ -760,12 +778,18 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         let opened = self.node(ino).and_then(|node| {
             let remote_only =
                 node.kind == NodeKind::File && !node.is_cached() && !node.has_local_content();
-            if remote_only
-                && node.size > self.options.thumbnail_max_bytes
-                && is_thumbnailer(req.pid())
-            {
-                tracing::debug!(file = node.name, "not downloaded for a thumbnail");
-                return Err(Errno::EACCES);
+            if remote_only {
+                let refused = match background_reader(req.pid()) {
+                    Some(BackgroundReader::Indexer) => true,
+                    Some(BackgroundReader::Thumbnailer) => {
+                        node.size > self.options.thumbnail_max_bytes
+                    }
+                    None => false,
+                };
+                if refused {
+                    tracing::debug!(file = node.name, "not downloaded for a background reader");
+                    return Err(Errno::EACCES);
+                }
             }
             self.open_content(&node)
         });
@@ -1181,19 +1205,36 @@ mod tests {
     }
 
     #[test]
-    fn thumbnailers_are_recognised() {
-        use super::is_thumbnailer_name;
-        for comm in [
+    fn background_readers_are_recognised() {
+        use super::{BackgroundReader, classify_program};
+        for program in [
             "gdk-pixbuf-thumbnailer",
             "totem-video-thumbnailer",
             "ffmpegthumbnailer",
             "papers-thumbnailer",
             "tumblerd",
         ] {
-            assert!(is_thumbnailer_name(comm), "{comm}");
+            assert_eq!(
+                classify_program(program),
+                Some(BackgroundReader::Thumbnailer),
+                "{program}"
+            );
         }
-        for comm in ["nautilus", "thunar", "eog", "vlc", "cp"] {
-            assert!(!is_thumbnailer_name(comm), "{comm}");
+        for program in [
+            "localsearch-3",
+            "localsearch-extractor-3",
+            "tracker-extract-3",
+            "tracker-miner-fs-3",
+            "baloo_file_extractor",
+        ] {
+            assert_eq!(
+                classify_program(program),
+                Some(BackgroundReader::Indexer),
+                "{program}"
+            );
+        }
+        for program in ["nautilus", "nemo", "thunar", "eog", "vlc", "cp", "rsync"] {
+            assert_eq!(classify_program(program), None, "{program}");
         }
     }
 

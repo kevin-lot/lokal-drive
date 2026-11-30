@@ -14,6 +14,8 @@ pub const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
 const GOOGLE_APPS_PREFIX: &str = "application/vnd.google-apps.";
 const FILE_FIELDS: &str = "id,name,mimeType,size,modifiedTime,md5Checksum";
 const MAX_ATTEMPTS: u32 = 6;
+/// Attempts when the server cannot be reached at all.
+const MAX_CONNECT_ATTEMPTS: u32 = 2;
 /// Renew access tokens slightly before Google expires them.
 const EXPIRY_MARGIN: Duration = Duration::from_secs(60);
 
@@ -247,7 +249,10 @@ impl DriveClient {
                         return Err(Error::Api { status, message });
                     }
                 }
-                Err(e) if (e.is_timeout() || e.is_connect()) && attempt < MAX_ATTEMPTS => {}
+                // Cannot connect at all (offline): retry once, then report it quickly. The
+                // keeper, the uploader and the poller try again on their own schedule.
+                Err(e) if e.is_connect() && attempt < MAX_CONNECT_ATTEMPTS => {}
+                Err(e) if e.is_timeout() && !e.is_connect() && attempt < MAX_ATTEMPTS => {}
                 Err(e) => return Err(e.into()),
             }
             tracing::debug!(attempt, ?backoff, "retrying Drive request");
@@ -489,6 +494,19 @@ mod tests {
             client.list_children("root").await.unwrap(),
             Vec::<DriveFile>::new()
         );
+    }
+
+    #[tokio::test]
+    async fn unreachable_servers_fail_fast() {
+        let server = MockServer::start().await;
+        let mut client = client_for(&server).await;
+        // Nothing listens on port 9 (discard) of localhost: connection refused at once.
+        client.api_base = Url::parse("http://127.0.0.1:9/drive/v3/").unwrap();
+        client.initial_backoff = Duration::from_millis(200);
+        let started = Instant::now();
+        let err = client.list_children("root").await.unwrap_err();
+        assert!(matches!(err, Error::Http(ref e) if e.is_connect()), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
     }
 
     #[tokio::test]

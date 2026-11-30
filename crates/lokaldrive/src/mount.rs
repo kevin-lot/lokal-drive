@@ -91,7 +91,25 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
     let initialised = store.lock().expect("store").is_initialised()?;
     if !initialised {
         println!("First start: listing My Drive (this can take a while)…");
-        initial_sync(&*remote, &store).await?;
+        // Minutes on a large Drive: keep systemd's start timeout from expiring meanwhile.
+        let started = std::time::Instant::now();
+        let keepalive = tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(30));
+            loop {
+                ticker.tick().await;
+                let status = format!(
+                    "first start: listing My Drive ({}s)",
+                    started.elapsed().as_secs()
+                );
+                systemd(&[
+                    sd_notify::NotifyState::ExtendTimeoutUsec(90_000_000),
+                    sd_notify::NotifyState::Status(&status),
+                ]);
+            }
+        });
+        let listed = initial_sync(&*remote, &store).await;
+        keepalive.abort();
+        listed?;
     }
     let count = store.lock().expect("store").attached_count()?;
     println!("{count} items known.");
