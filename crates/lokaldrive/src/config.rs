@@ -15,7 +15,23 @@ pub struct Config {
     pub poll_interval: String,
     /// How often a complete listing double-checks the change log (e.g. `24h`).
     pub full_resync_interval: String,
+    /// No local change is accepted nor sent to Drive (the default while rclone runs alongside).
+    pub read_only: bool,
     pub cache: CacheConfig,
+    pub safety: SafetyConfig,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SafetyConfig {
+    /// More pending local deletions than this wait for `lokaldrive resume --confirm`.
+    pub max_delete: usize,
+}
+
+impl Default for SafetyConfig {
+    fn default() -> Self {
+        Self { max_delete: 50 }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -31,7 +47,9 @@ impl Default for Config {
             mount_point: "~/LokalDrive".to_owned(),
             poll_interval: "15s".to_owned(),
             full_resync_interval: "24h".to_owned(),
+            read_only: true,
             cache: CacheConfig::default(),
+            safety: SafetyConfig::default(),
         }
     }
 }
@@ -191,6 +209,8 @@ mod tests {
     fn missing_file_means_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let config = Config::load(&dir.path().join("absent.toml")).unwrap();
+        assert!(config.read_only, "writing to Drive is opt-in");
+        assert_eq!(config.safety.max_delete, 50);
         assert_eq!(config.poll_interval().unwrap(), Duration::from_secs(15));
         assert_eq!(config.cache_max_bytes().unwrap(), 10 << 30);
         assert!(config.mount_point().unwrap().ends_with("LokalDrive"));
@@ -202,13 +222,16 @@ mod tests {
         let path = dir.path().join("config.toml");
         std::fs::write(
             &path,
-            "mount_point = \"/mnt/drive\"\npoll_interval = \"1m\"\n[cache]\nmax_size = \"2G\"\n",
+            "mount_point = \"/mnt/drive\"\npoll_interval = \"1m\"\nread_only = false\n\
+             [cache]\nmax_size = \"2G\"\n[safety]\nmax_delete = 5\n",
         )
         .unwrap();
         let config = Config::load(&path).unwrap();
         assert_eq!(config.mount_point().unwrap(), PathBuf::from("/mnt/drive"));
         assert_eq!(config.poll_interval().unwrap(), Duration::from_secs(60));
         assert_eq!(config.cache_max_bytes().unwrap(), 2 << 30);
+        assert!(!config.read_only);
+        assert_eq!(config.safety.max_delete, 5);
 
         std::fs::write(&path, "poll_interval = \"1s\"\n").unwrap();
         assert!(

@@ -38,12 +38,12 @@ pub enum Progress {
     Failed(String),
 }
 
-type Inflight = Mutex<HashMap<String, Arc<Transfer>>>;
+type Inflight = Mutex<HashMap<Inode, Arc<Transfer>>>;
 
 /// A download that readers can wait on.
 #[derive(Debug)]
 pub struct Transfer {
-    file_id: String,
+    inode: Inode,
     progress: watch::Receiver<Progress>,
     content_key: String,
     part_path: PathBuf,
@@ -135,13 +135,13 @@ impl Drop for Reader {
             // joined already (readers > 0) or will start a fresh download.
             let mut inflight = inflight.lock().expect("inflight mutex poisoned");
             let current = inflight
-                .get(&transfer.file_id)
+                .get(&transfer.inode)
                 .is_some_and(|t| Arc::ptr_eq(t, &transfer));
             if current
                 && transfer.readers.load(Ordering::SeqCst) == 0
                 && !transfer.keep.load(Ordering::SeqCst)
             {
-                inflight.remove(&transfer.file_id);
+                inflight.remove(&transfer.inode);
                 transfer.cancel.notify_one();
             }
         });
@@ -192,7 +192,12 @@ impl<R: RemoteDrive> Downloads<R> {
         fs::create_dir_all(&dir)?;
         for entry in fs::read_dir(&dir)? {
             let path = entry?.path();
-            if path.extension().is_some_and(|e| e == "part") {
+            // Interrupted downloads, and caches named by Drive ID before schema v3.
+            let by_inode = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+            if !by_inode && path.is_file() {
                 fs::remove_file(path)?;
             }
         }
@@ -219,24 +224,15 @@ impl<R: RemoteDrive> Downloads<R> {
         self.store.lock().expect("store mutex poisoned")
     }
 
-    fn inflight(&self) -> MutexGuard<'_, HashMap<String, Arc<Transfer>>> {
+    fn inflight(&self) -> MutexGuard<'_, HashMap<Inode, Arc<Transfer>>> {
         self.inflight.lock().expect("inflight mutex poisoned")
     }
 
-    /// Path of the cached content. Drive IDs are `[A-Za-z0-9_-]`; anything else is rejected so
-    /// a hostile ID can never escape the cache directory.
-    fn blob_path(&self, file_id: &str) -> io::Result<PathBuf> {
-        if file_id.is_empty()
-            || !file_id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("unexpected Drive file ID {file_id:?}"),
-            ));
-        }
-        Ok(self.dir.join(file_id))
+    /// Path of the local content of `inode`. Named by inode, which never changes (a local file
+    /// keeps it when it gets its Drive ID) and is never reused.
+    #[must_use]
+    pub fn blob_path(&self, inode: Inode) -> PathBuf {
+        self.dir.join(inode.to_string())
     }
 
     /// The cached content of `node`, if present and current.
@@ -245,7 +241,7 @@ impl<R: RemoteDrive> Downloads<R> {
         if !current.as_ref().is_some_and(Node::is_cached) {
             return Ok(None);
         }
-        match File::open(self.blob_path(&node.file_id)?) {
+        match File::open(self.blob_path(node.inode)) {
             Ok(file) => {
                 self.store().touch(node.inode)?;
                 Ok(Some(file))
@@ -262,24 +258,24 @@ impl<R: RemoteDrive> Downloads<R> {
     /// The running transfer for this content, or a new one.
     fn transfer(
         self: &Arc<Self>,
-        inflight: &mut HashMap<String, Arc<Transfer>>,
+        inflight: &mut HashMap<Inode, Arc<Transfer>>,
         node: &Node,
         key: String,
     ) -> io::Result<Arc<Transfer>> {
-        if let Some(transfer) = inflight.get(&node.file_id)
+        if let Some(transfer) = inflight.get(&node.inode)
             && transfer.content_key == key
         {
             return Ok(Arc::clone(transfer));
         }
         let n = self.next_part.fetch_add(1, Ordering::Relaxed);
-        let part_path = self.dir.join(format!("{}.{n}.part", node.file_id));
+        let part_path = self.dir.join(format!("{}.{n}.part", node.inode));
         let writer = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&part_path)?;
         let (tx, rx) = watch::channel(Progress::Running(0));
         let transfer = Arc::new(Transfer {
-            file_id: node.file_id.clone(),
+            inode: node.inode,
             progress: rx,
             content_key: key,
             part_path,
@@ -290,7 +286,7 @@ impl<R: RemoteDrive> Downloads<R> {
             cancel_grace: self.cancel_grace,
             inflight: Arc::downgrade(&self.inflight),
         });
-        inflight.insert(node.file_id.clone(), Arc::clone(&transfer));
+        inflight.insert(node.inode, Arc::clone(&transfer));
         let this = Arc::clone(self);
         let node = node.clone();
         let task_transfer = Arc::clone(&transfer);
@@ -302,6 +298,9 @@ impl<R: RemoteDrive> Downloads<R> {
 
     /// Opens the content of `node`, starting a download if it is not cached.
     pub fn open(self: &Arc<Self>, node: &Node) -> Result<Content, CacheError> {
+        if node.has_local_content() {
+            return Ok(Content::Local(File::open(self.blob_path(node.inode))?));
+        }
         let key = node.content_key().ok_or(CacheError::NoContent)?;
         let mut inflight = self.inflight();
         if let Some(file) = self.cached_file(node)? {
@@ -331,6 +330,11 @@ impl<R: RemoteDrive> Downloads<R> {
         transfer.finished().await.map_err(CacheError::Download)
     }
 
+    /// [`Self::ensure_cached`] for FUSE worker threads (outside the async runtime).
+    pub fn ensure_cached_blocking(self: &Arc<Self>, node: &Node) -> Result<(), CacheError> {
+        self.handle.block_on(self.ensure_cached(node))
+    }
+
     async fn run(
         self: Arc<Self>,
         node: Node,
@@ -344,17 +348,17 @@ impl<R: RemoteDrive> Downloads<R> {
         };
         let mut inflight = self.inflight();
         let outcome = result.and_then(|size| {
-            let blob = self.blob_path(&node.file_id).map_err(|e| e.to_string())?;
+            let blob = self.blob_path(node.inode);
             fs::rename(&transfer.part_path, &blob).map_err(|e| e.to_string())?;
             self.store()
                 .set_cached(node.inode, &transfer.content_key, size)
                 .map_err(|e| e.to_string())
         });
         if inflight
-            .get(&node.file_id)
+            .get(&node.inode)
             .is_some_and(|t| Arc::ptr_eq(t, &transfer))
         {
-            inflight.remove(&node.file_id);
+            inflight.remove(&node.inode);
         }
         drop(inflight);
         match outcome {
@@ -426,7 +430,7 @@ impl<R: RemoteDrive> Downloads<R> {
             if entry.inode == keep {
                 continue;
             }
-            remove_if_exists(&self.blob_path(&entry.file_id)?)?;
+            remove_if_exists(&self.blob_path(entry.inode))?;
             store.clear_cached(entry.inode)?;
             usage = usage.saturating_sub(entry.size);
             tracing::debug!(file_id = entry.file_id, "evicted from cache");
@@ -439,19 +443,23 @@ impl<R: RemoteDrive> Downloads<R> {
     pub fn free(&self, inode: Inode) -> Result<(), CacheError> {
         let store = self.store();
         for entry in store.cached_in_subtree(inode)? {
-            remove_if_exists(&self.blob_path(&entry.file_id)?)?;
+            if store
+                .get(entry.inode)?
+                .is_some_and(|n| n.has_local_content())
+            {
+                continue; // never lose local work
+            }
+            remove_if_exists(&self.blob_path(entry.inode))?;
             store.clear_cached(entry.inode)?;
         }
         Ok(())
     }
 
-    /// Deletes cached contents of items removed remotely.
-    pub fn drop_blobs(&self, file_ids: &[String]) {
-        for file_id in file_ids {
-            if let Ok(path) = self.blob_path(file_id)
-                && let Err(e) = remove_if_exists(&path)
-            {
-                tracing::warn!("cannot delete cached {file_id}: {e}");
+    /// Deletes cached contents of items removed remotely or locally.
+    pub fn drop_blobs(&self, inodes: &[Inode]) {
+        for inode in inodes {
+            if let Err(e) = remove_if_exists(&self.blob_path(*inode)) {
+                tracing::warn!("cannot delete cached content of inode {inode}: {e}");
             }
         }
     }
@@ -568,7 +576,13 @@ mod tests {
             Content::Local(_)
         ));
         assert_eq!(f.read_all("a.txt"), b"hello world");
-        assert!(f.dir.path().join("blobs").join(&node.file_id).exists());
+        assert!(
+            f.dir
+                .path()
+                .join("blobs")
+                .join(node.inode.to_string())
+                .exists()
+        );
     }
 
     #[test]
@@ -680,7 +694,7 @@ mod tests {
             !f.dir
                 .path()
                 .join("blobs")
-                .join(f.node("a").file_id)
+                .join(f.node("a").inode.to_string())
                 .exists()
         );
     }
@@ -785,13 +799,5 @@ mod tests {
             .block_on(f.downloads.ensure_cached(&node))
             .unwrap_err();
         assert!(matches!(err, CacheError::Download(_)));
-    }
-
-    #[test]
-    fn hostile_ids_cannot_escape_the_cache() {
-        let f = fixture(FakeDrive::default(), &[], 1);
-        assert!(f.downloads.blob_path("../../etc/passwd").is_err());
-        assert!(f.downloads.blob_path("").is_err());
-        assert!(f.downloads.blob_path("1AbC_d-9").is_ok());
     }
 }

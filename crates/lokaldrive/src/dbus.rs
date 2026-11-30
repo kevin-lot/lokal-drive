@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
 use lokaldrive_core::pins::PinKeeper;
+use lokaldrive_core::upload::Uploader;
 use lokaldrive_core::{Inode, Pin, Store};
 use lokaldrive_gdrive::DriveClient;
 use serde::{Deserialize, Serialize};
@@ -43,10 +44,27 @@ pub struct Status {
     pub pinned_missing_bytes: u64,
     /// `(name, error)` of pinned files that could not be downloaded.
     pub pin_failures: Vec<(String, String)>,
+    pub read_only: bool,
+    pub pending_folders: u64,
+    pub pending_uploads: u64,
+    pub pending_upload_bytes: u64,
+    pub pending_renames: u64,
+    pub pending_deletions: u64,
+    /// Deletions held back by the safety limit.
+    pub deletions_paused: Option<usize>,
+    /// Conflict copies created recently.
+    pub conflicts: Vec<String>,
+    /// `(name, error)` of local changes that could not be sent.
+    pub upload_failures: Vec<(String, String)>,
+    pub quota_used: Option<u64>,
+    pub quota_limit: Option<u64>,
 }
 
 pub struct Api {
     pub keeper: Arc<PinKeeper<DriveClient>>,
+    /// `None` when mounted read-only.
+    pub uploader: Option<Arc<Uploader<DriveClient>>>,
+    pub quota: Arc<Mutex<Option<lokaldrive_core::remote::Quota>>>,
     pub store: Arc<Mutex<Store>>,
     pub sync: Arc<Mutex<SyncState>>,
     pub mount_point: PathBuf,
@@ -98,7 +116,25 @@ impl Api {
         let sync = self.sync.lock().expect("sync mutex poisoned");
         let store = self.store.lock().expect("store mutex poisoned");
         let pins = store.pin_stats()?;
+        let pending = store.pending_stats()?;
+        let uploads = self
+            .uploader
+            .as_ref()
+            .map(|u| u.report())
+            .unwrap_or_default();
+        let quota = *self.quota.lock().expect("quota mutex poisoned");
         Ok(Status {
+            read_only: self.uploader.is_none(),
+            pending_folders: pending.folders,
+            pending_uploads: pending.uploads,
+            pending_upload_bytes: pending.upload_bytes,
+            pending_renames: pending.renames,
+            pending_deletions: pending.deletions,
+            deletions_paused: uploads.deletions_paused,
+            conflicts: uploads.conflicts,
+            upload_failures: uploads.failures,
+            quota_used: quota.map(|q| q.used),
+            quota_limit: quota.and_then(|q| q.limit),
             mount_point: self.mount_point.display().to_string(),
             items: store.attached_count()?,
             online: sync.online,
@@ -138,6 +174,17 @@ impl Api {
         .map_err(|e| fdo::Error::Failed(e.to_string()))
     }
 
+    /// Sends the local deletions held back by the safety limit.
+    fn confirm_deletions(&self) -> fdo::Result<()> {
+        match &self.uploader {
+            Some(uploader) => {
+                uploader.confirm_deletions();
+                Ok(())
+            }
+            None => Err(fdo::Error::Failed("mounted read-only".to_owned())),
+        }
+    }
+
     /// Current state of the daemon, as JSON (see `Status`).
     fn status(&self) -> fdo::Result<String> {
         let status = self
@@ -155,6 +202,7 @@ impl Api {
 pub trait Daemon {
     async fn set_pin(&self, paths: Vec<String>, state: &str) -> zbus::Result<()>;
     async fn status(&self) -> zbus::Result<String>;
+    async fn confirm_deletions(&self) -> zbus::Result<()>;
 }
 
 /// Connects to the running daemon, with a clear error when there is none.

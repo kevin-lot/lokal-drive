@@ -13,6 +13,7 @@ workspace = true
 testing = []
 
 [dependencies]
+jiff = "0.2"
 md-5 = "0.10"
 rusqlite = { version = "0.37", features = ["bundled"] }
 thiserror = "2"

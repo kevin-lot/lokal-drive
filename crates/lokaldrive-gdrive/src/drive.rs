@@ -170,18 +170,42 @@ impl DriveClient {
         query: &[(&str, &str)],
     ) -> Result<reqwest::Response> {
         let url = self.api_base.join(endpoint).expect("static endpoint");
+        self.send(reqwest::Method::GET, url, query, None).await
+    }
+
+    /// Base URL of the media upload endpoints.
+    pub(crate) fn upload_base(&self) -> Url {
+        self.api_base
+            .join("../../upload/drive/v3/")
+            .expect("valid upload base")
+    }
+
+    pub(crate) fn api_url(&self, endpoint: &str) -> Url {
+        self.api_base.join(endpoint).expect("static endpoint")
+    }
+
+    /// Sends a request with an optional JSON body, retrying rate limits and server errors with
+    /// exponential backoff. Returns the successful response with its body unread.
+    pub(crate) async fn send(
+        &self,
+        method: reqwest::Method,
+        url: Url,
+        query: &[(&str, &str)],
+        json: Option<&serde_json::Value>,
+    ) -> Result<reqwest::Response> {
         let mut backoff = self.initial_backoff;
         let mut attempt = 1;
         loop {
             let token = self.access_token().await?;
-            let response = self
+            let mut request = self
                 .http
-                .get(url.clone())
+                .request(method.clone(), url.clone())
                 .bearer_auth(token)
-                .query(query)
-                .send()
-                .await;
-            match response {
+                .query(query);
+            if let Some(body) = json {
+                request = request.json(body);
+            }
+            match request.send().await {
                 Ok(r) if r.status().is_success() => return Ok(r),
                 Ok(r) => {
                     let status = r.status().as_u16();
@@ -203,6 +227,15 @@ impl DriveClient {
             backoff = backoff.saturating_mul(2);
             attempt += 1;
         }
+    }
+
+    /// A fresh access token, for requests built outside [`Self::send`] (upload bodies).
+    pub(crate) async fn bearer(&self) -> Result<String> {
+        self.access_token().await
+    }
+
+    pub(crate) fn http(&self) -> &reqwest::Client {
+        &self.http
     }
 
     /// Email address of the connected account.

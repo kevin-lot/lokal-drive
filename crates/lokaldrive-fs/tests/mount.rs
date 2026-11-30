@@ -5,19 +5,44 @@
 use std::fs;
 use std::io::{ErrorKind, Read as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fuser::{BackgroundSession, Config, MountOption, Notifier};
 use lokaldrive_core::cache::Downloads;
+use lokaldrive_core::remote::Quota;
 use lokaldrive_core::sync::{initial_sync, poll_changes};
 use lokaldrive_core::testing::{FakeDrive, ROOT_ID};
-use lokaldrive_core::{Pin, Store};
-use lokaldrive_fs::{FsOptions, Invalidator, LokalFs};
+use lokaldrive_core::upload::{Uploader, UploaderConfig};
+use lokaldrive_core::{Inode, Pin, Store};
+use lokaldrive_fs::{FsOptions, Hooks, Invalidator, LokalFs};
+
+/// Records local changes; pins go straight to the store.
+struct TestHooks {
+    store: Arc<Mutex<Store>>,
+    changes: AtomicUsize,
+}
+
+impl Hooks for TestHooks {
+    fn local_change(&self) {
+        self.changes.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn set_pin(&self, inode: Inode, pin: Pin) -> Result<(), String> {
+        self.store
+            .lock()
+            .unwrap()
+            .set_pin(inode, pin)
+            .map_err(|e| e.to_string())
+    }
+}
 
 struct Mounted {
     drive: Arc<FakeDrive>,
     store: Arc<Mutex<Store>>,
+    uploader: Uploader<FakeDrive>,
+    hooks: Arc<TestHooks>,
     invalidator: Invalidator<FakeDrive>,
     notifier: Notifier,
     session: Option<BackgroundSession>,
@@ -28,6 +53,14 @@ struct Mounted {
 
 impl Mounted {
     fn new(drive: FakeDrive) -> Self {
+        Self::with_mode(drive, false)
+    }
+
+    fn writable(drive: FakeDrive) -> Self {
+        Self::with_mode(drive, true)
+    }
+
+    fn with_mode(drive: FakeDrive, writable: bool) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -50,6 +83,20 @@ impl Mounted {
             .unwrap(),
         );
         let meta = fs::metadata(dir.path()).unwrap();
+        let uploader = Uploader::new(
+            Arc::clone(&drive),
+            Arc::clone(&store),
+            Arc::clone(&downloads),
+            UploaderConfig {
+                idle: Duration::ZERO,
+                max_delete: 50,
+                device: "test".to_owned(),
+            },
+        );
+        let hooks = Arc::new(TestHooks {
+            store: Arc::clone(&store),
+            changes: AtomicUsize::new(0),
+        });
         let fs = LokalFs::new(
             Arc::clone(&store),
             downloads,
@@ -57,7 +104,9 @@ impl Mounted {
                 ttl: Duration::from_secs(3600),
                 uid: std::os::unix::fs::MetadataExt::uid(&meta),
                 gid: std::os::unix::fs::MetadataExt::gid(&meta),
+                writable,
             },
+            Arc::clone(&hooks) as Arc<dyn Hooks>,
         );
         let invalidator = fs.invalidator();
         let mount_point = dir.path().join("mnt");
@@ -65,7 +114,11 @@ impl Mounted {
         let mut config = Config::default();
         config.mount_options.extend([
             MountOption::FSName("lokaldrive-test".into()),
-            MountOption::RO,
+            if writable {
+                MountOption::RW
+            } else {
+                MountOption::RO
+            },
             MountOption::DefaultPermissions,
         ]);
         config.n_threads = Some(4);
@@ -74,6 +127,8 @@ impl Mounted {
         Self {
             drive,
             store,
+            uploader,
+            hooks,
             invalidator,
             notifier,
             session: Some(session),
@@ -94,6 +149,24 @@ impl Mounted {
             .collect();
         names.sort();
         names
+    }
+
+    /// One pass of the uploader, then one poll (as the daemon would do).
+    fn push(&self) {
+        let outcome = self.runtime.block_on(self.uploader.pass());
+        self.invalidator.apply(&self.notifier, &outcome);
+        assert_eq!(
+            self.uploader.report().failures,
+            Vec::<(String, String)>::new()
+        );
+        self.sync();
+    }
+
+    fn remote_child(&self, parent: &str, name: &str) -> Option<lokaldrive_core::RemoteItem> {
+        self.drive
+            .children(parent)
+            .into_iter()
+            .find(|i| i.name == name)
     }
 
     /// One polling cycle of the daemon.
@@ -297,4 +370,190 @@ fn pin_state_is_exposed_as_xattrs() {
     names.sort();
     assert_eq!(names, ["user.lokaldrive.pin", "user.lokaldrive.state"]);
     assert!(xattr::get(m.path("b.txt"), "user.other").unwrap().is_none());
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn files_created_and_edited_locally_reach_drive() {
+    let drive = FakeDrive::default();
+    let docs = drive.create_folder(ROOT_ID, "Documents");
+    let existing = drive.create_file(&docs, "notes.txt", b"line 1\n");
+    let m = Mounted::writable(drive);
+
+    fs::write(m.path("Documents/new.txt"), b"brand new").unwrap();
+    fs::create_dir_all(m.path("Documents/Projet/Sub")).unwrap();
+    fs::write(m.path("Documents/Projet/Sub/deep.txt"), b"deep").unwrap();
+    let mut append = fs::OpenOptions::new()
+        .append(true)
+        .open(m.path("Documents/notes.txt"))
+        .unwrap();
+    std::io::Write::write_all(&mut append, b"line 2\n").unwrap();
+    drop(append);
+    assert!(
+        m.hooks.changes.load(Ordering::SeqCst) > 0,
+        "the uploader is woken up"
+    );
+    // Visible locally right away.
+    assert_eq!(read(&m.path("Documents/notes.txt")), b"line 1\nline 2\n");
+    assert_eq!(m.ls("Documents"), ["Projet", "new.txt", "notes.txt"]);
+
+    m.push();
+    let new = m.remote_child(&docs, "new.txt").unwrap();
+    assert_eq!(m.drive.content(&new.id).unwrap(), b"brand new");
+    assert_eq!(m.drive.content(&existing).unwrap(), b"line 1\nline 2\n");
+    let projet = m.remote_child(&docs, "Projet").unwrap();
+    let sub = m.remote_child(&projet.id, "Sub").unwrap();
+    let deep = m.remote_child(&sub.id, "deep.txt").unwrap();
+    assert_eq!(m.drive.content(&deep.id).unwrap(), b"deep");
+    // Still readable after the upload (the local copy became the cached one).
+    assert_eq!(read(&m.path("Documents/Projet/Sub/deep.txt")), b"deep");
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn renames_moves_and_deletions_reach_drive() {
+    let drive = FakeDrive::default();
+    let docs = drive.create_folder(ROOT_ID, "Documents");
+    let a = drive.create_file(&docs, "a.txt", b"a");
+    let b = drive.create_file(&docs, "b.txt", b"b");
+    let old = drive.create_folder(&docs, "Old");
+    let m = Mounted::writable(drive);
+
+    fs::rename(m.path("Documents/a.txt"), m.path("renamed.txt")).unwrap();
+    fs::remove_file(m.path("Documents/b.txt")).unwrap();
+    fs::remove_dir(m.path("Documents/Old")).unwrap();
+    assert_eq!(m.ls(""), ["Documents", "renamed.txt"]);
+    assert_eq!(m.ls("Documents"), Vec::<String>::new());
+    assert_eq!(
+        fs::read(m.path("Documents/b.txt")).unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+
+    m.push();
+    let moved = m.drive.item(&a).unwrap();
+    assert_eq!(
+        (moved.name.as_str(), moved.parents[0].as_str()),
+        ("renamed.txt", ROOT_ID)
+    );
+    assert!(
+        m.drive.item(&b).unwrap().trashed,
+        "deleted files go to the Drive trash"
+    );
+    assert!(m.drive.item(&old).unwrap().trashed);
+    assert_eq!(read(&m.path("renamed.txt")), b"a");
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn atomic_saves_keep_the_drive_identity() {
+    let drive = FakeDrive::default();
+    let docs = drive.create_folder(ROOT_ID, "Documents");
+    let report = drive.create_file(&docs, "report.txt", b"v1");
+    let m = Mounted::writable(drive);
+    assert_eq!(read(&m.path("Documents/report.txt")), b"v1");
+
+    // What editors do: write a temporary file, then rename it over the original.
+    fs::write(m.path("Documents/.report.txt.swp~tmp"), b"v2 saved").unwrap();
+    fs::rename(
+        m.path("Documents/.report.txt.swp~tmp"),
+        m.path("Documents/report.txt"),
+    )
+    .unwrap();
+    assert_eq!(read(&m.path("Documents/report.txt")), b"v2 saved");
+    assert_eq!(m.ls("Documents"), ["report.txt"]);
+
+    m.push();
+    assert_eq!(
+        m.drive.content(&report).unwrap(),
+        b"v2 saved",
+        "same Drive file, new version"
+    );
+    assert_eq!(
+        m.drive.children(&docs).len(),
+        1,
+        "no temporary file on Drive"
+    );
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn truncation_touch_and_errors() {
+    let drive = FakeDrive::default();
+    let docs = drive.create_folder(ROOT_ID, "Documents");
+    let file = drive.create_file(&docs, "data.bin", b"0123456789");
+    drive.create_google_doc(&docs, "Plan");
+    let m = Mounted::writable(drive);
+
+    fs::OpenOptions::new()
+        .write(true)
+        .open(m.path("Documents/data.bin"))
+        .unwrap()
+        .set_len(4)
+        .unwrap();
+    assert_eq!(read(&m.path("Documents/data.bin")), b"0123");
+    fs::write(m.path("Documents/data.bin"), b"").unwrap();
+    assert_eq!(fs::metadata(m.path("Documents/data.bin")).unwrap().len(), 0);
+    m.push();
+    assert_eq!(m.drive.content(&file).unwrap(), b"");
+
+    // Google Docs link files are generated: not editable.
+    let err = fs::OpenOptions::new()
+        .write(true)
+        .open(m.path("Documents/Plan.gdoc"))
+        .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::PermissionDenied);
+    // No symlinks or hard links on Drive.
+    assert!(std::os::unix::fs::symlink("x", m.path("Documents/link")).is_err());
+    // Directories must be empty to be removed, names must be free.
+    fs::write(m.path("Documents/x"), b"x").unwrap();
+    assert_eq!(
+        fs::remove_dir(m.path("Documents"))
+            .unwrap_err()
+            .raw_os_error(),
+        Some(39) // ENOTEMPTY
+    );
+    assert_eq!(
+        fs::create_dir(m.path("Documents/x")).unwrap_err().kind(),
+        ErrorKind::AlreadyExists
+    );
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn pins_can_be_set_with_setfattr_and_df_reports_the_quota() {
+    let drive = FakeDrive::default();
+    let docs = drive.create_folder(ROOT_ID, "Documents");
+    drive.create_file(&docs, "a.txt", b"a");
+    let m = Mounted::writable(drive);
+    xattr::set(m.path("Documents"), "user.lokaldrive.pin", b"pinned").unwrap();
+    assert_eq!(
+        xattr::get(m.path("Documents"), "user.lokaldrive.pin")
+            .unwrap()
+            .unwrap(),
+        b"pinned"
+    );
+    assert!(xattr::set(m.path("Documents"), "user.lokaldrive.pin", b"nonsense").is_err());
+    xattr::remove(m.path("Documents"), "user.lokaldrive.pin").unwrap();
+    assert_eq!(
+        xattr::get(m.path("Documents"), "user.lokaldrive.pin")
+            .unwrap()
+            .unwrap(),
+        b"inherit"
+    );
+
+    m.invalidator.set_quota(Quota {
+        used: 5 << 30,
+        limit: Some(15 << 30),
+    });
+    let out = std::process::Command::new("df")
+        .args(["-B1", "--output=size,avail"])
+        .arg(&m.mount_point)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    let numbers: Vec<u64> = text
+        .split_whitespace()
+        .filter_map(|w| w.parse().ok())
+        .collect();
+    assert_eq!(numbers, [15 << 30, 10 << 30]);
 }

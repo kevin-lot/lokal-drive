@@ -40,6 +40,34 @@ pub fn base_name(drive_name: &str, extension: Option<&str>) -> String {
     fit(&full, "")
 }
 
+/// The Drive name for a name typed locally: the inverse of [`base_name`]'s escaping.
+#[must_use]
+pub fn drive_name(local_name: &str) -> String {
+    match local_name {
+        "\u{2024}" => ".".to_owned(),
+        "\u{2025}" => "..".to_owned(),
+        name => name.replace('\u{2215}', "/"),
+    }
+}
+
+/// Files created by editors and desktops that must never reach Drive.
+#[must_use]
+pub fn is_ignored(name: &str) -> bool {
+    const PREFIXES: &[&str] = &[".~lock.", ".goutputstream-", ".Trash-", ".#"];
+    const SUFFIXES: &[&str] = &["~", ".swp", ".swo", ".swx", ".part", ".crdownload"];
+    // Vim probes a directory's writability with a file named 4913.
+    const EXACT: &[&str] = &["4913", ".directory", ".DS_Store", "Thumbs.db"];
+    PREFIXES.iter().any(|p| name.starts_with(p))
+        || SUFFIXES.iter().any(|x| name.ends_with(x))
+        || EXACT.contains(&name)
+}
+
+/// `name` with a ` (label)` inserted before its extension (conflict copies).
+#[must_use]
+pub fn with_label(name: &str, label: &str) -> String {
+    fit(name, &format!(" ({label})"))
+}
+
 /// `base` with a ` (n)` disambiguation suffix inserted before its extension.
 #[must_use]
 pub fn with_suffix(base: &str, n: u32) -> String {
@@ -162,6 +190,31 @@ mod tests {
         assert!(suffixed.len() <= MAX_NAME_BYTES);
         assert!(suffixed.ends_with(" (12).pdf"));
         assert!(derives_from(&suffixed, &base));
+    }
+
+    #[test]
+    fn drive_names_undo_escaping() {
+        for name in ["a/b", ".", "..", "plain.txt", ""] {
+            if !name.is_empty() {
+                assert_eq!(drive_name(&base_name(name, None)), name);
+            }
+        }
+    }
+
+    #[test]
+    fn editor_temporary_files_are_ignored() {
+        for name in [
+            ".~lock.rapport.odt#",
+            "notes.txt~",
+            ".notes.txt.swp",
+            "4913",
+            ".#x",
+        ] {
+            assert!(is_ignored(name), "{name}");
+        }
+        for name in ["rapport.odt", "swp", "4913.txt", "notes"] {
+            assert!(!is_ignored(name), "{name}");
+        }
     }
 
     #[test]

@@ -7,6 +7,7 @@ pub mod pins;
 pub mod remote;
 pub mod store;
 pub mod sync;
+pub mod upload;
 
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
@@ -24,5 +25,6 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 
 pub use remote::{NodeKind, RemoteChange, RemoteDrive, RemoteError, RemoteItem};
 pub use store::{
-    ApplyOutcome, Inode, Invalidation, Node, Pin, PinStats, ROOT_INODE, Store, StoreError,
+    ApplyOutcome, Inode, Invalidation, Node, PendingStats, Pin, PinStats, ROOT_INODE, Store,
+    StoreError, Tombstone,
 };

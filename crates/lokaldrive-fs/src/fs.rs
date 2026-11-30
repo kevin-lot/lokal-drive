@@ -1,4 +1,4 @@
-//! The Lokal Drive filesystem (read-only in M1).
+//! The Lokal Drive filesystem.
 //!
 //! Metadata comes from the local store, so browsing never touches the network. File contents
 //! are downloaded on first open; reads only wait for the bytes they need. Performance relies on
@@ -7,28 +7,51 @@
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::unix::fs::FileExt as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use fuser::{
     Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, INodeNo, InitFlags,
-    KernelConfig, LockOwner, Notifier, OpenAccMode, OpenFlags, ReplyAttr, ReplyData,
-    ReplyDirectory, ReplyDirectoryPlus, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyStatfs, ReplyXattr,
-    Request,
+    KernelConfig, LockOwner, Notifier, OpenAccMode, OpenFlags, RenameFlags, ReplyAttr, ReplyCreate,
+    ReplyData, ReplyDirectory, ReplyDirectoryPlus, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyStatfs,
+    ReplyWrite, ReplyXattr, Request, TimeOrNow, WriteFlags,
 };
 use lokaldrive_core::cache::{Content, Downloads, Reader};
+use lokaldrive_core::remote::Quota;
 use lokaldrive_core::remote::google_doc_content;
 use lokaldrive_core::store::{ApplyOutcome, Invalidation};
-use lokaldrive_core::{Inode, Node, NodeKind, ROOT_INODE, RemoteDrive, Store};
+use lokaldrive_core::{Inode, Node, NodeKind, Pin, ROOT_INODE, RemoteDrive, Store, StoreError};
 
 /// Readahead and maximum request size: large requests mean fewer round trips.
 const MAX_IO_BYTES: u32 = 1024 * 1024;
 const BLOCK_SIZE: u32 = 4096;
 const SHORTCUT_TTL: Duration = Duration::from_secs(1);
+const O_TRUNC: i32 = 0o1000;
+/// Reported capacity when the account has no quota.
+const UNLIMITED_BYTES: u64 = 1 << 50;
+
+/// What the filesystem asks of the daemon.
+pub trait Hooks: Send + Sync + 'static {
+    /// Something changed locally: the uploader should run soon.
+    fn local_change(&self);
+    /// `setfattr -n user.lokaldrive.pin`: same as `lokaldrive pin|unpin|free`.
+    fn set_pin(&self, inode: Inode, pin: Pin) -> Result<(), String>;
+}
+
+/// Hooks that do nothing (read-only mounts, tests).
+pub struct NoHooks;
+
+impl Hooks for NoHooks {
+    fn local_change(&self) {}
+
+    fn set_pin(&self, _inode: Inode, _pin: Pin) -> Result<(), String> {
+        Err("pinning is not available".to_owned())
+    }
+}
 
 /// Explicit pin setting: `inherit`, `pinned` or `online-only`.
 pub const XATTR_PIN: &str = "user.lokaldrive.pin";
@@ -43,6 +66,8 @@ pub struct FsOptions {
     /// Owner reported for every file (the mounting user).
     pub uid: u32,
     pub gid: u32,
+    /// Local changes allowed (and sent to Drive); otherwise every write fails with `EROFS`.
+    pub writable: bool,
 }
 
 /// State shared between the filesystem and the change poller.
@@ -52,6 +77,7 @@ struct Shared<R> {
     /// Content key last served for each inode: reopening identical content keeps the kernel
     /// page cache.
     served: Mutex<HashMap<Inode, String>>,
+    quota: Mutex<Option<Quota>>,
 }
 
 impl<R> Shared<R> {
@@ -68,11 +94,19 @@ enum OpenFile {
         size: u64,
     },
     Memory(Vec<u8>),
+    /// Opened for writing: the local copy itself.
+    Writable {
+        file: File,
+        inode: Inode,
+    },
 }
 
 pub struct LokalFs<R> {
     shared: Arc<Shared<R>>,
     options: FsOptions,
+    hooks: Arc<dyn Hooks>,
+    /// Times shown for the root, which has none on Drive.
+    mounted_at: SystemTime,
     handles: Mutex<HashMap<u64, Arc<OpenFile>>>,
     next_fh: AtomicU64,
 }
@@ -114,17 +148,30 @@ impl<R: RemoteDrive> Invalidator<R> {
         }
         self.shared.downloads.drop_blobs(&outcome.dropped_blobs);
     }
+
+    /// Storage quota reported by `statfs` (`df`).
+    pub fn set_quota(&self, quota: Quota) {
+        *self.shared.quota.lock().expect("quota mutex poisoned") = Some(quota);
+    }
 }
 
 impl<R: RemoteDrive> LokalFs<R> {
-    pub fn new(store: Arc<Mutex<Store>>, downloads: Arc<Downloads<R>>, options: FsOptions) -> Self {
+    pub fn new(
+        store: Arc<Mutex<Store>>,
+        downloads: Arc<Downloads<R>>,
+        options: FsOptions,
+        hooks: Arc<dyn Hooks>,
+    ) -> Self {
         Self {
             shared: Arc::new(Shared {
                 store,
                 downloads,
                 served: Mutex::default(),
+                quota: Mutex::default(),
             }),
             options,
+            hooks,
+            mounted_at: SystemTime::now(),
             handles: Mutex::default(),
             next_fh: AtomicU64::new(1),
         }
@@ -187,14 +234,19 @@ impl<R: RemoteDrive> LokalFs<R> {
             NodeKind::File => (FileType::RegularFile, 0o644, 1),
             NodeKind::Shortcut => (FileType::Symlink, 0o777, 1),
         };
+        let (modified, created) = if node.inode == ROOT_INODE {
+            (self.mounted_at, self.mounted_at)
+        } else {
+            (node.modified, node.created)
+        };
         FileAttr {
             ino: INodeNo(node.inode),
             size: node.size,
             blocks: node.size.div_ceil(512),
-            atime: node.modified,
-            mtime: node.modified,
-            ctime: node.modified,
-            crtime: node.created,
+            atime: modified,
+            mtime: modified,
+            ctime: modified,
+            crtime: created,
             kind,
             perm,
             nlink,
@@ -321,6 +373,222 @@ fn reply_xattr(reply: ReplyXattr, size: u32, value: &[u8]) {
     }
 }
 
+impl<R: RemoteDrive> LokalFs<R> {
+    fn writable(&self) -> Result<(), Errno> {
+        if self.options.writable {
+            Ok(())
+        } else {
+            Err(Errno::EROFS)
+        }
+    }
+
+    /// The visible child `name` of `parent`.
+    fn child(&self, parent: INodeNo, name: &OsStr) -> Result<Node, Errno> {
+        let name = name.to_str().ok_or(Errno::ENOENT)?;
+        let found = self
+            .store()
+            .lookup(parent.0, name)
+            .map_err(|e| internal(&e))?;
+        found.and_then(|n| self.visible(n)).ok_or(Errno::ENOENT)
+    }
+
+    /// Makes the local copy of `node` the one to write: download it first, unless its content
+    /// is about to be discarded (truncation to zero).
+    fn prepare_local(&self, node: &Node, discard: bool) -> Result<(), Errno> {
+        if node.has_local_content() {
+            return Ok(());
+        }
+        let blob = self.shared.downloads.blob_path(node.inode);
+        if discard {
+            File::create(&blob).map_err(|e| io_errno(&e))?;
+        } else {
+            self.shared
+                .downloads
+                .ensure_cached_blocking(node)
+                .map_err(|e| {
+                    tracing::warn!(file = node.name, "cannot fetch before writing: {e}");
+                    Errno::EIO
+                })?;
+            // Most recently used: the eviction will not pick it while it is being edited.
+            self.store().touch(node.inode).map_err(|e| internal(&e))?;
+        }
+        Ok(())
+    }
+
+    fn open_for_write(&self, node: &Node, truncate: bool) -> Result<OpenFile, Errno> {
+        match node.kind {
+            NodeKind::Directory => return Err(Errno::EISDIR),
+            // Link files describe Google Docs: they are generated, not editable.
+            NodeKind::GoogleDoc => return Err(Errno::EPERM),
+            NodeKind::Shortcut => return Err(Errno::ELOOP),
+            NodeKind::File => {}
+        }
+        self.prepare_local(node, truncate)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(self.shared.downloads.blob_path(node.inode))
+            .map_err(|e| io_errno(&e))?;
+        if truncate {
+            file.set_len(0).map_err(|e| io_errno(&e))?;
+            self.store()
+                .local_write(node.inode, 0, SystemTime::now())
+                .map_err(|e| store_errno(&e))?;
+        }
+        self.shared.served().remove(&node.inode);
+        Ok(OpenFile::Writable {
+            file,
+            inode: node.inode,
+        })
+    }
+
+    fn register(&self, file: OpenFile) -> u64 {
+        let fh = self.next_fh.fetch_add(1, Ordering::Relaxed);
+        self.handles().insert(fh, Arc::new(file));
+        fh
+    }
+
+    fn local_changed(&self, inode: Inode) {
+        self.shared.served().remove(&inode);
+        self.hooks.local_change();
+    }
+
+    fn do_rename(
+        &self,
+        parent: INodeNo,
+        name: &OsStr,
+        newparent: INodeNo,
+        newname: &OsStr,
+        flags: RenameFlags,
+    ) -> Result<(), Errno> {
+        self.writable()?;
+        if flags.contains(RenameFlags::RENAME_EXCHANGE)
+            || flags.contains(RenameFlags::RENAME_WHITEOUT)
+        {
+            return Err(Errno::EINVAL);
+        }
+        let src = self.child(parent, name)?;
+        let newname = newname.to_str().ok_or(Errno::EINVAL)?;
+        if src.kind == NodeKind::Directory {
+            // A folder cannot move inside itself.
+            let store = self.store();
+            let target_path = store.path_of(newparent.0).map_err(|e| internal(&e))?;
+            let src_path = store.path_of(src.inode).map_err(|e| internal(&e))?;
+            if let (Some(target), Some(src)) = (target_path, src_path)
+                && target.starts_with(&src)
+            {
+                return Err(Errno::EINVAL);
+            }
+        }
+        let dst = self.child(newparent, OsStr::new(newname)).ok();
+        match dst {
+            None => self
+                .store()
+                .rename_local(src.inode, newparent.0, newname)
+                .map_err(|e| store_errno(&e))?,
+            Some(dst) if dst.inode == src.inode => return Ok(()),
+            Some(_) if flags.contains(RenameFlags::RENAME_NOREPLACE) => return Err(Errno::EEXIST),
+            Some(dst) => match (src.kind, dst.kind) {
+                (NodeKind::File, NodeKind::File) => {
+                    // Atomic save: the new content becomes a new version of the target.
+                    self.prepare_local(&src, false)?;
+                    self.store()
+                        .replace_content(dst.inode, src.inode)
+                        .map_err(|e| store_errno(&e))?;
+                    self.shared.downloads.drop_blobs(&[dst.inode]);
+                }
+                (NodeKind::Directory, NodeKind::Directory) => {
+                    if !self
+                        .store()
+                        .children(dst.inode)
+                        .map_err(|e| internal(&e))?
+                        .is_empty()
+                    {
+                        return Err(Errno::ENOTEMPTY);
+                    }
+                    let mut store = self.store();
+                    store.delete_local(dst.inode).map_err(|e| store_errno(&e))?;
+                    store
+                        .rename_local(src.inode, newparent.0, newname)
+                        .map_err(|e| store_errno(&e))?;
+                }
+                (NodeKind::Directory, _) => return Err(Errno::ENOTDIR),
+                (_, NodeKind::Directory) => return Err(Errno::EISDIR),
+                _ => {
+                    let mut store = self.store();
+                    store.delete_local(dst.inode).map_err(|e| store_errno(&e))?;
+                    store
+                        .rename_local(src.inode, newparent.0, newname)
+                        .map_err(|e| store_errno(&e))?;
+                }
+            },
+        }
+        self.local_changed(src.inode);
+        Ok(())
+    }
+
+    fn do_remove(&self, parent: INodeNo, name: &OsStr, directory: bool) -> Result<(), Errno> {
+        self.writable()?;
+        let node = self.child(parent, name)?;
+        match (directory, node.kind == NodeKind::Directory) {
+            (false, true) => return Err(Errno::EISDIR),
+            (true, false) => return Err(Errno::ENOTDIR),
+            _ => {}
+        }
+        if directory
+            && !self
+                .store()
+                .children(node.inode)
+                .map_err(|e| internal(&e))?
+                .is_empty()
+        {
+            return Err(Errno::ENOTEMPTY);
+        }
+        self.store()
+            .delete_local(node.inode)
+            .map_err(|e| store_errno(&e))?;
+        // Open descriptors keep working: the unlink only removes the name.
+        self.shared.downloads.drop_blobs(&[node.inode]);
+        self.local_changed(node.inode);
+        Ok(())
+    }
+
+    fn do_truncate(&self, node: &Node, size: u64, fh: Option<FileHandle>) -> Result<(), Errno> {
+        if node.kind != NodeKind::File {
+            return Err(Errno::EISDIR);
+        }
+        let handle = fh.and_then(|fh| self.handles().get(&fh.0).cloned());
+        if let Some(OpenFile::Writable { file, .. }) = handle.as_deref() {
+            file.set_len(size).map_err(|e| io_errno(&e))?;
+        } else {
+            self.prepare_local(node, size == 0)?;
+            OpenOptions::new()
+                .write(true)
+                .open(self.shared.downloads.blob_path(node.inode))
+                .and_then(|f| f.set_len(size))
+                .map_err(|e| io_errno(&e))?;
+        }
+        self.store()
+            .local_write(node.inode, size, SystemTime::now())
+            .map_err(|e| store_errno(&e))?;
+        self.local_changed(node.inode);
+        Ok(())
+    }
+}
+
+fn io_errno(error: &io::Error) -> Errno {
+    tracing::warn!("local I/O error: {error}");
+    error.raw_os_error().map_or(Errno::EIO, Errno::from_i32)
+}
+
+fn store_errno(error: &StoreError) -> Errno {
+    match error {
+        StoreError::NameTaken => Errno::EEXIST,
+        StoreError::UnknownNode(_) => Errno::ENOENT,
+        other => internal(other),
+    }
+}
+
 fn internal(error: &dyn std::fmt::Display) -> Errno {
     tracing::error!("store error: {error}");
     Errno::EIO
@@ -358,6 +626,9 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         }
         if let Err(max) = config.set_max_readahead(MAX_IO_BYTES) {
             let _ = config.set_max_readahead(max);
+        }
+        if let Err(max) = config.set_max_write(MAX_IO_BYTES) {
+            let _ = config.set_max_write(max);
         }
         Ok(())
     }
@@ -460,7 +731,14 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         reply: ReplyOpen,
     ) {
         if !matches!(flags.acc_mode(), OpenAccMode::O_RDONLY) {
-            return reply.error(Errno::EROFS);
+            let opened = self
+                .writable()
+                .and_then(|()| self.node(ino))
+                .and_then(|node| self.open_for_write(&node, flags.0 & O_TRUNC != 0));
+            return match opened {
+                Ok(file) => reply.opened(FileHandle(self.register(file)), FopenFlags::empty()),
+                Err(e) => reply.error(e),
+            };
         }
         let opened = self.node(ino).and_then(|node| self.open_content(&node));
         match opened {
@@ -493,7 +771,7 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
                 let end = start.saturating_add(size as usize).min(bytes.len());
                 Ok(bytes[start..end].to_vec())
             }
-            OpenFile::Local(file) => read_at(file, offset, size),
+            OpenFile::Local(file) | OpenFile::Writable { file, .. } => read_at(file, offset, size),
             OpenFile::Downloading {
                 file,
                 transfer,
@@ -525,8 +803,307 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         _flush: bool,
         reply: ReplyEmpty,
     ) {
-        self.handles().remove(&fh.0);
+        let handle = self.handles().remove(&fh.0);
+        if let Some(handle) = handle
+            && let OpenFile::Writable { inode, .. } = *handle
+        {
+            self.local_changed(inode);
+        }
         reply.ok();
+    }
+
+    fn write(
+        &self,
+        _req: &Request,
+        _ino: INodeNo,
+        fh: FileHandle,
+        offset: u64,
+        data: &[u8],
+        _write_flags: WriteFlags,
+        _flags: OpenFlags,
+        _lock_owner: Option<LockOwner>,
+        reply: ReplyWrite,
+    ) {
+        let Some(handle) = self.handles().get(&fh.0).cloned() else {
+            return reply.error(Errno::EBADF);
+        };
+        let OpenFile::Writable { file, inode } = &*handle else {
+            return reply.error(Errno::EBADF);
+        };
+        let result = file
+            .write_all_at(data, offset)
+            .and_then(|()| file.metadata())
+            .map_err(|e| io_errno(&e))
+            .and_then(|meta| {
+                self.store()
+                    .local_write(*inode, meta.len(), SystemTime::now())
+                    .map_err(|e| store_errno(&e))
+            });
+        match (result, u32::try_from(data.len())) {
+            (Ok(()), Ok(written)) => reply.written(written),
+            (Ok(()), Err(_)) => reply.error(Errno::EOVERFLOW),
+            (Err(e), _) => reply.error(e),
+        }
+    }
+
+    fn create(
+        &self,
+        _req: &Request,
+        parent: INodeNo,
+        name: &OsStr,
+        _mode: u32,
+        _umask: u32,
+        _flags: i32,
+        _kill_suid_gid: bool,
+        _owner: fuser::Owner,
+        reply: ReplyCreate,
+    ) {
+        let created = self.writable().and_then(|()| {
+            let name = name.to_str().ok_or(Errno::EINVAL)?;
+            let node = self
+                .store()
+                .create_local(parent.0, name, NodeKind::File)
+                .map_err(|e| store_errno(&e))?;
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(self.shared.downloads.blob_path(node.inode))
+                .map_err(|e| io_errno(&e))?;
+            Ok((node, file))
+        });
+        match created {
+            Ok((node, file)) => {
+                let attr = self.attr(&node);
+                let fh = self.register(OpenFile::Writable {
+                    file,
+                    inode: node.inode,
+                });
+                reply.created(
+                    &self.ttl(&node),
+                    &attr,
+                    fuser::Generation(0),
+                    FileHandle(fh),
+                    FopenFlags::empty(),
+                );
+                self.hooks.local_change();
+            }
+            Err(e) => reply.error(e),
+        }
+    }
+
+    fn mkdir(
+        &self,
+        _req: &Request,
+        parent: INodeNo,
+        name: &OsStr,
+        _mode: u32,
+        _umask: u32,
+        _owner: fuser::Owner,
+        reply: ReplyEntry,
+    ) {
+        let created = self.writable().and_then(|()| {
+            let name = name.to_str().ok_or(Errno::EINVAL)?;
+            self.store()
+                .create_local(parent.0, name, NodeKind::Directory)
+                .map_err(|e| store_errno(&e))
+        });
+        match created {
+            Ok(node) => {
+                reply.entry(&self.ttl(&node), &self.attr(&node), fuser::Generation(0));
+                self.hooks.local_change();
+            }
+            Err(e) => reply.error(e),
+        }
+    }
+
+    fn unlink(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
+        match self.do_remove(parent, name, false) {
+            Ok(()) => reply.ok(),
+            Err(e) => reply.error(e),
+        }
+    }
+
+    fn rmdir(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
+        match self.do_remove(parent, name, true) {
+            Ok(()) => reply.ok(),
+            Err(e) => reply.error(e),
+        }
+    }
+
+    fn rename(
+        &self,
+        _req: &Request,
+        parent: INodeNo,
+        name: &OsStr,
+        newparent: INodeNo,
+        newname: &OsStr,
+        flags: RenameFlags,
+        _owner: Option<fuser::Owner>,
+        reply: ReplyEmpty,
+    ) {
+        match self.do_rename(parent, name, newparent, newname, flags) {
+            Ok(()) => reply.ok(),
+            Err(e) => reply.error(e),
+        }
+    }
+
+    fn setattr(
+        &self,
+        _req: &Request,
+        ino: INodeNo,
+        _mode: Option<u32>,
+        _uid: Option<u32>,
+        _gid: Option<u32>,
+        size: Option<u64>,
+        _atime: Option<TimeOrNow>,
+        mtime: Option<TimeOrNow>,
+        _ctime: Option<SystemTime>,
+        fh: Option<FileHandle>,
+        _crtime: Option<SystemTime>,
+        _chgtime: Option<SystemTime>,
+        _bkuptime: Option<SystemTime>,
+        _flags: Option<fuser::BsdFileFlags>,
+        _kill_suid_gid: bool,
+        reply: ReplyAttr,
+    ) {
+        // Ownership and permissions are not stored on Drive: accepted and ignored.
+        let result = self.node(ino).and_then(|node| {
+            if let Some(size) = size {
+                self.writable()?;
+                self.do_truncate(&node, size, fh)?;
+            }
+            if let Some(mtime) = mtime {
+                self.writable()?;
+                let time = match mtime {
+                    TimeOrNow::SpecificTime(t) => t,
+                    TimeOrNow::Now => SystemTime::now(),
+                };
+                self.store()
+                    .set_modified(node.inode, time)
+                    .map_err(|e| store_errno(&e))?;
+            }
+            self.node(ino)
+        });
+        match result {
+            Ok(node) => reply.attr(&self.ttl(&node), &self.attr(&node)),
+            Err(e) => reply.error(e),
+        }
+    }
+
+    fn setxattr(
+        &self,
+        _req: &Request,
+        ino: INodeNo,
+        name: &OsStr,
+        value: &[u8],
+        _flags: i32,
+        _position: u32,
+        reply: ReplyEmpty,
+    ) {
+        if name.to_str() != Some(XATTR_PIN) {
+            return reply.error(Errno::EOPNOTSUPP);
+        }
+        let pin = std::str::from_utf8(value)
+            .ok()
+            .and_then(|v| v.trim_end_matches('\0').parse::<Pin>().ok());
+        let Some(pin) = pin else {
+            return reply.error(Errno::EINVAL);
+        };
+        match self
+            .node(ino)
+            .map(|node| self.hooks.set_pin(node.inode, pin))
+        {
+            Ok(Ok(())) => reply.ok(),
+            Ok(Err(e)) => {
+                tracing::warn!("cannot change pin: {e}");
+                reply.error(Errno::EIO);
+            }
+            Err(e) => reply.error(e),
+        }
+    }
+
+    fn removexattr(&self, _req: &Request, ino: INodeNo, name: &OsStr, reply: ReplyEmpty) {
+        if name.to_str() != Some(XATTR_PIN) {
+            return reply.error(Errno::NO_XATTR);
+        }
+        match self
+            .node(ino)
+            .map(|node| self.hooks.set_pin(node.inode, Pin::Inherit))
+        {
+            Ok(Ok(())) => reply.ok(),
+            Ok(Err(_)) => reply.error(Errno::EIO),
+            Err(e) => reply.error(e),
+        }
+    }
+
+    fn mknod(
+        &self,
+        _req: &Request,
+        _parent: INodeNo,
+        _name: &OsStr,
+        _mode: u32,
+        _umask: u32,
+        _rdev: u32,
+        _owner: fuser::Owner,
+        reply: ReplyEntry,
+    ) {
+        reply.error(Errno::EPERM);
+    }
+
+    fn symlink(
+        &self,
+        _req: &Request,
+        _parent: INodeNo,
+        _link_name: &OsStr,
+        _target: &std::path::Path,
+        _owner: fuser::Owner,
+        reply: ReplyEntry,
+    ) {
+        // Drive shortcuts point to items, not paths.
+        reply.error(Errno::EPERM);
+    }
+
+    fn link(
+        &self,
+        _req: &Request,
+        _ino: INodeNo,
+        _newparent: INodeNo,
+        _newname: &OsStr,
+        reply: ReplyEntry,
+    ) {
+        reply.error(Errno::EPERM);
+    }
+
+    fn flush(
+        &self,
+        _req: &Request,
+        _ino: INodeNo,
+        _fh: FileHandle,
+        _lock_owner: LockOwner,
+        reply: ReplyEmpty,
+    ) {
+        reply.ok();
+    }
+
+    fn fsync(
+        &self,
+        _req: &Request,
+        _ino: INodeNo,
+        fh: FileHandle,
+        _datasync: bool,
+        reply: ReplyEmpty,
+    ) {
+        let handle = self.handles().get(&fh.0).cloned();
+        let synced = match handle.as_deref() {
+            Some(OpenFile::Writable { file, .. }) => file.sync_data().map_err(|e| io_errno(&e)),
+            _ => Ok(()),
+        };
+        match synced {
+            Ok(()) => reply.ok(),
+            Err(e) => reply.error(e),
+        }
     }
 
     fn getxattr(&self, _req: &Request, ino: INodeNo, name: &OsStr, size: u32, reply: ReplyXattr) {
@@ -551,9 +1128,19 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
     }
 
     fn statfs(&self, _req: &Request, _ino: INodeNo, reply: ReplyStatfs) {
-        // Read-only in M1: report no free space. M3 will report the Drive quota.
         let files = self.store().attached_count().unwrap_or(0);
-        reply.statfs(0, 0, 0, files, 0, BLOCK_SIZE, 255, BLOCK_SIZE);
+        let quota = *self.shared.quota.lock().expect("quota mutex poisoned");
+        let (blocks, free) = match quota {
+            Some(q) => {
+                let limit = q.limit.unwrap_or(UNLIMITED_BYTES);
+                (
+                    limit / u64::from(BLOCK_SIZE),
+                    limit.saturating_sub(q.used) / u64::from(BLOCK_SIZE),
+                )
+            }
+            None => (0, 0),
+        };
+        reply.statfs(blocks, free, free, files, 0, BLOCK_SIZE, 255, BLOCK_SIZE);
     }
 }
 

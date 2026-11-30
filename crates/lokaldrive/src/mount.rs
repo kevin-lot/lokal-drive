@@ -1,4 +1,4 @@
-//! `lokaldrive mount`: the daemon (read-only until M3).
+//! `lokaldrive mount`: the daemon.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -8,9 +8,12 @@ use anyhow::{Context as _, Result, bail};
 use lokaldrive_core::Store;
 use lokaldrive_core::cache::Downloads;
 use lokaldrive_core::pins::PinKeeper;
+use lokaldrive_core::remote::{Quota, RemoteDrive as _};
 use lokaldrive_core::store::ApplyOutcome;
 use lokaldrive_core::sync::{SyncError, full_resync, initial_sync, poll_changes};
-use lokaldrive_fs::{FsOptions, Invalidator, LokalFs};
+use lokaldrive_core::upload::{Uploader, UploaderConfig, device_name};
+use lokaldrive_core::{Inode, Pin};
+use lokaldrive_fs::{FsOptions, Hooks, Invalidator, LokalFs};
 use lokaldrive_gdrive::DriveClient;
 use tokio::signal::unix::{SignalKind, signal};
 use zbus::fdo::{RequestNameFlags, RequestNameReply};
@@ -25,6 +28,30 @@ const PINNED_DOWNLOADS: usize = 4;
 /// How often the pin keeper retries failed downloads (offline, quota…).
 const PIN_RETRY: Duration = Duration::from_secs(60);
 const ENOTCONN: i32 = 107;
+/// A file is uploaded once it has not been written for this long.
+const UPLOAD_IDLE: Duration = Duration::from_secs(2);
+/// How often the uploader retries changes that failed (offline, quota…).
+const UPLOAD_RETRY: Duration = Duration::from_secs(60);
+/// The quota is refreshed every this many polls.
+const QUOTA_EVERY: u32 = 20;
+
+/// The daemon side of the filesystem's requests.
+struct DaemonHooks {
+    keeper: Arc<PinKeeper<DriveClient>>,
+    uploader: Option<Arc<Uploader<DriveClient>>>,
+}
+
+impl Hooks for DaemonHooks {
+    fn local_change(&self) {
+        if let Some(uploader) = &self.uploader {
+            uploader.wake();
+        }
+    }
+
+    fn set_pin(&self, inode: Inode, pin: Pin) -> Result<(), String> {
+        self.keeper.set_pin(inode, pin).map_err(|e| e.to_string())
+    }
+}
 
 #[allow(clippy::too_many_lines)] // the linear start-up and main loop of the daemon
 pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()> {
@@ -36,6 +63,7 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
     let poll_interval = config.poll_interval()?;
     let full_resync_interval = config.full_resync_interval()?;
     let cache_max_bytes = config.cache_max_bytes()?;
+    let writable = !config.read_only;
 
     // Claim the bus name first: a second daemon must fail before touching anything.
     let bus = zbus::Connection::session()
@@ -79,6 +107,19 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
         Arc::clone(&downloads),
         PINNED_DOWNLOADS,
     ));
+    let uploader = writable.then(|| {
+        Arc::new(Uploader::new(
+            Arc::clone(&remote),
+            Arc::clone(&store),
+            Arc::clone(&downloads),
+            UploaderConfig {
+                idle: UPLOAD_IDLE,
+                max_delete: config.safety.max_delete,
+                device: device_name(),
+            },
+        ))
+    });
+    let quota = Arc::new(Mutex::new(None));
     let sync_state = Arc::new(Mutex::new(SyncState {
         online: true,
         ..SyncState::default()
@@ -88,6 +129,8 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
             dbus::OBJECT_PATH,
             Api {
                 keeper: Arc::clone(&keeper),
+                uploader: uploader.clone(),
+                quota: Arc::clone(&quota),
                 store: Arc::clone(&store),
                 sync: Arc::clone(&sync_state),
                 mount_point: mount_point.clone(),
@@ -104,14 +147,23 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
             ttl: KERNEL_TTL,
             uid: std::os::unix::fs::MetadataExt::uid(&owner),
             gid: std::os::unix::fs::MetadataExt::gid(&owner),
+            writable,
         },
+        Arc::new(DaemonHooks {
+            keeper: Arc::clone(&keeper),
+            uploader: uploader.clone(),
+        }),
     );
     let invalidator = fs.invalidator();
     let mut fuse_config = fuser::Config::default();
     fuse_config.mount_options.extend([
         fuser::MountOption::FSName("lokaldrive".to_owned()),
         fuser::MountOption::Subtype("lokaldrive".to_owned()),
-        fuser::MountOption::RO,
+        if writable {
+            fuser::MountOption::RW
+        } else {
+            fuser::MountOption::RO
+        },
         fuser::MountOption::NoAtime,
         fuser::MountOption::NoDev,
         fuser::MountOption::NoSuid,
@@ -122,15 +174,25 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
         .with_context(|| format!("cannot mount {}", mount_point.display()))?;
     let notifier = session.notifier();
     println!(
-        "My Drive is mounted read-only at {} (Ctrl+C to unmount).",
+        "My Drive is mounted {} at {} (Ctrl+C to unmount).",
+        if writable { "read-write" } else { "read-only" },
         mount_point.display()
     );
 
     let keeper_task = tokio::spawn(Arc::clone(&keeper).run(PIN_RETRY));
+    let uploader_task = uploader.as_ref().map(|uploader| {
+        let invalidator = invalidator.clone();
+        let notifier = notifier.clone();
+        tokio::spawn(Arc::clone(uploader).run(UPLOAD_RETRY, move |outcome| {
+            // Conflict copies renamed local files: the kernel must forget the old names.
+            invalidator.apply(&notifier, &outcome);
+        }))
+    });
     // In its own task so that a long full resync never delays shutdown.
     let sync_task = tokio::spawn(sync_loop(SyncLoop {
         remote,
         store,
+        quota,
         state: sync_state,
         invalidator,
         notifier,
@@ -149,6 +211,10 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
     }
 
     keeper_task.abort();
+    if let Some(task) = uploader_task {
+        // Pending changes are in the local state: they are sent at the next start.
+        task.abort();
+    }
     drop(bus);
     println!("Unmounting…");
     tokio::task::spawn_blocking(move || session.umount_and_join())
@@ -166,6 +232,7 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
 struct SyncLoop {
     remote: Arc<DriveClient>,
     store: Arc<Mutex<Store>>,
+    quota: Arc<Mutex<Option<Quota>>>,
     state: Arc<Mutex<SyncState>>,
     invalidator: Invalidator<DriveClient>,
     notifier: fuser::Notifier,
@@ -178,8 +245,19 @@ struct SyncLoop {
 async fn sync_loop(ctx: SyncLoop) -> Result<()> {
     let mut ticker = tokio::time::interval(ctx.poll_interval);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut polls = 0u32;
     loop {
         ticker.tick().await;
+        if polls.is_multiple_of(QUOTA_EVERY) {
+            match ctx.remote.quota().await {
+                Ok(quota) => {
+                    *ctx.quota.lock().expect("quota mutex poisoned") = Some(quota);
+                    ctx.invalidator.set_quota(quota);
+                }
+                Err(e) => tracing::debug!("cannot read the quota: {e}"),
+            }
+        }
+        polls = polls.wrapping_add(1);
         let last = ctx.store.lock().expect("store").last_full_sync()?;
         let due = last.is_none_or(|last| {
             SystemTime::now()

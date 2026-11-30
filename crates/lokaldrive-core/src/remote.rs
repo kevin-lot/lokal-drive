@@ -1,6 +1,7 @@
 //! What the sync engine needs from Google Drive, independent of HTTP.
 
 use std::future::Future;
+use std::path::Path;
 use std::time::SystemTime;
 
 pub const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
@@ -138,6 +139,14 @@ impl RemoteError {
     }
 }
 
+/// Storage space of the account.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Quota {
+    pub used: u64,
+    /// `None` for unlimited plans.
+    pub limit: Option<u64>,
+}
+
 /// Receives downloaded bytes in order.
 pub type Sink<'a> = &'a mut (dyn FnMut(&[u8]) -> std::io::Result<()> + Send);
 
@@ -164,4 +173,44 @@ pub trait RemoteDrive: Send + Sync + 'static {
         file_id: &str,
         sink: Sink<'_>,
     ) -> impl Future<Output = Result<(), RemoteError>> + Send;
+
+    /// Current metadata of an item; `None` if it no longer exists.
+    fn get_item(
+        &self,
+        file_id: &str,
+    ) -> impl Future<Output = Result<Option<RemoteItem>, RemoteError>> + Send;
+
+    fn create_folder(
+        &self,
+        parent_id: &str,
+        name: &str,
+    ) -> impl Future<Output = Result<RemoteItem, RemoteError>> + Send;
+
+    /// Creates a file with the content of `source`.
+    fn upload_new(
+        &self,
+        parent_id: &str,
+        name: &str,
+        source: &Path,
+    ) -> impl Future<Output = Result<RemoteItem, RemoteError>> + Send;
+
+    /// Replaces the content of an existing file (a new revision of the same file).
+    fn upload_content(
+        &self,
+        file_id: &str,
+        source: &Path,
+    ) -> impl Future<Output = Result<RemoteItem, RemoteError>> + Send;
+
+    /// Renames an item and, with `move_from_to = Some((old_parent, new_parent))`, moves it.
+    fn update_metadata(
+        &self,
+        file_id: &str,
+        name: &str,
+        move_from_to: Option<(&str, &str)>,
+    ) -> impl Future<Output = Result<RemoteItem, RemoteError>> + Send;
+
+    /// Moves an item to the Drive trash (recoverable for 30 days). Succeeds if it is gone.
+    fn trash(&self, file_id: &str) -> impl Future<Output = Result<(), RemoteError>> + Send;
+
+    fn quota(&self) -> impl Future<Output = Result<Quota, RemoteError>> + Send;
 }

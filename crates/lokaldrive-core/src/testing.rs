@@ -10,7 +10,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use md5::{Digest, Md5};
 
 use crate::remote::{
-    ChangesPage, FOLDER_MIME, RemoteChange, RemoteDrive, RemoteError, RemoteItem, Sink,
+    ChangesPage, FOLDER_MIME, Quota, RemoteChange, RemoteDrive, RemoteError, RemoteItem, Sink,
 };
 
 pub const ROOT_ID: &str = "root-id";
@@ -45,6 +45,9 @@ struct State {
     contents: BTreeMap<String, Vec<u8>>,
     log: Vec<RemoteChange>,
     failing_downloads: bool,
+    failing_uploads: bool,
+    /// Write operations received, for assertions (`"create:name"`, `"update:id"`…).
+    writes: Vec<String>,
 }
 
 impl State {
@@ -154,6 +157,47 @@ impl FakeDrive {
         });
     }
 
+    /// Makes uploads and metadata writes fail (simulates network errors).
+    pub fn fail_uploads(&self, fail: bool) {
+        self.state().failing_uploads = fail;
+    }
+
+    /// Current metadata of an item, trashed or not.
+    pub fn item(&self, id: &str) -> Option<RemoteItem> {
+        self.state().items.get(id).cloned()
+    }
+
+    pub fn content(&self, id: &str) -> Option<Vec<u8>> {
+        self.state().contents.get(id).cloned()
+    }
+
+    /// Non-trashed children of a folder, by name.
+    pub fn children(&self, parent: &str) -> Vec<RemoteItem> {
+        let mut children: Vec<_> = self
+            .state()
+            .items
+            .values()
+            .filter(|i| !i.trashed && i.parents.first().map(String::as_str) == Some(parent))
+            .cloned()
+            .collect();
+        children.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+        children
+    }
+
+    /// Write operations received so far.
+    pub fn writes(&self) -> Vec<String> {
+        self.state().writes.clone()
+    }
+
+    fn check_writable(&self, op: String) -> Result<(), RemoteError> {
+        let mut s = self.state();
+        if s.failing_uploads {
+            return Err(RemoteError::transient("network unreachable"));
+        }
+        s.writes.push(op);
+        Ok(())
+    }
+
     /// Makes downloads fail (simulates network errors).
     pub fn fail_downloads(&self, fail: bool) {
         self.state().failing_downloads = fail;
@@ -208,6 +252,77 @@ impl RemoteDrive for FakeDrive {
                 next_page_token: None,
                 new_start_page_token: Some(end.to_string()),
             }
+        })
+    }
+
+    async fn get_item(&self, file_id: &str) -> Result<Option<RemoteItem>, RemoteError> {
+        Ok(self.item(file_id))
+    }
+
+    async fn create_folder(&self, parent_id: &str, name: &str) -> Result<RemoteItem, RemoteError> {
+        self.check_writable(format!("mkdir:{name}"))?;
+        let id = self.create_folder(parent_id, name);
+        Ok(self.item(&id).expect("just created"))
+    }
+
+    async fn upload_new(
+        &self,
+        parent_id: &str,
+        name: &str,
+        source: &std::path::Path,
+    ) -> Result<RemoteItem, RemoteError> {
+        self.check_writable(format!("create:{name}"))?;
+        let data = std::fs::read(source).map_err(|e| RemoteError::permanent(e.to_string()))?;
+        let id = self.create_file(parent_id, name, &data);
+        Ok(self.item(&id).expect("just created"))
+    }
+
+    async fn upload_content(
+        &self,
+        file_id: &str,
+        source: &std::path::Path,
+    ) -> Result<RemoteItem, RemoteError> {
+        self.check_writable(format!("update:{file_id}"))?;
+        let data = std::fs::read(source).map_err(|e| RemoteError::permanent(e.to_string()))?;
+        if self.item(file_id).is_none() {
+            return Err(RemoteError::permanent("File not found"));
+        }
+        self.update_content(file_id, &data);
+        Ok(self.item(file_id).expect("exists"))
+    }
+
+    async fn update_metadata(
+        &self,
+        file_id: &str,
+        name: &str,
+        move_from_to: Option<(&str, &str)>,
+    ) -> Result<RemoteItem, RemoteError> {
+        self.check_writable(format!("meta:{file_id}:{name}"))?;
+        if self.item(file_id).is_none() {
+            return Err(RemoteError::permanent("File not found"));
+        }
+        self.modify(file_id, |i| {
+            name.clone_into(&mut i.name);
+            if let Some((_, to)) = move_from_to {
+                i.parents = vec![to.to_owned()];
+            }
+        });
+        Ok(self.item(file_id).expect("exists"))
+    }
+
+    async fn trash(&self, file_id: &str) -> Result<(), RemoteError> {
+        self.check_writable(format!("trash:{file_id}"))?;
+        if self.item(file_id).is_some() {
+            self.trash(file_id);
+        }
+        Ok(())
+    }
+
+    async fn quota(&self) -> Result<Quota, RemoteError> {
+        let used = self.state().contents.values().map(|c| c.len() as u64).sum();
+        Ok(Quota {
+            used,
+            limit: Some(15 << 30),
         })
     }
 

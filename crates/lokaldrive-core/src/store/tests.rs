@@ -349,7 +349,7 @@ fn cache_accounting() {
             file_id: "b".into(),
         },
     );
-    assert_eq!(outcome.dropped_blobs, ["b"]);
+    assert_eq!(outcome.dropped_blobs, [b.inode]);
 }
 
 // ---------------------------------------------------------------------------------------------

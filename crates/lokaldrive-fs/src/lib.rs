@@ -3,4 +3,4 @@
 mod fs;
 pub mod mount_check;
 
-pub use fs::{FsOptions, Invalidator, LokalFs, XATTR_PIN, XATTR_STATE};
+pub use fs::{FsOptions, Hooks, Invalidator, LokalFs, NoHooks, XATTR_PIN, XATTR_STATE};

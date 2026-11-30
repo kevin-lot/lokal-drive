@@ -67,6 +67,12 @@ enum Command {
     },
     /// Show what the daemon is doing.
     Status,
+    /// Send the local deletions held back by the safety limit (`[safety] max_delete`).
+    Resume {
+        /// Confirms that the pending deletions are intended.
+        #[arg(long, required = true)]
+        confirm: bool,
+    },
     /// Check that this system supports what Lokal Drive needs.
     Doctor,
 }
@@ -112,6 +118,15 @@ async fn run(command: Command) -> Result<()> {
         Command::Unpin { paths } => set_pin(&paths, "inherit").await,
         Command::Free { paths } => set_pin(&paths, "online-only").await,
         Command::Status => status().await,
+        Command::Resume { .. } => {
+            dbus::connect()
+                .await?
+                .confirm_deletions()
+                .await
+                .map_err(daemon_error)?;
+            println!("Pending deletions will be sent to the Drive trash.");
+            Ok(())
+        }
         Command::Doctor => doctor().await,
     }
 }
@@ -354,7 +369,15 @@ async fn status() -> Result<()> {
     let json = daemon.status().await.map_err(daemon_error)?;
     let s: dbus::Status =
         serde_json::from_str(&json).context("unexpected status from the daemon")?;
-    println!("Mounted at   {}", s.mount_point);
+    println!(
+        "Mounted at   {} ({})",
+        s.mount_point,
+        if s.read_only {
+            "read-only"
+        } else {
+            "read-write"
+        }
+    );
     println!("Items        {}", s.items);
     if s.online {
         println!("Connection   online, last sync {}", ago(s.last_sync));
@@ -387,6 +410,41 @@ async fn status() -> Result<()> {
         human_size(s.evictable_bytes),
         human_size(s.cache_max_bytes)
     );
+    if let Some(used) = s.quota_used {
+        let limit = s
+            .quota_limit
+            .map_or_else(|| "unlimited".to_owned(), human_size);
+        println!("Drive space  {} used of {limit}", human_size(used));
+    }
+    let pending = s.pending_folders + s.pending_uploads + s.pending_renames + s.pending_deletions;
+    if !s.read_only {
+        if pending == 0 {
+            println!("Local changes all sent to Drive");
+        } else {
+            println!(
+                "Local changes {} to upload ({}), {} new folders, {} renames, {} deletions",
+                s.pending_uploads,
+                human_size(s.pending_upload_bytes),
+                s.pending_folders,
+                s.pending_renames,
+                s.pending_deletions
+            );
+        }
+    }
+    if let Some(count) = s.deletions_paused {
+        println!(
+            "PAUSED       {count} deletions wait for confirmation: `lokaldrive resume --confirm`"
+        );
+    }
+    if !s.conflicts.is_empty() {
+        println!("Conflicts    (both sides edited; your version was kept as a copy)");
+        for name in &s.conflicts {
+            println!("  {name}");
+        }
+    }
+    for (name, error) in &s.upload_failures {
+        println!("  not sent: {name}: {error}");
+    }
     if !s.pin_failures.is_empty() {
         println!("Problems:");
         for (name, error) in &s.pin_failures {
