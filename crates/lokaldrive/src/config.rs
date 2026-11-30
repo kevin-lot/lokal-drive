@@ -13,6 +13,8 @@ pub struct Config {
     pub mount_point: String,
     /// How often the change log is polled (e.g. `15s`).
     pub poll_interval: String,
+    /// How often a complete listing double-checks the change log (e.g. `24h`).
+    pub full_resync_interval: String,
     pub cache: CacheConfig,
 }
 
@@ -28,6 +30,7 @@ impl Default for Config {
         Self {
             mount_point: "~/LokalDrive".to_owned(),
             poll_interval: "15s".to_owned(),
+            full_resync_interval: "24h".to_owned(),
             cache: CacheConfig::default(),
         }
     }
@@ -58,6 +61,7 @@ impl Config {
 
     fn validate(&self) -> Result<()> {
         self.poll_interval()?;
+        self.full_resync_interval()?;
         self.cache_max_bytes()?;
         Ok(())
     }
@@ -71,6 +75,20 @@ impl Config {
             .with_context(|| format!("invalid poll_interval {:?}", self.poll_interval))?;
         if interval < Duration::from_secs(5) {
             bail!("poll_interval must be at least 5s");
+        }
+        Ok(interval)
+    }
+
+    pub fn full_resync_interval(&self) -> Result<Duration> {
+        let interval =
+            humantime::parse_duration(&self.full_resync_interval).with_context(|| {
+                format!(
+                    "invalid full_resync_interval {:?}",
+                    self.full_resync_interval
+                )
+            })?;
+        if interval < Duration::from_secs(3600) {
+            bail!("full_resync_interval must be at least 1h");
         }
         Ok(interval)
     }

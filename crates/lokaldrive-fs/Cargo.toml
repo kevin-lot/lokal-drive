@@ -20,3 +20,4 @@ tracing = "0.1"
 fuser = "0.19"
 lokaldrive-core = { path = "../lokaldrive-core", features = ["testing"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+xattr = "1"

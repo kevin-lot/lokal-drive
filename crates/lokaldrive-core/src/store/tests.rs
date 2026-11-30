@@ -278,6 +278,26 @@ fn state_survives_reopening_and_rejects_another_account() {
 }
 
 #[test]
+fn paths_are_resolved_through_local_names() {
+    let mut store = loaded(vec![
+        folder("f", ROOT_ID, "Docs", 1),
+        file("a", "f", "r.pdf", 2),
+        file("b", "f", "r.pdf", 3),
+    ]);
+    let b = store.get_by_file_id("b").unwrap().unwrap().inode;
+    assert_eq!(store.path_of(b).unwrap().unwrap(), ["Docs", "r (2).pdf"]);
+    assert_eq!(
+        store.path_of(ROOT_INODE).unwrap().unwrap(),
+        Vec::<String>::new()
+    );
+    change(
+        &mut store,
+        RemoteChange::Changed(file("b", "elsewhere", "r.pdf", 3)),
+    );
+    assert_eq!(store.path_of(b).unwrap(), None, "detached");
+}
+
+#[test]
 fn inodes_are_never_reused() {
     let mut store = loaded(vec![file("a", ROOT_ID, "a.pdf", 1)]);
     let first = store.get_by_file_id("a").unwrap().unwrap().inode;
@@ -538,5 +558,313 @@ proptest! {
         drop(store);
         let reopened = Store::open(&path).unwrap();
         prop_assert_eq!(snapshot(&reopened), expected);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pinning (PLAN.md §5.2).
+
+fn node(store: &Store, file_id: &str) -> Node {
+    store.get_by_file_id(file_id).unwrap().unwrap()
+}
+
+fn pinned_tree() -> Store {
+    loaded(vec![
+        folder("docs", ROOT_ID, "Documents", 1),
+        folder("sub", "docs", "Sub", 2),
+        file("deep", "sub", "deep.pdf", 3),
+        file("top", "docs", "top.pdf", 4),
+        file("outside", ROOT_ID, "outside.pdf", 5),
+    ])
+}
+
+#[test]
+fn pinning_a_folder_pins_everything_inside_and_new_arrivals() {
+    let mut store = pinned_tree();
+    store
+        .set_pin(node(&store, "docs").inode, Pin::Pinned)
+        .unwrap();
+    for id in ["docs", "sub", "deep", "top"] {
+        assert!(node(&store, id).pinned, "{id} should be pinned");
+    }
+    assert!(!node(&store, "outside").pinned);
+
+    change(
+        &mut store,
+        RemoteChange::Changed(file("new", "sub", "new.pdf", 6)),
+    );
+    assert!(
+        node(&store, "new").pinned,
+        "a file arriving in a pinned folder is pinned"
+    );
+
+    change(
+        &mut store,
+        RemoteChange::Changed(file("deep", ROOT_ID, "deep.pdf", 3)),
+    );
+    assert!(
+        !node(&store, "deep").pinned,
+        "moved out of the pinned folder"
+    );
+    change(
+        &mut store,
+        RemoteChange::Changed(file("outside", "sub", "outside.pdf", 5)),
+    );
+    assert!(
+        node(&store, "outside").pinned,
+        "moved into the pinned folder"
+    );
+}
+
+#[test]
+fn online_only_is_an_exception_until_the_folder_is_pinned_again() {
+    let mut store = pinned_tree();
+    let docs = node(&store, "docs").inode;
+    store.set_pin(docs, Pin::Pinned).unwrap();
+    store
+        .set_pin(node(&store, "sub").inode, Pin::OnlineOnly)
+        .unwrap();
+    assert!(!node(&store, "sub").pinned && !node(&store, "deep").pinned);
+    assert!(node(&store, "top").pinned);
+
+    store.set_pin(docs, Pin::Pinned).unwrap();
+    assert_eq!(
+        node(&store, "sub").pin,
+        Pin::Inherit,
+        "explicit settings inside are reset"
+    );
+    assert!(node(&store, "deep").pinned);
+
+    store.set_pin(docs, Pin::Inherit).unwrap();
+    assert!(!node(&store, "deep").pinned);
+}
+
+#[test]
+fn trashed_and_restored_folders_recover_their_pin() {
+    let mut store = pinned_tree();
+    store
+        .set_pin(node(&store, "docs").inode, Pin::Pinned)
+        .unwrap();
+    let mut trashed = folder("sub", "docs", "Sub", 2);
+    trashed.trashed = true;
+    change(&mut store, RemoteChange::Changed(trashed));
+    assert!(!node(&store, "deep").pinned, "detached content is not kept");
+    change(
+        &mut store,
+        RemoteChange::Changed(folder("sub", "docs", "Sub", 2)),
+    );
+    assert!(node(&store, "deep").pinned);
+}
+
+#[test]
+fn pinned_content_tracking_and_eviction_exclusion() {
+    let mut store = pinned_tree();
+    store
+        .set_pin(node(&store, "docs").inode, Pin::Pinned)
+        .unwrap();
+    let mut missing: Vec<_> = store
+        .pinned_missing()
+        .unwrap()
+        .into_iter()
+        .map(|n| n.file_id)
+        .collect();
+    missing.sort();
+    assert_eq!(missing, ["deep", "top"]);
+
+    let deep = node(&store, "deep");
+    store
+        .set_cached(deep.inode, &deep.content_key().unwrap(), 10)
+        .unwrap();
+    let outside = node(&store, "outside");
+    store
+        .set_cached(outside.inode, &outside.content_key().unwrap(), 5)
+        .unwrap();
+    let ids: Vec<_> = store
+        .pinned_missing()
+        .unwrap()
+        .into_iter()
+        .map(|n| n.file_id)
+        .collect();
+    assert_eq!(ids, ["top"]);
+
+    assert_eq!(store.cache_usage().unwrap(), 15);
+    assert_eq!(
+        store.evictable_usage().unwrap(),
+        5,
+        "pinned content is outside the budget"
+    );
+    let lru: Vec<_> = store
+        .cached_lru()
+        .unwrap()
+        .into_iter()
+        .map(|e| e.file_id)
+        .collect();
+    assert_eq!(lru, ["outside"]);
+
+    let mut edited = file("deep", "sub", "deep.pdf", 3);
+    edited.md5 = Some("changed".into());
+    change(&mut store, RemoteChange::Changed(edited));
+    let mut ids: Vec<_> = store
+        .pinned_missing()
+        .unwrap()
+        .into_iter()
+        .map(|n| n.file_id)
+        .collect();
+    ids.sort();
+    assert_eq!(
+        ids,
+        ["deep", "top"],
+        "a remote edit makes the pinned copy stale"
+    );
+
+    let stats = store.pin_stats().unwrap();
+    assert_eq!((stats.files, stats.missing_files), (2, 2));
+    let docs = node(&store, "docs").inode;
+    let subtree: Vec<_> = store
+        .cached_in_subtree(docs)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.file_id)
+        .collect();
+    assert_eq!(subtree, ["deep"]);
+}
+
+#[test]
+fn resolve_and_unknown_nodes() {
+    let mut store = pinned_tree();
+    assert_eq!(store.resolve(&[]).unwrap().unwrap().inode, ROOT_INODE);
+    assert_eq!(
+        store
+            .resolve(&["Documents", "Sub", "deep.pdf"])
+            .unwrap()
+            .unwrap()
+            .file_id,
+        "deep"
+    );
+    assert!(store.resolve(&["Documents", "nope"]).unwrap().is_none());
+    assert!(matches!(
+        store.set_pin(9999, Pin::Pinned),
+        Err(StoreError::UnknownNode(9999))
+    ));
+    store.set_pin(ROOT_INODE, Pin::Pinned).unwrap();
+    assert!(
+        node(&store, "outside").pinned,
+        "the whole drive can be pinned"
+    );
+}
+
+#[derive(Debug, Clone)]
+enum PinOp {
+    Folder { parent: usize },
+    File { parent: usize },
+    Move { target: usize, parent: usize },
+    Pin { target: usize, pin: u8 },
+    Delete { target: usize },
+}
+
+fn pin_op() -> impl Strategy<Value = PinOp> {
+    prop_oneof![
+        2 => any::<usize>().prop_map(|parent| PinOp::Folder { parent }),
+        3 => any::<usize>().prop_map(|parent| PinOp::File { parent }),
+        2 => (any::<usize>(), any::<usize>()).prop_map(|(target, parent)| PinOp::Move { target, parent }),
+        3 => (any::<usize>(), 0u8..3).prop_map(|(target, pin)| PinOp::Pin { target, pin }),
+        1 => any::<usize>().prop_map(|target| PinOp::Delete { target }),
+    ]
+}
+
+/// Every visible node's effective pin must equal the one recomputed from its ancestors, and
+/// nothing invisible may be pinned.
+fn check_pins(store: &Store, ids: &[String]) -> std::result::Result<(), TestCaseError> {
+    let root = store.get(ROOT_INODE).unwrap().unwrap();
+    let mut queue = vec![(root.inode, root.pin == Pin::Pinned)];
+    prop_assert_eq!(root.pinned, root.pin == Pin::Pinned);
+    let mut visited = HashSet::new();
+    while let Some((dir, dir_pinned)) = queue.pop() {
+        for child in store.children(dir).unwrap() {
+            visited.insert(child.inode);
+            let expected = match child.pin {
+                Pin::Pinned => true,
+                Pin::OnlineOnly => false,
+                Pin::Inherit => dir_pinned,
+            };
+            prop_assert_eq!(child.pinned, expected, "{}", child.name);
+            if child.kind == NodeKind::Directory {
+                queue.push((child.inode, expected));
+            }
+        }
+    }
+    prop_assert_eq!(visited.len() as u64, store.attached_count().unwrap());
+    for id in ids {
+        if let Some(n) = store.get_by_file_id(id).unwrap()
+            && !visited.contains(&n.inode)
+        {
+            prop_assert!(!n.pinned, "invisible {} is pinned", n.name);
+        }
+    }
+    Ok(())
+}
+
+proptest! {
+    #[test]
+    fn effective_pins_follow_the_tree(ops in prop::collection::vec(pin_op(), 1..40)) {
+        let mut store = loaded(vec![]);
+        // (file id, is folder, parent id)
+        let mut items: Vec<(String, bool, String)> = Vec::new();
+        let folders = |items: &[(String, bool, String)]| -> Vec<String> {
+            std::iter::once(ROOT_ID.to_owned())
+                .chain(items.iter().filter(|i| i.1).map(|i| i.0.clone()))
+                .collect()
+        };
+        for (seq, op) in ops.into_iter().enumerate() {
+            let seq = seq as u64 + 1;
+            let candidates = folders(&items);
+            let change = match op {
+                PinOp::Folder { parent } | PinOp::File { parent } => {
+                    let is_folder = matches!(op, PinOp::Folder { .. });
+                    let parent = candidates[parent % candidates.len()].clone();
+                    let id = format!("n{seq}");
+                    items.push((id.clone(), is_folder, parent.clone()));
+                    let mime = if is_folder { FOLDER_MIME } else { PDF };
+                    Some(RemoteChange::Changed(item(&id, &parent, &id, mime, seq)))
+                }
+                _ if items.is_empty() => None,
+                PinOp::Move { target, parent } => {
+                    let index = target % items.len();
+                    let parent = candidates[parent % candidates.len()].clone();
+                    // Drive forbids cycles: never move a folder into itself or its subtree.
+                    let mut ancestor = Some(parent.clone());
+                    let mut cycle = false;
+                    while let Some(a) = ancestor {
+                        if a == items[index].0 { cycle = true; break; }
+                        ancestor = items.iter().find(|i| i.0 == a).map(|i| i.2.clone());
+                    }
+                    if cycle { None } else {
+                        items[index].2 = parent.clone();
+                        let (id, is_folder, _) = &items[index];
+                        let mime = if *is_folder { FOLDER_MIME } else { PDF };
+                        Some(RemoteChange::Changed(item(id, &parent, id, mime, seq)))
+                    }
+                }
+                PinOp::Pin { target, pin } => {
+                    let (id, _, _) = &items[target % items.len()];
+                    let pin = [Pin::Inherit, Pin::Pinned, Pin::OnlineOnly][pin as usize];
+                    if let Some(n) = store.get_by_file_id(id).unwrap() {
+                        let visible = store.path_of(n.inode).unwrap().is_some();
+                        let result = store.set_pin(n.inode, pin);
+                        prop_assert_eq!(result.is_ok(), visible, "only visible items can be pinned");
+                    }
+                    None
+                }
+                PinOp::Delete { target } => {
+                    let (id, _, _) = items.remove(target % items.len());
+                    Some(RemoteChange::Removed { file_id: id })
+                }
+            };
+            if let Some(change) = change {
+                store.apply_changes(&[change], &seq.to_string()).unwrap();
+            }
+            let ids: Vec<String> = (1..=seq).map(|i| format!("n{i}")).collect();
+            check_pins(&store, &ids)?;
+        }
     }
 }

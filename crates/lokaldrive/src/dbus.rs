@@ -1,0 +1,205 @@
+//! D-Bus control interface of the daemon, and its client side.
+//!
+//! The CLI, file manager extensions and the future GUI all go through this interface
+//! (`PLAN.md` §3): none of them touches the daemon's state directly.
+
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context as _, Result, bail};
+use lokaldrive_core::pins::PinKeeper;
+use lokaldrive_core::{Inode, Pin, Store};
+use lokaldrive_gdrive::DriveClient;
+use serde::{Deserialize, Serialize};
+use zbus::{fdo, interface, proxy};
+
+pub const BUS_NAME: &str = "org.lokaldrive.Daemon";
+pub const OBJECT_PATH: &str = "/org/lokaldrive/Daemon";
+
+/// Connectivity as seen by the sync loop.
+#[derive(Debug, Default)]
+pub struct SyncState {
+    pub online: bool,
+    pub last_sync: Option<SystemTime>,
+    pub last_error: Option<String>,
+}
+
+/// Snapshot returned by `Status`, serialised as JSON so the interface can evolve freely.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Status {
+    pub mount_point: String,
+    pub items: u64,
+    pub online: bool,
+    pub last_sync: Option<u64>,
+    pub last_full_sync: Option<u64>,
+    pub last_error: Option<String>,
+    pub cache_bytes: u64,
+    pub evictable_bytes: u64,
+    pub cache_max_bytes: u64,
+    pub pinned_files: u64,
+    pub pinned_bytes: u64,
+    pub pinned_missing_files: u64,
+    pub pinned_missing_bytes: u64,
+    /// `(name, error)` of pinned files that could not be downloaded.
+    pub pin_failures: Vec<(String, String)>,
+}
+
+pub struct Api {
+    pub keeper: Arc<PinKeeper<DriveClient>>,
+    pub store: Arc<Mutex<Store>>,
+    pub sync: Arc<Mutex<SyncState>>,
+    pub mount_point: PathBuf,
+    pub cache_max_bytes: u64,
+}
+
+fn unix_secs(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+impl Api {
+    /// Maps an absolute path inside the mount to its inode.
+    fn resolve(&self, path: &str) -> fdo::Result<Inode> {
+        let relative = Path::new(path)
+            .strip_prefix(&self.mount_point)
+            .map_err(|_| {
+                fdo::Error::InvalidArgs(format!(
+                    "{path} is not inside {}",
+                    self.mount_point.display()
+                ))
+            })?;
+        let mut components = Vec::new();
+        for component in relative.components() {
+            match component {
+                Component::Normal(name) => {
+                    components.push(name.to_str().ok_or_else(|| {
+                        fdo::Error::InvalidArgs(format!("{path}: not valid UTF-8"))
+                    })?);
+                }
+                _ => {
+                    return Err(fdo::Error::InvalidArgs(format!(
+                        "{path}: not a normalised path"
+                    )));
+                }
+            }
+        }
+        let store = self.store.lock().expect("store mutex poisoned");
+        match store.resolve(&components) {
+            Ok(Some(node)) => Ok(node.inode),
+            Ok(None) => Err(fdo::Error::InvalidArgs(format!(
+                "{path}: no such item in Drive"
+            ))),
+            Err(e) => Err(fdo::Error::Failed(e.to_string())),
+        }
+    }
+
+    fn status_snapshot(&self) -> Result<Status> {
+        let report = self.keeper.report();
+        let sync = self.sync.lock().expect("sync mutex poisoned");
+        let store = self.store.lock().expect("store mutex poisoned");
+        let pins = store.pin_stats()?;
+        Ok(Status {
+            mount_point: self.mount_point.display().to_string(),
+            items: store.attached_count()?,
+            online: sync.online,
+            last_sync: sync.last_sync.map(unix_secs),
+            last_full_sync: store.last_full_sync()?.map(unix_secs),
+            last_error: sync.last_error.clone(),
+            cache_bytes: store.cache_usage()?,
+            evictable_bytes: store.evictable_usage()?,
+            cache_max_bytes: self.cache_max_bytes,
+            pinned_files: pins.files,
+            pinned_bytes: pins.bytes,
+            pinned_missing_files: pins.missing_files,
+            pinned_missing_bytes: pins.missing_bytes,
+            pin_failures: report.failures,
+        })
+    }
+}
+
+#[interface(name = "org.lokaldrive.Daemon1")]
+impl Api {
+    /// Sets the pin state (`pinned`, `inherit` or `online-only`) of items given by absolute path.
+    async fn set_pin(&self, paths: Vec<String>, state: String) -> fdo::Result<()> {
+        let pin: Pin = state.parse().map_err(fdo::Error::InvalidArgs)?;
+        let inodes = paths
+            .iter()
+            .map(|p| self.resolve(p))
+            .collect::<fdo::Result<Vec<_>>>()?;
+        let keeper = Arc::clone(&self.keeper);
+        // Large subtrees mean many SQLite updates and file deletions: keep them off the loop.
+        tokio::task::spawn_blocking(move || {
+            inodes
+                .into_iter()
+                .try_for_each(|inode| keeper.set_pin(inode, pin))
+        })
+        .await
+        .map_err(|e| fdo::Error::Failed(e.to_string()))?
+        .map_err(|e| fdo::Error::Failed(e.to_string()))
+    }
+
+    /// Current state of the daemon, as JSON (see `Status`).
+    fn status(&self) -> fdo::Result<String> {
+        let status = self
+            .status_snapshot()
+            .map_err(|e| fdo::Error::Failed(e.to_string()))?;
+        serde_json::to_string(&status).map_err(|e| fdo::Error::Failed(e.to_string()))
+    }
+}
+
+#[proxy(
+    interface = "org.lokaldrive.Daemon1",
+    default_service = "org.lokaldrive.Daemon",
+    default_path = "/org/lokaldrive/Daemon"
+)]
+pub trait Daemon {
+    async fn set_pin(&self, paths: Vec<String>, state: &str) -> zbus::Result<()>;
+    async fn status(&self) -> zbus::Result<String>;
+}
+
+/// Connects to the running daemon, with a clear error when there is none.
+pub async fn connect() -> Result<DaemonProxy<'static>> {
+    let connection = zbus::Connection::session()
+        .await
+        .context("cannot reach the D-Bus session bus")?;
+    let running = fdo::DBusProxy::new(&connection)
+        .await?
+        .name_has_owner(BUS_NAME.try_into()?)
+        .await?;
+    if !running {
+        bail!("the Lokal Drive daemon is not running: start it with `lokaldrive mount`");
+    }
+    Ok(DaemonProxy::new(&connection).await?)
+}
+
+/// Makes a path absolute and removes `.`/`..` without following symlinks (inside the mount,
+/// a symlink is a Drive shortcut: pinning it must not pin its target).
+pub fn normalise(path: &Path) -> Result<String> {
+    let absolute = std::path::absolute(path)?;
+    let mut out = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    out.into_os_string()
+        .into_string()
+        .map_err(|p| anyhow::anyhow!("{}: not valid UTF-8", p.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalises_without_touching_the_filesystem() {
+        assert_eq!(normalise(Path::new("/a/b/../c/./d")).unwrap(), "/a/c/d");
+        assert_eq!(normalise(Path::new("/../x")).unwrap(), "/x");
+        let relative = normalise(Path::new("x")).unwrap();
+        assert!(relative.starts_with('/') && relative.ends_with("/x"));
+    }
+}

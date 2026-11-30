@@ -16,8 +16,9 @@ use crate::remote::{NodeKind, RemoteChange, RemoteItem, google_doc_content, goog
 pub type Inode = u64;
 pub const ROOT_INODE: Inode = 1;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 const META_CHANGE_TOKEN: &str = "changes_page_token";
+const META_LAST_FULL_SYNC: &str = "last_full_sync";
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -29,6 +30,8 @@ pub enum StoreError {
     NewerSchema(i64),
     #[error("the local state is not initialised")]
     NotInitialised,
+    #[error("no such item (inode {0})")]
+    UnknownNode(Inode),
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
@@ -53,6 +56,10 @@ pub struct Node {
     pub shortcut_target: Option<String>,
     /// Content key of the locally cached copy, if any (may be stale).
     pub cached_key: Option<String>,
+    /// Explicit setting on this node.
+    pub pin: Pin,
+    /// Effective setting: kept on this device because of itself or an ancestor.
+    pub pinned: bool,
 }
 
 impl Node {
@@ -120,7 +127,71 @@ pub struct Store {
 }
 
 const NODE_COLUMNS: &str = "inode, file_id, parent_inode, name, local_name, kind, mime_type, \
-     size, modified_ns, created_ns, md5, version, shortcut_target, cached_key";
+     size, modified_ns, created_ns, md5, version, shortcut_target, cached_key, pin, pinned";
+
+/// Whether an item's content is kept on this device (`PLAN.md` §5.2). Folders pass their
+/// setting down to everything inside, unless a descendant has its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Pin {
+    /// Follow the parent folder.
+    Inherit,
+    /// Always keep on this device.
+    Pinned,
+    /// Never keep, even inside a pinned folder.
+    OnlineOnly,
+}
+
+impl Pin {
+    fn to_db(self) -> i64 {
+        match self {
+            Self::Inherit => 0,
+            Self::Pinned => 1,
+            Self::OnlineOnly => 2,
+        }
+    }
+
+    fn from_db(value: i64) -> Self {
+        match value {
+            1 => Self::Pinned,
+            2 => Self::OnlineOnly,
+            _ => Self::Inherit,
+        }
+    }
+
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Inherit => "inherit",
+            Self::Pinned => "pinned",
+            Self::OnlineOnly => "online-only",
+        }
+    }
+}
+
+impl std::str::FromStr for Pin {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<Self, String> {
+        match s {
+            "inherit" => Ok(Self::Inherit),
+            "pinned" => Ok(Self::Pinned),
+            "online-only" => Ok(Self::OnlineOnly),
+            other => Err(format!(
+                "unknown pin state {other:?} (expected inherit, pinned or online-only)"
+            )),
+        }
+    }
+}
+
+/// Totals over effectively pinned files.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PinStats {
+    pub files: u64,
+    pub bytes: u64,
+    /// Pinned files whose current content is not on this device yet.
+    pub missing_files: u64,
+    pub missing_bytes: u64,
+}
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
@@ -169,6 +240,14 @@ impl Store {
                 PRAGMA user_version = 1;",
             )?;
         }
+        if version < 2 {
+            conn.execute_batch(
+                "ALTER TABLE nodes ADD COLUMN pin INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE nodes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+                 CREATE INDEX nodes_pinned ON nodes(pinned) WHERE pinned = 1;
+                 PRAGMA user_version = 2;",
+            )?;
+        }
         Ok(Self { conn })
     }
 
@@ -198,29 +277,93 @@ impl Store {
     ) -> Result<()> {
         let tx = self.conn.transaction()?;
         ensure_root(&tx, root_id)?;
-        let mut by_parent: HashMap<String, Vec<RemoteItem>> = HashMap::new();
-        for item in items.into_iter().filter(|i| !i.trashed && i.id != root_id) {
-            if let Some(parent) = item.parents.first() {
-                by_parent.entry(parent.clone()).or_default().push(item);
-            }
-        }
         let mut outcome = ApplyOutcome::default();
-        let mut queue = VecDeque::from([root_id.to_owned()]);
-        while let Some(folder) = queue.pop_front() {
-            let Some(mut children) = by_parent.remove(&folder) else {
-                continue;
-            };
-            children.sort_by(|a, b| a.created.cmp(&b.created).then_with(|| a.id.cmp(&b.id)));
-            for child in children {
-                if child.kind() == NodeKind::Directory {
-                    queue.push_back(child.id.clone());
-                }
-                upsert(&tx, &child, &mut outcome)?;
-            }
+        for item in reachable_in_order(root_id, items) {
+            upsert(&tx, &item, &mut outcome)?;
         }
+        set_meta(&tx, META_LAST_FULL_SYNC, &now_secs().to_string())?;
         set_meta(&tx, META_CHANGE_TOKEN, change_token)?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Brings the store in line with a complete listing, applying only the differences, so
+    /// unchanged items keep their inode and local name. Catches anything the change log missed.
+    pub fn reconcile(
+        &mut self,
+        root_id: &str,
+        items: Vec<RemoteItem>,
+        change_token: &str,
+    ) -> Result<ApplyOutcome> {
+        match self.root_file_id()? {
+            None => return Err(StoreError::NotInitialised),
+            Some(stored) if stored != root_id => {
+                return Err(StoreError::RootMismatch {
+                    stored,
+                    actual: root_id.to_owned(),
+                });
+            }
+            Some(_) => {}
+        }
+        let remote = reachable_in_order(root_id, items);
+        let remote_ids: std::collections::HashSet<&str> =
+            remote.iter().map(|i| i.id.as_str()).collect();
+        let local = self.snapshot()?;
+
+        let mut removed: Vec<&String> = local
+            .keys()
+            .filter(|id| *id != root_id && !remote_ids.contains(id.as_str()))
+            .collect();
+        removed.sort();
+        let mut changes: Vec<RemoteChange> = removed
+            .into_iter()
+            .map(|id| RemoteChange::Removed {
+                file_id: id.clone(),
+            })
+            .collect();
+        changes.extend(
+            remote
+                .into_iter()
+                .filter(|item| local.get(&item.id).is_none_or(|known| !known.matches(item)))
+                .map(RemoteChange::Changed),
+        );
+        if !changes.is_empty() {
+            tracing::info!(count = changes.len(), "full resync found differences");
+        }
+        let outcome = self.apply_changes(&changes, change_token)?;
+        set_meta(&self.conn, META_LAST_FULL_SYNC, &now_secs().to_string())?;
+        Ok(outcome)
+    }
+
+    /// When the store last matched a complete listing.
+    pub fn last_full_sync(&self) -> Result<Option<SystemTime>> {
+        Ok(get_meta(&self.conn, META_LAST_FULL_SYNC)?
+            .and_then(|v| v.parse::<i64>().ok())
+            .map(|secs| from_ns(secs.saturating_mul(1_000_000_000))))
+    }
+
+    /// Comparable metadata of every node, by file ID.
+    fn snapshot(&self) -> Result<HashMap<String, KnownItem>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT file_id, parent_file_id, parent_inode, name, mime_type, md5, version, \
+             modified_ns, shortcut_target FROM nodes",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                KnownItem {
+                    parent_file_id: r.get(1)?,
+                    attached: r.get::<_, Option<Inode>>(2)?.is_some(),
+                    name: r.get(3)?,
+                    mime_type: r.get(4)?,
+                    md5: r.get(5)?,
+                    version: r.get(6)?,
+                    modified_ns: r.get(7)?,
+                    shortcut_target: r.get(8)?,
+                },
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Applies a batch of changes atomically together with the new change token.
@@ -285,11 +428,42 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Number of attached nodes (the visible tree, root excluded).
+    /// Local path components from the root to `inode` (empty for the root), or `None` if the
+    /// node is detached from the visible tree.
+    pub fn path_of(&self, inode: Inode) -> Result<Option<Vec<String>>> {
+        const MAX_DEPTH: usize = 4096;
+        let mut components = Vec::new();
+        let mut current = inode;
+        while current != ROOT_INODE {
+            if components.len() > MAX_DEPTH {
+                return Ok(None);
+            }
+            let Some(node) = self.get(current)? else {
+                return Ok(None);
+            };
+            match (node.parent_inode, node.local_name) {
+                (Some(parent), Some(name)) => {
+                    components.push(name);
+                    current = parent;
+                }
+                _ => return Ok(None),
+            }
+        }
+        components.reverse();
+        Ok(Some(components))
+    }
+
+    /// Number of items in the visible tree (root excluded). Items inside a detached folder
+    /// keep their parent but are not reachable, so they are not counted.
     pub fn attached_count(&self) -> Result<u64> {
         Ok(self.conn.query_row(
-            "SELECT COUNT(*) FROM nodes WHERE parent_inode IS NOT NULL",
-            [],
+            "WITH RECURSIVE sub(inode) AS (
+                 SELECT ?1
+                 UNION ALL
+                 SELECT n.inode FROM nodes n JOIN sub ON n.parent_inode = sub.inode
+             )
+             SELECT COUNT(*) - 1 FROM sub",
+            [ROOT_INODE],
             |r| r.get(0),
         )?)
     }
@@ -321,7 +495,7 @@ impl Store {
         Ok(())
     }
 
-    /// Total bytes held by the content cache.
+    /// Total bytes held by the content cache, pinned content included.
     pub fn cache_usage(&self) -> Result<u64> {
         Ok(self.conn.query_row(
             "SELECT COALESCE(SUM(cached_size), 0) FROM nodes WHERE cached_key IS NOT NULL",
@@ -330,21 +504,118 @@ impl Store {
         )?)
     }
 
-    /// Cached entries, least recently used first.
+    /// Bytes of evictable (not pinned) cached content: what the cache budget applies to.
+    pub fn evictable_usage(&self) -> Result<u64> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE(SUM(cached_size), 0) FROM nodes \
+             WHERE cached_key IS NOT NULL AND pinned = 0",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Evictable cached entries, least recently used first.
     pub fn cached_lru(&self) -> Result<Vec<CachedEntry>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT inode, file_id, cached_size FROM nodes WHERE cached_key IS NOT NULL \
-             ORDER BY last_access, inode",
+            "SELECT inode, file_id, cached_size FROM nodes \
+             WHERE cached_key IS NOT NULL AND pinned = 0 ORDER BY last_access, inode",
         )?;
-        let rows = stmt.query_map([], |r| {
-            Ok(CachedEntry {
-                inode: r.get(0)?,
-                file_id: r.get(1)?,
-                size: r.get::<_, Option<u64>>(2)?.unwrap_or(0),
-            })
-        })?;
+        let rows = stmt.query_map([], cached_entry)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
+
+    /// Cached entries of `inode` and everything below it.
+    pub fn cached_in_subtree(&self, inode: Inode) -> Result<Vec<CachedEntry>> {
+        let mut stmt = self.conn.prepare_cached(
+            "WITH RECURSIVE sub(inode) AS (
+                 SELECT ?1
+                 UNION ALL
+                 SELECT n.inode FROM nodes n JOIN sub ON n.parent_inode = sub.inode
+             )
+             SELECT inode, file_id, cached_size FROM nodes
+             WHERE inode IN sub AND cached_key IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([inode], cached_entry)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Sets the explicit pin of `inode`. Settings inside it are reset, as on Windows: pinning
+    /// or freeing a folder applies to everything it contains.
+    pub fn set_pin(&mut self, inode: Inode, pin: Pin) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        if !is_visible(&tx, inode)? {
+            return Err(StoreError::UnknownNode(inode));
+        }
+        tx.execute(
+            "WITH RECURSIVE sub(inode) AS (
+                 SELECT inode FROM nodes WHERE parent_inode = ?1
+                 UNION ALL
+                 SELECT n.inode FROM nodes n JOIN sub ON n.parent_inode = sub.inode
+             )
+             UPDATE nodes SET pin = 0 WHERE inode IN sub AND pin != 0",
+            [inode],
+        )?;
+        tx.execute(
+            "UPDATE nodes SET pin = ?2 WHERE inode = ?1",
+            params![inode, pin.to_db()],
+        )?;
+        refresh_pinned(&tx, inode)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Pinned files whose current content is not cached yet.
+    pub fn pinned_missing(&self) -> Result<Vec<Node>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {NODE_COLUMNS} FROM nodes WHERE pinned = 1 AND kind = ?1 \
+             AND parent_inode IS NOT NULL AND {NOT_CURRENT} ORDER BY inode"
+        ))?;
+        let rows = stmt.query_map([NodeKind::File.to_db()], node_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn pin_stats(&self) -> Result<PinStats> {
+        Ok(self.conn.query_row(
+            &format!(
+                "SELECT COUNT(*), COALESCE(SUM(size), 0), \
+                 COALESCE(SUM(CASE WHEN {NOT_CURRENT} THEN 1 ELSE 0 END), 0), \
+                 COALESCE(SUM(CASE WHEN {NOT_CURRENT} THEN size ELSE 0 END), 0) \
+                 FROM nodes WHERE pinned = 1 AND kind = ?1 AND parent_inode IS NOT NULL"
+            ),
+            [NodeKind::File.to_db()],
+            |r| {
+                Ok(PinStats {
+                    files: r.get(0)?,
+                    bytes: r.get(1)?,
+                    missing_files: r.get(2)?,
+                    missing_bytes: r.get(3)?,
+                })
+            },
+        )?)
+    }
+
+    /// Follows local names from the root (`[]` is the root itself).
+    pub fn resolve(&self, components: &[&str]) -> Result<Option<Node>> {
+        let mut node = self.get(ROOT_INODE)?;
+        for component in components {
+            node = match node {
+                Some(parent) => self.lookup(parent.inode, component)?,
+                None => return Ok(None),
+            };
+        }
+        Ok(node)
+    }
+}
+
+/// SQL condition: the cached copy is missing or stale (mirrors [`Node::is_cached`]).
+const NOT_CURRENT: &str = "(cached_key IS NULL OR cached_key IS NOT COALESCE(md5, 'v' || version))";
+
+fn cached_entry(r: &Row<'_>) -> rusqlite::Result<CachedEntry> {
+    Ok(CachedEntry {
+        inode: r.get(0)?,
+        file_id: r.get(1)?,
+        size: r.get::<_, Option<u64>>(2)?.unwrap_or(0),
+    })
 }
 
 fn root_file_id(conn: &Connection) -> Result<Option<String>> {
@@ -355,6 +626,57 @@ fn root_file_id(conn: &Connection) -> Result<Option<String>> {
             |r| r.get(0),
         )
         .optional()?)
+}
+
+/// What the store knows about an item, to detect differences with a listing.
+struct KnownItem {
+    parent_file_id: Option<String>,
+    attached: bool,
+    name: String,
+    mime_type: String,
+    md5: Option<String>,
+    version: Option<i64>,
+    modified_ns: i64,
+    shortcut_target: Option<String>,
+}
+
+impl KnownItem {
+    fn matches(&self, item: &RemoteItem) -> bool {
+        self.attached
+            && self.parent_file_id.as_ref() == item.parents.first()
+            && self.name == item.name
+            && self.mime_type == item.mime_type
+            && self.md5 == item.md5
+            && self.version == item.version
+            && self.modified_ns == to_ns(item.modified)
+            && self.shortcut_target == item.shortcut_target
+    }
+}
+
+/// Non-trashed items reachable from the root, parents before children, siblings by creation
+/// time then ID (so duplicate names are assigned deterministically).
+fn reachable_in_order(root_id: &str, items: Vec<RemoteItem>) -> Vec<RemoteItem> {
+    let mut by_parent: HashMap<String, Vec<RemoteItem>> = HashMap::new();
+    for item in items.into_iter().filter(|i| !i.trashed && i.id != root_id) {
+        if let Some(parent) = item.parents.first() {
+            by_parent.entry(parent.clone()).or_default().push(item);
+        }
+    }
+    let mut ordered = Vec::new();
+    let mut queue = VecDeque::from([root_id.to_owned()]);
+    while let Some(folder) = queue.pop_front() {
+        let Some(mut children) = by_parent.remove(&folder) else {
+            continue;
+        };
+        children.sort_by(|a, b| a.created.cmp(&b.created).then_with(|| a.id.cmp(&b.id)));
+        for child in children {
+            if child.kind() == NodeKind::Directory {
+                queue.push_back(child.id.clone());
+            }
+            ordered.push(child);
+        }
+    }
+    ordered
 }
 
 fn ensure_root(tx: &Transaction<'_>, root_id: &str) -> Result<()> {
@@ -381,6 +703,7 @@ fn ensure_root(tx: &Transaction<'_>, root_id: &str) -> Result<()> {
 }
 
 /// Inserts or updates an item, assigning or keeping its local name per `PLAN.md` §5.1.
+#[allow(clippy::too_many_lines)] // one linear sequence of SQL statements
 fn upsert(tx: &Transaction<'_>, item: &RemoteItem, outcome: &mut ApplyOutcome) -> Result<()> {
     let existing = node_by_file_id(tx, &item.id)?;
     if existing.as_ref().is_some_and(|n| n.inode == ROOT_INODE) {
@@ -426,6 +749,7 @@ fn upsert(tx: &Transaction<'_>, item: &RemoteItem, outcome: &mut ApplyOutcome) -
                 assign_name(tx, inode, parent, &base, outcome)?;
                 outcome.invalidate(Invalidation::Inode(parent));
             }
+            refresh_pinned(tx, inode)?;
             inode
         }
         Some(old) => {
@@ -462,9 +786,12 @@ fn upsert(tx: &Transaction<'_>, item: &RemoteItem, outcome: &mut ApplyOutcome) -
                     base,
                 ],
             )?;
-            if relocated && let Some(parent) = parent_inode {
-                assign_name(tx, old.inode, parent, &base, outcome)?;
-                outcome.invalidate(Invalidation::Inode(parent));
+            if relocated {
+                if let Some(parent) = parent_inode {
+                    assign_name(tx, old.inode, parent, &base, outcome)?;
+                    outcome.invalidate(Invalidation::Inode(parent));
+                }
+                refresh_pinned(tx, old.inode)?;
             }
             let content_changed = old.md5 != item.md5
                 || old.version != item.version
@@ -498,10 +825,18 @@ fn remove(tx: &Transaction<'_>, file_id: &str, outcome: &mut ApplyOutcome) -> Re
         });
         outcome.invalidate(Invalidation::Inode(parent));
     }
+    let children: Vec<Inode> = {
+        let mut stmt = tx.prepare_cached("SELECT inode FROM nodes WHERE parent_inode = ?1")?;
+        let rows = stmt.query_map([node.inode], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
     tx.execute(
         "UPDATE nodes SET parent_inode = NULL, local_name = NULL WHERE parent_inode = ?1",
         [node.inode],
     )?;
+    for child in children {
+        refresh_pinned(tx, child)?;
+    }
     if node.cached_key.is_some() {
         outcome.dropped_blobs.push(node.file_id.clone());
     }
@@ -534,8 +869,72 @@ fn adopt_orphans(
             params![inode, folder],
         )?;
         assign_name(tx, inode, folder, &base, outcome)?;
+        refresh_pinned(tx, inode)?;
         outcome.invalidate(Invalidation::Inode(folder));
     }
+    Ok(())
+}
+
+/// Whether `inode` is reachable from the root (a node inside a detached folder keeps its
+/// parent but is not).
+fn is_visible(conn: &Connection, inode: Inode) -> Result<bool> {
+    let mut current = inode;
+    for _ in 0..4096 {
+        if current == ROOT_INODE {
+            return Ok(true);
+        }
+        let parent: Option<Option<Inode>> = conn
+            .query_row(
+                "SELECT parent_inode FROM nodes WHERE inode = ?1",
+                [current],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match parent {
+            Some(Some(parent)) => current = parent,
+            _ => return Ok(false),
+        }
+    }
+    Ok(false)
+}
+
+/// Recomputes the effective pin of `inode` from its parent, then of its whole subtree.
+/// Detached nodes are never effectively pinned.
+fn refresh_pinned(conn: &Connection, inode: Inode) -> Result<()> {
+    let (pin, parent): (i64, Option<Inode>) = conn.query_row(
+        "SELECT pin, parent_inode FROM nodes WHERE inode = ?1",
+        [inode],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let inherited = match parent {
+        Some(parent) => {
+            conn.query_row("SELECT pinned FROM nodes WHERE inode = ?1", [parent], |r| {
+                r.get::<_, bool>(0)
+            })?
+        }
+        None => false,
+    };
+    let attached = is_visible(conn, inode)?;
+    let effective = attached
+        && match Pin::from_db(pin) {
+            Pin::Pinned => true,
+            Pin::OnlineOnly => false,
+            Pin::Inherit => inherited,
+        };
+    conn.execute(
+        "WITH RECURSIVE sub(inode, eff) AS (
+             SELECT ?1, ?2
+             UNION ALL
+             SELECT n.inode,
+                    CASE WHEN ?3 = 0 THEN 0 WHEN n.pin = 1 THEN 1 WHEN n.pin = 2 THEN 0
+                         ELSE sub.eff END
+             FROM nodes n JOIN sub ON n.parent_inode = sub.inode
+         )
+         UPDATE nodes SET pinned = sub.eff FROM sub
+         WHERE nodes.inode = sub.inode AND nodes.pinned != sub.eff",
+        // A detached subtree is invisible: nothing in it is kept, whatever its own settings.
+        params![inode, effective, attached],
+    )?;
     Ok(())
 }
 
@@ -642,6 +1041,8 @@ fn node_from_row(r: &Row<'_>) -> rusqlite::Result<Node> {
         version: r.get(11)?,
         shortcut_target: r.get(12)?,
         cached_key: r.get(13)?,
+        pin: Pin::from_db(r.get(14)?),
+        pinned: r.get(15)?,
     })
 }
 

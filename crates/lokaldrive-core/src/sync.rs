@@ -70,6 +70,30 @@ pub async fn poll_changes<R: RemoteDrive>(
     }
 }
 
+/// Compares a complete listing with the store and applies the differences.
+///
+/// The change log is reliable but not infallible (missed pages, server-side glitches, a local
+/// state restored from a backup); this periodic pass makes any divergence temporary.
+pub async fn full_resync<R: RemoteDrive>(
+    remote: &R,
+    store: &Mutex<Store>,
+) -> Result<ApplyOutcome, SyncError> {
+    let started = std::time::Instant::now();
+    let token = remote.start_page_token().await?;
+    let root_id = remote.root_id().await?;
+    let items = remote.list_all().await?;
+    let listed = started.elapsed();
+    let count = items.len();
+    let outcome = lock(store).reconcile(&root_id, items, &token)?;
+    tracing::info!(
+        items = count,
+        listing = ?listed,
+        reconcile = ?started.elapsed().saturating_sub(listed),
+        "full resync done"
+    );
+    Ok(outcome)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,6 +164,65 @@ mod tests {
         poll_changes(&drive, &store).await.unwrap();
         let inode = lock(&store).get_by_file_id(&folder).unwrap().unwrap().inode;
         assert_eq!(names(&store, inode), ["x"]);
+    }
+
+    #[tokio::test]
+    async fn full_resync_repairs_missed_changes_and_keeps_stable_names() {
+        let drive = FakeDrive::default();
+        let docs = drive.create_folder(ROOT_ID, "Docs");
+        let a = drive.create_file(&docs, "r.pdf", b"a");
+        let b = drive.create_file(&docs, "r.pdf", b"b");
+        let gone = drive.create_file(ROOT_ID, "gone.txt", b"x");
+        let store = Mutex::new(Store::open_in_memory().unwrap());
+        initial_sync(&drive, &store).await.unwrap();
+        let before = lock(&store).get_by_file_id(&b).unwrap().unwrap();
+        assert_eq!(before.local_name.as_deref(), Some("r (2).pdf"));
+
+        // Changes the log will never deliver: they happen, then the token skips past them.
+        drive.delete(&gone);
+        drive.rename(&a, "renamed.pdf");
+        let new = drive.create_file(&docs, "new.txt", b"n");
+        drive.update_content(&b, b"bb");
+
+        let outcome = full_resync(&drive, &store).await.unwrap();
+        let docs_inode = lock(&store).get_by_file_id(&docs).unwrap().unwrap().inode;
+        assert_eq!(names(&store, ROOT_INODE), ["Docs"]);
+        assert_eq!(
+            names(&store, docs_inode),
+            ["new.txt", "r (2).pdf", "renamed.pdf"]
+        );
+        let after = lock(&store).get_by_file_id(&b).unwrap().unwrap();
+        assert_eq!(after.inode, before.inode, "unchanged identity");
+        assert_eq!(after.local_name, before.local_name, "stable name");
+        assert!(
+            outcome
+                .invalidations
+                .contains(&Invalidation::Inode(after.inode))
+        );
+        assert!(lock(&store).get_by_file_id(&new).unwrap().is_some());
+        assert!(lock(&store).last_full_sync().unwrap().is_some());
+
+        // Nothing differs any more.
+        let outcome = full_resync(&drive, &store).await.unwrap();
+        assert_eq!(outcome, ApplyOutcome::default());
+        // The change log continues from the resync point.
+        let outcome = poll_changes(&drive, &store).await.unwrap();
+        assert_eq!(outcome.invalidations, []);
+    }
+
+    #[tokio::test]
+    async fn full_resync_drops_detached_leftovers() {
+        let drive = FakeDrive::default();
+        let store = Mutex::new(Store::open_in_memory().unwrap());
+        initial_sync(&drive, &store).await.unwrap();
+        // An orphan whose parent never showed up (e.g. shared with me, outside My Drive).
+        let orphan = crate::testing::item("orphan", "elsewhere", "o", "text/plain", 1);
+        lock(&store)
+            .apply_changes(&[crate::RemoteChange::Changed(orphan)], "0")
+            .unwrap();
+        assert!(lock(&store).get_by_file_id("orphan").unwrap().is_some());
+        full_resync(&drive, &store).await.unwrap();
+        assert!(lock(&store).get_by_file_id("orphan").unwrap().is_none());
     }
 
     #[tokio::test]

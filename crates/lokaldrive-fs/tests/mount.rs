@@ -9,10 +9,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fuser::{BackgroundSession, Config, MountOption, Notifier};
-use lokaldrive_core::Store;
 use lokaldrive_core::cache::Downloads;
 use lokaldrive_core::sync::{initial_sync, poll_changes};
 use lokaldrive_core::testing::{FakeDrive, ROOT_ID};
+use lokaldrive_core::{Pin, Store};
 use lokaldrive_fs::{FsOptions, Invalidator, LokalFs};
 
 struct Mounted {
@@ -209,4 +209,92 @@ fn large_directories_are_listed_completely() {
     assert_eq!(names.len(), 3000);
     assert_eq!(names[0], "file-0000.txt");
     assert_eq!(names[2999], "file-2999.txt");
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn shortcuts_are_relative_symlinks() {
+    let drive = FakeDrive::default();
+    let projects = drive.create_folder(ROOT_ID, "Projets");
+    let notes = drive.create_file(&projects, "notes.txt", b"hello");
+    let inbox = drive.create_folder(ROOT_ID, "Inbox");
+    drive.create_shortcut(ROOT_ID, "Raccourci projets", &projects);
+    drive.create_shortcut(&inbox, "notes", &notes);
+    drive.create_shortcut(ROOT_ID, "Hors de Mon Drive", "not-in-my-drive");
+    let m = Mounted::new(drive);
+
+    assert_eq!(m.ls(""), ["Inbox", "Projets", "Raccourci projets"]);
+    assert_eq!(
+        fs::read_link(m.path("Raccourci projets")).unwrap(),
+        PathBuf::from("Projets")
+    );
+    assert_eq!(
+        fs::read_link(m.path("Inbox/notes")).unwrap(),
+        PathBuf::from("../Projets/notes.txt")
+    );
+    assert!(
+        fs::symlink_metadata(m.path("Inbox/notes"))
+            .unwrap()
+            .is_symlink()
+    );
+    // The kernel follows the links.
+    assert_eq!(read(&m.path("Inbox/notes")), b"hello");
+    assert_eq!(m.ls("Raccourci projets"), ["notes.txt"]);
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn pin_state_is_exposed_as_xattrs() {
+    let drive = FakeDrive::default();
+    let docs = drive.create_folder(ROOT_ID, "Documents");
+    drive.create_file(&docs, "a.txt", b"a");
+    drive.create_file(ROOT_ID, "b.txt", b"b");
+    let m = Mounted::new(drive);
+    let get = |path: &str, name: &str| {
+        String::from_utf8(xattr::get(m.path(path), name).unwrap().unwrap()).unwrap()
+    };
+    assert_eq!(get("Documents/a.txt", "user.lokaldrive.state"), "online");
+    assert_eq!(get("Documents", "user.lokaldrive.pin"), "inherit");
+
+    let docs_inode = m
+        .store
+        .lock()
+        .unwrap()
+        .resolve(&["Documents"])
+        .unwrap()
+        .unwrap()
+        .inode;
+    m.store
+        .lock()
+        .unwrap()
+        .set_pin(docs_inode, Pin::Pinned)
+        .unwrap();
+    assert_eq!(get("Documents", "user.lokaldrive.pin"), "pinned");
+    assert_eq!(get("Documents/a.txt", "user.lokaldrive.pin"), "inherit");
+    assert_eq!(
+        get("Documents/a.txt", "user.lokaldrive.state"),
+        "pinned-pending"
+    );
+
+    read(&m.path("b.txt"));
+    let mut cached = false;
+    for _ in 0..100 {
+        if get("b.txt", "user.lokaldrive.state") == "cached" {
+            cached = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        cached,
+        "b.txt should be reported as cached after a full read"
+    );
+
+    let mut names: Vec<_> = xattr::list(m.path("b.txt"))
+        .unwrap()
+        .map(|n| n.into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["user.lokaldrive.pin", "user.lokaldrive.state"]);
+    assert!(xattr::get(m.path("b.txt"), "user.other").unwrap().is_none());
 }

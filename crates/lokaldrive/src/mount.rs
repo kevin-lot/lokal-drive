@@ -1,24 +1,32 @@
-//! `lokaldrive mount`: the daemon (read-only in M1).
+//! `lokaldrive mount`: the daemon (read-only until M3).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result, bail};
 use lokaldrive_core::Store;
 use lokaldrive_core::cache::Downloads;
-use lokaldrive_core::sync::{initial_sync, poll_changes};
-use lokaldrive_fs::{FsOptions, LokalFs};
+use lokaldrive_core::pins::PinKeeper;
+use lokaldrive_core::store::ApplyOutcome;
+use lokaldrive_core::sync::{SyncError, full_resync, initial_sync, poll_changes};
+use lokaldrive_fs::{FsOptions, Invalidator, LokalFs};
 use lokaldrive_gdrive::DriveClient;
 use tokio::signal::unix::{SignalKind, signal};
+use zbus::fdo::{RequestNameFlags, RequestNameReply};
 
 use crate::config::{self, Config};
+use crate::dbus::{self, Api, SyncState};
 
 /// Long kernel cache lifetime: remote changes are invalidated explicitly.
 const KERNEL_TTL: Duration = Duration::from_secs(3600);
 const FUSE_THREADS: usize = 8;
+const PINNED_DOWNLOADS: usize = 4;
+/// How often the pin keeper retries failed downloads (offline, quota…).
+const PIN_RETRY: Duration = Duration::from_secs(60);
 const ENOTCONN: i32 = 107;
 
+#[allow(clippy::too_many_lines)] // the linear start-up and main loop of the daemon
 pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()> {
     let config = Config::load(&config::config_dir()?.join("config.toml"))?;
     let mount_point = match mount_point {
@@ -26,8 +34,25 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
         None => config.mount_point()?,
     };
     let poll_interval = config.poll_interval()?;
-    prepare_mount_point(&mount_point)?;
+    let full_resync_interval = config.full_resync_interval()?;
+    let cache_max_bytes = config.cache_max_bytes()?;
 
+    // Claim the bus name first: a second daemon must fail before touching anything.
+    let bus = zbus::Connection::session()
+        .await
+        .context("cannot reach the D-Bus session bus")?;
+    // Exclusive ownership, without stealing it from a running daemon.
+    let already_running = "Lokal Drive is already running (see `lokaldrive status`)";
+    match bus
+        .request_name_with_flags(dbus::BUS_NAME, RequestNameFlags::DO_NOT_QUEUE)
+        .await
+    {
+        Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => {}
+        Ok(_) | Err(zbus::Error::NameTaken) => bail!(already_running),
+        Err(e) => return Err(e).context("cannot register on the D-Bus session bus"),
+    }
+
+    prepare_mount_point(&mount_point)?;
     let data_dir = config::data_dir()?;
     std::fs::create_dir_all(&data_dir)?;
     let store = Store::open(&data_dir.join("state.db")).context("cannot open the local state")?;
@@ -46,9 +71,31 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
         Arc::clone(&remote),
         Arc::clone(&store),
         config::cache_dir()?.join("blobs"),
-        config.cache_max_bytes()?,
+        cache_max_bytes,
         tokio::runtime::Handle::current(),
     )?);
+    let keeper = Arc::new(PinKeeper::new(
+        Arc::clone(&store),
+        Arc::clone(&downloads),
+        PINNED_DOWNLOADS,
+    ));
+    let sync_state = Arc::new(Mutex::new(SyncState {
+        online: true,
+        ..SyncState::default()
+    }));
+    bus.object_server()
+        .at(
+            dbus::OBJECT_PATH,
+            Api {
+                keeper: Arc::clone(&keeper),
+                store: Arc::clone(&store),
+                sync: Arc::clone(&sync_state),
+                mount_point: mount_point.clone(),
+                cache_max_bytes,
+            },
+        )
+        .await?;
+
     let owner = std::fs::metadata(&mount_point)?;
     let fs = LokalFs::new(
         Arc::clone(&store),
@@ -60,7 +107,6 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
         },
     );
     let invalidator = fs.invalidator();
-
     let mut fuse_config = fuser::Config::default();
     fuse_config.mount_options.extend([
         fuser::MountOption::FSName("lokaldrive".to_owned()),
@@ -80,32 +126,30 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
         mount_point.display()
     );
 
+    let keeper_task = tokio::spawn(Arc::clone(&keeper).run(PIN_RETRY));
+    // In its own task so that a long full resync never delays shutdown.
+    let sync_task = tokio::spawn(sync_loop(SyncLoop {
+        remote,
+        store,
+        state: sync_state,
+        invalidator,
+        notifier,
+        keeper,
+        poll_interval,
+        full_resync_interval,
+    }));
     let mut terminate = signal(SignalKind::terminate())?;
-    let mut ticker = tokio::time::interval(poll_interval);
-    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => break,
-            _ = terminate.recv() => break,
-            _ = ticker.tick() => {
-                match poll_changes(&*remote, &store).await {
-                    Ok(outcome) => {
-                        if !outcome.invalidations.is_empty() {
-                            tracing::info!(count = outcome.invalidations.len(), "remote changes applied");
-                        }
-                        let invalidator = invalidator.clone();
-                        let notifier = notifier.clone();
-                        // Kernel notifications are blocking writes to /dev/fuse.
-                        tokio::task::spawn_blocking(move || invalidator.apply(&notifier, &outcome))
-                            .await?;
-                    }
-                    Err(e) if e.is_transient() => tracing::warn!("sync postponed: {e}"),
-                    Err(e) => tracing::error!("sync failed: {e}"),
-                }
-            }
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = terminate.recv() => {}
+        result = sync_task => {
+            // The loop only ends on an internal failure.
+            result??;
         }
     }
 
+    keeper_task.abort();
+    drop(bus);
     println!("Unmounting…");
     tokio::task::spawn_blocking(move || session.umount_and_join())
         .await?
@@ -116,6 +160,90 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
                 mount_point.display()
             )
         })?;
+    Ok(())
+}
+
+struct SyncLoop {
+    remote: Arc<DriveClient>,
+    store: Arc<Mutex<Store>>,
+    state: Arc<Mutex<SyncState>>,
+    invalidator: Invalidator<DriveClient>,
+    notifier: fuser::Notifier,
+    keeper: Arc<PinKeeper<DriveClient>>,
+    poll_interval: Duration,
+    full_resync_interval: Duration,
+}
+
+/// Polls the change log, with a complete listing when one is due.
+async fn sync_loop(ctx: SyncLoop) -> Result<()> {
+    let mut ticker = tokio::time::interval(ctx.poll_interval);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticker.tick().await;
+        let last = ctx.store.lock().expect("store").last_full_sync()?;
+        let due = last.is_none_or(|last| {
+            SystemTime::now()
+                .duration_since(last)
+                .is_ok_and(|age| age >= ctx.full_resync_interval)
+        });
+        let result = if due {
+            tracing::info!("full resync");
+            full_resync(&*ctx.remote, &ctx.store).await
+        } else {
+            poll_changes(&*ctx.remote, &ctx.store).await
+        };
+        record(&ctx.state, &result);
+        if let Ok(outcome) = result {
+            apply(&ctx.invalidator, &ctx.notifier, outcome, &ctx.keeper).await?;
+        }
+    }
+}
+
+/// Tracks connectivity, logging only transitions so an offline laptop does not flood the log.
+fn record(state: &Mutex<SyncState>, result: &Result<ApplyOutcome, SyncError>) {
+    let mut state = state.lock().expect("sync mutex poisoned");
+    match result {
+        Ok(_) => {
+            if !state.online {
+                tracing::info!("back online");
+            }
+            state.online = true;
+            state.last_sync = Some(SystemTime::now());
+            state.last_error = None;
+        }
+        Err(e) => {
+            if e.is_transient() {
+                if state.online {
+                    tracing::warn!("offline, will retry: {e}");
+                }
+                state.online = false;
+            } else {
+                tracing::error!("sync failed: {e}");
+            }
+            state.last_error = Some(e.to_string());
+        }
+    }
+}
+
+async fn apply(
+    invalidator: &Invalidator<DriveClient>,
+    notifier: &fuser::Notifier,
+    outcome: ApplyOutcome,
+    keeper: &PinKeeper<DriveClient>,
+) -> Result<()> {
+    if outcome == ApplyOutcome::default() {
+        return Ok(());
+    }
+    tracing::info!(
+        count = outcome.invalidations.len(),
+        "remote changes applied"
+    );
+    let invalidator = invalidator.clone();
+    let notifier = notifier.clone();
+    // Kernel notifications are blocking writes to /dev/fuse.
+    tokio::task::spawn_blocking(move || invalidator.apply(&notifier, &outcome)).await?;
+    // New or edited files may be in pinned folders.
+    keeper.wake();
     Ok(())
 }
 

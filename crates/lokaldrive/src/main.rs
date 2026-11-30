@@ -1,6 +1,7 @@
 //! `lokaldrive`: on-demand Google Drive sync for Linux.
 
 mod config;
+mod dbus;
 mod mount;
 
 use std::io::{IsTerminal as _, Write as _};
@@ -49,6 +50,23 @@ enum Command {
         /// Overrides `mount_point` from the configuration file.
         mount_point: Option<PathBuf>,
     },
+    /// Always keep these files or folders on this device (and their future content).
+    Pin {
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
+    /// Stop forcing these items to stay on this device (they stay cached until evicted).
+    Unpin {
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
+    /// Free up space: delete the local copies now and keep these items online only.
+    Free {
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
+    /// Show what the daemon is doing.
+    Status,
     /// Check that this system supports what Lokal Drive needs.
     Doctor,
 }
@@ -90,6 +108,10 @@ async fn run(command: Command) -> Result<()> {
         Command::Mount { mount_point } => {
             mount::run(authenticated_client().await?, mount_point).await
         }
+        Command::Pin { paths } => set_pin(&paths, "pinned").await,
+        Command::Unpin { paths } => set_pin(&paths, "inherit").await,
+        Command::Free { paths } => set_pin(&paths, "online-only").await,
+        Command::Status => status().await,
         Command::Doctor => doctor().await,
     }
 }
@@ -279,6 +301,99 @@ fn human_size(bytes: u64) -> String {
     } else {
         format!("{value:.1}{}", UNITS[unit])
     }
+}
+
+/// The daemon's message for a D-Bus error, without the error name.
+fn daemon_error(error: zbus::Error) -> anyhow::Error {
+    match error {
+        zbus::Error::MethodError(_, Some(detail), _) => anyhow::anyhow!(detail),
+        zbus::Error::FDO(e) => match *e {
+            zbus::fdo::Error::InvalidArgs(detail) | zbus::fdo::Error::Failed(detail) => {
+                anyhow::anyhow!(detail)
+            }
+            other => other.into(),
+        },
+        other => other.into(),
+    }
+}
+
+async fn set_pin(paths: &[PathBuf], state: &str) -> Result<()> {
+    let daemon = dbus::connect().await?;
+    let paths = paths
+        .iter()
+        .map(|p| dbus::normalise(p))
+        .collect::<Result<Vec<_>>>()?;
+    daemon
+        .set_pin(paths.clone(), state)
+        .await
+        .map_err(daemon_error)?;
+    let verb = match state {
+        "pinned" => "Pinned (downloading in the background)",
+        "online-only" => "Freed",
+        _ => "Unpinned",
+    };
+    for path in paths {
+        println!("{verb}: {path}");
+    }
+    Ok(())
+}
+
+fn ago(unix_secs: Option<u64>) -> String {
+    let Some(secs) = unix_secs else {
+        return "never".to_owned();
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let elapsed = std::time::Duration::from_secs(now.saturating_sub(secs));
+    format!("{} ago", humantime::format_duration(elapsed))
+}
+
+async fn status() -> Result<()> {
+    let daemon = dbus::connect().await?;
+    let json = daemon.status().await.map_err(daemon_error)?;
+    let s: dbus::Status =
+        serde_json::from_str(&json).context("unexpected status from the daemon")?;
+    println!("Mounted at   {}", s.mount_point);
+    println!("Items        {}", s.items);
+    if s.online {
+        println!("Connection   online, last sync {}", ago(s.last_sync));
+    } else {
+        println!(
+            "Connection   OFFLINE ({}), last sync {}",
+            s.last_error.as_deref().unwrap_or("unknown error"),
+            ago(s.last_sync)
+        );
+    }
+    println!("Full resync  {}", ago(s.last_full_sync));
+    let missing = if s.pinned_missing_files == 0 {
+        "all on this device".to_owned()
+    } else {
+        format!(
+            "{} files ({}) still to download",
+            s.pinned_missing_files,
+            human_size(s.pinned_missing_bytes)
+        )
+    };
+    println!(
+        "Pinned       {} files, {} — {missing}",
+        s.pinned_files,
+        human_size(s.pinned_bytes)
+    );
+    println!(
+        "Cache        {} used: {} pinned + {} of {} evictable",
+        human_size(s.cache_bytes),
+        human_size(s.cache_bytes.saturating_sub(s.evictable_bytes)),
+        human_size(s.evictable_bytes),
+        human_size(s.cache_max_bytes)
+    );
+    if !s.pin_failures.is_empty() {
+        println!("Problems:");
+        for (name, error) in &s.pin_failures {
+            println!("  {name}: {error}");
+        }
+    }
+    Ok(())
 }
 
 async fn doctor() -> Result<()> {

@@ -17,9 +17,10 @@ use std::time::Duration;
 use fuser::{
     Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, INodeNo, InitFlags,
     KernelConfig, LockOwner, Notifier, OpenAccMode, OpenFlags, ReplyAttr, ReplyData,
-    ReplyDirectory, ReplyDirectoryPlus, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyStatfs, Request,
+    ReplyDirectory, ReplyDirectoryPlus, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyStatfs, ReplyXattr,
+    Request,
 };
-use lokaldrive_core::cache::{Content, Downloads, Transfer};
+use lokaldrive_core::cache::{Content, Downloads, Reader};
 use lokaldrive_core::remote::google_doc_content;
 use lokaldrive_core::store::{ApplyOutcome, Invalidation};
 use lokaldrive_core::{Inode, Node, NodeKind, ROOT_INODE, RemoteDrive, Store};
@@ -27,6 +28,12 @@ use lokaldrive_core::{Inode, Node, NodeKind, ROOT_INODE, RemoteDrive, Store};
 /// Readahead and maximum request size: large requests mean fewer round trips.
 const MAX_IO_BYTES: u32 = 1024 * 1024;
 const BLOCK_SIZE: u32 = 4096;
+const SHORTCUT_TTL: Duration = Duration::from_secs(1);
+
+/// Explicit pin setting: `inherit`, `pinned` or `online-only`.
+pub const XATTR_PIN: &str = "user.lokaldrive.pin";
+/// Where the content is: `pinned`, `pinned-pending`, `cached` or `online`.
+pub const XATTR_STATE: &str = "user.lokaldrive.state";
 
 #[derive(Debug, Clone, Copy)]
 pub struct FsOptions {
@@ -57,7 +64,7 @@ enum OpenFile {
     Local(File),
     Downloading {
         file: File,
-        transfer: Arc<Transfer>,
+        transfer: Reader,
         size: u64,
     },
     Memory(Vec<u8>),
@@ -138,24 +145,47 @@ impl<R: RemoteDrive> LokalFs<R> {
         self.handles.lock().expect("handles mutex poisoned")
     }
 
-    /// A visible node: attached to the tree and of a kind exposed in M1.
+    /// A visible node (shortcuts only when their target is in the visible tree).
     fn node(&self, ino: INodeNo) -> Result<Node, Errno> {
-        let node = self
-            .store()
-            .get(ino.0)
-            .map_err(|e| internal(&e))?
-            .ok_or(Errno::ENOENT)?;
+        let node = self.store().get(ino.0).map_err(|e| internal(&e))?;
+        node.and_then(|n| self.visible(n)).ok_or(Errno::ENOENT)
+    }
+
+    /// Filters out shortcuts whose target is not reachable; a visible shortcut's size is the
+    /// length of its link, as for any symlink.
+    fn visible(&self, mut node: Node) -> Option<Node> {
         if node.kind == NodeKind::Shortcut {
-            return Err(Errno::ENOENT);
+            node.size = self.link_target(&node)?.len() as u64;
         }
-        Ok(node)
+        Some(node)
+    }
+
+    /// Relative path from a shortcut to its target, if the target is in My Drive.
+    fn link_target(&self, shortcut: &Node) -> Option<String> {
+        let store = self.store();
+        let target = store
+            .get_by_file_id(shortcut.shortcut_target.as_deref()?)
+            .ok()??;
+        let to = store.path_of(target.inode).ok()??;
+        let from = store.path_of(shortcut.parent_inode?).ok()??;
+        Some(relative_path(&from, &to))
+    }
+
+    /// Shortcuts follow their target around: keep them only briefly in the kernel cache.
+    fn ttl(&self, node: &Node) -> Duration {
+        if node.kind == NodeKind::Shortcut {
+            SHORTCUT_TTL.min(self.options.ttl)
+        } else {
+            self.options.ttl
+        }
     }
 
     fn attr(&self, node: &Node) -> FileAttr {
         let (kind, perm, nlink) = match node.kind {
             NodeKind::Directory => (FileType::Directory, 0o755, 2),
             NodeKind::GoogleDoc => (FileType::RegularFile, 0o444, 1),
-            NodeKind::File | NodeKind::Shortcut => (FileType::RegularFile, 0o644, 1),
+            NodeKind::File => (FileType::RegularFile, 0o644, 1),
+            NodeKind::Shortcut => (FileType::Symlink, 0o777, 1),
         };
         FileAttr {
             ino: INodeNo(node.inode),
@@ -193,7 +223,7 @@ impl<R: RemoteDrive> LokalFs<R> {
         entries.extend(
             children
                 .into_iter()
-                .filter(|c| c.kind != NodeKind::Shortcut)
+                .filter_map(|c| self.visible(c))
                 .map(|c| (c.inode + 2, c)),
         );
         Ok(entries)
@@ -210,7 +240,8 @@ impl<R: RemoteDrive> LokalFs<R> {
     fn open_content(&self, node: &Node) -> Result<(OpenFile, FopenFlags), Errno> {
         match node.kind {
             NodeKind::Directory => Err(Errno::EISDIR),
-            NodeKind::Shortcut => Err(Errno::ENOENT),
+            // The kernel resolves symlinks itself and never opens them.
+            NodeKind::Shortcut => Err(Errno::ELOOP),
             NodeKind::GoogleDoc => Ok((
                 OpenFile::Memory(google_doc_content(&node.file_id)),
                 FopenFlags::FOPEN_KEEP_CACHE,
@@ -246,6 +277,47 @@ impl<R: RemoteDrive> LokalFs<R> {
                 }
             }
         }
+    }
+}
+
+/// `to` relative to the directory `from` (both as components from the root).
+fn relative_path(from: &[String], to: &[String]) -> String {
+    let common = from.iter().zip(to).take_while(|(a, b)| a == b).count();
+    let mut parts: Vec<&str> = vec![".."; from.len() - common];
+    parts.extend(to[common..].iter().map(String::as_str));
+    if parts.is_empty() {
+        ".".to_owned()
+    } else {
+        parts.join("/")
+    }
+}
+
+/// Availability of a node's content, as exposed in [`XATTR_STATE`].
+fn content_state(node: &Node) -> &'static str {
+    let local = match node.kind {
+        NodeKind::File => node.is_cached(),
+        // Link files are generated locally; folders and shortcuts have no content of their own.
+        NodeKind::GoogleDoc | NodeKind::Directory | NodeKind::Shortcut => true,
+    };
+    match (node.pinned, local) {
+        (true, true) => "pinned",
+        (true, false) => "pinned-pending",
+        (false, true) if node.kind == NodeKind::File => "cached",
+        _ => "online",
+    }
+}
+
+/// Answers an xattr request with `value`, following the size-probe protocol.
+fn reply_xattr(reply: ReplyXattr, size: u32, value: &[u8]) {
+    let Ok(len) = u32::try_from(value.len()) else {
+        return reply.error(Errno::ERANGE);
+    };
+    if size == 0 {
+        reply.size(len);
+    } else if len > size {
+        reply.error(Errno::ERANGE);
+    } else {
+        reply.data(value);
     }
 }
 
@@ -294,18 +366,19 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         let Some(name) = name.to_str() else {
             return reply.error(Errno::ENOENT);
         };
-        match self.store().lookup(parent.0, name) {
-            Ok(Some(node)) if node.kind != NodeKind::Shortcut => {
-                reply.entry(&self.options.ttl, &self.attr(&node), fuser::Generation(0));
+        let found = self.store().lookup(parent.0, name);
+        match found.map(|node| node.and_then(|n| self.visible(n))) {
+            Ok(Some(node)) => {
+                reply.entry(&self.ttl(&node), &self.attr(&node), fuser::Generation(0));
             }
-            Ok(_) => reply.error(Errno::ENOENT),
+            Ok(None) => reply.error(Errno::ENOENT),
             Err(e) => reply.error(internal(&e)),
         }
     }
 
     fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
         match self.node(ino) {
-            Ok(node) => reply.attr(&self.options.ttl, &self.attr(&node)),
+            Ok(node) => reply.attr(&self.ttl(&node), &self.attr(&node)),
             Err(e) => reply.error(e),
         }
     }
@@ -355,7 +428,7 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
                 INodeNo(node.inode),
                 *off,
                 name,
-                &self.options.ttl,
+                &self.ttl(node),
                 &attr,
                 fuser::Generation(0),
             ) {
@@ -363,6 +436,19 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
             }
         }
         reply.ok();
+    }
+
+    fn readlink(&self, _req: &Request, ino: INodeNo, reply: ReplyData) {
+        let node = self.store().get(ino.0);
+        match node {
+            Ok(Some(node)) if node.kind == NodeKind::Shortcut => match self.link_target(&node) {
+                Some(target) => reply.data(target.as_bytes()),
+                None => reply.error(Errno::ENOENT),
+            },
+            Ok(Some(_)) => reply.error(Errno::EINVAL),
+            Ok(None) => reply.error(Errno::ENOENT),
+            Err(e) => reply.error(internal(&e)),
+        }
     }
 
     fn open(
@@ -443,9 +529,51 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         reply.ok();
     }
 
+    fn getxattr(&self, _req: &Request, ino: INodeNo, name: &OsStr, size: u32, reply: ReplyXattr) {
+        let node = match self.node(ino) {
+            Ok(node) => node,
+            Err(e) => return reply.error(e),
+        };
+        let value = match name.to_str() {
+            Some(XATTR_PIN) => node.pin.as_str(),
+            Some(XATTR_STATE) => content_state(&node),
+            _ => return reply.error(Errno::NO_XATTR),
+        };
+        reply_xattr(reply, size, value.as_bytes());
+    }
+
+    fn listxattr(&self, _req: &Request, ino: INodeNo, size: u32, reply: ReplyXattr) {
+        if let Err(e) = self.node(ino) {
+            return reply.error(e);
+        }
+        let names = format!("{XATTR_PIN}\0{XATTR_STATE}\0");
+        reply_xattr(reply, size, names.as_bytes());
+    }
+
     fn statfs(&self, _req: &Request, _ino: INodeNo, reply: ReplyStatfs) {
         // Read-only in M1: report no free space. M3 will report the Drive quota.
         let files = self.store().attached_count().unwrap_or(0);
         reply.statfs(0, 0, 0, files, 0, BLOCK_SIZE, 255, BLOCK_SIZE);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::relative_path;
+
+    fn v(parts: &[&str]) -> Vec<String> {
+        parts.iter().map(|p| (*p).to_owned()).collect()
+    }
+
+    #[test]
+    fn relative_paths() {
+        assert_eq!(relative_path(&v(&[]), &v(&["Projets"])), "Projets");
+        assert_eq!(
+            relative_path(&v(&["A", "B"]), &v(&["A", "C", "x"])),
+            "../C/x"
+        );
+        assert_eq!(relative_path(&v(&["A"]), &v(&["A"])), ".");
+        assert_eq!(relative_path(&v(&["A", "B"]), &v(&["A"])), "..");
+        assert_eq!(relative_path(&v(&["A"]), &v(&[])), "..");
     }
 }

@@ -3,6 +3,7 @@
 
 pub mod cache;
 pub mod naming;
+pub mod pins;
 pub mod remote;
 pub mod store;
 pub mod sync;
@@ -22,4 +23,6 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 }
 
 pub use remote::{NodeKind, RemoteChange, RemoteDrive, RemoteError, RemoteItem};
-pub use store::{ApplyOutcome, Inode, Invalidation, Node, ROOT_INODE, Store, StoreError};
+pub use store::{
+    ApplyOutcome, Inode, Invalidation, Node, Pin, PinStats, ROOT_INODE, Store, StoreError,
+};

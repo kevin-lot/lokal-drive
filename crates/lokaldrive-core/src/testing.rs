@@ -98,6 +98,12 @@ impl FakeDrive {
         self.insert(parent, name, "application/vnd.google-apps.document", None)
     }
 
+    pub fn create_shortcut(&self, parent: &str, name: &str, target: &str) -> String {
+        let id = self.insert(parent, name, crate::remote::SHORTCUT_MIME, None);
+        self.modify(&id, |i| i.shortcut_target = Some(target.to_owned()));
+        id
+    }
+
     fn insert(&self, parent: &str, name: &str, mime: &str, content: Option<&[u8]>) -> String {
         let mut s = self.state();
         let seq = s.next_seq();
