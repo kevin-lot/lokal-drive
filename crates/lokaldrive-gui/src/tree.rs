@@ -13,7 +13,7 @@ use std::time::Duration;
 use adw::prelude::*;
 use gtk::{gio, glib, pango};
 
-use crate::availability::{Item, toggled, tr};
+use crate::availability::{Availability, tr};
 use crate::daemon::Daemon;
 
 const ATTRIBUTES: &str = "standard::name,standard::display-name,standard::symbolic-icon,\
@@ -234,40 +234,32 @@ impl Row {
                 .symbolic_icon()
                 .unwrap_or_else(|| gio::ThemedIcon::new("text-x-generic-symbolic").upcast()),
         );
-        let item = path.as_deref().and_then(Item::read);
+        let availability = path.as_deref().and_then(Availability::read);
         let folder = info.file_type() == gio::FileType::Directory;
-        let detail = match item {
-            Some(item) if folder => item.availability.label().to_owned(),
-            Some(item) => format!(
+        let detail = match availability {
+            Some(availability) if folder => availability.label().to_owned(),
+            Some(availability) => format!(
                 "{} · {}",
                 glib::format_size(u64::try_from(info.size()).unwrap_or(0)),
-                item.availability.label()
+                availability.label()
             ),
             None => String::new(),
         };
         self.detail.set_label(&detail);
         self.updating.set(true);
-        self.keep.set_sensitive(item.is_some());
+        self.keep.set_sensitive(availability.is_some());
         self.keep
-            .set_active(item.is_some_and(|i| i.availability.kept()));
+            .set_active(availability.is_some_and(Availability::kept));
         self.updating.set(false);
         self.path.replace(path);
     }
 
-    /// The user flipped the box: sends the matching setting to the daemon.
+    /// The user flipped the box: the daemon applies it.
     fn flip(&self, daemon: &Daemon, toasts: &adw::ToastOverlay, rows: &Rows) {
         let Some(path) = self.path.borrow().clone() else {
             return;
         };
-        let Some(item) = Item::read(&path) else {
-            self.refresh();
-            return;
-        };
-        let parent_kept = path
-            .parent()
-            .and_then(Item::read)
-            .is_some_and(|p| p.availability.kept());
-        let setting = toggled(item, parent_kept);
+        let kept = self.keep.is_active();
         glib::spawn_future_local(glib::clone!(
             #[strong]
             daemon,
@@ -277,7 +269,7 @@ impl Row {
             rows,
             async move {
                 let target = path.to_string_lossy().into_owned();
-                if let Err(e) = daemon.set_pin(vec![target], setting).await {
+                if let Err(e) = daemon.set_kept(vec![target], kept).await {
                     toasts.add_toast(adw::Toast::new(&e));
                 }
                 // Children of a folder change too.

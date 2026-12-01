@@ -58,8 +58,8 @@ install -Dpm 0644 packaging/files/lokaldrive.service %{buildroot}%{_userunitdir}
 install -Dpm 0644 packaging/files/lokaldrive.xml %{buildroot}%{_datadir}/mime/packages/lokaldrive.xml
 install -Dpm 0644 packaging/files/lokaldrive-open.desktop %{buildroot}%{_datadir}/applications/lokaldrive-open.desktop
 install -Dpm 0644 packaging/files/org.lokaldrive.LokalDrive.desktop %{buildroot}%{_datadir}/applications/org.lokaldrive.LokalDrive.desktop
-install -Dpm 0644 packaging/files/lokaldrive.py %{buildroot}%{_datadir}/nautilus-python/extensions/lokaldrive.py
-install -Dpm 0644 packaging/files/lokaldrive.py %{buildroot}%{_datadir}/nemo-python/extensions/lokaldrive.py
+install -Dpm 0644 crates/lokaldrive/integrations/filemanager.py %{buildroot}%{_datadir}/nautilus-python/extensions/lokaldrive.py
+install -Dpm 0644 crates/lokaldrive/integrations/filemanager.py %{buildroot}%{_datadir}/nemo-python/extensions/lokaldrive.py
 
 %check
 # FUSE tests need /dev/fuse and are skipped here (they are ignored by default).

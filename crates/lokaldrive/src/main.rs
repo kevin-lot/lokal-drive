@@ -208,8 +208,63 @@ async fn authenticated_client() -> Result<DriveClient> {
     Ok(DriveClient::new(lokaldrive_gdrive::http_client()?, creds))
 }
 
+/// The desktop's secret service (oo7, GNOME Keyring, `KWallet`…).
+const SECRET_SERVICE: &str = "org.freedesktop.secrets";
+/// How long the daemon waits for the session to start its secret service.
+const SECRET_SERVICE_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// At login, the session starts its own secret service a moment after this daemon. Asking for
+/// it earlier makes D-Bus start whichever one installed an activation file, possibly not the
+/// session's: GNOME Keyring instead of oo7, with another keyring where the login is missing.
+/// So the daemon first waits for it to appear; without one, D-Bus activation applies as usual.
+async fn wait_for_secret_service() {
+    let Ok(bus) = zbus::Connection::session().await else {
+        return;
+    };
+    let Ok(dbus) = zbus::fdo::DBusProxy::new(&bus).await else {
+        return;
+    };
+    let present = || {
+        let dbus = &dbus;
+        async move {
+            let name = zbus::names::BusName::try_from(SECRET_SERVICE).expect("valid name");
+            dbus.name_has_owner(name).await.unwrap_or(false)
+        }
+    };
+    let step = std::time::Duration::from_millis(250);
+    if !wait_until(present, SECRET_SERVICE_WAIT, step).await {
+        tracing::warn!(
+            "no secret service after {}s: letting D-Bus start one",
+            SECRET_SERVICE_WAIT.as_secs()
+        );
+    }
+}
+
+/// Polls `check` every `step` until it holds (`true`) or `timeout` elapses (`false`).
+async fn wait_until<F, Fut>(
+    mut check: F,
+    timeout: std::time::Duration,
+    step: std::time::Duration,
+) -> bool
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        if check().await {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(step).await;
+    }
+}
+
 /// Like `authenticated_client`, and picks up a later `lokaldrive login` without a restart.
 async fn daemon_client() -> Result<DriveClient> {
+    wait_for_secret_service().await;
     let (store, creds) = load_credentials(credential_store().await?).await?;
     let creds = creds.ok_or(lokaldrive_gdrive::Error::NotLoggedIn)?;
     let store = std::sync::Arc::new(store);
@@ -551,6 +606,22 @@ async fn doctor() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn waiting_stops_as_soon_as_the_service_appears_or_at_the_timeout() {
+        use std::time::Duration;
+        let mut checks = 0;
+        let appears_third = || {
+            checks += 1;
+            let found = checks == 3;
+            async move { found }
+        };
+        let step = Duration::from_millis(1);
+        assert!(wait_until(appears_third, Duration::from_secs(5), step).await);
+        assert_eq!(checks, 3);
+        let never = || async { false };
+        assert!(!wait_until(never, Duration::from_millis(20), step).await);
+    }
 
     fn entry(name: &str, mime: &str, size: Option<u64>) -> DriveFile {
         DriveFile {

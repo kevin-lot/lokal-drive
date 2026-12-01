@@ -68,7 +68,7 @@ enhances = "nautilus"
 recommends = ""
 suggests = ""
 extended-description = "Context menu and Availability column for the Lokal Drive folder in Nautilus."
-assets = [["../../packaging/files/lokaldrive.py", "usr/share/nautilus-python/extensions/", "644"]]
+assets = [["integrations/filemanager.py", "usr/share/nautilus-python/extensions/lokaldrive.py", "644"]]
 
 [package.metadata.deb.variants.nemo]
 name = "lokaldrive-nemo"
@@ -77,4 +77,4 @@ enhances = "nemo"
 recommends = ""
 suggests = ""
 extended-description = "Context menu and Availability column for the Lokal Drive folder in Nemo."
-assets = [["../../packaging/files/lokaldrive.py", "usr/share/nemo-python/extensions/", "644"]]
+assets = [["integrations/filemanager.py", "usr/share/nemo-python/extensions/lokaldrive.py", "644"]]

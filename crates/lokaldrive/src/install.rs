@@ -578,7 +578,6 @@ mod tests {
             ("lokaldrive.xml", mime_package()),
             (DESKTOP_FILE, desktop_entry(bin)),
             (LAUNCHER_FILE, launcher_entry(&gui)),
-            ("lokaldrive.py", FILE_MANAGER_EXTENSION.to_owned()),
         ];
         for (name, content) in expected {
             let path = dir.join(name);

@@ -29,35 +29,35 @@ pub struct SyncState {
 /// Snapshot returned by `Status`, serialised as JSON so the interface can evolve freely.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Status {
-    pub mount_point: String,
-    pub items: u64,
-    pub online: bool,
-    pub last_sync: Option<u64>,
-    pub last_full_sync: Option<u64>,
-    pub last_error: Option<String>,
     pub cache_bytes: u64,
-    pub evictable_bytes: u64,
     pub cache_max_bytes: u64,
-    pub pinned_files: u64,
-    pub pinned_bytes: u64,
-    pub pinned_missing_files: u64,
-    pub pinned_missing_bytes: u64,
-    /// `(name, error)` of pinned files that could not be downloaded.
-    pub pin_failures: Vec<(String, String)>,
-    pub read_only: bool,
-    pub pending_folders: u64,
-    pub pending_uploads: u64,
-    pub pending_upload_bytes: u64,
-    pub pending_renames: u64,
-    pub pending_deletions: u64,
-    /// Deletions held back by the safety limit.
-    pub deletions_paused: Option<usize>,
     /// Conflict copies created recently.
     pub conflicts: Vec<String>,
+    /// Deletions held back by the safety limit.
+    pub deletions_paused: Option<usize>,
+    pub evictable_bytes: u64,
+    pub items: u64,
+    pub last_error: Option<String>,
+    pub last_full_sync: Option<u64>,
+    pub last_sync: Option<u64>,
+    pub mount_point: String,
+    pub online: bool,
+    pub pending_deletions: u64,
+    pub pending_folders: u64,
+    pub pending_renames: u64,
+    pub pending_upload_bytes: u64,
+    pub pending_uploads: u64,
+    /// `(name, error)` of pinned files that could not be downloaded.
+    pub pin_failures: Vec<(String, String)>,
+    pub pinned_bytes: u64,
+    pub pinned_files: u64,
+    pub pinned_missing_bytes: u64,
+    pub pinned_missing_files: u64,
+    pub quota_limit: Option<u64>,
+    pub quota_used: Option<u64>,
+    pub read_only: bool,
     /// `(name, error)` of local changes that could not be sent.
     pub upload_failures: Vec<(String, String)>,
-    pub quota_used: Option<u64>,
-    pub quota_limit: Option<u64>,
 }
 
 pub struct Api {
@@ -124,31 +124,31 @@ impl Api {
             .unwrap_or_default();
         let quota = *self.quota.lock().expect("quota mutex poisoned");
         Ok(Status {
-            read_only: self.uploader.is_none(),
-            pending_folders: pending.folders,
-            pending_uploads: pending.uploads,
-            pending_upload_bytes: pending.upload_bytes,
-            pending_renames: pending.renames,
-            pending_deletions: pending.deletions,
-            deletions_paused: uploads.deletions_paused,
-            conflicts: uploads.conflicts,
-            upload_failures: uploads.failures,
-            quota_used: quota.map(|q| q.used),
-            quota_limit: quota.and_then(|q| q.limit),
-            mount_point: self.mount_point.display().to_string(),
-            items: store.attached_count()?,
-            online: sync.online,
-            last_sync: sync.last_sync.map(unix_secs),
-            last_full_sync: store.last_full_sync()?.map(unix_secs),
-            last_error: sync.last_error.clone(),
             cache_bytes: store.cache_usage()?,
-            evictable_bytes: store.evictable_usage()?,
             cache_max_bytes: self.cache_max_bytes,
-            pinned_files: pins.files,
-            pinned_bytes: pins.bytes,
-            pinned_missing_files: pins.missing_files,
-            pinned_missing_bytes: pins.missing_bytes,
+            conflicts: uploads.conflicts,
+            deletions_paused: uploads.deletions_paused,
+            evictable_bytes: store.evictable_usage()?,
+            items: store.attached_count()?,
+            last_error: sync.last_error.clone(),
+            last_full_sync: store.last_full_sync()?.map(unix_secs),
+            last_sync: sync.last_sync.map(unix_secs),
+            mount_point: self.mount_point.display().to_string(),
+            online: sync.online,
+            pending_deletions: pending.deletions,
+            pending_folders: pending.folders,
+            pending_renames: pending.renames,
+            pending_upload_bytes: pending.upload_bytes,
+            pending_uploads: pending.uploads,
             pin_failures: report.failures,
+            pinned_bytes: pins.bytes,
+            pinned_files: pins.files,
+            pinned_missing_bytes: pins.missing_bytes,
+            pinned_missing_files: pins.missing_files,
+            quota_limit: quota.and_then(|q| q.limit),
+            quota_used: quota.map(|q| q.used),
+            read_only: self.uploader.is_none(),
+            upload_failures: uploads.failures,
         })
     }
 }
@@ -168,6 +168,24 @@ impl Api {
             inodes
                 .into_iter()
                 .try_for_each(|inode| keeper.set_pin(inode, pin))
+        })
+        .await
+        .map_err(|e| fdo::Error::Failed(e.to_string()))?
+        .map_err(|e| fdo::Error::Failed(e.to_string()))
+    }
+
+    /// Checks (`true`) or unchecks "Always keep on this device" for items given by absolute
+    /// path; unchecking picks the setting that really stops keeping them.
+    async fn set_kept(&self, paths: Vec<String>, kept: bool) -> fdo::Result<()> {
+        let inodes = paths
+            .iter()
+            .map(|p| self.resolve(p))
+            .collect::<fdo::Result<Vec<_>>>()?;
+        let keeper = Arc::clone(&self.keeper);
+        tokio::task::spawn_blocking(move || {
+            inodes
+                .into_iter()
+                .try_for_each(|inode| keeper.set_kept(inode, kept))
         })
         .await
         .map_err(|e| fdo::Error::Failed(e.to_string()))?

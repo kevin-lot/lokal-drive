@@ -12,22 +12,67 @@ const INTERFACE: &str = "org.lokaldrive.Daemon1";
 #[derive(Debug, Default, Clone, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Status {
+    pub cache_max_bytes: u64,
+    /// Conflict copies created recently (names).
+    pub conflicts: Vec<String>,
+    /// Deletions held back by the safety limit.
+    pub deletions_paused: Option<usize>,
+    /// Temporary copies (not kept), which the cache budget applies to.
+    pub evictable_bytes: u64,
+    pub last_error: Option<String>,
+    /// Seconds since the Unix epoch.
+    pub last_sync: Option<u64>,
     pub mount_point: String,
     pub online: bool,
-    pub last_error: Option<String>,
-    pub cache_bytes: u64,
-    pub cache_max_bytes: u64,
-    pub pinned_bytes: u64,
-    pub pinned_missing_bytes: u64,
-    pub pending_uploads: u64,
-    pub pending_renames: u64,
     pub pending_deletions: u64,
     pub pending_folders: u64,
-    pub quota_used: Option<u64>,
+    pub pending_renames: u64,
+    pub pending_upload_bytes: u64,
+    pub pending_uploads: u64,
+    /// `(name, error)` of kept files that could not be downloaded.
+    pub pin_failures: Vec<(String, String)>,
+    pub pinned_bytes: u64,
+    pub pinned_files: u64,
+    pub pinned_missing_bytes: u64,
+    pub pinned_missing_files: u64,
     pub quota_limit: Option<u64>,
+    pub quota_used: Option<u64>,
+    pub read_only: bool,
+    /// `(name, error)` of local changes that could not be sent.
+    pub upload_failures: Vec<(String, String)>,
+}
+
+/// What needs the user: shown on top of the status page, and counted on its tab.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Attention {
+    pub conflicts: Vec<String>,
+    pub deletions_paused: Option<usize>,
+    pub pin_failures: Vec<(String, String)>,
+    pub upload_failures: Vec<(String, String)>,
+}
+
+impl Attention {
+    /// Number of things to look at.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.conflicts.len()
+            + usize::from(self.deletions_paused.is_some())
+            + self.pin_failures.len()
+            + self.upload_failures.len()
+    }
 }
 
 impl Status {
+    #[must_use]
+    pub fn attention(&self) -> Attention {
+        Attention {
+            conflicts: self.conflicts.clone(),
+            deletions_paused: self.deletions_paused,
+            pin_failures: self.pin_failures.clone(),
+            upload_failures: self.upload_failures.clone(),
+        }
+    }
+
     /// Google revoked the login (7 days in Testing mode).
     #[must_use]
     pub fn login_expired(&self) -> bool {
@@ -70,10 +115,17 @@ impl Daemon {
         serde_json::from_str(&json).map_err(|e| e.to_string())
     }
 
-    /// `state`: `pinned`, `inherit` or `online-only`.
-    pub async fn set_pin(&self, paths: Vec<String>, state: &str) -> Result<(), String> {
-        let parameters = (paths, state).to_variant();
-        self.call("SetPin", Some(&parameters), None, 60_000)
+    /// Sends the deletions held back by the safety limit to the Drive trash.
+    pub async fn confirm_deletions(&self) -> Result<(), String> {
+        self.call("ConfirmDeletions", None, None, 10_000)
+            .await
+            .map(drop)
+    }
+
+    /// Checks or unchecks "Always keep on this device".
+    pub async fn set_kept(&self, paths: Vec<String>, kept: bool) -> Result<(), String> {
+        let parameters = (paths, kept).to_variant();
+        self.call("SetKept", Some(&parameters), None, 60_000)
             .await
             .map(drop)
     }

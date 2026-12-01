@@ -72,6 +72,22 @@ impl<R: RemoteDrive> PinKeeper<R> {
         Ok(())
     }
 
+    /// Checks or unchecks "Always keep on this device", as in the file manager and the window.
+    pub fn set_kept(&self, inode: Inode, kept: bool) -> Result<(), PinError> {
+        let pin = if kept {
+            Pin::Pinned
+        } else {
+            let store = self.store();
+            let node = store.get(inode)?.ok_or(StoreError::UnknownNode(inode))?;
+            let parent_kept = match node.parent_inode {
+                Some(parent) => store.get(parent)?.is_some_and(|p| p.pinned),
+                None => false,
+            };
+            released(node.pin, parent_kept)
+        };
+        self.set_pin(inode, pin)
+    }
+
     /// Runs passes forever: on every wake-up, and every `retry` to recover from failures.
     pub async fn run(self: Arc<Self>, retry: Duration) {
         loop {
@@ -129,6 +145,17 @@ impl<R: RemoteDrive> PinKeeper<R> {
         }
         *self.report.lock().expect("report mutex poisoned") = report.clone();
         report
+    }
+}
+
+/// The setting that stops keeping an item: removing its own pin, unless its folder is kept
+/// too, in which case only freeing the item stops it from being kept.
+#[must_use]
+pub fn released(own: Pin, parent_kept: bool) -> Pin {
+    if own == Pin::Pinned && !parent_kept {
+        Pin::Inherit
+    } else {
+        Pin::OnlineOnly
     }
 }
 
@@ -201,6 +228,32 @@ mod tests {
                 .unwrap()
                 .is_cached()
         }
+    }
+
+    fn pin_of(f: &Fixture, path: &[&str]) -> Pin {
+        f.store.lock().unwrap().resolve(path).unwrap().unwrap().pin
+    }
+
+    #[test]
+    fn unchecking_follows_the_folder_again_unless_the_folder_is_kept() {
+        assert_eq!(released(Pin::Pinned, false), Pin::Inherit);
+        assert_eq!(released(Pin::Pinned, true), Pin::OnlineOnly);
+        assert_eq!(released(Pin::Inherit, true), Pin::OnlineOnly);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_keep_box_pins_and_releases() {
+        let f = fixture().await;
+        let docs = f.inode(&["Documents"]);
+        let a = f.inode(&["Documents", "a.txt"]);
+        f.keeper.set_kept(docs, true).unwrap();
+        assert_eq!(pin_of(&f, &["Documents"]), Pin::Pinned);
+        // Inside the kept folder: unchecking frees the file.
+        f.keeper.set_kept(a, false).unwrap();
+        assert_eq!(pin_of(&f, &["Documents", "a.txt"]), Pin::OnlineOnly);
+        // The folder itself: back to following its parent.
+        f.keeper.set_kept(docs, false).unwrap();
+        assert_eq!(pin_of(&f, &["Documents"]), Pin::Inherit);
     }
 
     #[tokio::test(flavor = "multi_thread")]

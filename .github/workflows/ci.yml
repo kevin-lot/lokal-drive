@@ -37,14 +37,13 @@ jobs:
             image: docker.io/library/ubuntu:24.04
             setup: apt-get -qq update && apt-get -qq install -y build-essential ca-certificates curl git libadwaita-1-dev libgtk-4-dev
 
-  # Menu logic of the Nautilus/Nemo extension; PyGObject is stubbed.
+  # The Nautilus/Nemo extension only displays and forwards (the daemon decides): it must parse.
   extension:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Extension tests
-        run: python3 -m unittest -v test_filemanager
-        working-directory: crates/lokaldrive/integrations
+      - name: Extension syntax
+        run: python3 -m py_compile crates/lokaldrive/integrations/filemanager.py
 
   # Real FUSE mounts: needs /dev/fuse, available on the GitHub runner itself.
   fuse:

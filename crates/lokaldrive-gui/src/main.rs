@@ -1,10 +1,12 @@
-//! Lokal Drive's window: the whole Drive as a tree, to choose what stays on this device.
+//! Lokal Drive's window: the whole Drive as a tree, to choose what stays on this device, and
+//! the status of the synchronisation.
 //!
 //! A plain client of the daemon: it reads the mounted folder and calls the daemon over D-Bus,
 //! so it can be closed at any time without stopping anything.
 
 mod availability;
 mod daemon;
+mod status;
 mod tree;
 
 use std::cell::Cell;
@@ -37,22 +39,21 @@ fn main() -> glib::ExitCode {
 /// The window's parts that change after start.
 #[derive(Clone)]
 struct Ui {
-    window: adw::ApplicationWindow,
-    toolbar: adw::ToolbarView,
-    title: adw::WindowTitle,
     banner: adw::Banner,
+    /// The "Drive" and "Status" tabs, filled once the daemon answers.
+    stack: adw::ViewStack,
     toasts: adw::ToastOverlay,
+    toolbar: adw::ToolbarView,
+    window: adw::ApplicationWindow,
 }
 
 fn build_window(app: &adw::Application) {
-    let title = adw::WindowTitle::new(
-        "Lokal Drive",
-        tr(
-            "Choose what stays on this device",
-            "Choisissez ce qui reste sur cet appareil",
-        ),
-    );
-    let header = adw::HeaderBar::builder().title_widget(&title).build();
+    let stack = adw::ViewStack::new();
+    let switcher = adw::ViewSwitcher::builder()
+        .stack(&stack)
+        .policy(adw::ViewSwitcherPolicy::Wide)
+        .build();
+    let header = adw::HeaderBar::builder().title_widget(&switcher).build();
     let banner = adw::Banner::new("");
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
@@ -74,11 +75,11 @@ fn build_window(app: &adw::Application) {
         .content(&toasts)
         .build();
     let ui = Ui {
-        window,
-        toolbar,
-        title,
         banner,
+        stack,
         toasts,
+        toolbar,
+        window,
     };
     ui.banner
         .connect_button_clicked(|_| run_lokaldrive("login"));
@@ -101,23 +102,39 @@ async fn start(ui: Ui) {
         Err(_) => start_daemon(&ui, &daemon).await,
     };
     let mount = PathBuf::from(&status.mount_point);
-    ui.toolbar
-        .set_content(Some(&tree::view(&mount, &daemon, &ui.toasts)));
-    show_status(&ui, &status);
+    ui.stack.add_titled_with_icon(
+        &tree::view(&mount, &daemon, &ui.toasts),
+        Some("drive"),
+        "Drive",
+        "folder-remote-symbolic",
+    );
+    let page = status::StatusPage::new(&daemon, &ui.toasts);
+    let status_tab = ui.stack.add_titled_with_icon(
+        page.widget(),
+        Some("status"),
+        tr("Status", "État"),
+        "emblem-synchronizing-symbolic",
+    );
+    ui.toolbar.set_content(Some(&ui.stack));
+    let mut status = status;
     loop {
+        show_status(&ui, &status);
+        page.update(&status);
+        let problems = status.attention().count();
+        status_tab.set_needs_attention(problems > 0);
+        status_tab.set_badge_number(u32::try_from(problems).unwrap_or(u32::MAX));
         glib::timeout_future(STATUS_INTERVAL).await;
         if ui.window.root().is_none() {
             return;
         }
         match daemon.status().await {
-            Ok(status) => show_status(&ui, &status),
+            Ok(next) => status = next,
             Err(_) => show_stopped(&ui),
         }
     }
 }
 
 fn show_status(ui: &Ui, status: &Status) {
-    ui.title.set_subtitle(&summary(status));
     if status.login_expired() {
         ui.banner.set_title(tr(
             "Google login expired: changes wait until you sign in again",
@@ -143,32 +160,6 @@ fn show_stopped(ui: &Ui) {
         .set_title(tr("Lokal Drive is stopped", "Lokal Drive est arrêté"));
     ui.banner.set_button_label(None);
     ui.banner.set_revealed(true);
-}
-
-/// "12 GB kept · 3 changes to send · Drive: 30 GB of 100 GB".
-fn summary(status: &Status) -> String {
-    let mut parts = vec![format!(
-        "{} {}",
-        glib::format_size(status.pinned_bytes),
-        tr("kept on this device", "gardés sur cet appareil")
-    )];
-    match status.pending() {
-        0 => {}
-        1 => parts.push(tr("1 change to send", "1 modification à envoyer").to_owned()),
-        n => parts.push(format!(
-            "{n} {}",
-            tr("changes to send", "modifications à envoyer")
-        )),
-    }
-    if let (Some(used), Some(limit)) = (status.quota_used, status.quota_limit) {
-        parts.push(format!(
-            "{} {} / {}",
-            tr("Drive:", "Drive :"),
-            glib::format_size(used),
-            glib::format_size(limit)
-        ));
-    }
-    parts.join(" · ")
 }
 
 fn open_folder_button(ui: &Ui) -> gtk::Button {
