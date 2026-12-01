@@ -126,6 +126,9 @@ fn check_file_id(file_id: &str) -> Result<(), RemoteError> {
     }
 }
 
+/// Listing requests in flight when listing the whole Drive.
+const LISTING_PARALLEL: usize = 8;
+
 /// Files up to this size are sent in one multipart request; larger ones use a resumable
 /// session that streams them from disk.
 const MULTIPART_MAX: u64 = 5 << 20;
@@ -228,27 +231,39 @@ impl RemoteDrive for DriveClient {
 
     async fn list_all(&self) -> Result<Vec<RemoteItem>, RemoteError> {
         let fields = format!("nextPageToken,files({ITEM_FIELDS})");
-        let mut items = Vec::new();
-        let mut page_token: Option<String> = None;
-        loop {
-            let mut query = vec![
-                ("q", "trashed = false"),
-                ("fields", fields.as_str()),
-                ("pageSize", "1000"),
-                ("spaces", "drive"),
-                ("corpora", "user"),
-            ];
-            if let Some(token) = page_token.as_deref() {
-                query.push(("pageToken", token));
-            }
-            let page: ItemList = self.get_json("files", &query).await?;
-            items.extend(page.files.into_iter().map(RemoteItem::from));
-            tracing::debug!(count = items.len(), "listing My Drive");
-            match page.next_page_token {
-                Some(next) => page_token = Some(next),
-                None => return Ok(items),
-            }
-        }
+        let listed = crate::listing::list_parallel(
+            |window| {
+                let fields = fields.clone();
+                async move {
+                    let q = format!(
+                        "trashed = false and modifiedTime >= '{}' and modifiedTime < '{}'",
+                        humantime::format_rfc3339_millis(window.from),
+                        humantime::format_rfc3339_millis(window.to),
+                    );
+                    let mut query = vec![
+                        ("q", q.as_str()),
+                        ("fields", fields.as_str()),
+                        ("pageSize", "1000"),
+                        ("orderBy", "modifiedTime"),
+                        ("spaces", "drive"),
+                        ("corpora", "user"),
+                    ];
+                    if let Some(token) = window.page_token.as_deref() {
+                        query.push(("pageToken", token));
+                    }
+                    let page: ItemList = self.get_json("files", &query).await?;
+                    Ok::<_, RemoteError>(crate::listing::Page {
+                        items: page.files.into_iter().map(RemoteItem::from).collect(),
+                        next_page_token: page.next_page_token,
+                    })
+                }
+            },
+            SystemTime::now(),
+            LISTING_PARALLEL,
+        )
+        .await?;
+        tracing::info!(count = listed.len(), "My Drive listed");
+        Ok(listed)
     }
 
     async fn start_page_token(&self) -> Result<String, RemoteError> {
@@ -294,6 +309,33 @@ impl RemoteDrive for DriveClient {
             next_page_token: list.next_page_token,
             new_start_page_token: list.new_start_page_token,
         })
+    }
+
+    async fn read_range(
+        &self,
+        file_id: &str,
+        offset: u64,
+        len: u64,
+    ) -> Result<Vec<u8>, RemoteError> {
+        check_file_id(file_id)?;
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        let range = format!("bytes={offset}-{}", offset + len - 1);
+        let response = self
+            .send_with(
+                Method::GET,
+                self.api_url(&format!("files/{file_id}")),
+                &[("alt", "media")],
+                |request| request.header(reqwest::header::RANGE, range.as_str()),
+            )
+            .await;
+        match response {
+            Ok(r) => Ok(r.bytes().await.map_err(Error::from)?.to_vec()),
+            // Past the end of the file.
+            Err(Error::Api { status: 416, .. }) => Ok(Vec::new()),
+            Err(e) => Err(e.into()),
+        }
     }
 
     async fn get_item(&self, file_id: &str) -> Result<Option<RemoteItem>, RemoteError> {
@@ -490,33 +532,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lists_everything_with_pagination() {
+    async fn lists_everything_in_time_windows() {
+        use wiremock::matchers::query_param_contains;
         let server = MockServer::start().await;
         let drive = client(&server).await;
+        // Whatever the window, the server answers with the same item: it must appear once.
         Mock::given(path("/drive/v3/files"))
-            .and(query_param("q", "trashed = false"))
-            .and(query_param("pageToken", "p2"))
+            .and(query_param_contains(
+                "q",
+                "trashed = false and modifiedTime >= '",
+            ))
+            .and(query_param("orderBy", "modifiedTime"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "files": [{"id": "2", "name": "b", "mimeType": "text/plain", "parents": ["r"]}]
+                "files": [{"id": "1", "name": "a", "mimeType": "text/plain", "parents": ["r"],
+                           "modifiedTime": "2026-01-01T00:00:00Z"}]
             })))
             .mount(&server)
             .await;
-        Mock::given(path("/drive/v3/files"))
-            .and(query_param("q", "trashed = false"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "files": [{"id": "1", "name": "a", "mimeType": "text/plain", "parents": ["r"]}],
-                "nextPageToken": "p2"
-            })))
-            .mount(&server)
-            .await;
-        let ids: Vec<_> = drive
-            .list_all()
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|i| i.id)
-            .collect();
-        assert_eq!(ids, ["1", "2"]);
+        let items = drive.list_all().await.unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, "1");
+        assert!(server.received_requests().await.unwrap().len() >= LISTING_PARALLEL);
     }
 
     #[tokio::test]
@@ -698,6 +734,28 @@ mod tests {
         );
         assert!(body.contains("tiny content"));
         assert!(body.trim_end().ends_with("--"));
+    }
+
+    #[tokio::test]
+    async fn reads_byte_ranges() {
+        use wiremock::matchers::header;
+        let server = MockServer::start().await;
+        let drive = client(&server).await;
+        Mock::given(path("/drive/v3/files/big"))
+            .and(query_param("alt", "media"))
+            .and(header("range", "bytes=1000-1009"))
+            .respond_with(ResponseTemplate::new(206).set_body_bytes(b"0123456789".to_vec()))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert_eq!(
+            drive.read_range("big", 1000, 10).await.unwrap(),
+            b"0123456789"
+        );
+        assert_eq!(
+            drive.read_range("big", 5, 0).await.unwrap(),
+            Vec::<u8>::new()
+        );
     }
 
     #[tokio::test]

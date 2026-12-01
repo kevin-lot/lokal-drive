@@ -33,6 +33,8 @@ pub struct Snapshot {
     pub deletions_paused: Option<usize>,
     pub upload_failures: usize,
     pub pin_failures: usize,
+    /// Google revoked the login (7 days in Testing mode, or access removed).
+    pub login_expired: bool,
 }
 
 fn french() -> bool {
@@ -78,6 +80,15 @@ pub fn events(before: &Snapshot, now: &Snapshot, fr: bool) -> Vec<(String, Strin
             t(
                 "Run `lokaldrive resume --confirm` to send them to the Drive trash.",
                 "Lancez `lokaldrive resume --confirm` pour les envoyer à la corbeille Drive.",
+            ),
+        ));
+    }
+    if !before.login_expired && now.login_expired {
+        out.push((
+            t("Google login expired", "Connexion Google expirée"),
+            t(
+                "Run `lokaldrive login` to reconnect. Nothing is lost meanwhile.",
+                "Lancez `lokaldrive login` pour vous reconnecter. Rien n'est perdu en attendant.",
             ),
         ));
     }
@@ -181,9 +192,11 @@ mod tests {
             deletions_paused: Some(60),
             upload_failures: 2,
             pin_failures: 1,
+            login_expired: true,
         };
         let first = events(&quiet, &troubled, false);
-        assert_eq!(first.len(), 4);
+        assert_eq!(first.len(), 5);
+        assert!(first.iter().any(|(s, _)| s == "Google login expired"));
         assert!(first[0].1.contains("a (conflict x).txt"));
         assert!(first[1].0.contains("60"));
         // The same situation is not notified again.

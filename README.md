@@ -1,0 +1,103 @@
+# Lokal Drive
+
+On-demand Google Drive for Linux: **see your whole Drive, keep on this device only what you
+choose**, like OneDrive's Files On-Demand on Windows.
+
+- The whole of My Drive appears as a folder; browsing never waits for the network.
+- Files download when you open them; seeking in a large video does not wait for the download.
+- **Pinned** folders always stay on this device, follow remote changes and work offline.
+- Local changes go back to Drive. When a file changed on both sides, both versions are kept:
+  yours becomes `name (conflict device date).ext`.
+- One systemd user service, desktop notifications, and an integration in Nautilus and Nemo.
+
+Not affiliated with Google.
+
+## Install
+
+### Packages
+
+Build them in a container (podman or docker; nothing else needed on the host):
+
+```bash
+packaging/build.sh rpm    # Fedora: packaging/out/*.rpm
+packaging/build.sh deb    # Debian, Ubuntu: packaging/out/*.deb
+```
+
+Then install the main package and the integration of your file manager:
+
+| Package | Contents |
+|---|---|
+| `lokaldrive` | the program, the systemd user service, the Google Docs link handler, the applications menu entry |
+| `lokaldrive-nautilus` | menu and Availability column in Nautilus (installed automatically with Nautilus on Fedora) |
+| `lokaldrive-nemo` | the same for Nemo (installed automatically with Nemo on Fedora) |
+
+### From source
+
+Requirements: Rust 1.88 or later, `fuse3`.
+
+```bash
+cargo build --release -p lokaldrive
+target/release/lokaldrive install
+```
+
+`install` copies the program to `~/.local/bin`, sets up the service and the desktop files in
+your home directory, and starts the service. `lokaldrive uninstall` reverts it (settings and
+data are kept).
+
+## First start
+
+1. Create your own Google OAuth client: [docs/google-cloud-setup.md](docs/google-cloud-setup.md).
+2. Sign in: `lokaldrive login`.
+3. Enable writing (read-only by default) in `~/.config/lokaldrive/config.toml`:
+
+   ```toml
+   mount_point = "~/GoogleDrive"
+   read_only = false
+   ```
+
+4. Start: `lokaldrive install` (from source) or `systemctl --user enable --now lokaldrive`
+   (packages). The first start lists the whole Drive: about a minute for 100 000 items.
+
+## Use
+
+| Command | Effect |
+|---|---|
+| `lokaldrive free PATH…` | delete the local copies now; keep online only |
+| `lokaldrive pin PATH…` | always keep on this device, with everything added later |
+| `lokaldrive resume --confirm` | send deletions held back by the safety limit |
+| `lokaldrive start [--open]` / `stop` | start or stop the service (`--open` opens the folder) |
+| `lokaldrive status` | connection, pending changes, conflicts, cache, Drive space |
+| `lokaldrive unpin PATH…` | follow the parent folder's setting again |
+
+The same actions are in the file manager's context menu (Nautilus, Nemo), and as extended
+attributes: `user.lokaldrive.pin` (read and write) and `user.lokaldrive.state` (read).
+
+## Configuration
+
+`~/.config/lokaldrive/config.toml`, every key optional:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `cache.max_size` | `10G` | budget for files cached on demand; pinned files do not count |
+| `cache.thumbnail_max_size` | `10M` | largest online-only file a thumbnailer may download |
+| `full_resync_interval` | `24h` | complete listing that double-checks the change log |
+| `mount_point` | `~/LokalDrive` | where My Drive appears |
+| `poll_interval` | `15s` | how often remote changes are fetched |
+| `read_only` | `true` | when true, no local change is accepted nor sent |
+| `safety.max_delete` | `50` | more pending deletions wait for `lokaldrive resume --confirm` |
+
+## Design
+
+See [PLAN.md](PLAN.md) (in French): architecture, naming rules for duplicate names, conflict
+handling, safety rules, measurements.
+
+## License
+
+Copyright (C) Lokal Drive contributors.
+
+This program is free software: you can redistribute it and/or modify it under the terms of the
+GNU General Public License as published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version. See [LICENSE](LICENSE).
+
+The "Lokal Drive" name is reserved for this project: a modified version must use another name.
+See [TRADEMARKS.md](TRADEMARKS.md).

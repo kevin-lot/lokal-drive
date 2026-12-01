@@ -255,6 +255,29 @@ impl RemoteDrive for FakeDrive {
         })
     }
 
+    async fn read_range(
+        &self,
+        file_id: &str,
+        offset: u64,
+        len: u64,
+    ) -> Result<Vec<u8>, RemoteError> {
+        let s = self.state();
+        if s.failing_downloads {
+            return Err(RemoteError::transient("network unreachable"));
+        }
+        let data = s
+            .contents
+            .get(file_id)
+            .ok_or_else(|| RemoteError::permanent("no such file"))?;
+        let start = usize::try_from(offset)
+            .unwrap_or(usize::MAX)
+            .min(data.len());
+        let end = start
+            .saturating_add(usize::try_from(len).unwrap_or(usize::MAX))
+            .min(data.len());
+        Ok(data[start..end].to_vec())
+    }
+
     async fn get_item(&self, file_id: &str) -> Result<Option<RemoteItem>, RemoteError> {
         Ok(self.item(file_id))
     }

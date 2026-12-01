@@ -558,3 +558,35 @@ fn pins_can_be_set_with_setfattr_and_df_reports_the_quota() {
         .collect();
     assert_eq!(numbers, [15 << 30, 10 << 30]);
 }
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn seeking_far_ahead_does_not_wait_for_the_download() {
+    use std::os::unix::fs::FileExt as _;
+    // The sequential download is stuck: only direct range reads can answer.
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let mut drive = FakeDrive::default();
+    drive.chunk_size = 1 << 20;
+    drive.chunk_gate = Some(Arc::clone(&gate));
+    let video: Vec<u8> = (0..40u32 << 20).map(|i| (i % 253) as u8).collect();
+    drive.create_file(ROOT_ID, "video.mp4", &video);
+    let m = Mounted::new(drive);
+
+    let file = fs::File::open(m.path("video.mp4")).unwrap();
+    let mut tail = vec![0u8; 100_000];
+    let offset = video.len() as u64 - 200_000;
+    let started = std::time::Instant::now();
+    file.read_exact_at(&mut tail, offset).unwrap();
+    let at = usize::try_from(offset).unwrap();
+    assert_eq!(tail, video[at..at + 100_000]);
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    // The beginning still comes from the regular download once it moves on.
+    gate.add_permits(64);
+    let mut head = vec![0u8; 1000];
+    file.read_exact_at(&mut head, 0).unwrap();
+    assert_eq!(head, video[..1000]);
+}

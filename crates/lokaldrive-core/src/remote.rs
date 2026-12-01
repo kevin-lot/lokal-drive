@@ -174,6 +174,14 @@ pub trait RemoteDrive: Send + Sync + 'static {
         sink: Sink<'_>,
     ) -> impl Future<Output = Result<(), RemoteError>> + Send;
 
+    /// Reads `len` bytes of a file's content at `offset` (fewer at the end of the file).
+    fn read_range(
+        &self,
+        file_id: &str,
+        offset: u64,
+        len: u64,
+    ) -> impl Future<Output = Result<Vec<u8>, RemoteError>> + Send;
+
     /// Current metadata of an item; `None` if it no longer exists.
     fn get_item(
         &self,

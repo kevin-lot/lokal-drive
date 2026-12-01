@@ -218,6 +218,7 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
         Notifier::new(&bus).await,
         Arc::clone(&keeper),
         uploader.clone(),
+        Arc::clone(&sync_state),
     ));
 
     let keeper_task = tokio::spawn(Arc::clone(&keeper).run(PIN_RETRY));
@@ -401,6 +402,7 @@ async fn notify_loop(
     notifier: Notifier,
     keeper: Arc<PinKeeper<DriveClient>>,
     uploader: Option<Arc<Uploader<DriveClient>>>,
+    sync: Arc<Mutex<SyncState>>,
 ) {
     let mut before = Snapshot::default();
     let mut ticker = tokio::time::interval(Duration::from_secs(5));
@@ -412,10 +414,21 @@ async fn notify_loop(
             deletions_paused: uploads.deletions_paused,
             upload_failures: uploads.failures.len(),
             pin_failures: keeper.report().failures.len(),
+            login_expired: sync
+                .lock()
+                .expect("sync mutex poisoned")
+                .last_error
+                .as_deref()
+                .is_some_and(login_expired),
         };
         notifier.report(&before, &now).await;
         before = now;
     }
+}
+
+/// Whether a sync error means Google revoked the login (expired in Testing mode, or removed).
+fn login_expired(error: &str) -> bool {
+    error.contains("invalid_grant")
 }
 
 /// Tracks connectivity, logging only transitions so an offline laptop does not flood the log.
@@ -436,7 +449,8 @@ fn record(state: &Mutex<SyncState>, result: &Result<ApplyOutcome, SyncError>) {
                     tracing::warn!("offline, will retry: {e}");
                 }
                 state.online = false;
-            } else {
+            } else if state.last_error.as_deref() != Some(e.to_string().as_str()) {
+                // Logged once: a revoked login fails every poll until `lokaldrive login`.
                 tracing::error!("sync failed: {e}");
             }
             state.last_error = Some(e.to_string());

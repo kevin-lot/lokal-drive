@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Lokal Drive
+GenericName=Cloud storage
+GenericName[fr]=Stockage en ligne
+Comment=Start Lokal Drive and open your Drive folder
+Comment[fr]=Démarrer Lokal Drive et ouvrir votre dossier Drive
+Exec=/usr/bin/lokaldrive start --open
+Icon=folder-remote
+Categories=Network;FileTransfer;
+Keywords=drive;google;sync;cloud;
+Terminal=false

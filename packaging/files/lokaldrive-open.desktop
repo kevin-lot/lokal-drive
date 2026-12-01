@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Lokal Drive
+Comment=Open Google Docs in the browser
+Comment[fr]=Ouvrir les documents Google dans le navigateur
+Exec=/usr/bin/lokaldrive open %f
+Icon=folder-remote
+MimeType=application/x-lokaldrive-link;
+NoDisplay=true
+Terminal=false

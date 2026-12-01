@@ -3,6 +3,7 @@ name = "lokaldrive"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "On-demand Google Drive client: see everything, keep what you choose"
 rust-version.workspace = true
 
 [lints]
@@ -29,3 +30,48 @@ zbus = { version = "6", default-features = false, features = ["tokio", "proxy", 
 [dev-dependencies]
 tempfile = "3"
 
+
+[package.metadata.deb]
+name = "lokaldrive"
+maintainer = "Lokal Drive <mail+lokaldrive@kevinlot.me>"
+copyright = "Lokal Drive contributors"
+license-file = ["../../LICENSE", "0"]
+section = "net"
+priority = "optional"
+depends = "fuse3, $auto"
+recommends = "xdg-utils"
+# Debian has no reverse dependency like RPM's Supplements: the integrations are suggested,
+# and `lokaldrive install` tells which one to add when a file manager is present.
+suggests = "lokaldrive-nautilus, lokaldrive-nemo"
+extended-description = """\
+Lokal Drive mounts the whole of My Drive as a folder. Contents are downloaded when \
+opened; pinned folders always stay on this device and work offline. Local changes are \
+sent back to Drive, with conflict copies instead of overwrites. Not affiliated with Google."""
+assets = [
+    ["target/release/lokaldrive", "usr/bin/", "755"],
+    ["../../packaging/files/lokaldrive.service", "usr/lib/systemd/user/", "644"],
+    ["../../packaging/files/lokaldrive.xml", "usr/share/mime/packages/", "644"],
+    ["../../packaging/files/lokaldrive-open.desktop", "usr/share/applications/", "644"],
+    ["../../packaging/files/lokaldrive.desktop", "usr/share/applications/", "644"],
+    ["../../README.md", "usr/share/doc/lokaldrive/", "644"],
+    ["../../TRADEMARKS.md", "usr/share/doc/lokaldrive/", "644"],
+    ["../../docs/google-cloud-setup.md", "usr/share/doc/lokaldrive/", "644"],
+]
+
+[package.metadata.deb.variants.nautilus]
+name = "lokaldrive-nautilus"
+depends = "lokaldrive (= 0.1.0-1), python3-nautilus"
+enhances = "nautilus"
+recommends = ""
+suggests = ""
+extended-description = "Context menu and Availability column for the Lokal Drive folder in Nautilus."
+assets = [["../../packaging/files/lokaldrive.py", "usr/share/nautilus-python/extensions/", "644"]]
+
+[package.metadata.deb.variants.nemo]
+name = "lokaldrive-nemo"
+depends = "lokaldrive (= 0.1.0-1), nemo-python"
+enhances = "nemo"
+recommends = ""
+suggests = ""
+extended-description = "Context menu and Availability column for the Lokal Drive folder in Nemo."
+assets = [["../../packaging/files/lokaldrive.py", "usr/share/nemo-python/extensions/", "644"]]

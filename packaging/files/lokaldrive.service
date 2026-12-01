@@ -1,0 +1,18 @@
+[Unit]
+Description=Lokal Drive: Google Drive on demand
+# Restarts after network or keyring hiccups, but not in a tight loop.
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/bin/lokaldrive mount
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=30
+WatchdogSec=60
+Environment=RUST_LOG=lokaldrive=info,lokaldrive_core=info,fuser=error,warn
+
+[Install]
+WantedBy=default.target

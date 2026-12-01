@@ -444,6 +444,12 @@ async fn status() -> Result<()> {
             ago(s.last_sync)
         );
     }
+    if s.last_error
+        .as_deref()
+        .is_some_and(|e| e.contains("invalid_grant"))
+    {
+        println!("LOGIN        Google login expired: run `lokaldrive login` to reconnect");
+    }
     println!("Full resync  {}", ago(s.last_full_sync));
     let missing = if s.pinned_missing_files == 0 {
         "all on this device".to_owned()

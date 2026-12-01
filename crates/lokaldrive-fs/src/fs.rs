@@ -30,6 +30,10 @@ use lokaldrive_core::{Inode, Node, NodeKind, Pin, ROOT_INODE, RemoteDrive, Store
 const MAX_IO_BYTES: u32 = 1024 * 1024;
 const BLOCK_SIZE: u32 = 4096;
 const SHORTCUT_TTL: Duration = Duration::from_secs(1);
+/// Reads further than this ahead of a running download are fetched directly from Drive.
+const AHEAD_THRESHOLD: u64 = 8 << 20;
+/// Size of the blocks fetched directly from Drive.
+const AHEAD_BLOCK: u64 = 4 << 20;
 const O_TRUNC: i32 = 0o1000;
 /// Reported capacity when the account has no quota.
 const UNLIMITED_BYTES: u64 = 1 << 50;
@@ -89,12 +93,16 @@ impl<R> Shared<R> {
     }
 }
 
+#[allow(clippy::large_enum_variant)] // handles live behind an Arc, one per open file
 enum OpenFile {
     Local(File),
     Downloading {
         file: File,
         transfer: Reader,
         size: u64,
+        node: Node,
+        /// Last block fetched directly from Drive, for reads far ahead of the download.
+        ahead: Mutex<Option<(u64, Vec<u8>)>>,
     },
     Memory(Vec<u8>),
     /// Opened for writing: the local copy itself.
@@ -321,6 +329,8 @@ impl<R: RemoteDrive> LokalFs<R> {
                                 file,
                                 transfer,
                                 size: node.size,
+                                node: node.clone(),
+                                ahead: Mutex::default(),
                             },
                             FopenFlags::empty(),
                         ))
@@ -588,6 +598,39 @@ impl<R: RemoteDrive> LokalFs<R> {
         Ok(())
     }
 
+    /// Serves a read from a block fetched directly from Drive, keeping the block for the
+    /// following reads (the kernel reads a seek position in successive requests).
+    fn read_ahead(
+        &self,
+        node: &Node,
+        ahead: &Mutex<Option<(u64, Vec<u8>)>>,
+        offset: u64,
+        size: u32,
+        total: u64,
+    ) -> io::Result<Vec<u8>> {
+        let mut block = ahead.lock().expect("ahead mutex poisoned");
+        let covers = |(start, data): &(u64, Vec<u8>)| {
+            let block_end = *start + data.len() as u64;
+            offset >= *start && (offset + u64::from(size) <= block_end || block_end >= total)
+        };
+        if !block.as_ref().is_some_and(covers) {
+            let len = AHEAD_BLOCK
+                .max(u64::from(size))
+                .min(total.saturating_sub(offset));
+            let data = self
+                .shared
+                .downloads
+                .read_range_blocking(node, offset, len)?;
+            *block = Some((offset, data));
+        }
+        let (start, data) = block.as_ref().expect("filled above");
+        let from = usize::try_from(offset - start)
+            .unwrap_or(usize::MAX)
+            .min(data.len());
+        let to = from.saturating_add(size as usize).min(data.len());
+        Ok(data[from..to].to_vec())
+    }
+
     fn do_truncate(&self, node: &Node, size: u64, fh: Option<FileHandle>) -> Result<(), Errno> {
         if node.kind != NodeKind::File {
             return Err(Errno::EISDIR);
@@ -828,12 +871,21 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
                 file,
                 transfer,
                 size: total,
+                node,
+                ahead,
             } => {
-                // Blocks this FUSE worker only, until the requested range has arrived.
                 let end = offset.saturating_add(u64::from(size)).min(*total);
-                transfer
-                    .wait_until(end)
-                    .and_then(|()| read_at(file, offset, size))
+                let downloaded = Downloads::<R>::downloaded(transfer);
+                match downloaded {
+                    // Far ahead of the download (a seek): fetch that block directly.
+                    Some(done) if offset > done.saturating_add(AHEAD_THRESHOLD) => {
+                        self.read_ahead(node, ahead, offset, size, *total)
+                    }
+                    // Blocks this FUSE worker only, until the requested range has arrived.
+                    _ => transfer
+                        .wait_until(end)
+                        .and_then(|()| read_at(file, offset, size)),
+                }
             }
         };
         match data {

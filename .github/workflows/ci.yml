@@ -1,0 +1,71 @@
+# Keys and lists are in alphabetical order; steps keep their execution order.
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Build and unit tests on each target distribution (PLAN.md §9).
+  build:
+    container: ${{ matrix.image }}
+    name: ${{ matrix.distro }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: System packages
+        run: ${{ matrix.setup }}
+      - uses: actions/checkout@v4
+      - name: Rust toolchain
+        run: |
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal -c clippy,rustfmt
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --locked --workspace
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: debian-stable
+            image: docker.io/library/debian:stable
+            setup: apt-get -qq update && apt-get -qq install -y build-essential ca-certificates curl git
+          - distro: fedora
+            image: registry.fedoraproject.org/fedora:latest
+            setup: dnf -y -q install curl gcc git
+          - distro: ubuntu-24.04
+            image: docker.io/library/ubuntu:24.04
+            setup: apt-get -qq update && apt-get -qq install -y build-essential ca-certificates curl git
+
+  # Real FUSE mounts: needs /dev/fuse, available on the GitHub runner itself.
+  fuse:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: FUSE
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y fuse3
+          sudo chmod 666 /dev/fuse
+      - name: Mount tests
+        run: cargo test --locked -p lokaldrive-fs -- --include-ignored
+
+  packages:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build ${{ matrix.format }}
+        run: packaging/build.sh ${{ matrix.format }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-${{ matrix.format }}
+          path: packaging/out/*.${{ matrix.format }}
+    strategy:
+      matrix:
+        format: [deb, rpm]
+
+name: CI
+
+on:
+  pull_request:
+  push:

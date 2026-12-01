@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 base64 = "0.22"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.3"
 humantime = "2"
 keyring-core = "1"
@@ -26,6 +27,7 @@ url = "2"
 zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
 
 [dev-dependencies]
+lokaldrive-core = { path = "../lokaldrive-core", features = ["testing"] }
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread"] }
 wiremock = "0.6"

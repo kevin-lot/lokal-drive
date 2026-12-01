@@ -330,6 +330,23 @@ impl<R: RemoteDrive> Downloads<R> {
         transfer.finished().await.map_err(CacheError::Download)
     }
 
+    /// Reads a byte range straight from Drive, bypassing the cache (FUSE worker threads only).
+    /// Used to serve reads far ahead of a running download, such as seeking in a video.
+    pub fn read_range_blocking(&self, node: &Node, offset: u64, len: u64) -> io::Result<Vec<u8>> {
+        self.handle
+            .block_on(self.remote.read_range(&node.file_id, offset, len))
+            .map_err(|e| io::Error::other(e.message))
+    }
+
+    /// Bytes already written by the download behind `transfer`.
+    #[must_use]
+    pub fn downloaded(transfer: &Transfer) -> Option<u64> {
+        match transfer.progress() {
+            Progress::Running(written) => Some(written),
+            Progress::Done | Progress::Failed(_) => None,
+        }
+    }
+
     /// [`Self::ensure_cached`] for FUSE worker threads (outside the async runtime).
     pub fn ensure_cached_blocking(self: &Arc<Self>, node: &Node) -> Result<(), CacheError> {
         self.handle.block_on(self.ensure_cached(node))

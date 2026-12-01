@@ -219,7 +219,7 @@ impl DriveClient {
         .await
     }
 
-    async fn send_with(
+    pub(crate) async fn send_with(
         &self,
         method: reqwest::Method,
         url: Url,

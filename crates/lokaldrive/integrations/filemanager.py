@@ -11,8 +11,22 @@ import os
 
 import gi
 
-# Set per file manager at install time: both may be installed side by side.
-HOST = "nautilus"
+
+
+def _host():
+    """The file manager loading this extension: both may be installed side by side, with
+    both Python bindings, so the process name decides (`LOKALDRIVE_HOST` overrides it)."""
+    override = os.environ.get("LOKALDRIVE_HOST")
+    if override:
+        return override
+    try:
+        with open("/proc/self/comm", encoding="utf-8") as comm:
+            return "nemo" if comm.read().strip().startswith("nemo") else "nautilus"
+    except OSError:
+        return "nautilus"
+
+
+HOST = _host()
 
 
 
