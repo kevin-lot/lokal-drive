@@ -115,11 +115,7 @@ impl Mounted {
         let mut config = Config::default();
         config.mount_options.extend([
             MountOption::FSName("lokaldrive-test".into()),
-            if writable {
-                MountOption::RW
-            } else {
-                MountOption::RO
-            },
+            access(writable),
             MountOption::DefaultPermissions,
         ]);
         config.n_threads = Some(4);
@@ -186,6 +182,13 @@ impl Drop for Mounted {
             session.umount_and_join().unwrap();
         }
     }
+}
+
+fn access(writable: bool) -> MountOption {
+    if writable {
+        return MountOption::RW;
+    }
+    MountOption::RO
 }
 
 fn read(path: &Path) -> Vec<u8> {

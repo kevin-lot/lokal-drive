@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use adw::prelude::*;
 use gtk::glib;
 
-use crate::availability::{french, tr};
+use crate::availability::{either, french, tr};
 use crate::daemon::{Attention, Daemon, Status};
 
 pub struct StatusPage {
@@ -206,20 +206,26 @@ fn now_secs() -> u64 {
 }
 
 fn connection(status: &Status) -> String {
-    let link = if status.login_expired() {
-        tr("Google login expired", "Connexion Google expirée")
-    } else if status.waiting_for_keyring() {
-        tr("Waiting for the keyring", "En attente du trousseau")
-    } else if status.online {
-        tr("Online", "En ligne")
-    } else {
-        tr("Offline", "Hors ligne")
-    };
-    if status.read_only {
-        format!("{link} · {}", tr("read-only", "lecture seule"))
-    } else {
-        link.to_owned()
+    let link = link(status);
+    if !status.read_only {
+        return link.to_owned();
     }
+    format!("{link} · {}", tr("read-only", "lecture seule"))
+}
+
+/// The state of the link to Google.
+fn link(status: &Status) -> &'static str {
+    if status.login_expired() {
+        return tr("Google login expired", "Connexion Google expirée");
+    }
+    if status.waiting_for_keyring() {
+        return tr("Waiting for the keyring", "En attente du trousseau");
+    }
+    either(
+        status.online,
+        tr("Online", "En ligne"),
+        tr("Offline", "Hors ligne"),
+    )
 }
 
 /// "just now", "2 min ago"…
@@ -233,10 +239,9 @@ fn ago(then: Option<u64>, now: u64) -> String {
         s => format!("{} h", s / 3600),
     };
     if french() {
-        format!("il y a {elapsed}")
-    } else {
-        format!("{elapsed} ago")
+        return format!("il y a {elapsed}");
     }
+    format!("{elapsed} ago")
 }
 
 fn to_send(status: &Status) -> String {
@@ -263,15 +268,14 @@ fn kept(status: &Status) -> String {
         glib::format_size(status.pinned_bytes)
     );
     if status.pinned_missing_files == 0 {
-        all
-    } else {
-        format!(
-            "{all} · {} {} ({})",
-            status.pinned_missing_files,
-            tr("to download", "à télécharger"),
-            glib::format_size(status.pinned_missing_bytes)
-        )
+        return all;
     }
+    format!(
+        "{all} · {} {} ({})",
+        status.pinned_missing_files,
+        tr("to download", "à télécharger"),
+        glib::format_size(status.pinned_missing_bytes)
+    )
 }
 
 #[cfg(test)]

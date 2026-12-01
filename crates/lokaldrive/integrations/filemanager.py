@@ -21,9 +21,12 @@ def _host():
         return override
     try:
         with open("/proc/self/comm", encoding="utf-8") as comm:
-            return "nemo" if comm.read().strip().startswith("nemo") else "nautilus"
+            name = comm.read().strip()
     except OSError:
         return "nautilus"
+    if name.startswith("nemo"):
+        return "nemo"
+    return "nautilus"
 
 
 def _require(namespace, versions):
@@ -37,12 +40,20 @@ def _require(namespace, versions):
     raise ImportError(f"{namespace} {' or '.join(versions)} not available")
 
 
-if _host() == "nemo":
-    _require("Nemo", ("3.0",))
-    from gi.repository import Nemo as FileManager  # noqa: E402
-else:
+def _file_manager():
+    """The extension API of the file manager loading this extension."""
+    if _host() == "nemo":
+        _require("Nemo", ("3.0",))
+        from gi.repository import Nemo
+
+        return Nemo
     _require("Nautilus", ("4.1", "4.0"))
-    from gi.repository import Nautilus as FileManager  # noqa: E402
+    from gi.repository import Nautilus
+
+    return Nautilus
+
+
+FileManager = _file_manager()
 
 from gi.repository import Gio, GLib, GObject  # noqa: E402
 
@@ -58,6 +69,8 @@ EMBLEMS = {
     "pinned-pending": "emblem-lokaldrive-downloading",
 }
 KEPT = ("pinned", "pinned-pending")
+# D-Bus signatures of the daemon methods the menu calls.
+SIGNATURES = {"SetKept": "(asb)", "SetPin": "(ass)"}
 
 _FRENCH = any(os.environ.get(v, "").startswith("fr") for v in ("LANG", "LANGUAGE"))
 _TEXT = {
@@ -74,10 +87,13 @@ _TEXT = {
 
 
 def _(key):
-    return _TEXT[key][1 if _FRENCH else 0]
+    return _TEXT[key][int(_FRENCH)]
 
 
 def _state(path):
+    """The item's availability, or None outside the mount."""
+    if not path:
+        return None
     try:
         return os.getxattr(path, XATTR_STATE).decode()
     except OSError:
@@ -86,7 +102,16 @@ def _state(path):
 
 def _path(file):
     location = file.get_location()
-    return location.get_path() if location else None
+    if not location:
+        return None
+    return location.get_path()
+
+
+def _keep_entry(paths, states):
+    """ "Always keep on this device", checked when every item already is."""
+    if all(s in KEPT for s in states):
+        return ("kept", "SetKept", (paths, False))
+    return ("keep", "SetKept", (paths, True))
 
 
 class LokalDriveExtension(
@@ -106,8 +131,7 @@ class LokalDriveExtension(
         ]
 
     def update_file_info(self, file):
-        path = _path(file)
-        state = _state(path) if path else None
+        state = _state(_path(file))
         if state in _TEXT:
             file.add_string_attribute("lokaldrive_availability", _(state))
         if state in EMBLEMS:
@@ -117,13 +141,10 @@ class LokalDriveExtension(
         # Nautilus 43+: (files); Nemo: (window, files).
         files = args[-1]
         paths = [_path(f) for f in files]
-        states = [_state(p) if p else None for p in paths]
+        states = [_state(p) for p in paths]
         if not paths or None in states:
             return []  # something outside the mount is selected
-        if all(s in KEPT for s in states):
-            entries = [("kept", "SetKept", (paths, False))]
-        else:
-            entries = [("keep", "SetKept", (paths, True))]
+        entries = [_keep_entry(paths, states)]
         if any(s != "online" or os.path.isdir(p) for p, s in zip(paths, states)):
             entries.append(("free", "SetPin", (paths, "online-only")))
         items = []
@@ -142,7 +163,7 @@ class LokalDriveExtension(
             for file in files:
                 file.invalidate_extension_info()
 
-        signature = "(asb)" if method == "SetKept" else "(ass)"
+        signature = SIGNATURES[method]
         Gio.bus_get_sync(Gio.BusType.SESSION, None).call(
             BUS_NAME,
             OBJECT_PATH,

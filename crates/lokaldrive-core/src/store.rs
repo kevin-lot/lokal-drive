@@ -868,12 +868,7 @@ impl Store {
                 params![src.file_id, src.name, now_secs()],
             )?;
         }
-        // The version the edit replaces, for conflict detection.
-        let base = if dst.local_only || dst.dirty_content {
-            dst.base_key.clone()
-        } else {
-            dst.cached_key.clone().or_else(|| dst.content_key())
-        };
+        let base = edit_base(&dst);
         tx.execute("DELETE FROM nodes WHERE inode = ?1", [target])?;
         tx.execute(
             "UPDATE nodes SET file_id = ?2, parent_inode = ?3, parent_file_id = \
@@ -1827,11 +1822,19 @@ fn to_ns(time: SystemTime) -> i64 {
 
 fn from_ns(ns: i64) -> SystemTime {
     let magnitude = Duration::from_nanos(ns.unsigned_abs());
-    if ns >= 0 {
-        UNIX_EPOCH + magnitude
-    } else {
-        UNIX_EPOCH - magnitude
+    if ns < 0 {
+        return UNIX_EPOCH - magnitude;
     }
+    UNIX_EPOCH + magnitude
+}
+
+/// The version an edit of `node` replaces, for conflict detection: the one its local edits
+/// started from, or else the cached one.
+fn edit_base(node: &Node) -> Option<String> {
+    if node.local_only || node.dirty_content {
+        return node.base_key.clone();
+    }
+    node.cached_key.clone().or_else(|| node.content_key())
 }
 
 fn now_secs() -> i64 {

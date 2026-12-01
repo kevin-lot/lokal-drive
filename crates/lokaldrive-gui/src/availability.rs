@@ -19,9 +19,17 @@ pub fn french() -> bool {
     })
 }
 
+/// `yes` when `condition` holds, `no` otherwise.
+pub fn either<T>(condition: bool, yes: T, no: T) -> T {
+    if condition {
+        return yes;
+    }
+    no
+}
+
 /// The English or French text, by locale.
 pub fn tr(en: &'static str, fr: &'static str) -> &'static str {
-    if french() { fr } else { en }
+    either(french(), fr, en)
 }
 
 /// Where the content of an item is.

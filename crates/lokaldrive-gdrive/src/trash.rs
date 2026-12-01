@@ -132,15 +132,10 @@ impl DriveClient {
 
 /// Drive IDs only: the ID goes into a URL path.
 fn check_id(file_id: &str) -> Result<()> {
-    if !file_id.is_empty()
-        && file_id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
-        Ok(())
-    } else {
-        Err(Error::NotFound(file_id.to_owned()))
+    if !crate::remote::is_drive_id(file_id) {
+        return Err(Error::NotFound(file_id.to_owned()));
     }
+    Ok(())
 }
 
 #[cfg(test)]

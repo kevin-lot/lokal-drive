@@ -264,11 +264,13 @@ async fn account(json: bool) -> Result<()> {
             "{}",
             serde_json::json!({ "logged_in": logged_in, "store": location })
         );
-    } else if logged_in {
-        println!("A Google login is stored in the {location}.");
-    } else {
-        println!("No Google login yet: run `lokaldrive login` (see docs/google-cloud-setup.md).");
+        return Ok(());
     }
+    if !logged_in {
+        println!("No Google login yet: run `lokaldrive login` (see docs/google-cloud-setup.md).");
+        return Ok(());
+    }
+    println!("A Google login is stored in the {location}.");
     Ok(())
 }
 
@@ -336,20 +338,23 @@ fn prompt_client(
         );
     }
     println!("No OAuth client configured yet (see docs/google-cloud-setup.md).");
-    let client_id = if let Some(id) = client_id {
-        id
-    } else {
-        print!("OAuth client ID: ");
-        std::io::stdout().flush()?;
-        let mut line = String::new();
-        std::io::stdin().read_line(&mut line)?;
-        line
+    let client_id = match client_id {
+        Some(id) => id,
+        None => prompt_line("OAuth client ID: ")?,
     };
     let client_secret = match client_secret {
         Some(secret) => secret,
         None => rpassword::prompt_password("OAuth client secret (hidden): ")?,
     };
     validated_client(&client_id, &client_secret)
+}
+
+fn prompt_line(prompt: &str) -> Result<String> {
+    print!("{prompt}");
+    std::io::stdout().flush()?;
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(line)
 }
 
 /// Trims pasted values and rejects obviously wrong ones before opening the browser.
@@ -400,12 +405,16 @@ async fn ls(path: &str, long: bool) -> Result<()> {
     Ok(())
 }
 
+/// Folders end with a `/`, like `ls -F`.
+fn display_name(entry: &DriveFile) -> String {
+    if entry.is_folder() {
+        return format!("{}/", entry.name);
+    }
+    entry.name.clone()
+}
+
 fn format_entry(entry: &DriveFile, long: bool) -> String {
-    let name = if entry.is_folder() {
-        format!("{}/", entry.name)
-    } else {
-        entry.name.clone()
-    };
+    let name = display_name(entry);
     if !long {
         return name;
     }
@@ -433,10 +442,9 @@ fn human_size(bytes: u64) -> String {
         unit += 1;
     }
     if unit == 0 {
-        format!("{bytes}{}", UNITS[0])
-    } else {
-        format!("{value:.1}{}", UNITS[unit])
+        return format!("{bytes}{}", UNITS[0]);
     }
+    format!("{value:.1}{}", UNITS[unit])
 }
 
 /// The daemon's message for a D-Bus error, without the error name.
@@ -490,25 +498,9 @@ async fn status() -> Result<()> {
     let json = daemon.status().await.map_err(daemon_error)?;
     let s: dbus::Status =
         serde_json::from_str(&json).context("unexpected status from the daemon")?;
-    println!(
-        "Mounted at   {} ({})",
-        s.mount_point,
-        if s.read_only {
-            "read-only"
-        } else {
-            "read-write"
-        }
-    );
+    println!("Mounted at   {} ({})", s.mount_point, access(s.read_only));
     println!("Items        {}", s.items);
-    if s.online {
-        println!("Connection   online, last sync {}", ago(s.last_sync));
-    } else {
-        println!(
-            "Connection   OFFLINE ({}), last sync {}",
-            s.last_error.as_deref().unwrap_or("unknown error"),
-            ago(s.last_sync)
-        );
-    }
+    println!("Connection   {}", connection(&s));
     if s.last_error
         .as_deref()
         .is_some_and(|e| e.contains("invalid_grant"))
@@ -516,19 +508,11 @@ async fn status() -> Result<()> {
         println!("LOGIN        Google login expired: run `lokaldrive login` to reconnect");
     }
     println!("Full resync  {}", ago(s.last_full_sync));
-    let missing = if s.pinned_missing_files == 0 {
-        "all on this device".to_owned()
-    } else {
-        format!(
-            "{} files ({}) still to download",
-            s.pinned_missing_files,
-            human_size(s.pinned_missing_bytes)
-        )
-    };
     println!(
-        "Pinned       {} files, {} — {missing}",
+        "Pinned       {} files, {} — {}",
         s.pinned_files,
-        human_size(s.pinned_bytes)
+        human_size(s.pinned_bytes),
+        pinned_missing(&s)
     );
     println!(
         "Cache        {} used: {} pinned + {} of {} evictable",
@@ -543,20 +527,8 @@ async fn status() -> Result<()> {
             .map_or_else(|| "unlimited".to_owned(), human_size);
         println!("Drive space  {} used of {limit}", human_size(used));
     }
-    let pending = s.pending_folders + s.pending_uploads + s.pending_renames + s.pending_deletions;
-    if !s.read_only {
-        if pending == 0 {
-            println!("Local changes all sent to Drive");
-        } else {
-            println!(
-                "Local changes {} to upload ({}), {} new folders, {} renames, {} deletions",
-                s.pending_uploads,
-                human_size(s.pending_upload_bytes),
-                s.pending_folders,
-                s.pending_renames,
-                s.pending_deletions
-            );
-        }
+    if let Some(changes) = local_changes(&s) {
+        println!("Local changes {changes}");
     }
     if let Some(count) = s.deletions_paused {
         println!(
@@ -579,6 +551,54 @@ async fn status() -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn access(read_only: bool) -> &'static str {
+    if read_only {
+        return "read-only";
+    }
+    "read-write"
+}
+
+fn connection(s: &dbus::Status) -> String {
+    if s.online {
+        return format!("online, last sync {}", ago(s.last_sync));
+    }
+    format!(
+        "OFFLINE ({}), last sync {}",
+        s.last_error.as_deref().unwrap_or("unknown error"),
+        ago(s.last_sync)
+    )
+}
+
+fn pinned_missing(s: &dbus::Status) -> String {
+    if s.pinned_missing_files == 0 {
+        return "all on this device".to_owned();
+    }
+    format!(
+        "{} files ({}) still to download",
+        s.pinned_missing_files,
+        human_size(s.pinned_missing_bytes)
+    )
+}
+
+/// What is waiting to be sent; nothing when mounted read-only.
+fn local_changes(s: &dbus::Status) -> Option<String> {
+    if s.read_only {
+        return None;
+    }
+    let pending = s.pending_folders + s.pending_uploads + s.pending_renames + s.pending_deletions;
+    if pending == 0 {
+        return Some("all sent to Drive".to_owned());
+    }
+    Some(format!(
+        "{} to upload ({}), {} new folders, {} renames, {} deletions",
+        s.pending_uploads,
+        human_size(s.pending_upload_bytes),
+        s.pending_folders,
+        s.pending_renames,
+        s.pending_deletions
+    ))
 }
 
 fn print_report(report: &install::Report) {

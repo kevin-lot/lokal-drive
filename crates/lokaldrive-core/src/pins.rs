@@ -74,9 +74,10 @@ impl<R: RemoteDrive> PinKeeper<R> {
 
     /// Checks or unchecks "Always keep on this device", as in the file manager and the window.
     pub fn set_kept(&self, inode: Inode, kept: bool) -> Result<(), PinError> {
-        let pin = if kept {
-            Pin::Pinned
-        } else {
+        if kept {
+            return self.set_pin(inode, Pin::Pinned);
+        }
+        let pin = {
             let store = self.store();
             let node = store.get(inode)?.ok_or(StoreError::UnknownNode(inode))?;
             let parent_kept = match node.parent_inode {
@@ -153,10 +154,9 @@ impl<R: RemoteDrive> PinKeeper<R> {
 #[must_use]
 pub fn released(own: Pin, parent_kept: bool) -> Pin {
     if own == Pin::Pinned && !parent_kept {
-        Pin::Inherit
-    } else {
-        Pin::OnlineOnly
+        return Pin::Inherit;
     }
+    Pin::OnlineOnly
 }
 
 #[derive(Debug, thiserror::Error)]

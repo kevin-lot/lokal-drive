@@ -253,23 +253,23 @@ impl<R: RemoteDrive> Uploader<R> {
                 "deletions paused: run `lokaldrive resume --confirm` to send them"
             );
             report.deletions_paused = Some(tombstones.len());
-        } else {
-            let results: Vec<_> = stream::iter(tombstones)
-                .map(|tombstone| async move {
-                    let result = self.remote.trash(&tombstone.file_id).await;
-                    (tombstone, result)
-                })
-                .buffer_unordered(PARALLEL)
-                .collect()
-                .await;
-            for (tombstone, result) in results {
-                match result {
-                    Ok(()) => {
-                        self.store().clear_tombstone(&tombstone.file_id)?;
-                        report.sent += 1;
-                    }
-                    Err(e) => report.failures.push((tombstone.name, e.to_string())),
+            return Ok(());
+        }
+        let results: Vec<_> = stream::iter(tombstones)
+            .map(|tombstone| async move {
+                let result = self.remote.trash(&tombstone.file_id).await;
+                (tombstone, result)
+            })
+            .buffer_unordered(PARALLEL)
+            .collect()
+            .await;
+        for (tombstone, result) in results {
+            match result {
+                Ok(()) => {
+                    self.store().clear_tombstone(&tombstone.file_id)?;
+                    report.sent += 1;
                 }
+                Err(e) => report.failures.push((tombstone.name, e.to_string())),
             }
         }
         Ok(())

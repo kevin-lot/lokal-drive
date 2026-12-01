@@ -14,7 +14,7 @@ use lokaldrive_core::upload::Uploader;
 use lokaldrive_gdrive::DriveClient;
 
 use crate::dbus::SyncState;
-use crate::notify::french;
+use crate::notify::{french, pick};
 
 /// What the icon shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -31,19 +31,15 @@ impl State {
     /// One line for the menu and the tooltip.
     #[must_use]
     pub fn summary(&self, fr: bool) -> String {
-        let t = |en: &str, fr_text: &str| if fr { fr_text } else { en }.to_owned();
-        let link = if self.login_expired {
-            return t(
+        if self.login_expired {
+            return pick(
+                fr,
                 "Google login expired: open Lokal Drive to sign in again",
                 "Connexion Google expirée : ouvrez Lokal Drive pour vous reconnecter",
-            );
-        } else if self.waiting_for_keyring {
-            t("Waiting for the keyring", "En attente du trousseau")
-        } else if self.online {
-            t("Online", "En ligne")
-        } else {
-            t("Offline", "Hors ligne")
-        };
+            )
+            .to_owned();
+        }
+        let link = self.link(fr);
         let pending = match (self.pending, fr) {
             (0, false) => "all sent".to_owned(),
             (0, true) => "tout est envoyé".to_owned(),
@@ -58,6 +54,17 @@ impl State {
             (n, false) => format!(" · {n} to look at"),
         };
         format!("{link} · {pending}{problems}")
+    }
+
+    /// The state of the link to Google, the login aside.
+    fn link(&self, fr: bool) -> &'static str {
+        if self.waiting_for_keyring {
+            return pick(fr, "Waiting for the keyring", "En attente du trousseau");
+        }
+        if self.online {
+            return pick(fr, "Online", "En ligne");
+        }
+        pick(fr, "Offline", "Hors ligne")
     }
 
     fn needs_attention(&self) -> bool {
@@ -88,7 +95,7 @@ impl Tray {
     }
 
     fn t(&self, en: &str, fr: &str) -> String {
-        if self.fr { fr } else { en }.to_owned()
+        pick(self.fr, en, fr).to_owned()
     }
 }
 
@@ -125,10 +132,9 @@ impl ksni::Tray for Tray {
 
     fn status(&self) -> ksni::Status {
         if self.state.needs_attention() {
-            ksni::Status::NeedsAttention
-        } else {
-            ksni::Status::Active
+            return ksni::Status::NeedsAttention;
         }
+        ksni::Status::Active
     }
 
     fn tool_tip(&self) -> ksni::ToolTip {

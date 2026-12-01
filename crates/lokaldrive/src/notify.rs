@@ -73,16 +73,18 @@ impl Event {
     }
 }
 
+/// The French value when `fr`, the English one otherwise.
+pub(crate) fn pick<T>(fr: bool, en: T, fr_value: T) -> T {
+    if fr {
+        return fr_value;
+    }
+    en
+}
+
 /// Notifications warranted by the change from `before` to `now`.
 #[must_use]
 pub fn events(before: &Snapshot, now: &Snapshot, fr: bool) -> Vec<Event> {
-    let t = |en: &str, fr_text: &str| {
-        if fr {
-            fr_text.to_owned()
-        } else {
-            en.to_owned()
-        }
-    };
+    let t = |en: &str, fr_text: &str| pick(fr, en, fr_text).to_owned();
     let mut out = Vec::new();
     for copy in now
         .conflicts
@@ -91,20 +93,20 @@ pub fn events(before: &Snapshot, now: &Snapshot, fr: bool) -> Vec<Event> {
     {
         out.push(Event::new(
             t("Edited on both sides", "Modifié des deux côtés"),
-            if fr {
-                format!("Les deux versions sont gardées. La vôtre est dans « {copy} ».")
-            } else {
-                format!("Both versions are kept. Yours is in “{copy}”.")
-            },
+            pick(
+                fr,
+                format!("Both versions are kept. Yours is in “{copy}”."),
+                format!("Les deux versions sont gardées. La vôtre est dans « {copy} »."),
+            ),
         ));
     }
     if let (None, Some(count)) = (before.deletions_paused, now.deletions_paused) {
         out.push(Event::new(
-            if fr {
-                format!("{count} suppressions en attente")
-            } else {
-                format!("{count} deletions on hold")
-            },
+            pick(
+                fr,
+                format!("{count} deletions on hold"),
+                format!("{count} suppressions en attente"),
+            ),
             t(
                 "Run `lokaldrive resume --confirm` to send them to the Drive trash.",
                 "Lancez `lokaldrive resume --confirm` pour les envoyer à la corbeille Drive.",
@@ -188,18 +190,19 @@ impl Notifier {
         }
     }
 
+    /// The buttons of a notification: "Sign in again" for an expired login, none otherwise.
+    fn actions(&self, login: bool) -> Vec<&'static str> {
+        if !login {
+            return Vec::new();
+        }
+        let sign_in = pick(self.fr, "Sign in again", "Se reconnecter");
+        vec!["default", sign_in, "login", sign_in]
+    }
+
     pub async fn report(&self, before: &Snapshot, now: &Snapshot) {
         for event in events(before, now, self.fr) {
-            let actions: &[&str] = if event.login {
-                if self.fr {
-                    &["default", "Se reconnecter", "login", "Se reconnecter"]
-                } else {
-                    &["default", "Sign in again", "login", "Sign in again"]
-                }
-            } else {
-                &[]
-            };
-            if let Some(id) = self.send_with(&event.summary, &event.body, actions).await
+            let actions = self.actions(event.login);
+            if let Some(id) = self.send_with(&event.summary, &event.body, &actions).await
                 && event.login
             {
                 self.login_ids.lock().expect("ids").insert(id);
@@ -209,19 +212,15 @@ impl Notifier {
 
     /// The daemon stopped because its folder was ejected from the file manager.
     pub async fn ejected(&self) {
-        if self.fr {
-            self.send(
-                "Lokal Drive arrêté",
-                "Le dossier a été éjecté. Relancez Lokal Drive depuis le menu des applications.",
-            )
-            .await;
-        } else {
-            self.send(
-                "Lokal Drive stopped",
+        self.send(
+            pick(self.fr, "Lokal Drive stopped", "Lokal Drive arrêté"),
+            pick(
+                self.fr,
                 "The folder was ejected. Start Lokal Drive again from the applications menu.",
-            )
-            .await;
-        }
+                "Le dossier a été éjecté. Relancez Lokal Drive depuis le menu des applications.",
+            ),
+        )
+        .await;
     }
 
     async fn send(&self, summary: &str, body: &str) {

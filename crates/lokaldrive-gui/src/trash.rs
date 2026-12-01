@@ -7,7 +7,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::glib;
 
-use crate::availability::tr;
+use crate::availability::{either, tr};
 use crate::daemon::{Daemon, TrashItem};
 
 pub struct TrashPage {
@@ -103,11 +103,7 @@ impl TrashPage {
             .title(glib::markup_escape_text(&item.name).as_str())
             .subtitle(glib::markup_escape_text(&details(item)).as_str())
             .build();
-        let icon = if item.folder {
-            "folder-symbolic"
-        } else {
-            "text-x-generic-symbolic"
-        };
+        let icon = either(item.folder, "folder-symbolic", "text-x-generic-symbolic");
         row.add_prefix(&gtk::Image::from_icon_name(icon));
         let restore = gtk::Button::builder()
             .icon_name("edit-undo-symbolic")
@@ -117,14 +113,14 @@ impl TrashPage {
             .build();
         let delete = gtk::Button::builder()
             .icon_name("edit-delete-symbolic")
-            .tooltip_text(if item.owned {
-                tr("Delete for good", "Supprimer définitivement")
-            } else {
+            .tooltip_text(either(
+                item.owned,
+                tr("Delete for good", "Supprimer définitivement"),
                 tr(
                     "Shared with you: only its owner can delete it for good",
                     "Partagé avec vous : seul son propriétaire peut le supprimer définitivement",
-                )
-            })
+                ),
+            ))
             .sensitive(item.owned)
             .valign(gtk::Align::Center)
             .css_classes(["flat"])
@@ -168,17 +164,17 @@ impl TrashPage {
         let body = format!(
             "« {} » {}",
             item.name,
-            if item.folder {
+            either(
+                item.folder,
                 tr(
                     "and everything in it will be deleted for good. This cannot be undone.",
                     "et tout son contenu seront supprimés définitivement. C'est irréversible.",
-                )
-            } else {
+                ),
                 tr(
                     "will be deleted for good. This cannot be undone.",
                     "sera supprimé définitivement. C'est irréversible.",
-                )
-            }
+                ),
+            )
         );
         if !self
             .confirm(tr("Delete for good?", "Supprimer définitivement ?"), &body)
@@ -232,13 +228,12 @@ impl TrashPage {
 /// "Folder · trashed on 20 November 2026" or "12 MB · modified on …" (My Drive does not give
 /// the trashing time).
 fn details(item: &TrashItem) -> String {
-    let what = if item.folder {
-        tr("Folder", "Dossier").to_owned()
-    } else {
-        item.size
-            .map(glib::format_size)
-            .map_or_else(String::new, |s| s.to_string())
-    };
+    let size = item.size.map(glib::format_size);
+    let what = either(
+        item.folder,
+        tr("Folder", "Dossier").to_owned(),
+        size.map_or_else(String::new, |s| s.to_string()),
+    );
     let (label, time) = match (&item.trashed_time, &item.modified_time) {
         (Some(t), _) => (tr("trashed on", "mis à la corbeille le"), Some(t)),
         (None, t) => (tr("modified on", "modifié le"), t.as_ref()),

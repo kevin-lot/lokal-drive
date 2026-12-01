@@ -240,18 +240,17 @@ impl RemoteDrive for FakeDrive {
         let s = self.state();
         let end = (start + self.page_size).min(s.log.len());
         let changes = s.log[start.min(end)..end].to_vec();
-        Ok(if end < s.log.len() {
-            ChangesPage {
+        if end < s.log.len() {
+            return Ok(ChangesPage {
                 changes,
                 next_page_token: Some(end.to_string()),
                 new_start_page_token: None,
-            }
-        } else {
-            ChangesPage {
-                changes,
-                next_page_token: None,
-                new_start_page_token: Some(end.to_string()),
-            }
+            });
+        }
+        Ok(ChangesPage {
+            changes,
+            next_page_token: None,
+            new_start_page_token: Some(end.to_string()),
         })
     }
 

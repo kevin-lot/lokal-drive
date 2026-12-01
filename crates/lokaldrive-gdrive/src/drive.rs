@@ -183,13 +183,7 @@ impl DriveClient {
             return Ok(t.value.clone());
         }
         let mut slot = self.credentials.lock().await;
-        let current = if let Some(current) = slot.as_ref() {
-            current.clone()
-        } else {
-            let loaded = self.load().await?;
-            *slot = Some(loaded.clone());
-            loaded
-        };
+        let current = self.current_credentials(&mut slot).await?;
         let fresh = match self.refresh(&current).await {
             Err(Error::OAuth(message)) if message.starts_with("invalid_grant") => {
                 match self.reloaded(&current).await {
@@ -221,6 +215,19 @@ impl DriveClient {
             &credentials.refresh_token,
         )
         .await
+    }
+
+    /// The credentials in `slot`, read from the source the first time.
+    async fn current_credentials(
+        &self,
+        slot: &mut Option<StoredCredentials>,
+    ) -> Result<StoredCredentials> {
+        if let Some(current) = slot.as_ref() {
+            return Ok(current.clone());
+        }
+        let loaded = self.load().await?;
+        *slot = Some(loaded.clone());
+        Ok(loaded)
     }
 
     /// The credentials from the source; an error until they are there.
@@ -338,10 +345,13 @@ impl DriveClient {
                 Ok(r) => {
                     let status = r.status().as_u16();
                     let body: Option<ApiErrorBody> = r.json().await.ok();
-                    if status == 401 && attempt == 1 {
-                        // Access token revoked or expired early: renew it once.
+                    // Access token revoked or expired early: renew it once, and retry.
+                    let renew = status == 401 && attempt == 1;
+                    if renew {
                         self.invalidate_token().await;
-                    } else if !is_retryable(status, body.as_ref()) || attempt >= MAX_ATTEMPTS {
+                    }
+                    let give_up = !is_retryable(status, body.as_ref()) || attempt >= MAX_ATTEMPTS;
+                    if !renew && give_up {
                         let message =
                             body.map_or_else(|| format!("HTTP {status}"), |b| b.error.message);
                         return Err(Error::Api { status, message });
@@ -585,11 +595,10 @@ mod tests {
         let client = DriveClient::from_source_with_endpoints(
             reqwest::Client::new(),
             Arc::new(move || {
-                if source_ready.load(std::sync::atomic::Ordering::SeqCst) {
-                    Ok(Some(credentials("rt")))
-                } else {
-                    Err(Error::Credentials("waiting for the keyring".into()))
+                if !source_ready.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(Error::Credentials("waiting for the keyring".into()));
                 }
+                Ok(Some(credentials("rt")))
             }),
             base.join("/drive/v3/").unwrap(),
             OAuthEndpoints {

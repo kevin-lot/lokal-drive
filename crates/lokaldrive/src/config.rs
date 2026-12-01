@@ -126,6 +126,14 @@ impl Config {
     }
 }
 
+/// 1024 for `KiB`, `MiB`…; 1000 for `K`, `M`…
+fn unit_base(binary: bool) -> u64 {
+    if binary {
+        return 1024;
+    }
+    1000
+}
+
 /// Parses `10G`, `500M`, `1.5T`, `4096`…: decimal units like the desktop shows sizes
 /// (`10G` = 10 000 000 000 bytes), binary ones with `iB` (`10GiB`); an optional `B` suffix.
 pub fn parse_size(text: &str) -> Result<u64> {
@@ -150,8 +158,7 @@ pub fn parse_size(text: &str) -> Result<u64> {
         "T" => 4,
         _ => bail!("invalid size {text:?} (expected e.g. 500M or 10G)"),
     };
-    let base: u64 = if binary { 1024 } else { 1000 };
-    let multiplier = base.pow(power);
+    let multiplier = unit_base(binary).pow(power);
     let value: f64 = number
         .trim()
         .parse()

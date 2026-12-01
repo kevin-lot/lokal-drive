@@ -263,16 +263,16 @@ fn install_packaged(layout: &Layout, options: &Options) -> Result<Report> {
             layout.bin.display()
         ));
     }
-    if options.systemctl {
-        systemctl(&["enable", "--now", UNIT_NAME])?;
-        report
-            .done
-            .push("installed by a package: service enabled and started for this user".to_owned());
-    } else {
+    if !options.systemctl {
         report.done.push(
             "installed by a package: files are in place, `lokaldrive install` starts it".to_owned(),
         );
+        return Ok(report);
     }
+    systemctl(&["enable", "--now", UNIT_NAME])?;
+    report
+        .done
+        .push("installed by a package: service enabled and started for this user".to_owned());
     Ok(report)
 }
 

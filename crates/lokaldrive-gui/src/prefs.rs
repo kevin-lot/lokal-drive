@@ -322,14 +322,12 @@ fn restart_service() {
     }
 }
 
+/// "30 s", "5 min": a non-breaking space before the unit, in English and French alike.
 fn interval_label(secs: u64) -> String {
-    let (n, unit) = if secs < 60 {
-        (secs, "s")
-    } else {
-        (secs / 60, "min")
-    };
-    // A non-breaking space before the unit, in English and French alike.
-    format!("{n}\u{a0}{unit}")
+    if secs < 60 {
+        return format!("{secs}\u{a0}s");
+    }
+    format!("{}\u{a0}min", secs / 60)
 }
 
 /// The choice closest to a configured interval.

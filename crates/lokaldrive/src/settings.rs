@@ -80,11 +80,14 @@ pub fn setup(config_path: &Path, mount_point: &Path, read_only: bool) -> Result<
         ..prefs_of(&config)?
     };
     save(config_path, &prefs)?;
-    println!(
-        "My Drive will appear in {}{}.",
-        mount_point.display(),
-        if read_only { ", read-only" } else { "" }
-    );
+    if read_only {
+        println!(
+            "My Drive will appear in {}, read-only.",
+            mount_point.display()
+        );
+        return Ok(());
+    }
+    println!("My Drive will appear in {}.", mount_point.display());
     Ok(())
 }
 

@@ -22,15 +22,20 @@ mkdir -p "$out"
 # Release 1 for the commit tagged v$version, with nothing changed since. Otherwise the date,
 # time and commit of this build: installed packages tell which build they are, and a later
 # build sorts after an earlier one (`dnf install` upgrades).
-if git describe --exact-match --tags --match "v$version" HEAD >/dev/null 2>&1 \
-    && [ -z "$(git status --porcelain)" ]; then
-    release=1
-else
+release_of() {
+    if git describe --exact-match --tags --match "v$version" HEAD >/dev/null 2>&1 \
+        && [ -z "$(git status --porcelain)" ]; then
+        echo 1
+        return
+    fi
+    local release
     release="1.$(date +%Y%m%d.%H%M).git$(git rev-parse --short HEAD 2>/dev/null || echo none)"
     if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
         release="$release.dirty"
     fi
-fi
+    echo "$release"
+}
+release=$(release_of)
 build="$version-$release"
 echo "Building $build" >&2
 

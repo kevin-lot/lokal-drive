@@ -107,6 +107,22 @@ pub fn authorize_url(
     url
 }
 
+/// The authorization code in Google's redirect, once its state matches the one sent.
+fn redirect_code(url: &Url, expected_state: &str) -> Result<String> {
+    let param = |key: &str| {
+        url.query_pairs()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.into_owned())
+    };
+    if param("state").as_deref() != Some(expected_state) {
+        return Err(Error::OAuth("state mismatch in OAuth redirect".to_owned()));
+    }
+    if let Some(error) = param("error") {
+        return Err(Error::OAuth(format!("authorization refused: {error}")));
+    }
+    param("code").ok_or_else(|| Error::OAuth("redirect without code".to_owned()))
+}
+
 /// Waits for the browser to hit the loopback redirect and returns the authorization code.
 ///
 /// Requests for other paths (e.g. `/favicon.ico`) are answered with 404 and ignored.
@@ -124,18 +140,7 @@ pub async fn receive_code(listener: &TcpListener, expected_state: &str) -> Resul
             respond(&mut stream, "404 Not Found", "").await;
             continue;
         }
-        let param = |key: &str| {
-            url.query_pairs()
-                .find(|(k, _)| k == key)
-                .map(|(_, v)| v.into_owned())
-        };
-        let outcome = if param("state").as_deref() != Some(expected_state) {
-            Err(Error::OAuth("state mismatch in OAuth redirect".to_owned()))
-        } else if let Some(error) = param("error") {
-            Err(Error::OAuth(format!("authorization refused: {error}")))
-        } else {
-            param("code").ok_or_else(|| Error::OAuth("redirect without code".to_owned()))
-        };
+        let outcome = redirect_code(&url, expected_state);
         let (status, body) = match &outcome {
             Ok(_) => (
                 "200 OK",
@@ -268,14 +273,13 @@ pub async fn revoke(http: &reqwest::Client, endpoints: &OAuthEndpoints, token: &
         .form(&[("token", token)])
         .send()
         .await?;
-    if response.status().is_success() {
-        Ok(())
-    } else {
-        Err(Error::OAuth(format!(
+    if !response.status().is_success() {
+        return Err(Error::OAuth(format!(
             "revocation failed: {}",
             response.status()
-        )))
+        )));
     }
+    Ok(())
 }
 
 #[cfg(test)]

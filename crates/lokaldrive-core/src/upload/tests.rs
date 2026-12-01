@@ -407,12 +407,13 @@ impl Fixture {
             .unwrap()
             .resolve(&[".Trash-1000", "files"])
             .unwrap();
-        let files = if let Some(node) = existing {
-            node.inode
-        } else {
-            let trash = self.create(ROOT_INODE, ".Trash-1000", NodeKind::Directory);
-            self.create(trash, "files", NodeKind::Directory)
-        };
+        let files = existing.map_or_else(
+            || {
+                let trash = self.create(ROOT_INODE, ".Trash-1000", NodeKind::Directory);
+                self.create(trash, "files", NodeKind::Directory)
+            },
+            |node| node.inode,
+        );
         let node = self.node(path);
         let name = node.local_name.unwrap();
         self.store

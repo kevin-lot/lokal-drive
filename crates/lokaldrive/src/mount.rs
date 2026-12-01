@@ -200,11 +200,7 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
     fuse_config.mount_options.extend([
         fuser::MountOption::FSName("lokaldrive".to_owned()),
         fuser::MountOption::Subtype("lokaldrive".to_owned()),
-        if writable {
-            fuser::MountOption::RW
-        } else {
-            fuser::MountOption::RO
-        },
+        access(writable).0,
         fuser::MountOption::NoAtime,
         fuser::MountOption::NoDev,
         fuser::MountOption::NoSuid,
@@ -216,7 +212,7 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
     let notifier = session.notifier();
     println!(
         "My Drive is mounted {} at {} (Ctrl+C to unmount).",
-        if writable { "read-write" } else { "read-only" },
+        access(writable).1,
         mount_point.display()
     );
 
@@ -351,18 +347,32 @@ fn unescape_mountinfo(field: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'\\'
-            && i + 3 < bytes.len()
-            && let Ok(code) = u8::from_str_radix(&field[i + 1..i + 4], 8)
-        {
+        if let Some(code) = octal_escape(field, i) {
             out.push(code);
             i += 4;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
+            continue;
         }
+        out.push(bytes[i]);
+        i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The byte of a `\ooo` escape starting at `i`, if there is one.
+fn octal_escape(field: &str, i: usize) -> Option<u8> {
+    let bytes = field.as_bytes();
+    if bytes[i] != b'\\' || i + 3 >= bytes.len() {
+        return None;
+    }
+    u8::from_str_radix(field.get(i + 1..i + 4)?, 8).ok()
+}
+
+/// The mount option and the word for writing or not.
+fn access(writable: bool) -> (fuser::MountOption, &'static str) {
+    if writable {
+        return (fuser::MountOption::RW, "read-write");
+    }
+    (fuser::MountOption::RO, "read-only")
 }
 
 struct SyncLoop {
@@ -376,6 +386,15 @@ struct SyncLoop {
     /// Read before every wait: the preferences may change it.
     poll_interval_secs: Arc<AtomicU64>,
     full_resync_interval: Duration,
+}
+
+/// A complete listing when one is `due`, otherwise the change log.
+async fn fetch_changes(ctx: &SyncLoop, due: bool) -> Result<ApplyOutcome, SyncError> {
+    if due {
+        tracing::info!("full resync");
+        return full_resync(&*ctx.remote, &ctx.store).await;
+    }
+    poll_changes(&*ctx.remote, &ctx.store).await
 }
 
 /// Polls the change log, with a complete listing when one is due.
@@ -402,16 +421,11 @@ async fn sync_loop(ctx: SyncLoop) -> Result<()> {
                 .duration_since(last)
                 .is_ok_and(|age| age >= ctx.full_resync_interval)
         });
-        let result = if due {
-            tracing::info!("full resync");
-            full_resync(&*ctx.remote, &ctx.store).await
-        } else {
-            poll_changes(&*ctx.remote, &ctx.store).await
-        };
+        let result = fetch_changes(&ctx, due).await;
         record(&ctx.state, &result);
         let pending = ctx.store.lock().expect("store").pending_stats()?;
         let waiting = pending.folders + pending.uploads + pending.renames + pending.deletions;
-        let link = if result.is_ok() { "online" } else { "offline" };
+        let link = result.as_ref().map_or("offline", |_| "online");
         systemd(&[sd_notify::NotifyState::Status(&format!(
             "{link}, {waiting} local changes to send"
         ))]);
@@ -477,19 +491,26 @@ fn record(state: &Mutex<SyncState>, result: &Result<ApplyOutcome, SyncError>) {
             state.last_sync = Some(SystemTime::now());
             state.last_error = None;
         }
-        Err(e) => {
-            if e.is_transient() {
-                if state.online {
-                    tracing::warn!("offline, will retry: {e}");
-                }
-                state.online = false;
-            } else if state.last_error.as_deref() != Some(e.to_string().as_str()) {
-                // Logged once: a revoked login fails every poll until `lokaldrive login`.
-                tracing::error!("sync failed: {e}");
-            }
-            state.last_error = Some(e.to_string());
-        }
+        Err(e) => record_failure(&mut state, e),
     }
+}
+
+/// Offline (transient) or another failure, each logged once until it changes.
+fn record_failure(state: &mut SyncState, error: &SyncError) {
+    let message = error.to_string();
+    if error.is_transient() {
+        if state.online {
+            tracing::warn!("offline, will retry: {message}");
+        }
+        state.online = false;
+        state.last_error = Some(message);
+        return;
+    }
+    // Logged once: a revoked login fails every poll until `lokaldrive login`.
+    if state.last_error.as_deref() != Some(message.as_str()) {
+        tracing::error!("sync failed: {message}");
+    }
+    state.last_error = Some(message);
 }
 
 async fn apply(

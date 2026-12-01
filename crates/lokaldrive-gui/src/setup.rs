@@ -239,11 +239,7 @@ async fn folder_page(
     ));
     let finish = suggested(tr("Start Lokal Drive", "Démarrer Lokal Drive"));
     let content = column(&[group.upcast_ref(), finish.upcast_ref()]);
-    let signed_in = if email.is_empty() {
-        tr("Connected to Google.", "Connecté à Google.").to_owned()
-    } else {
-        format!("{} {email}.", tr("Connected as", "Connecté en tant que"))
-    };
+    let signed_in = signed_in(email);
     toolbar.set_content(Some(&page(
         "folder-remote-symbolic",
         tr("Where should your Drive appear?", "Où faire apparaître votre Drive ?"),
@@ -271,6 +267,14 @@ async fn folder_page(
     // Enables the service for this user and starts it. The first listing takes a while: the
     // window does not wait for this command, it follows the service itself.
     crate::run_lokaldrive("install");
+}
+
+/// "Connected as me@example.com.", or without the address when it is unknown.
+fn signed_in(email: &str) -> String {
+    if email.is_empty() {
+        return tr("Connected to Google.", "Connecté à Google.").to_owned();
+    }
+    format!("{} {email}.", tr("Connected as", "Connecté en tant que"))
 }
 
 fn default_folder() -> PathBuf {
@@ -306,13 +310,11 @@ async fn lokaldrive(args: &[&str], env: &[(&str, &str)]) -> Result<String, Strin
         .communicate_utf8_future(None)
         .await
         .map_err(|e| e.to_string())?;
-    let out = out.map(|s| s.to_string()).unwrap_or_default();
-    if process.is_successful() {
-        Ok(out)
-    } else {
+    if !process.is_successful() {
         let err = err.map(|s| s.to_string()).unwrap_or_default();
-        Err(last_error_line(&err))
+        return Err(last_error_line(&err));
     }
+    Ok(out.map(|s| s.to_string()).unwrap_or_default())
 }
 
 /// The meaningful line of a failed command's error output.

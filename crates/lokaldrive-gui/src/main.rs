@@ -38,10 +38,9 @@ fn main() -> glib::ExitCode {
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_activate(|app| {
         if let Some(window) = app.active_window() {
-            window.present();
-        } else {
-            build_window(app);
+            return window.present();
         }
+        build_window(app);
     });
     app.run()
 }
@@ -143,15 +142,7 @@ async fn start(ui: Ui) {
     if std::env::var_os("LOKALDRIVE_SHOW_SETUP").is_some() {
         setup::run(&ui.toolbar, &ui.window, &ui.toasts).await;
     }
-    let status = if let Ok(status) = daemon.status().await {
-        status
-    } else {
-        // Not running: never set up yet means the first-start assistant.
-        if !setup::logged_in().await {
-            setup::run(&ui.toolbar, &ui.window, &ui.toasts).await;
-        }
-        start_daemon(&ui, &daemon).await
-    };
+    let status = running_status(&ui, &daemon).await;
     // The tree is rebuilt when the folder moves (preferences, then a restart).
     let drive = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let mut mount = PathBuf::from(&status.mount_point);
@@ -216,32 +207,57 @@ async fn start(ui: Ui) {
     }
 }
 
-fn show_status(ui: &Ui, status: &Status) {
-    if status.login_expired() {
-        ui.banner.set_title(tr(
-            "Google login expired: changes wait until you sign in again",
-            "Connexion Google expirée : les modifications attendent que vous vous reconnectiez",
-        ));
-        ui.banner
-            .set_button_label(Some(tr("Sign in again", "Se reconnecter")));
-        ui.banner.set_revealed(true);
-    } else if status.waiting_for_keyring() {
-        ui.banner.set_title(tr(
-            "Waiting for your session's keyring to connect to Google; files on this device are available",
-            "En attente du trousseau de la session pour se connecter à Google ; les fichiers sur cet appareil sont disponibles",
-        ));
-        ui.banner.set_button_label(None);
-        ui.banner.set_revealed(true);
-    } else if !status.online {
-        ui.banner.set_title(tr(
-            "Offline: files on this device stay available, changes are sent later",
-            "Hors ligne : les fichiers sur cet appareil restent disponibles, les modifications partiront plus tard",
-        ));
-        ui.banner.set_button_label(None);
-        ui.banner.set_revealed(true);
-    } else {
-        ui.banner.set_revealed(false);
+/// The daemon's status, after starting it (and the first-start assistant) when needed.
+async fn running_status(ui: &Ui, daemon: &Daemon) -> Status {
+    if let Ok(status) = daemon.status().await {
+        return status;
     }
+    // Not running: never set up yet means the first-start assistant.
+    if !setup::logged_in().await {
+        setup::run(&ui.toolbar, &ui.window, &ui.toasts).await;
+    }
+    start_daemon(ui, daemon).await
+}
+
+fn show_status(ui: &Ui, status: &Status) {
+    let Some((title, button)) = banner(status) else {
+        return ui.banner.set_revealed(false);
+    };
+    ui.banner.set_title(title);
+    ui.banner.set_button_label(button);
+    ui.banner.set_revealed(true);
+}
+
+/// The banner's text and button, when the link to Google needs saying.
+fn banner(status: &Status) -> Option<(&'static str, Option<&'static str>)> {
+    if status.login_expired() {
+        return Some((
+            tr(
+                "Google login expired: changes wait until you sign in again",
+                "Connexion Google expirée : les modifications attendent que vous vous reconnectiez",
+            ),
+            Some(tr("Sign in again", "Se reconnecter")),
+        ));
+    }
+    if status.waiting_for_keyring() {
+        return Some((
+            tr(
+                "Waiting for your session's keyring to connect to Google; files on this device are available",
+                "En attente du trousseau de la session pour se connecter à Google ; les fichiers sur cet appareil sont disponibles",
+            ),
+            None,
+        ));
+    }
+    if !status.online {
+        return Some((
+            tr(
+                "Offline: files on this device stay available, changes are sent later",
+                "Hors ligne : les fichiers sur cet appareil restent disponibles, les modifications partiront plus tard",
+            ),
+            None,
+        ));
+    }
+    None
 }
 
 fn show_stopped(ui: &Ui) {

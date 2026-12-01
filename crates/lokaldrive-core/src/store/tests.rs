@@ -393,10 +393,16 @@ struct ModelItem {
 
 fn folder_id(index: usize) -> String {
     if index == 0 {
-        ROOT_ID.to_owned()
-    } else {
-        format!("folder{index}")
+        return ROOT_ID.to_owned();
     }
+    format!("folder{index}")
+}
+
+fn mime_of(is_folder: bool) -> &'static str {
+    if is_folder {
+        return FOLDER_MIME;
+    }
+    PDF
 }
 
 fn to_remote(m: &ModelItem) -> RemoteItem {
@@ -824,7 +830,7 @@ proptest! {
                     let parent = candidates[parent % candidates.len()].clone();
                     let id = format!("n{seq}");
                     items.push((id.clone(), is_folder, parent.clone()));
-                    let mime = if is_folder { FOLDER_MIME } else { PDF };
+                    let mime = mime_of(is_folder);
                     Some(RemoteChange::Changed(item(&id, &parent, &id, mime, seq)))
                 }
                 _ if items.is_empty() => None,
@@ -838,12 +844,11 @@ proptest! {
                         if a == items[index].0 { cycle = true; break; }
                         ancestor = items.iter().find(|i| i.0 == a).map(|i| i.2.clone());
                     }
-                    if cycle { None } else {
+                    (!cycle).then(|| {
                         items[index].2 = parent.clone();
                         let (id, is_folder, _) = &items[index];
-                        let mime = if *is_folder { FOLDER_MIME } else { PDF };
-                        Some(RemoteChange::Changed(item(id, &parent, id, mime, seq)))
-                    }
+                        RemoteChange::Changed(item(id, &parent, id, mime_of(*is_folder), seq))
+                    })
                 }
                 PinOp::Pin { target, pin } => {
                     let (id, _, _) = &items[target % items.len()];

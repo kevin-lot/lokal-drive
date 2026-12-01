@@ -232,10 +232,17 @@ impl<R: RemoteDrive> LokalFs<R> {
     /// Shortcuts follow their target around: keep them only briefly in the kernel cache.
     fn ttl(&self, node: &Node) -> Duration {
         if node.kind == NodeKind::Shortcut {
-            SHORTCUT_TTL.min(self.options.ttl)
-        } else {
-            self.options.ttl
+            return SHORTCUT_TTL.min(self.options.ttl);
         }
+        self.options.ttl
+    }
+
+    /// Modification and creation times; the root's are the mount time.
+    fn times(&self, node: &Node) -> (SystemTime, SystemTime) {
+        if node.inode == ROOT_INODE {
+            return (self.mounted_at, self.mounted_at);
+        }
+        (node.modified, node.created)
     }
 
     fn attr(&self, node: &Node) -> FileAttr {
@@ -245,11 +252,7 @@ impl<R: RemoteDrive> LokalFs<R> {
             NodeKind::File => (FileType::RegularFile, 0o644, 1),
             NodeKind::Shortcut => (FileType::Symlink, 0o777, 1),
         };
-        let (modified, created) = if node.inode == ROOT_INODE {
-            (self.mounted_at, self.mounted_at)
-        } else {
-            (node.modified, node.created)
-        };
+        let (modified, created) = self.times(node);
         FileAttr {
             ino: INodeNo(node.inode),
             size: node.size,
@@ -315,11 +318,11 @@ impl<R: RemoteDrive> LokalFs<R> {
                     Ok(Content::Local(file)) => {
                         let unchanged =
                             self.shared.served().insert(node.inode, key.clone()) == Some(key);
-                        let flags = if unchanged {
-                            FopenFlags::FOPEN_KEEP_CACHE
-                        } else {
-                            FopenFlags::empty()
-                        };
+                        // The kernel may keep its pages when the content is the same.
+                        let mut flags = FopenFlags::empty();
+                        if unchanged {
+                            flags = FopenFlags::FOPEN_KEEP_CACHE;
+                        }
                         Ok((OpenFile::Local(file), flags))
                     }
                     Ok(Content::Downloading { file, transfer }) => {
@@ -351,10 +354,9 @@ fn relative_path(from: &[String], to: &[String]) -> String {
     let mut parts: Vec<&str> = vec![".."; from.len() - common];
     parts.extend(to[common..].iter().map(String::as_str));
     if parts.is_empty() {
-        ".".to_owned()
-    } else {
-        parts.join("/")
+        return ".".to_owned();
     }
+    parts.join("/")
 }
 
 /// Programs that read files on their own, without the user asking for a file.
@@ -377,16 +379,12 @@ fn background_reader(pid: u32) -> Option<BackgroundReader> {
 
 fn classify_program(program: &str) -> Option<BackgroundReader> {
     if program.contains("thumbnail") || program == "tumblerd" {
-        Some(BackgroundReader::Thumbnailer)
-    } else if program.starts_with("localsearch")
-        || program.starts_with("tracker-extract")
-        || program.starts_with("tracker-miner")
-        || program.starts_with("baloo")
-    {
-        Some(BackgroundReader::Indexer)
-    } else {
-        None
+        return Some(BackgroundReader::Thumbnailer);
     }
+    let indexer = ["baloo", "localsearch", "tracker-extract", "tracker-miner"]
+        .iter()
+        .any(|prefix| program.starts_with(prefix));
+    indexer.then_some(BackgroundReader::Indexer)
 }
 
 /// Availability of a node's content, as exposed in [`XATTR_STATE`].
@@ -410,21 +408,20 @@ fn reply_xattr(reply: ReplyXattr, size: u32, value: &[u8]) {
         return reply.error(Errno::ERANGE);
     };
     if size == 0 {
-        reply.size(len);
-    } else if len > size {
-        reply.error(Errno::ERANGE);
-    } else {
-        reply.data(value);
+        return reply.size(len);
     }
+    if len > size {
+        return reply.error(Errno::ERANGE);
+    }
+    reply.data(value);
 }
 
 impl<R: RemoteDrive> LokalFs<R> {
     fn writable(&self) -> Result<(), Errno> {
-        if self.options.writable {
-            Ok(())
-        } else {
-            Err(Errno::EROFS)
+        if !self.options.writable {
+            return Err(Errno::EROFS);
         }
+        Ok(())
     }
 
     /// The visible child `name` of `parent`.
@@ -443,20 +440,20 @@ impl<R: RemoteDrive> LokalFs<R> {
         if node.has_local_content() {
             return Ok(());
         }
-        let blob = self.shared.downloads.blob_path(node.inode);
         if discard {
+            let blob = self.shared.downloads.blob_path(node.inode);
             File::create(&blob).map_err(|e| io_errno(&e))?;
-        } else {
-            self.shared
-                .downloads
-                .ensure_cached_blocking(node)
-                .map_err(|e| {
-                    tracing::warn!(file = node.name, "cannot fetch before writing: {e}");
-                    Errno::EIO
-                })?;
-            // Most recently used: the eviction will not pick it while it is being edited.
-            self.store().touch(node.inode).map_err(|e| internal(&e))?;
+            return Ok(());
         }
+        self.shared
+            .downloads
+            .ensure_cached_blocking(node)
+            .map_err(|e| {
+                tracing::warn!(file = node.name, "cannot fetch before writing: {e}");
+                Errno::EIO
+            })?;
+        // Most recently used: the eviction will not pick it while it is being edited.
+        self.store().touch(node.inode).map_err(|e| internal(&e))?;
         Ok(())
     }
 
@@ -631,21 +628,25 @@ impl<R: RemoteDrive> LokalFs<R> {
         Ok(data[from..to].to_vec())
     }
 
+    /// Resizes the local copy: through the open handle when there is one.
+    fn set_length(&self, node: &Node, size: u64, fh: Option<FileHandle>) -> Result<(), Errno> {
+        let handle = fh.and_then(|fh| self.handles().get(&fh.0).cloned());
+        if let Some(OpenFile::Writable { file, .. }) = handle.as_deref() {
+            return file.set_len(size).map_err(|e| io_errno(&e));
+        }
+        self.prepare_local(node, size == 0)?;
+        OpenOptions::new()
+            .write(true)
+            .open(self.shared.downloads.blob_path(node.inode))
+            .and_then(|f| f.set_len(size))
+            .map_err(|e| io_errno(&e))
+    }
+
     fn do_truncate(&self, node: &Node, size: u64, fh: Option<FileHandle>) -> Result<(), Errno> {
         if node.kind != NodeKind::File {
             return Err(Errno::EISDIR);
         }
-        let handle = fh.and_then(|fh| self.handles().get(&fh.0).cloned());
-        if let Some(OpenFile::Writable { file, .. }) = handle.as_deref() {
-            file.set_len(size).map_err(|e| io_errno(&e))?;
-        } else {
-            self.prepare_local(node, size == 0)?;
-            OpenOptions::new()
-                .write(true)
-                .open(self.shared.downloads.blob_path(node.inode))
-                .and_then(|f| f.set_len(size))
-                .map_err(|e| io_errno(&e))?;
-        }
+        self.set_length(node, size, fh)?;
         self.store()
             .local_write(node.inode, size, SystemTime::now())
             .map_err(|e| store_errno(&e))?;

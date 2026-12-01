@@ -32,6 +32,15 @@ pub struct Page {
 /// timestamp).
 const MIN_SPLIT: Duration = Duration::from_secs(2);
 
+/// End of the `i`th of `slices` equal windows over `span`: the last one ends exactly at `end`,
+/// whatever the rounding.
+fn window_end(i: u32, slices: u32, span: Duration, end: SystemTime) -> SystemTime {
+    if i + 1 == slices {
+        return end;
+    }
+    UNIX_EPOCH + span / slices * (i + 1)
+}
+
 /// Lists everything with up to `parallel` requests in flight.
 pub async fn list_parallel<F, Fut, E>(
     fetch: F,
@@ -51,11 +60,7 @@ where
     let mut queue: VecDeque<Window> = (0..slices)
         .map(|i| Window {
             from: UNIX_EPOCH + span / slices * i,
-            to: if i + 1 == slices {
-                end
-            } else {
-                UNIX_EPOCH + span / slices * (i + 1)
-            },
+            to: window_end(i, slices, span, end),
             page_token: None,
         })
         .collect();

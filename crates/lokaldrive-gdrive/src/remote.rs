@@ -113,17 +113,20 @@ impl From<Error> for RemoteError {
 }
 
 fn check_file_id(file_id: &str) -> Result<(), RemoteError> {
-    if !file_id.is_empty()
+    if !is_drive_id(file_id) {
+        return Err(RemoteError::permanent(format!(
+            "unexpected Drive file ID {file_id:?}"
+        )));
+    }
+    Ok(())
+}
+
+/// Drive IDs are letters, digits, `-` and `_`: safe in a URL path.
+pub(crate) fn is_drive_id(file_id: &str) -> bool {
+    !file_id.is_empty()
         && file_id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
-        Ok(())
-    } else {
-        Err(RemoteError::permanent(format!(
-            "unexpected Drive file ID {file_id:?}"
-        )))
-    }
 }
 
 /// Listing requests in flight when listing the whole Drive.

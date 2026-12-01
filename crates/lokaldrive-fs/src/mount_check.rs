@@ -38,10 +38,17 @@ struct CheckFs {
     mounted_at: SystemTime,
 }
 
+/// Kind, size, permissions and link count: a read-only root holding one read-only file.
+fn shape(ino: INodeNo) -> (FileType, u64, u16, u32) {
+    if ino == INodeNo::ROOT {
+        return (FileType::Directory, 0, 0o500, 2);
+    }
+    (FileType::RegularFile, PAYLOAD.len() as u64, 0o400, 1)
+}
+
 impl CheckFs {
     fn attr(&self, ino: INodeNo) -> FileAttr {
-        let is_root = ino == INodeNo::ROOT;
-        let size = if is_root { 0 } else { PAYLOAD.len() as u64 };
+        let (kind, size, perm, nlink) = shape(ino);
         FileAttr {
             ino,
             size,
@@ -50,13 +57,9 @@ impl CheckFs {
             mtime: self.mounted_at,
             ctime: self.mounted_at,
             crtime: self.mounted_at,
-            kind: if is_root {
-                FileType::Directory
-            } else {
-                FileType::RegularFile
-            },
-            perm: if is_root { 0o500 } else { 0o400 },
-            nlink: if is_root { 2 } else { 1 },
+            kind,
+            perm,
+            nlink,
             uid: self.uid,
             gid: self.gid,
             rdev: 0,
@@ -68,19 +71,17 @@ impl CheckFs {
 
 impl Filesystem for CheckFs {
     fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
-        if parent == INodeNo::ROOT && name == FILE_NAME {
-            reply.entry(&TTL, &self.attr(FILE_INO), fuser::Generation(0));
-        } else {
-            reply.error(Errno::ENOENT);
+        if parent != INodeNo::ROOT || name != FILE_NAME {
+            return reply.error(Errno::ENOENT);
         }
+        reply.entry(&TTL, &self.attr(FILE_INO), fuser::Generation(0));
     }
 
     fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
-        if ino == INodeNo::ROOT || ino == FILE_INO {
-            reply.attr(&TTL, &self.attr(ino));
-        } else {
-            reply.error(Errno::ENOENT);
+        if ino != INodeNo::ROOT && ino != FILE_INO {
+            return reply.error(Errno::ENOENT);
         }
+        reply.attr(&TTL, &self.attr(ino));
     }
 
     fn read(

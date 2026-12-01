@@ -29,6 +29,15 @@ pub const DEFAULT_CANCEL_GRACE: Duration = Duration::from_secs(10);
 
 const CANCELLED: &str = "download cancelled: no more readers";
 
+/// A cancelled download is expected (nobody reads it any more): only failures are warnings.
+fn log_failure(name: &str, error: &str) {
+    if error == CANCELLED {
+        tracing::debug!(file = %name, "{error}");
+        return;
+    }
+    tracing::warn!(file = %name, "download failed: {error}");
+}
+
 /// State of a running download.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Progress {
@@ -387,12 +396,7 @@ impl<R: RemoteDrive> Downloads<R> {
                 }
             }
             Err(e) => {
-                let name = node.local_name.as_deref().unwrap_or(&node.name);
-                if e == CANCELLED {
-                    tracing::debug!(file = %name, "{e}");
-                } else {
-                    tracing::warn!(file = %name, "download failed: {e}");
-                }
+                log_failure(node.local_name.as_deref().unwrap_or(&node.name), &e);
                 let _ = fs::remove_file(&transfer.part_path);
                 tx.send_replace(Progress::Failed(e));
             }
