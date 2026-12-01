@@ -46,7 +46,7 @@ pub struct Snapshot {
     pub login_expired: bool,
 }
 
-fn french() -> bool {
+pub(crate) fn french() -> bool {
     ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"]
         .iter()
         .filter_map(|v| std::env::var(v).ok())

@@ -57,6 +57,22 @@ pub struct Prefs {
     pub thumbnail_max_bytes: u64,
 }
 
+/// An item of the Drive trash, as the daemon's `Trash` gives it.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct TrashItem {
+    pub folder: bool,
+    pub id: String,
+    /// RFC 3339.
+    #[serde(default)]
+    pub modified_time: Option<String>,
+    pub name: String,
+    /// Only the owner can delete an item for good.
+    pub owned: bool,
+    pub size: Option<u64>,
+    /// RFC 3339; only known in shared drives.
+    pub trashed_time: Option<String>,
+}
+
 /// What needs the user: shown on top of the status page, and counted on its tab.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Attention {
@@ -94,6 +110,14 @@ impl Status {
         self.last_error
             .as_deref()
             .is_some_and(|e| e.contains("invalid_grant"))
+    }
+
+    /// The daemon is mounted but waits for the session's keyring to read the login.
+    #[must_use]
+    pub fn waiting_for_keyring(&self) -> bool {
+        self.last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("waiting for the session's keyring"))
     }
 
     #[must_use]
@@ -160,6 +184,39 @@ impl Daemon {
             .get::<(bool,)>()
             .ok_or_else(|| "unexpected reply from the daemon".to_owned())?;
         Ok(restart)
+    }
+
+    pub async fn trash(&self) -> Result<Vec<TrashItem>, String> {
+        let reply = self
+            .call(
+                "Trash",
+                None,
+                Some(glib::VariantTy::new("(s)").expect("valid")),
+                60_000,
+            )
+            .await?;
+        let (json,) = reply
+            .get::<(String,)>()
+            .ok_or_else(|| "unexpected reply from the daemon".to_owned())?;
+        serde_json::from_str(&json).map_err(|e| e.to_string())
+    }
+
+    pub async fn restore(&self, ids: Vec<String>) -> Result<(), String> {
+        self.call("Restore", Some(&(ids,).to_variant()), None, 60_000)
+            .await
+            .map(drop)
+    }
+
+    /// Irreversible: confirmed by the user first.
+    pub async fn delete_forever(&self, ids: Vec<String>) -> Result<(), String> {
+        self.call("DeleteForever", Some(&(ids,).to_variant()), None, 60_000)
+            .await
+            .map(drop)
+    }
+
+    /// Irreversible: confirmed by the user first.
+    pub async fn empty_trash(&self) -> Result<(), String> {
+        self.call("EmptyTrash", None, None, 120_000).await.map(drop)
     }
 
     /// Sends the deletions held back by the safety limit to the Drive trash.
@@ -240,5 +297,16 @@ mod tests {
             ..Status::default()
         };
         assert!(status.login_expired());
+        assert!(!status.waiting_for_keyring());
+    }
+
+    #[test]
+    fn the_daemon_says_when_it_waits_for_the_keyring() {
+        // The daemon's message (`lokaldrive_gdrive::Error::NotYetAvailable`).
+        let status = Status {
+            last_error: Some("waiting for the session's keyring".into()),
+            ..Status::default()
+        };
+        assert!(status.waiting_for_keyring() && !status.login_expired());
     }
 }

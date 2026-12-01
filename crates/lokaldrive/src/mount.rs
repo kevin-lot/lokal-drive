@@ -23,6 +23,7 @@ use crate::config::{self, Config};
 use crate::dbus::{self, Api, SyncState};
 use crate::notify::{Notifier, Snapshot};
 use crate::settings;
+use crate::tray;
 
 /// Long kernel cache lifetime: remote changes are invalidated explicitly.
 const KERNEL_TTL: Duration = Duration::from_secs(3600);
@@ -172,6 +173,7 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
                 store: Arc::clone(&store),
                 sync: Arc::clone(&sync_state),
                 mount_point: mount_point.clone(),
+                remote: Arc::clone(&remote),
                 settings,
             },
         )
@@ -239,6 +241,13 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
         uploader.clone(),
         Arc::clone(&sync_state),
     ));
+    let tray_task = tokio::spawn(tray::run(tray::Sources {
+        keeper: Arc::clone(&keeper),
+        mount_point: mount_point.clone(),
+        store: Arc::clone(&store),
+        sync: Arc::clone(&sync_state),
+        uploader: uploader.clone(),
+    }));
 
     let keeper_task = tokio::spawn(Arc::clone(&keeper).run(PIN_RETRY));
     let uploader_task = uploader.as_ref().map(|uploader| {
@@ -276,6 +285,7 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
     systemd(&[sd_notify::NotifyState::Stopping]);
     keeper_task.abort();
     notify_task.abort();
+    tray_task.abort();
     if let Some(task) = watchdog_task {
         task.abort();
     }

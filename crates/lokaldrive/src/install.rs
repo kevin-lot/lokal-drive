@@ -23,6 +23,25 @@ const LINK_EXTENSIONS: &[&str] = &[
 ];
 /// One extension for Nautilus and Nemo: they share the API, not the module name.
 const FILE_MANAGER_EXTENSION: &str = include_str!("../integrations/filemanager.py");
+/// The extension's emblems, installed in the hicolor theme so every icon theme finds them.
+const EMBLEMS: [(&str, &str); 4] = [
+    (
+        "emblem-lokaldrive-cached.svg",
+        include_str!("../integrations/emblems/emblem-lokaldrive-cached.svg"),
+    ),
+    (
+        "emblem-lokaldrive-downloading.svg",
+        include_str!("../integrations/emblems/emblem-lokaldrive-downloading.svg"),
+    ),
+    (
+        "emblem-lokaldrive-kept.svg",
+        include_str!("../integrations/emblems/emblem-lokaldrive-kept.svg"),
+    ),
+    (
+        "emblem-lokaldrive-online.svg",
+        include_str!("../integrations/emblems/emblem-lokaldrive-online.svg"),
+    ),
+];
 
 /// File managers with an integration: program, Python bindings package hints, and where the
 /// bindings library lives (to tell whether they are installed).
@@ -77,6 +96,10 @@ pub struct Layout {
 }
 
 impl Layout {
+    fn emblem(&self, file: &str) -> PathBuf {
+        self.data.join("icons/hicolor/scalable/emblems").join(file)
+    }
+
     fn extension(&self, host: &str) -> PathBuf {
         self.data
             .join(format!("{host}-python/extensions"))
@@ -327,6 +350,9 @@ pub fn install(layout: &Layout, options: &Options) -> Result<Report> {
         .done
         .push("Google Docs links (.gdoc…) open in the browser".to_owned());
 
+    for (file, svg) in EMBLEMS {
+        write_atomic(&layout.emblem(file), svg.as_bytes(), 0o644)?;
+    }
     for manager in FILE_MANAGERS {
         if !command_exists(manager.program) {
             continue;
@@ -337,7 +363,7 @@ pub fn install(layout: &Layout, options: &Options) -> Result<Report> {
             0o644,
         )?;
         report.done.push(format!(
-            "{} extension (menu and Availability column)",
+            "{} extension (emblems, menu and Availability column)",
             manager.label
         ));
         if !manager.bindings.iter().any(|p| Path::new(p).exists()) {
@@ -376,6 +402,7 @@ pub fn uninstall(layout: &Layout, options: &Options) -> Result<Report> {
         systemctl(&["disable", "--now", UNIT_NAME])?;
         report.done.push("service stopped and disabled".to_owned());
     }
+    let emblems = EMBLEMS.iter().map(|(file, _)| layout.emblem(file));
     for path in [
         layout.unit.clone(),
         layout.applications.join(DESKTOP_FILE),
@@ -384,7 +411,10 @@ pub fn uninstall(layout: &Layout, options: &Options) -> Result<Report> {
         layout.mime.join("packages/lokaldrive.xml"),
         layout.extension("nautilus"),
         layout.extension("nemo"),
-    ] {
+    ]
+    .into_iter()
+    .chain(emblems)
+    {
         if remove_if_present(&path)? {
             report.done.push(format!("removed {}", path.display()));
         }
@@ -543,6 +573,9 @@ mod tests {
             "the launcher of older versions is replaced"
         );
         assert!(layout.mime.join("packages/lokaldrive.xml").is_file());
+        let kept = layout.emblem("emblem-lokaldrive-kept.svg");
+        assert!(kept.ends_with("share/icons/hicolor/scalable/emblems/emblem-lokaldrive-kept.svg"));
+        assert!(kept.is_file(), "emblems are installed with the extension");
         assert_ne!(report.done, Vec::<String>::new());
         let unit = std::fs::read_to_string(&layout.unit).unwrap();
         assert!(unit.contains(&format!("ExecStart={} mount", layout.bin.display())));
@@ -551,6 +584,7 @@ mod tests {
         assert!(!layout.unit.exists());
         assert!(!layout.applications.join(DESKTOP_FILE).exists());
         assert!(!layout.applications.join(LAUNCHER_FILE).exists());
+        assert!(!kept.exists());
         assert!(layout.bin.exists(), "the program is kept");
     }
 

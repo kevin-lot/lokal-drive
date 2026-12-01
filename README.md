@@ -10,7 +10,8 @@ choose**, like OneDrive's Files On-Demand on Windows.
   yours becomes `name (conflict device date).ext`.
 - A window shows the whole Drive with a *Keep on this device* box per item.
 - One systemd user service, desktop notifications, and an integration in Nautilus and Nemo:
-  an *Availability* column, and *Always keep on this device* / *Free up space* in the context
+  discreet grey emblems, an *Availability* column, and *Always keep on this device* / *Free up
+  space* in the context
   menu.
 
 Not affiliated with Google.
@@ -51,6 +52,9 @@ data are kept).
 
 ## First start
 
+Open **Lokal Drive** from the applications menu: an assistant walks through the steps below
+(the client, the sign-in in the browser, the folder) and starts the service. By hand:
+
 1. Create your own Google OAuth client: [docs/google-cloud-setup.md](docs/google-cloud-setup.md).
 2. Sign in: `lokaldrive login`.
 3. Enable writing (read-only by default) in `~/.config/lokaldrive/config.toml`:
@@ -66,8 +70,10 @@ data are kept).
 ## Use
 
 **Lokal Drive** in the applications menu opens the window (and starts the service if it is
-stopped): the whole Drive as a tree, with a *Keep on this device* box per item, the space
-used, and what is waiting to be sent.
+stopped): the whole Drive as a tree, with a *Keep on this device* box per item; the state
+(what is waiting to be sent, conflicts, the space used); the Drive trash, to restore items or
+delete them for good; and the preferences. An icon in the system tray (GNOME needs the
+AppIndicator extension) opens the window and tells the state.
 
 | Command | Effect |
 |---|---|

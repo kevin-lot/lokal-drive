@@ -208,6 +208,8 @@ fn now_secs() -> u64 {
 fn connection(status: &Status) -> String {
     let link = if status.login_expired() {
         tr("Google login expired", "Connexion Google expirée")
+    } else if status.waiting_for_keyring() {
+        tr("Waiting for the keyring", "En attente du trousseau")
     } else if status.online {
         tr("Online", "En ligne")
     } else {

@@ -6,10 +6,12 @@ pub mod credentials;
 pub mod drive;
 pub mod listing;
 pub mod remote;
+pub mod trash;
 
 pub use auth::{ClientCredentials, OAuthEndpoints};
 pub use credentials::{CredentialStore, StoredCredentials};
 pub use drive::{CredentialSource, DriveClient, DriveFile};
+pub use trash::TrashedItem;
 
 /// Errors raised while talking to Google.
 #[derive(Debug, thiserror::Error)]
@@ -22,6 +24,9 @@ pub enum Error {
     OAuth(String),
     #[error("credential store error: {0}")]
     Credentials(String),
+    /// The login cannot be read yet, but will be (the session's keyring is starting).
+    #[error("{0}")]
+    NotYetAvailable(String),
     #[error("not logged in: run `lokaldrive login` first")]
     NotLoggedIn,
     #[error("path not found: {0}")]

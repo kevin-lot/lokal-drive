@@ -58,6 +58,7 @@ install -Dpm 0644 packaging/files/lokaldrive.service %{buildroot}%{_userunitdir}
 install -Dpm 0644 packaging/files/lokaldrive.xml %{buildroot}%{_datadir}/mime/packages/lokaldrive.xml
 install -Dpm 0644 packaging/files/lokaldrive-open.desktop %{buildroot}%{_datadir}/applications/lokaldrive-open.desktop
 install -Dpm 0644 packaging/files/org.lokaldrive.LokalDrive.desktop %{buildroot}%{_datadir}/applications/org.lokaldrive.LokalDrive.desktop
+install -Dpm 0644 -t %{buildroot}%{_datadir}/icons/hicolor/scalable/emblems crates/lokaldrive/integrations/emblems/*.svg
 install -Dpm 0644 crates/lokaldrive/integrations/filemanager.py %{buildroot}%{_datadir}/nautilus-python/extensions/lokaldrive.py
 install -Dpm 0644 crates/lokaldrive/integrations/filemanager.py %{buildroot}%{_datadir}/nemo-python/extensions/lokaldrive.py
 
@@ -74,6 +75,7 @@ cargo test --release --locked --workspace
 %{_datadir}/mime/packages/lokaldrive.xml
 %{_datadir}/applications/lokaldrive-open.desktop
 %{_datadir}/applications/org.lokaldrive.LokalDrive.desktop
+%{_datadir}/icons/hicolor/scalable/emblems/emblem-lokaldrive-*.svg
 
 %files nautilus
 %{_datadir}/nautilus-python/extensions/lokaldrive.py

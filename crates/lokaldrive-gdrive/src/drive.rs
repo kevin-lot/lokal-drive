@@ -95,8 +95,8 @@ pub struct DriveClient {
     http: reqwest::Client,
     api_base: Url,
     endpoints: OAuthEndpoints,
-    /// Locked with `token`, always after it.
-    credentials: Mutex<StoredCredentials>,
+    /// Locked with `token`, always after it. `None` until `reload` provides them.
+    credentials: Mutex<Option<StoredCredentials>>,
     reload: Option<CredentialSource>,
     token: Mutex<Option<AccessToken>>,
     initial_backoff: Duration,
@@ -125,8 +125,37 @@ impl DriveClient {
             http,
             api_base,
             endpoints,
-            credentials: Mutex::new(credentials),
+            credentials: Mutex::new(Some(credentials)),
             reload: None,
+            token: Mutex::new(None),
+            initial_backoff: Duration::from_millis(500),
+        }
+    }
+
+    /// A client that reads its credentials from `source` when it first needs them, and again
+    /// until it gets them: the daemon starts before the session's keyring is available.
+    #[must_use]
+    pub fn from_source(http: reqwest::Client, source: CredentialSource) -> Self {
+        Self::from_source_with_endpoints(
+            http,
+            source,
+            Url::parse("https://www.googleapis.com/drive/v3/").expect("valid"),
+            OAuthEndpoints::default(),
+        )
+    }
+
+    fn from_source_with_endpoints(
+        http: reqwest::Client,
+        source: CredentialSource,
+        api_base: Url,
+        endpoints: OAuthEndpoints,
+    ) -> Self {
+        Self {
+            http,
+            api_base,
+            endpoints,
+            credentials: Mutex::new(None),
+            reload: Some(source),
             token: Mutex::new(None),
             initial_backoff: Duration::from_millis(500),
         }
@@ -153,14 +182,21 @@ impl DriveClient {
         {
             return Ok(t.value.clone());
         }
-        let mut credentials = self.credentials.lock().await;
-        let fresh = match self.refresh(&credentials).await {
+        let mut slot = self.credentials.lock().await;
+        let current = if let Some(current) = slot.as_ref() {
+            current.clone()
+        } else {
+            let loaded = self.load().await?;
+            *slot = Some(loaded.clone());
+            loaded
+        };
+        let fresh = match self.refresh(&current).await {
             Err(Error::OAuth(message)) if message.starts_with("invalid_grant") => {
-                match self.reloaded(&credentials).await {
+                match self.reloaded(&current).await {
                     Some(newer) => {
                         let fresh = self.refresh(&newer).await?;
                         tracing::info!("using the new Google login");
-                        *credentials = newer;
+                        *slot = Some(newer);
                         fresh
                     }
                     None => return Err(Error::OAuth(message)),
@@ -168,7 +204,7 @@ impl DriveClient {
             }
             other => other?,
         };
-        drop(credentials);
+        drop(slot);
         let lifetime = Duration::from_secs(fresh.expires_in).saturating_sub(EXPIRY_MARGIN);
         *token = Some(AccessToken {
             value: fresh.access_token.clone(),
@@ -185,6 +221,15 @@ impl DriveClient {
             &credentials.refresh_token,
         )
         .await
+    }
+
+    /// The credentials from the source; an error until they are there.
+    async fn load(&self) -> Result<StoredCredentials> {
+        let source = Arc::clone(self.reload.as_ref().ok_or(Error::NotLoggedIn)?);
+        tokio::task::spawn_blocking(move || source())
+            .await
+            .map_err(|e| Error::Credentials(e.to_string()))??
+            .ok_or(Error::NotLoggedIn)
     }
 
     /// Stored credentials that differ from `current`, if any.
@@ -520,7 +565,43 @@ mod tests {
         let server = MockServer::start().await;
         let client = revoked_client(&server, "rt-new").await;
         assert_eq!(client.access_token().await.unwrap(), "at-new");
-        assert_eq!(client.credentials.lock().await.refresh_token, "rt-new");
+        let credentials = client.credentials.lock().await.clone().unwrap();
+        assert_eq!(credentials.refresh_token, "rt-new");
+    }
+
+    #[tokio::test]
+    async fn credentials_are_read_when_first_needed_and_until_they_are_there() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "at", "expires_in": 3599
+            })))
+            .mount(&server)
+            .await;
+        let base = Url::parse(&server.uri()).unwrap();
+        let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let source_ready = Arc::clone(&ready);
+        let client = DriveClient::from_source_with_endpoints(
+            reqwest::Client::new(),
+            Arc::new(move || {
+                if source_ready.load(std::sync::atomic::Ordering::SeqCst) {
+                    Ok(Some(credentials("rt")))
+                } else {
+                    Err(Error::Credentials("waiting for the keyring".into()))
+                }
+            }),
+            base.join("/drive/v3/").unwrap(),
+            OAuthEndpoints {
+                authorize: base.join("/auth").unwrap(),
+                token: base.join("/token").unwrap(),
+                revoke: base.join("/revoke").unwrap(),
+            },
+        );
+        let waiting = client.access_token().await.unwrap_err().to_string();
+        assert!(waiting.contains("waiting for the keyring"), "{waiting}");
+        ready.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(client.access_token().await.unwrap(), "at");
     }
 
     #[tokio::test]

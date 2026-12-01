@@ -68,7 +68,13 @@ pub struct Api {
     pub store: Arc<Mutex<Store>>,
     pub sync: Arc<Mutex<SyncState>>,
     pub mount_point: PathBuf,
+    /// For the trash, which the sync engine does not handle.
+    pub remote: Arc<DriveClient>,
     pub settings: Arc<crate::settings::Live>,
+}
+
+fn failed(error: impl std::fmt::Display) -> fdo::Error {
+    fdo::Error::Failed(error.to_string())
 }
 
 fn unix_secs(time: SystemTime) -> u64 {
@@ -201,6 +207,33 @@ impl Api {
             }
             None => Err(fdo::Error::Failed("mounted read-only".to_owned())),
         }
+    }
+
+    /// The items of the Drive trash, as JSON (see `lokaldrive_gdrive::TrashedItem`).
+    async fn trash(&self) -> fdo::Result<String> {
+        let items = self.remote.trashed().await.map_err(failed)?;
+        serde_json::to_string(&items).map_err(failed)
+    }
+
+    /// Takes items out of the Drive trash; they come back with the next check for changes.
+    async fn restore(&self, ids: Vec<String>) -> fdo::Result<()> {
+        for id in &ids {
+            self.remote.restore(id).await.map_err(failed)?;
+        }
+        Ok(())
+    }
+
+    /// Deletes items of the Drive trash for good. Irreversible: the window confirms first.
+    async fn delete_forever(&self, ids: Vec<String>) -> fdo::Result<()> {
+        for id in &ids {
+            self.remote.delete_forever(id).await.map_err(failed)?;
+        }
+        Ok(())
+    }
+
+    /// Deletes everything in the Drive trash for good. Irreversible: the window confirms first.
+    async fn empty_trash(&self) -> fdo::Result<()> {
+        self.remote.empty_trash().await.map_err(failed)
     }
 
     /// The preferences, as JSON (see `settings::Prefs`).

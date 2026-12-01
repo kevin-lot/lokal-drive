@@ -7,7 +7,9 @@
 mod availability;
 mod daemon;
 mod prefs;
+mod setup;
 mod status;
+mod trash;
 mod tree;
 
 use std::cell::Cell;
@@ -98,9 +100,18 @@ async fn start(ui: Ui) {
             return;
         }
     };
-    let status = match daemon.status().await {
-        Ok(status) => status,
-        Err(_) => start_daemon(&ui, &daemon).await,
+    // To look at or test the assistant on a set-up machine.
+    if std::env::var_os("LOKALDRIVE_SHOW_SETUP").is_some() {
+        setup::run(&ui.toolbar, &ui.window, &ui.toasts).await;
+    }
+    let status = if let Ok(status) = daemon.status().await {
+        status
+    } else {
+        // Not running: never set up yet means the first-start assistant.
+        if !setup::logged_in().await {
+            setup::run(&ui.toolbar, &ui.window, &ui.toasts).await;
+        }
+        start_daemon(&ui, &daemon).await
     };
     // The tree is rebuilt when the folder moves (preferences, then a restart).
     let drive = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -116,6 +127,20 @@ async fn start(ui: Ui) {
         tr("Status", "État"),
         "emblem-synchronizing-symbolic",
     );
+    let trash = trash::TrashPage::new(&daemon, &ui.toasts, &ui.window);
+    ui.stack.add_titled_with_icon(
+        trash.widget(),
+        Some("trash"),
+        tr("Trash", "Corbeille"),
+        "user-trash-symbolic",
+    );
+    // Read when shown: the trash changes from elsewhere too (drive.google.com).
+    ui.stack.connect_visible_child_name_notify(move |stack| {
+        if stack.visible_child_name().as_deref() == Some("trash") {
+            let trash = Rc::clone(&trash);
+            glib::spawn_future_local(async move { trash.load().await });
+        }
+    });
     let prefs = prefs::PrefsPage::new(&daemon, &ui.toasts, &ui.window);
     ui.stack.add_titled_with_icon(
         prefs.widget(),
@@ -158,6 +183,13 @@ fn show_status(ui: &Ui, status: &Status) {
         ));
         ui.banner
             .set_button_label(Some(tr("Sign in again", "Se reconnecter")));
+        ui.banner.set_revealed(true);
+    } else if status.waiting_for_keyring() {
+        ui.banner.set_title(tr(
+            "Waiting for your session's keyring to connect to Google; files on this device are available",
+            "En attente du trousseau de la session pour se connecter à Google ; les fichiers sur cet appareil sont disponibles",
+        ));
+        ui.banner.set_button_label(None);
         ui.banner.set_revealed(true);
     } else if !status.online {
         ui.banner.set_title(tr(
@@ -303,14 +335,19 @@ fn error_page(message: &str) -> adw::StatusPage {
         .build()
 }
 
-/// Runs `lokaldrive <command>` next to this program, or from `PATH`.
-fn run_lokaldrive(command: &str) {
-    let sibling = std::env::current_exe()
+/// `lokaldrive` next to this program, or from `PATH`.
+#[must_use]
+pub fn lokaldrive_program() -> PathBuf {
+    std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|dir| dir.join("lokaldrive")))
-        .filter(|path| path.exists());
-    let program = sibling.as_deref().unwrap_or(Path::new("lokaldrive"));
-    match Command::new(program).arg(command).spawn() {
+        .filter(|path| path.exists())
+        .unwrap_or_else(|| PathBuf::from("lokaldrive"))
+}
+
+/// Runs `lokaldrive <command>` in the background.
+pub fn run_lokaldrive(command: &str) {
+    match Command::new(lokaldrive_program()).arg(command).spawn() {
         // Reaped in the background: `start` returns once the folder is mounted.
         Ok(mut child) => {
             std::thread::spawn(move || child.wait());

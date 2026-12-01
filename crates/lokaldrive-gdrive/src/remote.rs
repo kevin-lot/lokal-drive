@@ -102,7 +102,7 @@ impl From<Error> for RemoteError {
         let transient = match &error {
             Error::Http(e) => e.is_timeout() || e.is_connect() || e.is_request() || e.is_body(),
             Error::Api { status, .. } => *status == 429 || *status >= 500,
-            Error::Io(_) => true,
+            Error::Io(_) | Error::NotYetAvailable(_) => true,
             _ => false,
         };
         Self {

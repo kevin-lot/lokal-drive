@@ -52,15 +52,7 @@ impl Live {
     /// Saves `prefs` and applies what can be; tells whether a restart is still needed.
     pub fn apply(&self, prefs: &Prefs) -> Result<bool> {
         check_mount_point(Path::new(&prefs.mount_point), &self.mount_point)?;
-        let text = match std::fs::read_to_string(&self.config_path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(e).context("cannot read the configuration"),
-        };
-        let updated = edit(&text, prefs, &config::home()?)?;
-        let config = Config::parse(&updated)?;
-        crate::install::write_atomic(&self.config_path, updated.as_bytes(), 0o644)?;
-
+        let config = save(&self.config_path, prefs)?;
         self.downloads.set_max_bytes(config.cache_max_bytes()?)?;
         self.thumbnail_max_bytes
             .store(config.thumbnail_max_bytes()?, Ordering::Relaxed);
@@ -75,6 +67,38 @@ impl Live {
     fn restart_needed(&self, config: &Config) -> Result<bool> {
         Ok(config.mount_point()? != self.mount_point || config.read_only == self.writable)
     }
+}
+
+/// `lokaldrive setup`: the folder and writing chosen before the first start (the window's
+/// first-start assistant). The other settings keep their values.
+pub fn setup(config_path: &Path, mount_point: &Path, read_only: bool) -> Result<()> {
+    let config = Config::load(config_path)?;
+    check_mount_point(mount_point, &config.mount_point()?)?;
+    let prefs = Prefs {
+        mount_point: mount_point.display().to_string(),
+        read_only,
+        ..prefs_of(&config)?
+    };
+    save(config_path, &prefs)?;
+    println!(
+        "My Drive will appear in {}{}.",
+        mount_point.display(),
+        if read_only { ", read-only" } else { "" }
+    );
+    Ok(())
+}
+
+/// Writes `prefs` into the configuration file, keeping its comments and other keys.
+fn save(config_path: &Path, prefs: &Prefs) -> Result<Config> {
+    let text = match std::fs::read_to_string(config_path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e).context("cannot read the configuration"),
+    };
+    let updated = edit(&text, prefs, &config::home()?)?;
+    let config = Config::parse(&updated)?;
+    crate::install::write_atomic(config_path, updated.as_bytes(), 0o644)?;
+    Ok(config)
 }
 
 fn prefs_of(config: &Config) -> Result<Prefs> {
@@ -177,6 +201,27 @@ mod tests {
         let config = Config::parse(&out).unwrap();
         assert_eq!(config.mount_point, "/home/u/Drive");
         assert_eq!(config.safety.max_delete, 100);
+    }
+
+    #[test]
+    fn setup_writes_the_folder_and_writing_and_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "# mine\n[cache]\nmax_size = \"20G\"\n").unwrap();
+        let folder = dir.path().join("Drive");
+        setup(&path, &folder, false).unwrap();
+        let config = Config::load(&path).unwrap();
+        assert_eq!(config.mount_point().unwrap(), folder);
+        assert!(!config.read_only);
+        assert_eq!(config.cache_max_bytes().unwrap(), 20_000_000_000);
+        // The comment stays above the table it introduces; new top-level keys go first.
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# mine\n[cache]\n"), "{text}");
+
+        let full = dir.path().join("Full");
+        std::fs::create_dir(&full).unwrap();
+        std::fs::write(full.join("x"), b"x").unwrap();
+        assert!(setup(&path, &full, false).is_err(), "not an empty folder");
     }
 
     #[test]

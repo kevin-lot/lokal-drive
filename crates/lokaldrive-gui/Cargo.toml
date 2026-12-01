@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 adw = { version = "0.9", package = "libadwaita", features = ["v1_5"] }
+futures-channel = "0.3"
 gtk = { version = "0.11", package = "gtk4", features = ["v4_14"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
