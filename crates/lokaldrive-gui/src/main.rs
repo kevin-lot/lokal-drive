@@ -8,6 +8,7 @@ mod availability;
 mod daemon;
 mod prefs;
 mod setup;
+mod sidebar;
 mod status;
 mod trash;
 mod tree;
@@ -19,7 +20,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use adw::prelude::*;
-use gtk::{gio, glib};
+use gtk::glib;
 
 use crate::availability::tr;
 use crate::daemon::{Daemon, Status};
@@ -43,7 +44,10 @@ fn main() -> glib::ExitCode {
 #[derive(Clone)]
 struct Ui {
     banner: adw::Banner,
-    /// The "Drive" and "Status" tabs, filled once the daemon answers.
+    /// The pages on the left, shown once the daemon answers.
+    sidebar: Rc<sidebar::Sidebar>,
+    split: adw::OverlaySplitView,
+    /// Drive, Status, Trash and Preferences, filled once the daemon answers.
     stack: adw::ViewStack,
     toasts: adw::ToastOverlay,
     toolbar: adw::ToolbarView,
@@ -52,11 +56,8 @@ struct Ui {
 
 fn build_window(app: &adw::Application) {
     let stack = adw::ViewStack::new();
-    let switcher = adw::ViewSwitcher::builder()
-        .stack(&stack)
-        .policy(adw::ViewSwitcherPolicy::Wide)
-        .build();
-    let header = adw::HeaderBar::builder().title_widget(&switcher).build();
+    let title = adw::WindowTitle::new("Lokal Drive", "");
+    let header = adw::HeaderBar::builder().title_widget(&title).build();
     let banner = adw::Banner::new("");
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
@@ -68,17 +69,43 @@ fn build_window(app: &adw::Application) {
             .valign(gtk::Align::Center)
             .build(),
     ));
+
+    let sidebar = sidebar::Sidebar::new(&stack, &title);
+    let side = adw::ToolbarView::new();
+    side.add_top_bar(
+        &adw::HeaderBar::builder()
+            .title_widget(&adw::WindowTitle::new("Lokal Drive", ""))
+            .show_end_title_buttons(false)
+            .build(),
+    );
+    side.set_content(Some(
+        &gtk::ScrolledWindow::builder()
+            .child(sidebar.widget())
+            .vexpand(true)
+            .build(),
+    ));
+    // Hidden while starting and during the first-start assistant.
+    let split = adw::OverlaySplitView::builder()
+        .sidebar(&side)
+        .content(&toolbar)
+        .show_sidebar(false)
+        .min_sidebar_width(180.0)
+        .max_sidebar_width(220.0)
+        .build();
+
     let toasts = adw::ToastOverlay::new();
-    toasts.set_child(Some(&toolbar));
+    toasts.set_child(Some(&split));
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("Lokal Drive")
-        .default_width(760)
+        .default_width(860)
         .default_height(640)
         .content(&toasts)
         .build();
     let ui = Ui {
         banner,
+        sidebar,
+        split,
         stack,
         toasts,
         toolbar,
@@ -86,9 +113,15 @@ fn build_window(app: &adw::Application) {
     };
     ui.banner
         .connect_button_clicked(|_| run_lokaldrive("login"));
-    header.pack_end(&open_folder_button(&ui));
     ui.window.present();
     glib::spawn_future_local(start(ui));
+}
+
+/// Adds a page to the stack and its row on the left.
+fn add_page(ui: &Ui, widget: &impl IsA<gtk::Widget>, name: &str, title: &str, icon: &str) {
+    ui.stack
+        .add_titled_with_icon(widget, Some(name), title, icon);
+    ui.sidebar.add(name, title, icon);
 }
 
 /// Waits for the daemon, shows the tree, then follows the daemon's status.
@@ -118,19 +151,29 @@ async fn start(ui: Ui) {
     let mut mount = PathBuf::from(&status.mount_point);
     let mut tree = tree::view(&mount, &daemon, &ui.toasts);
     drive.append(&tree);
-    ui.stack
-        .add_titled_with_icon(&drive, Some("drive"), "Drive", "folder-remote-symbolic");
+    // Pages in the order of the sidebar.
+    add_page(&ui, &drive, "drive", "Drive", "folder-remote-symbolic");
+    let prefs = prefs::PrefsPage::new(&daemon, &ui.toasts, &ui.window);
+    add_page(
+        &ui,
+        prefs.widget(),
+        "preferences",
+        tr("Preferences", "Préférences"),
+        "preferences-system-symbolic",
+    );
     let page = status::StatusPage::new(&daemon, &ui.toasts);
-    let status_tab = ui.stack.add_titled_with_icon(
+    add_page(
+        &ui,
         page.widget(),
-        Some("status"),
+        "status",
         tr("Status", "État"),
         "emblem-synchronizing-symbolic",
     );
     let trash = trash::TrashPage::new(&daemon, &ui.toasts, &ui.window);
-    ui.stack.add_titled_with_icon(
+    add_page(
+        &ui,
         trash.widget(),
-        Some("trash"),
+        "trash",
         tr("Trash", "Corbeille"),
         "user-trash-symbolic",
     );
@@ -141,15 +184,9 @@ async fn start(ui: Ui) {
             glib::spawn_future_local(async move { trash.load().await });
         }
     });
-    let prefs = prefs::PrefsPage::new(&daemon, &ui.toasts, &ui.window);
-    ui.stack.add_titled_with_icon(
-        prefs.widget(),
-        Some("preferences"),
-        tr("Preferences", "Préférences"),
-        "preferences-system-symbolic",
-    );
     prefs.load().await;
     ui.toolbar.set_content(Some(&ui.stack));
+    ui.split.set_show_sidebar(true);
     let mut status = status;
     loop {
         if Path::new(&status.mount_point) != mount {
@@ -161,9 +198,7 @@ async fn start(ui: Ui) {
         }
         show_status(&ui, &status);
         page.update(&status);
-        let problems = status.attention().count();
-        status_tab.set_needs_attention(problems > 0);
-        status_tab.set_badge_number(u32::try_from(problems).unwrap_or(u32::MAX));
+        ui.sidebar.set_badge("status", status.attention().count());
         glib::timeout_future(STATUS_INTERVAL).await;
         if ui.window.root().is_none() {
             return;
@@ -208,33 +243,6 @@ fn show_stopped(ui: &Ui) {
         .set_title(tr("Lokal Drive is stopped", "Lokal Drive est arrêté"));
     ui.banner.set_button_label(None);
     ui.banner.set_revealed(true);
-}
-
-fn open_folder_button(ui: &Ui) -> gtk::Button {
-    let button = gtk::Button::builder()
-        .icon_name("folder-open-symbolic")
-        .tooltip_text(tr("Open the folder", "Ouvrir le dossier"))
-        .build();
-    button.connect_clicked(glib::clone!(
-        #[weak(rename_to = window)]
-        ui.window,
-        move |_| {
-            glib::spawn_future_local(async move {
-                let Ok(daemon) = Daemon::connect().await else {
-                    return;
-                };
-                let Ok(status) = daemon.status().await else {
-                    return;
-                };
-                let launcher =
-                    gtk::FileLauncher::new(Some(&gio::File::for_path(&status.mount_point)));
-                if let Err(e) = launcher.launch_future(Some(&window)).await {
-                    eprintln!("cannot open {}: {e}", status.mount_point);
-                }
-            });
-        }
-    ));
-    button
 }
 
 /// Opening the window means wanting Lokal Drive: starts the service (stopped, or ejected

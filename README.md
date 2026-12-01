@@ -23,8 +23,8 @@ Not affiliated with Google.
 Build them in a container (podman or docker; nothing else needed on the host):
 
 ```bash
-packaging/build.sh rpm    # Fedora: packaging/out/*.rpm
-packaging/build.sh deb    # Debian, Ubuntu: packaging/out/*.deb
+packaging/package.sh rpm    # Fedora: packaging/out/*.rpm
+packaging/package.sh deb    # Debian, Ubuntu: packaging/out/*.deb
 ```
 
 Then install the main package and the integration of your file manager:

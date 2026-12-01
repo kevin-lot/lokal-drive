@@ -9,15 +9,15 @@ use serde::Deserialize;
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    pub cache: CacheConfig,
+    /// How often a complete listing double-checks the change log (e.g. `24h`).
+    pub full_resync_interval: String,
     /// Where My Drive is mounted; `~/` is expanded.
     pub mount_point: String,
     /// How often the change log is polled (e.g. `15s`).
     pub poll_interval: String,
-    /// How often a complete listing double-checks the change log (e.g. `24h`).
-    pub full_resync_interval: String,
     /// No local change is accepted nor sent to Drive (the default while rclone runs alongside).
     pub read_only: bool,
-    pub cache: CacheConfig,
     pub safety: SafetyConfig,
 }
 
@@ -46,11 +46,11 @@ pub struct CacheConfig {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            cache: CacheConfig::default(),
+            full_resync_interval: "24h".to_owned(),
             mount_point: "~/LokalDrive".to_owned(),
             poll_interval: "15s".to_owned(),
-            full_resync_interval: "24h".to_owned(),
             read_only: true,
-            cache: CacheConfig::default(),
             safety: SafetyConfig::default(),
         }
     }

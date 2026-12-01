@@ -52,8 +52,8 @@ for items of the Lokal Drive folder in Nemo.
 cargo build --release --locked -p lokaldrive -p lokaldrive-gui
 
 %install
-install -Dpm 0755 target/release/lokaldrive %{buildroot}%{_bindir}/lokaldrive
-install -Dpm 0755 target/release/lokaldrive-gui %{buildroot}%{_bindir}/lokaldrive-gui
+install -Dpm 0755 ${CARGO_TARGET_DIR:-target}/release/lokaldrive %{buildroot}%{_bindir}/lokaldrive
+install -Dpm 0755 ${CARGO_TARGET_DIR:-target}/release/lokaldrive-gui %{buildroot}%{_bindir}/lokaldrive-gui
 install -Dpm 0644 packaging/files/lokaldrive.service %{buildroot}%{_userunitdir}/lokaldrive.service
 install -Dpm 0644 packaging/files/lokaldrive.xml %{buildroot}%{_datadir}/mime/packages/lokaldrive.xml
 install -Dpm 0644 packaging/files/lokaldrive-open.desktop %{buildroot}%{_datadir}/applications/lokaldrive-open.desktop

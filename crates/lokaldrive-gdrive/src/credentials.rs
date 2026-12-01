@@ -36,8 +36,30 @@ impl std::fmt::Debug for StoredCredentials {
 
 /// Where credentials are kept.
 pub enum CredentialStore {
-    Keyring(Entry),
+    Keyring(KeyringEntry),
     File(PathBuf),
+}
+
+/// The keyring entry, released on a thread of its own: its D-Bus connection blocks when
+/// dropped, which panics when the last owner is an async task ("Cannot start a runtime from
+/// within a runtime").
+pub struct KeyringEntry(Option<Entry>);
+
+impl std::ops::Deref for KeyringEntry {
+    type Target = Entry;
+
+    fn deref(&self) -> &Entry {
+        self.0.as_ref().expect("present until dropped")
+    }
+}
+
+impl Drop for KeyringEntry {
+    fn drop(&mut self) {
+        if let Some(entry) = self.0.take() {
+            // Joined, so the connection is closed when the store is gone.
+            let _ = std::thread::spawn(move || drop(entry)).join();
+        }
+    }
 }
 
 impl std::fmt::Debug for CredentialStore {
@@ -74,7 +96,9 @@ impl CredentialStore {
             .map_err(|e| Error::Credentials(e.to_string()))?;
         // Probe access now, so an unreachable or locked-out service selects the fallback.
         match entry.get_password() {
-            Ok(_) | Err(keyring_core::Error::NoEntry) => Ok(Self::Keyring(entry)),
+            Ok(_) | Err(keyring_core::Error::NoEntry) => {
+                Ok(Self::Keyring(KeyringEntry(Some(entry))))
+            }
             Err(e) => Err(Error::Credentials(e.to_string())),
         }
     }
@@ -167,6 +191,19 @@ fn warn_if_readable_by_others(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `lokaldrive account` and `ls` panicked when releasing the store in async code.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs the session's keyring"]
+    async fn the_keyring_store_can_be_released_inside_async_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let fallback = dir.path().join("credentials.json");
+        let store = tokio::task::spawn_blocking(move || CredentialStore::detect(fallback))
+            .await
+            .unwrap();
+        assert!(matches!(store, CredentialStore::Keyring(_)), "{store:?}");
+        drop(store);
+    }
 
     fn sample() -> StoredCredentials {
         StoredCredentials {

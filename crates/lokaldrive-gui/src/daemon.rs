@@ -5,8 +5,8 @@ use gtk::{gio, glib};
 use serde::{Deserialize, Serialize};
 
 const BUS_NAME: &str = "org.lokaldrive.Daemon";
-const OBJECT_PATH: &str = "/org/lokaldrive/Daemon";
 const INTERFACE: &str = "org.lokaldrive.Daemon1";
+const OBJECT_PATH: &str = "/org/lokaldrive/Daemon";
 
 /// The part of the daemon's `Status` the window shows. Unknown fields are ignored.
 #[derive(Debug, Default, Clone, Deserialize, PartialEq, Eq)]

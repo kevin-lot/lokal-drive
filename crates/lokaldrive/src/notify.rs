@@ -40,10 +40,10 @@ trait Notifications {
 pub struct Snapshot {
     pub conflicts: Vec<String>,
     pub deletions_paused: Option<usize>,
-    pub upload_failures: usize,
-    pub pin_failures: usize,
     /// Google revoked the login (7 days in Testing mode, or access removed).
     pub login_expired: bool,
+    pub pin_failures: usize,
+    pub upload_failures: usize,
 }
 
 pub(crate) fn french() -> bool {
@@ -289,9 +289,9 @@ mod tests {
         let troubled = Snapshot {
             conflicts: vec!["a (conflict x).txt".into()],
             deletions_paused: Some(60),
-            upload_failures: 2,
-            pin_failures: 1,
             login_expired: true,
+            pin_failures: 1,
+            upload_failures: 2,
         };
         let first = events(&quiet, &troubled, false);
         assert_eq!(first.len(), 5);

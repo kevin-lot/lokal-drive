@@ -4,8 +4,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Build and unit tests on each target distribution (PLAN.md §9).
-  build:
+  # Format, lint (clippy) and tests on each target distribution (PLAN.md §9); nothing to ship.
+  check:
     container: ${{ matrix.image }}
     name: ${{ matrix.distro }}
     runs-on: ubuntu-latest
@@ -58,15 +58,20 @@ jobs:
       - name: Mount tests
         run: cargo test --locked -p lokaldrive-fs -- --include-ignored
 
-  packages:
+  # The installable packages, built only once every check above passed.
+  package:
+    needs: [check, extension, fuse]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build ${{ matrix.format }}
-        run: packaging/build.sh ${{ matrix.format }}
+      - name: Package ${{ matrix.format }}
+        # The complete build: tests inside the package build, debug packages.
+        env:
+          FULL: 1
+        run: packaging/package.sh ${{ matrix.format }}
       - uses: actions/upload-artifact@v4
         with:
-          name: packages-${{ matrix.format }}
+          name: package-${{ matrix.format }}
           path: packaging/out/*.${{ matrix.format }}
     strategy:
       matrix:

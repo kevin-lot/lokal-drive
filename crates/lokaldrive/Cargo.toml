@@ -52,7 +52,7 @@ opened; pinned folders always stay on this device and work offline. Local change
 sent back to Drive, with conflict copies instead of overwrites. Not affiliated with Google."""
 assets = [
     ["target/release/lokaldrive", "usr/bin/", "755"],
-    # Built beforehand by `cargo build --release -p lokaldrive-gui` (packaging/build.sh).
+    # Built beforehand by `cargo build --release -p lokaldrive-gui` (packaging/package.sh).
     ["target/release/lokaldrive-gui", "usr/bin/", "755"],
     ["../../packaging/files/lokaldrive.service", "usr/lib/systemd/user/", "644"],
     ["../../packaging/files/lokaldrive.xml", "usr/share/mime/packages/", "644"],

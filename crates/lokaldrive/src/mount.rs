@@ -444,14 +444,14 @@ async fn notify_loop(
             let now = Snapshot {
                 conflicts: uploads.conflicts,
                 deletions_paused: uploads.deletions_paused,
-                upload_failures: uploads.failures.len(),
-                pin_failures: keeper.report().failures.len(),
                 login_expired: sync
                     .lock()
                     .expect("sync mutex poisoned")
                     .last_error
                     .as_deref()
                     .is_some_and(login_expired),
+                pin_failures: keeper.report().failures.len(),
+                upload_failures: uploads.failures.len(),
             };
             notifier.report(&before, &now).await;
             before = now;
