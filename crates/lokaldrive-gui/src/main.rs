@@ -26,6 +26,12 @@ use crate::availability::tr;
 use crate::daemon::{Daemon, Status};
 
 const APP_ID: &str = "org.lokaldrive.LokalDrive";
+/// Shown under the sidebar's title: the package version, with the date and commit of a local
+/// build (`LOKALDRIVE_BUILD`, set by `packaging/package.sh`).
+const VERSION: &str = match option_env!("LOKALDRIVE_BUILD") {
+    Some(build) => build,
+    None => env!("CARGO_PKG_VERSION"),
+};
 const STATUS_INTERVAL: Duration = Duration::from_secs(5);
 
 fn main() -> glib::ExitCode {
@@ -74,7 +80,7 @@ fn build_window(app: &adw::Application) {
     let side = adw::ToolbarView::new();
     side.add_top_bar(
         &adw::HeaderBar::builder()
-            .title_widget(&adw::WindowTitle::new("Lokal Drive", ""))
+            .title_widget(&adw::WindowTitle::new("Lokal Drive", VERSION))
             .show_end_title_buttons(false)
             .build(),
     );

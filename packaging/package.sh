@@ -19,6 +19,21 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 out=packaging/out
 mkdir -p "$out"
 
+# Release 1 for the commit tagged v$version, with nothing changed since. Otherwise the date,
+# time and commit of this build: installed packages tell which build they are, and a later
+# build sorts after an earlier one (`dnf install` upgrades).
+if git describe --exact-match --tags --match "v$version" HEAD >/dev/null 2>&1 \
+    && [ -z "$(git status --porcelain)" ]; then
+    release=1
+else
+    release="1.$(date +%Y%m%d.%H%M).git$(git rev-parse --short HEAD 2>/dev/null || echo none)"
+    if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
+        release="$release.dirty"
+    fi
+fi
+build="$version-$release"
+echo "Building $build" >&2
+
 # The working tree (committed or not), without build outputs.
 tarball="$out/lokaldrive-$version.tar.gz"
 tar --exclude=./target --exclude=./packaging/out --exclude=.git \
@@ -53,11 +68,14 @@ RUN dnf -y -q install rpm-build cargo rust gcc systemd-rpm-macros gtk4-devel lib
     && dnf clean all
 EOF
 )
-    options="--nocheck --define 'debug_package %{nil}'"
-    [ -n "${FULL:-}" ] && options=""
+    options="--define 'lokaldrive_release $release'"
+    if [ -z "${FULL:-}" ]; then
+        options="$options --nocheck --define 'debug_package %{nil}'"
+    fi
+    rm -f "$out"/*.rpm
     "$engine" run --rm -v "$PWD/packaging:/packaging:Z" -v "$(cache rpm):/cache:Z" \
         -e CARGO_HOME=/cache/cargo -e CARGO_TARGET_DIR=/cache/target \
-        "$image" bash -euc "
+        -e LOKALDRIVE_BUILD="$build" "$image" bash -euc "
         mkdir -p ~/rpmbuild/SOURCES
         cp /packaging/out/*.tar.gz ~/rpmbuild/SOURCES/
         rpmbuild -bb $options /packaging/rpm/lokaldrive.spec
@@ -73,9 +91,12 @@ RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal -q \
 ENV PATH=/root/.cargo/bin:\$PATH
 EOF
 )
-    # The registry only: the toolchain and cargo-deb stay in the image's ~/.cargo.
+    # The registry only: the toolchain and cargo-deb stay in the image's ~/.cargo. The deb
+    # revision stays 1 (the integrations depend on it); the programs carry the build.
+    rm -f "$out"/*.deb
     "$engine" run --rm -v "$PWD/packaging:/packaging:Z" -v "$(cache deb):/cache:Z" \
-        -e CARGO_TARGET_DIR=/cache/target "$image" bash -euc '
+        -e CARGO_TARGET_DIR=/cache/target -e LOKALDRIVE_BUILD="$build" \
+        "$image" bash -euc '
         mkdir -p /cache/registry && ln -sfn /cache/registry ~/.cargo/registry
         mkdir /build && tar -xzf /packaging/out/*.tar.gz -C /build --strip-components=1
         cd /build

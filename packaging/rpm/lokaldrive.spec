@@ -1,6 +1,8 @@
 Name:           lokaldrive
 Version:        0.1.0
-Release:        1%{?dist}
+# 1 for a release; 1.<date>.<time>.git<commit> for a local build (packaging/package.sh), which
+# sorts after the release it follows, so `dnf install` upgrades to it.
+Release:        %{?lokaldrive_release}%{!?lokaldrive_release:1}%{?dist}
 Summary:        On-demand Google Drive client: see everything, keep what you choose
 License:        GPL-3.0-or-later
 Packager:       Lokal Drive <mail+lokaldrive@kevinlot.me>
@@ -68,7 +70,7 @@ cargo test --release --locked --workspace
 
 %files
 %license LICENSE TRADEMARKS.md
-%doc README.md docs/google-cloud-setup.md
+%doc CHANGELOG.md README.md docs/google-cloud-setup.md
 %{_bindir}/lokaldrive
 %{_bindir}/lokaldrive-gui
 %{_userunitdir}/lokaldrive.service
@@ -84,5 +86,5 @@ cargo test --release --locked --workspace
 %{_datadir}/nemo-python/extensions/lokaldrive.py
 
 %changelog
-* Mon Nov 30 2026 Lokal Drive <mail+lokaldrive@kevinlot.me> - 0.1.0-1
-- First package
+* Wed Dec 02 2026 Lokal Drive <mail+lokaldrive@kevinlot.me> - 0.1.0-1
+- First release: see CHANGELOG.md

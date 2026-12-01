@@ -630,6 +630,35 @@ mod tests {
         }
     }
 
+    /// The packages repeat the crate version: a release bumps them together, with an entry in
+    /// the changelogs.
+    #[test]
+    fn package_versions_follow_the_crate() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let version = env!("CARGO_PKG_VERSION");
+        let spec = std::fs::read_to_string(root.join("packaging/rpm/lokaldrive.spec")).unwrap();
+        assert!(
+            spec.lines()
+                .any(|l| l.split_whitespace().eq(["Version:", version])),
+            "the spec's Version is not {version}"
+        );
+        assert!(
+            spec.contains(&format!("- {version}-1\n")),
+            "no %changelog entry for {version}"
+        );
+        let deb = std::fs::read_to_string(root.join("crates/lokaldrive/Cargo.toml")).unwrap();
+        assert_eq!(
+            deb.matches(&format!("lokaldrive (= {version}-1)")).count(),
+            2,
+            "the deb integrations depend on another version"
+        );
+        let changelog = std::fs::read_to_string(root.join("CHANGELOG.md")).unwrap();
+        assert!(
+            changelog.contains(&format!("## [{version}]")),
+            "no CHANGELOG.md entry for {version}"
+        );
+    }
+
     #[test]
     fn link_files_only_open_google_urls() {
         let content = lokaldrive_core::remote::google_doc_content("abc");

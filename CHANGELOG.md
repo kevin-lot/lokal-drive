@@ -1,0 +1,34 @@
+# Changelog
+
+What changed in each release of Lokal Drive. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
+[Semantic Versioning](https://semver.org/).
+
+Packages built between two releases carry the date and the commit:
+`0.1.0-1.20261202.0015.git1cd9849` (`lokaldrive --version`, `rpm -q lokaldrive`, and under
+the window's title).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-02
+
+First release: on-demand Google Drive for Linux, replacing rclone.
+
+### Added
+
+- The whole of My Drive as a folder (FUSE), listed in parallel at the first start and kept up
+  to date from Drive's change log; browsing never waits for the network.
+- Files download when opened; seeking in a large file reads only what is needed.
+- "Always keep on this device" (pinning) for files and folders, offline reading, and
+  "Free up space".
+- Local changes sent back to Drive, conflicts kept as a second copy, deletions to the Drive
+  trash, with a safety limit on mass deletions; the file manager's trash is the Drive trash.
+- A window: the Drive as a tree with a *Keep on this device* box per item, the preferences,
+  the status (what is waiting, conflicts, failures, space), the Drive trash (restore, delete
+  for good), and a first-start assistant.
+- An icon in the system tray, desktop notifications, and an integration in Nautilus and Nemo:
+  menu, an Availability column, and emblems (a green check on what is always kept, a white
+  cloud on what is online only).
+- One systemd user service; it reconnects by itself after a new sign-in and never starts a
+  keyring service itself.
+- RPM and deb packages, built in a container (`packaging/package.sh`).
