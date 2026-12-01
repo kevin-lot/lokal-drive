@@ -29,13 +29,22 @@ jobs:
         include:
           - distro: debian-stable
             image: docker.io/library/debian:stable
-            setup: apt-get -qq update && apt-get -qq install -y build-essential ca-certificates curl git
+            setup: apt-get -qq update && apt-get -qq install -y build-essential ca-certificates curl git libadwaita-1-dev libgtk-4-dev
           - distro: fedora
             image: registry.fedoraproject.org/fedora:latest
-            setup: dnf -y -q install curl gcc git
+            setup: dnf -y -q install curl gcc git gtk4-devel libadwaita-devel
           - distro: ubuntu-24.04
             image: docker.io/library/ubuntu:24.04
-            setup: apt-get -qq update && apt-get -qq install -y build-essential ca-certificates curl git
+            setup: apt-get -qq update && apt-get -qq install -y build-essential ca-certificates curl git libadwaita-1-dev libgtk-4-dev
+
+  # Menu logic of the Nautilus/Nemo extension; PyGObject is stubbed.
+  extension:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extension tests
+        run: python3 -m unittest -v test_filemanager
+        working-directory: crates/lokaldrive/integrations
 
   # Real FUSE mounts: needs /dev/fuse, available on the GitHub runner itself.
   fuse:

@@ -1,5 +1,6 @@
 //! Minimal Google Drive v3 client: token management, retries and folder listing.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -84,12 +85,19 @@ struct AccessToken {
     expires_at: Instant,
 }
 
+/// Reads the stored credentials again (blocking), so a new `lokaldrive login` is picked up
+/// without restarting the daemon.
+pub type CredentialSource =
+    Arc<dyn Fn() -> Result<Option<StoredCredentials>> + Send + Sync + 'static>;
+
 /// Authenticated Drive client. Cheap to share behind an `Arc`.
 pub struct DriveClient {
     http: reqwest::Client,
     api_base: Url,
     endpoints: OAuthEndpoints,
-    credentials: StoredCredentials,
+    /// Locked with `token`, always after it.
+    credentials: Mutex<StoredCredentials>,
+    reload: Option<CredentialSource>,
     token: Mutex<Option<AccessToken>>,
     initial_backoff: Duration,
 }
@@ -117,10 +125,19 @@ impl DriveClient {
             http,
             api_base,
             endpoints,
-            credentials,
+            credentials: Mutex::new(credentials),
+            reload: None,
             token: Mutex::new(None),
             initial_backoff: Duration::from_millis(500),
         }
+    }
+
+    /// When Google revokes the login, reads the credentials again from `source`: once the user
+    /// signed in again, the client resumes on its own.
+    #[must_use]
+    pub fn reload_credentials_from(mut self, source: CredentialSource) -> Self {
+        self.reload = Some(source);
+        self
     }
 
     #[cfg(test)]
@@ -136,19 +153,55 @@ impl DriveClient {
         {
             return Ok(t.value.clone());
         }
-        let fresh = auth::refresh_access_token(
-            &self.http,
-            &self.endpoints,
-            &self.credentials.client,
-            &self.credentials.refresh_token,
-        )
-        .await?;
+        let mut credentials = self.credentials.lock().await;
+        let fresh = match self.refresh(&credentials).await {
+            Err(Error::OAuth(message)) if message.starts_with("invalid_grant") => {
+                match self.reloaded(&credentials).await {
+                    Some(newer) => {
+                        let fresh = self.refresh(&newer).await?;
+                        tracing::info!("using the new Google login");
+                        *credentials = newer;
+                        fresh
+                    }
+                    None => return Err(Error::OAuth(message)),
+                }
+            }
+            other => other?,
+        };
+        drop(credentials);
         let lifetime = Duration::from_secs(fresh.expires_in).saturating_sub(EXPIRY_MARGIN);
         *token = Some(AccessToken {
             value: fresh.access_token.clone(),
             expires_at: Instant::now() + lifetime,
         });
         Ok(fresh.access_token)
+    }
+
+    async fn refresh(&self, credentials: &StoredCredentials) -> Result<auth::TokenResponse> {
+        auth::refresh_access_token(
+            &self.http,
+            &self.endpoints,
+            &credentials.client,
+            &credentials.refresh_token,
+        )
+        .await
+    }
+
+    /// Stored credentials that differ from `current`, if any.
+    async fn reloaded(&self, current: &StoredCredentials) -> Option<StoredCredentials> {
+        let source = Arc::clone(self.reload.as_ref()?);
+        match tokio::task::spawn_blocking(move || source()).await {
+            Ok(Ok(Some(stored))) if stored != *current => Some(stored),
+            Ok(Ok(_)) => None,
+            Ok(Err(e)) => {
+                tracing::debug!("cannot read the credentials again: {e}");
+                None
+            }
+            Err(e) => {
+                tracing::debug!("cannot read the credentials again: {e}");
+                None
+            }
+        }
     }
 
     async fn invalidate_token(&self) {
@@ -383,7 +436,9 @@ fn escape_query(value: &str) -> String {
 mod tests {
     use super::*;
     use crate::auth::ClientCredentials;
-    use wiremock::matchers::{header, method, path, query_param, query_param_is_missing};
+    use wiremock::matchers::{
+        body_string_contains, header, method, path, query_param, query_param_is_missing,
+    };
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn file(id: &str, name: &str, mime: &str) -> serde_json::Value {
@@ -416,6 +471,64 @@ mod tests {
             },
         )
         .with_initial_backoff(Duration::from_millis(1))
+    }
+
+    fn credentials(refresh_token: &str) -> StoredCredentials {
+        StoredCredentials {
+            client: ClientCredentials {
+                client_id: "id".to_owned(),
+                client_secret: "cs".to_owned(),
+            },
+            refresh_token: refresh_token.to_owned(),
+        }
+    }
+
+    /// A client whose stored refresh token is `rt-old`, revoked by Google; `rt-new` works.
+    async fn revoked_client(server: &MockServer, stored: &'static str) -> DriveClient {
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .and(body_string_contains("refresh_token=rt-old"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                "error": "invalid_grant", "error_description": "Token has been expired or revoked."
+            })))
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .and(body_string_contains("refresh_token=rt-new"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "at-new", "expires_in": 3599
+            })))
+            .mount(server)
+            .await;
+        let base = Url::parse(&server.uri()).unwrap();
+        DriveClient::with_endpoints(
+            reqwest::Client::new(),
+            credentials("rt-old"),
+            base.join("/drive/v3/").unwrap(),
+            OAuthEndpoints {
+                authorize: base.join("/auth").unwrap(),
+                token: base.join("/token").unwrap(),
+                revoke: base.join("/revoke").unwrap(),
+            },
+        )
+        .reload_credentials_from(Arc::new(move || Ok(Some(credentials(stored)))))
+    }
+
+    #[tokio::test]
+    async fn a_new_login_is_picked_up_after_google_revokes_the_old_one() {
+        let server = MockServer::start().await;
+        let client = revoked_client(&server, "rt-new").await;
+        assert_eq!(client.access_token().await.unwrap(), "at-new");
+        assert_eq!(client.credentials.lock().await.refresh_token, "rt-new");
+    }
+
+    #[tokio::test]
+    async fn a_revoked_login_stays_an_error_until_the_user_signs_in_again() {
+        let server = MockServer::start().await;
+        let client = revoked_client(&server, "rt-old").await;
+        let error = client.access_token().await.unwrap_err().to_string();
+        assert!(error.contains("invalid_grant"), "{error}");
     }
 
     #[test]

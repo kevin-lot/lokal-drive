@@ -61,9 +61,8 @@ _FRENCH = os.environ.get("LANG", "").startswith("fr") or os.environ.get(
 ).startswith("fr")
 
 _TEXT = {
-    "menu": ("Lokal Drive", "Lokal Drive"),
     "pin": ("Always keep on this device", "Toujours garder sur cet appareil"),
-    "inherit": ("Follow the folder setting", "Suivre le réglage du dossier"),
+    "pinned-on": ("✓ Always keep on this device", "✓ Toujours garder sur cet appareil"),
     "free": ("Free up space", "Libérer de l'espace"),
     "column": ("Availability", "Disponibilité"),
     "column_help": (
@@ -86,6 +85,37 @@ def _xattr(path, name):
         return os.getxattr(path, name).decode()
     except OSError:
         return None
+
+
+_KEPT = ("pinned", "pinned-pending")
+
+# Icons drawn over items, so each one tells where its content is at a glance (like OneDrive's
+# check marks): always kept, downloading, here for now. Online-only items have none.
+EMBLEMS = {
+    "pinned": "emblem-default",
+    "pinned-pending": "emblem-synchronizing",
+    "cached": "emblem-downloads",
+}
+
+
+def menu_entries(states, pins, parent_kept, has_folder):
+    """The choices offered for a selection, as (label key, new pin setting), like OneDrive:
+    a checkable "Always keep on this device", and "Free up space" when there is something
+    to free.
+
+    `states` and `pins` are the items' `user.lokaldrive.state` and `user.lokaldrive.pin`;
+    `parent_kept` tells whether their folder is itself always kept.
+    """
+    entries = []
+    if states and all(s in _KEPT for s in states):
+        # Unchecking: stop pinning; inside a kept folder, only freeing them stops it.
+        explicit = all(p == "pinned" for p in pins)
+        entries.append(("pinned-on", "inherit" if explicit and not parent_kept else "online-only"))
+    else:
+        entries.append(("pin", "pinned"))
+    if has_folder or any(s != "online" for s in states):
+        entries.append(("free", "online-only"))
+    return entries
 
 
 def _drive_paths(files):
@@ -122,6 +152,8 @@ class LokalDriveExtension(
         state = _xattr(path, XATTR_STATE) if path else None
         if state in _TEXT:
             file.add_string_attribute("lokaldrive_availability", _(state))
+        if state in EMBLEMS:
+            file.add_emblem(EMBLEMS[state])
 
     def get_file_items(self, *args):
         # Nautilus 43+: (files); Nemo: (window, files).
@@ -129,14 +161,18 @@ class LokalDriveExtension(
         paths = _drive_paths(files)
         if not paths:
             return []
-        top = FileManager.MenuItem(name="LokalDrive::menu", label=_("menu"))
-        submenu = FileManager.Menu()
-        top.set_submenu(submenu)
-        for state, key in (("pinned", "pin"), ("inherit", "inherit"), ("online-only", "free")):
-            item = FileManager.MenuItem(name=f"LokalDrive::{state}", label=_(key))
-            item.connect("activate", self._set_pin, files, paths, state)
-            submenu.append_item(item)
-        return [top]
+        entries = menu_entries(
+            states=[_xattr(p, XATTR_STATE) for p in paths],
+            pins=[_xattr(p, XATTR_PIN) for p in paths],
+            parent_kept=_xattr(os.path.dirname(paths[0]), XATTR_STATE) in _KEPT,
+            has_folder=any(os.path.isdir(p) for p in paths),
+        )
+        items = []
+        for key, pin in entries:
+            item = FileManager.MenuItem(name=f"LokalDrive::{key}", label=_(key))
+            item.connect("activate", self._set_pin, files, paths, pin)
+            items.append(item)
+        return items
 
     def _set_pin(self, _item, files, paths, state):
         def done(connection, result):

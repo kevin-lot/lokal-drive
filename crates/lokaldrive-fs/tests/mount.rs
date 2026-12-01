@@ -446,6 +446,43 @@ fn renames_moves_and_deletions_reach_drive() {
 
 #[test]
 #[ignore = "mounts a FUSE filesystem"]
+fn the_file_manager_trash_is_the_drive_trash() {
+    let drive = FakeDrive::default();
+    let docs = drive.create_folder(ROOT_ID, "Documents");
+    let a = drive.create_file(&docs, "a.txt", b"kept");
+    let m = Mounted::writable(drive);
+    assert_eq!(read(&m.path("Documents/a.txt")), b"kept");
+
+    // What GIO does on "Move to Trash" in a filesystem without a home trash.
+    fs::create_dir_all(m.path(".Trash-1000/files")).unwrap();
+    fs::create_dir_all(m.path(".Trash-1000/info")).unwrap();
+    fs::rename(m.path("Documents/a.txt"), m.path(".Trash-1000/files/a.txt")).unwrap();
+    fs::write(m.path(".Trash-1000/info/a.txt.trashinfo"), b"[Trash Info]").unwrap();
+    m.push();
+    assert!(m.drive.item(&a).unwrap().trashed, "in the Drive trash");
+    assert_eq!(
+        m.drive.children(ROOT_ID).len(),
+        1,
+        "no trash folder on Drive"
+    );
+    assert_eq!(read(&m.path(".Trash-1000/files/a.txt")), b"kept");
+
+    // Restoring from the desktop trash is refused like a move to another disk.
+    let restore = fs::rename(m.path(".Trash-1000/files/a.txt"), m.path("Documents/a.txt"));
+    assert_eq!(restore.unwrap_err().raw_os_error(), Some(libc_exdev()));
+    // Emptying it, or deleting the folder, stays local.
+    fs::remove_dir_all(m.path(".Trash-1000")).unwrap();
+    m.push();
+    assert_eq!(m.ls(""), ["Documents"]);
+}
+
+/// `EXDEV` on Linux.
+const fn libc_exdev() -> i32 {
+    18
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
 fn atomic_saves_keep_the_drive_identity() {
     let drive = FakeDrive::default();
     let docs = drive.create_folder(ROOT_ID, "Documents");

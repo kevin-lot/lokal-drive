@@ -131,9 +131,7 @@ async fn run(command: Command) -> Result<()> {
         } => login(client_id, client_secret).await,
         Command::Logout => logout().await,
         Command::Ls { path, long } => ls(&path, long).await,
-        Command::Mount { mount_point } => {
-            mount::run(authenticated_client().await?, mount_point).await
-        }
+        Command::Mount { mount_point } => mount::run(daemon_client().await?, mount_point).await,
         Command::Pin { paths } => set_pin(&paths, "pinned").await,
         Command::Unpin { paths } => set_pin(&paths, "inherit").await,
         Command::Free { paths } => set_pin(&paths, "online-only").await,
@@ -153,6 +151,7 @@ async fn run(command: Command) -> Result<()> {
                 &install::Options {
                     systemctl: !no_start,
                     copy_binary: true,
+                    gui_source: install::Options::gui_beside_this_program()?,
                 },
             )?;
             print_report(&report);
@@ -164,6 +163,7 @@ async fn run(command: Command) -> Result<()> {
                 &install::Options {
                     systemctl: true,
                     copy_binary: false,
+                    gui_source: PathBuf::new(),
                 },
             )?;
             print_report(&report);
@@ -206,6 +206,15 @@ async fn authenticated_client() -> Result<DriveClient> {
     let (_, creds) = load_credentials(credential_store().await?).await?;
     let creds = creds.ok_or(lokaldrive_gdrive::Error::NotLoggedIn)?;
     Ok(DriveClient::new(lokaldrive_gdrive::http_client()?, creds))
+}
+
+/// Like `authenticated_client`, and picks up a later `lokaldrive login` without a restart.
+async fn daemon_client() -> Result<DriveClient> {
+    let (store, creds) = load_credentials(credential_store().await?).await?;
+    let creds = creds.ok_or(lokaldrive_gdrive::Error::NotLoggedIn)?;
+    let store = std::sync::Arc::new(store);
+    Ok(DriveClient::new(lokaldrive_gdrive::http_client()?, creds)
+        .reload_credentials_from(std::sync::Arc::new(move || store.load())))
 }
 
 async fn login(client_id: Option<String>, client_secret: Option<String>) -> Result<()> {

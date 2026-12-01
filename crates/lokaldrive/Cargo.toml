@@ -13,6 +13,7 @@ workspace = true
 anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
 fuser = "0.19"
+futures-util = { version = "0.3", default-features = false }
 humantime = "2"
 lokaldrive-core = { version = "0.1.0", path = "../lokaldrive-core" }
 lokaldrive-fs = { version = "0.1.0", path = "../lokaldrive-fs" }
@@ -49,10 +50,12 @@ opened; pinned folders always stay on this device and work offline. Local change
 sent back to Drive, with conflict copies instead of overwrites. Not affiliated with Google."""
 assets = [
     ["target/release/lokaldrive", "usr/bin/", "755"],
+    # Built beforehand by `cargo build --release -p lokaldrive-gui` (packaging/build.sh).
+    ["target/release/lokaldrive-gui", "usr/bin/", "755"],
     ["../../packaging/files/lokaldrive.service", "usr/lib/systemd/user/", "644"],
     ["../../packaging/files/lokaldrive.xml", "usr/share/mime/packages/", "644"],
     ["../../packaging/files/lokaldrive-open.desktop", "usr/share/applications/", "644"],
-    ["../../packaging/files/lokaldrive.desktop", "usr/share/applications/", "644"],
+    ["../../packaging/files/org.lokaldrive.LokalDrive.desktop", "usr/share/applications/", "644"],
     ["../../README.md", "usr/share/doc/lokaldrive/", "644"],
     ["../../TRADEMARKS.md", "usr/share/doc/lokaldrive/", "644"],
     ["../../docs/google-cloud-setup.md", "usr/share/doc/lokaldrive/", "644"],

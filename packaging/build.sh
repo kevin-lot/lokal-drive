@@ -22,7 +22,7 @@ case "${1:-}" in
 rpm)
     "$engine" run --rm -v "$PWD/packaging:/packaging:Z" \
         "registry.fedoraproject.org/fedora:${FEDORA:-latest}" bash -euc '
-        dnf -y -q install rpm-build cargo rust gcc systemd-rpm-macros
+        dnf -y -q install rpm-build cargo rust gcc systemd-rpm-macros gtk4-devel libadwaita-devel
         mkdir -p ~/rpmbuild/SOURCES
         cp /packaging/out/*.tar.gz ~/rpmbuild/SOURCES/
         rpmbuild -bb /packaging/rpm/lokaldrive.spec
@@ -32,12 +32,14 @@ deb)
     "$engine" run --rm -v "$PWD/packaging:/packaging:Z" \
         "docker.io/library/debian:${DEBIAN:-stable}" bash -euc '
         apt-get -qq update
-        apt-get -qq install -y curl build-essential pkg-config ca-certificates >/dev/null
+        apt-get -qq install -y curl build-essential pkg-config ca-certificates \
+            libadwaita-1-dev libgtk-4-dev >/dev/null
         curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal -q
         . ~/.cargo/env
         cargo install -q cargo-deb --locked
         mkdir /build && tar -xzf /packaging/out/*.tar.gz -C /build --strip-components=1
         cd /build
+        cargo build --release --locked -p lokaldrive-gui
         cargo deb -p lokaldrive --locked
         cargo deb -p lokaldrive --variant nautilus --no-build
         cargo deb -p lokaldrive --variant nemo --no-build

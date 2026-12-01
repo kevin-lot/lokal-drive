@@ -2,7 +2,7 @@ use std::time::SystemTime;
 
 use super::*;
 use crate::remote::NodeKind;
-use crate::store::Inode;
+use crate::store::{Inode, ROOT_INODE};
 use crate::sync::{initial_sync, poll_changes};
 use crate::testing::{FakeDrive, ROOT_ID};
 
@@ -372,6 +372,101 @@ async fn editor_temporary_files_never_reach_drive() {
     }
     f.uploader.pass().await;
     assert_eq!(f.drive.writes(), Vec::<String>::new());
+    assert_eq!(f.pending(), crate::store::PendingStats::default());
+}
+
+impl Fixture {
+    /// What Nautilus and Nemo do on "Move to Trash": a `.Trash-1000/files` folder at the root
+    /// of the filesystem, then a rename into it.
+    fn move_to_trash(&self, path: &[&str]) -> Result<(), crate::store::StoreError> {
+        // Bound first: the store lock must be released before `create` takes it.
+        let existing = self
+            .store
+            .lock()
+            .unwrap()
+            .resolve(&[".Trash-1000", "files"])
+            .unwrap();
+        let files = if let Some(node) = existing {
+            node.inode
+        } else {
+            let trash = self.create(ROOT_INODE, ".Trash-1000", NodeKind::Directory);
+            self.create(trash, "files", NodeKind::Directory)
+        };
+        let node = self.node(path);
+        let name = node.local_name.unwrap();
+        self.store
+            .lock()
+            .unwrap()
+            .rename_local(node.inode, files, &name)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_desktop_trash_sends_items_to_the_drive_trash_and_keeps_them_here() {
+    let f = fixture().await;
+    f.cache(&["Documents", "a.txt"]).await;
+    let a = f.node(&["Documents", "a.txt"]);
+    f.move_to_trash(&["Documents", "a.txt"]).unwrap();
+    assert_eq!(f.pending().deletions, 1);
+    assert_eq!(f.pending().folders, 0, "the trash folder stays local");
+
+    f.uploader.pass().await;
+    assert!(
+        f.drive.item(&a.file_id).unwrap().trashed,
+        "in the Drive trash"
+    );
+    assert_eq!(f.pending(), crate::store::PendingStats::default());
+    assert!(
+        !f.drive
+            .writes()
+            .iter()
+            .any(|w| w.contains("Trash") || w.starts_with("create")),
+        "nothing created on Drive: {:?}",
+        f.drive.writes()
+    );
+    // Still here, readable, and not removed by the change log nor a full resync.
+    f.poll().await;
+    crate::sync::full_resync(&*f.drive, &f.store).await.unwrap();
+    let trashed = f.node(&[".Trash-1000", "files", "a.txt"]);
+    assert_eq!(trashed.inode, a.inode);
+    assert_eq!(
+        std::fs::read(f.downloads.blob_path(a.inode)).unwrap(),
+        b"v1"
+    );
+
+    // Restoring goes through the Drive trash, not the desktop one.
+    let docs = f.inode(&["Documents"]);
+    let restore = f.store.lock().unwrap().rename_local(a.inode, docs, "a.txt");
+    assert!(matches!(restore, Err(crate::store::StoreError::InTrash)));
+    // Emptying the desktop trash leaves Drive alone.
+    f.store.lock().unwrap().delete_local(a.inode).unwrap();
+    assert_eq!(f.pending().deletions, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_moved_to_the_desktop_trash_counts_as_one_deletion() {
+    let f = fixture().await;
+    let docs = f.inode(&["Documents"]);
+    let project = f.create(docs, "Projet", NodeKind::Directory);
+    for name in ["x", "y", "z"] {
+        let inode = f.create(project, name, NodeKind::File);
+        f.write(inode, name.as_bytes());
+    }
+    f.uploader.pass().await;
+    let project_id = f.node(&["Documents", "Projet"]).file_id;
+
+    f.move_to_trash(&["Documents", "Projet"]).unwrap();
+    f.uploader.pass().await;
+    // Below the limit of 2: Drive trashes the folder with its content.
+    assert_eq!(f.uploader.report().deletions_paused, None);
+    assert!(f.drive.item(&project_id).unwrap().trashed);
+    let inside = f.node(&[".Trash-1000", "files", "Projet", "x"]);
+    assert!(inside.ignored && inside.local_only);
+    // New items in the desktop trash (its .trashinfo files) stay local too.
+    let info = f.create(f.inode(&[".Trash-1000"]), "info", NodeKind::Directory);
+    let note = f.create(info, "Projet.trashinfo", NodeKind::File);
+    f.write(note, b"[Trash Info]");
+    f.uploader.pass().await;
     assert_eq!(f.pending(), crate::store::PendingStats::default());
 }
 

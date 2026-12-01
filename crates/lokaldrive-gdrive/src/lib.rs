@@ -9,7 +9,7 @@ pub mod remote;
 
 pub use auth::{ClientCredentials, OAuthEndpoints};
 pub use credentials::{CredentialStore, StoredCredentials};
-pub use drive::{DriveClient, DriveFile};
+pub use drive::{CredentialSource, DriveClient, DriveFile};
 
 /// Errors raised while talking to Google.
 #[derive(Debug, thiserror::Error)]

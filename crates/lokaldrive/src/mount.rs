@@ -404,26 +404,29 @@ async fn notify_loop(
     uploader: Option<Arc<Uploader<DriveClient>>>,
     sync: Arc<Mutex<SyncState>>,
 ) {
-    let mut before = Snapshot::default();
-    let mut ticker = tokio::time::interval(Duration::from_secs(5));
-    loop {
-        ticker.tick().await;
-        let uploads = uploader.as_ref().map(|u| u.report()).unwrap_or_default();
-        let now = Snapshot {
-            conflicts: uploads.conflicts,
-            deletions_paused: uploads.deletions_paused,
-            upload_failures: uploads.failures.len(),
-            pin_failures: keeper.report().failures.len(),
-            login_expired: sync
-                .lock()
-                .expect("sync mutex poisoned")
-                .last_error
-                .as_deref()
-                .is_some_and(login_expired),
-        };
-        notifier.report(&before, &now).await;
-        before = now;
-    }
+    let watch = async {
+        let mut before = Snapshot::default();
+        let mut ticker = tokio::time::interval(Duration::from_secs(5));
+        loop {
+            ticker.tick().await;
+            let uploads = uploader.as_ref().map(|u| u.report()).unwrap_or_default();
+            let now = Snapshot {
+                conflicts: uploads.conflicts,
+                deletions_paused: uploads.deletions_paused,
+                upload_failures: uploads.failures.len(),
+                pin_failures: keeper.report().failures.len(),
+                login_expired: sync
+                    .lock()
+                    .expect("sync mutex poisoned")
+                    .last_error
+                    .as_deref()
+                    .is_some_and(login_expired),
+            };
+            notifier.report(&before, &now).await;
+            before = now;
+        }
+    };
+    tokio::join!(notifier.handle_actions(), watch);
 }
 
 /// Whether a sync error means Google revoked the login (expired in Testing mode, or removed).

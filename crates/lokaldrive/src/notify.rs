@@ -1,10 +1,16 @@
 //! Desktop notifications for what needs the user's attention: conflicts, held-back deletions,
 //! changes or pinned files that cannot be synchronised. Quiet otherwise.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 
+use futures_util::StreamExt as _;
 use zbus::Variant as Value;
 use zbus::proxy;
+
+/// Action key of the "Sign in again" button; "default" is a click on the notification itself.
+const LOGIN_ACTIONS: [&str; 2] = ["default", "login"];
 
 #[proxy(
     interface = "org.freedesktop.Notifications",
@@ -24,6 +30,9 @@ trait Notifications {
         hints: &HashMap<&str, Value<'_>>,
         expire_timeout: i32,
     ) -> zbus::Result<u32>;
+
+    #[zbus(signal)]
+    fn action_invoked(&self, id: u32, action_key: &str) -> zbus::Result<()>;
 }
 
 /// What the notifier compares between two checks.
@@ -45,9 +54,28 @@ fn french() -> bool {
         .is_some_and(|v| v.starts_with("fr"))
 }
 
-/// Notifications warranted by the change from `before` to `now`, as `(summary, body)`.
+/// A notification to show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Event {
+    pub summary: String,
+    pub body: String,
+    /// Offers a button that starts `lokaldrive login`.
+    pub login: bool,
+}
+
+impl Event {
+    fn new(summary: String, body: String) -> Self {
+        Self {
+            summary,
+            body,
+            login: false,
+        }
+    }
+}
+
+/// Notifications warranted by the change from `before` to `now`.
 #[must_use]
-pub fn events(before: &Snapshot, now: &Snapshot, fr: bool) -> Vec<(String, String)> {
+pub fn events(before: &Snapshot, now: &Snapshot, fr: bool) -> Vec<Event> {
     let t = |en: &str, fr_text: &str| {
         if fr {
             fr_text.to_owned()
@@ -61,7 +89,7 @@ pub fn events(before: &Snapshot, now: &Snapshot, fr: bool) -> Vec<(String, Strin
         .iter()
         .filter(|c| !before.conflicts.contains(c))
     {
-        out.push((
+        out.push(Event::new(
             t("Edited on both sides", "Modifié des deux côtés"),
             if fr {
                 format!("Les deux versions sont gardées. La vôtre est dans « {copy} ».")
@@ -71,7 +99,7 @@ pub fn events(before: &Snapshot, now: &Snapshot, fr: bool) -> Vec<(String, Strin
         ));
     }
     if let (None, Some(count)) = (before.deletions_paused, now.deletions_paused) {
-        out.push((
+        out.push(Event::new(
             if fr {
                 format!("{count} suppressions en attente")
             } else {
@@ -84,16 +112,19 @@ pub fn events(before: &Snapshot, now: &Snapshot, fr: bool) -> Vec<(String, Strin
         ));
     }
     if !before.login_expired && now.login_expired {
-        out.push((
-            t("Google login expired", "Connexion Google expirée"),
-            t(
-                "Run `lokaldrive login` to reconnect. Nothing is lost meanwhile.",
-                "Lancez `lokaldrive login` pour vous reconnecter. Rien n'est perdu en attendant.",
-            ),
-        ));
+        out.push(Event {
+            login: true,
+            ..Event::new(
+                t("Google login expired", "Connexion Google expirée"),
+                t(
+                    "Sign in again to resume syncing. Nothing is lost meanwhile.",
+                    "Reconnectez-vous pour reprendre la synchronisation. Rien n'est perdu en attendant.",
+                ),
+            )
+        });
     }
     if before.upload_failures == 0 && now.upload_failures > 0 {
-        out.push((
+        out.push(Event::new(
             t(
                 "Changes not on Drive yet",
                 "Modifications pas encore sur Drive",
@@ -105,7 +136,7 @@ pub fn events(before: &Snapshot, now: &Snapshot, fr: bool) -> Vec<(String, Strin
         ));
     }
     if before.pin_failures == 0 && now.pin_failures > 0 {
-        out.push((
+        out.push(Event::new(
             t(
                 "Pinned files not downloaded",
                 "Fichiers épinglés non téléchargés",
@@ -123,6 +154,8 @@ pub fn events(before: &Snapshot, now: &Snapshot, fr: bool) -> Vec<(String, Strin
 pub struct Notifier {
     proxy: Option<NotificationsProxy<'static>>,
     fr: bool,
+    /// Notifications whose click starts a login.
+    login_ids: Arc<Mutex<HashSet<u32>>>,
 }
 
 impl Notifier {
@@ -131,12 +164,46 @@ impl Notifier {
         Self {
             proxy,
             fr: french(),
+            login_ids: Arc::default(),
+        }
+    }
+
+    /// Starts `lokaldrive login` when a login notification is clicked. Runs until the bus closes.
+    pub async fn handle_actions(&self) {
+        let Some(proxy) = &self.proxy else { return };
+        let mut actions = match proxy.receive_action_invoked().await {
+            Ok(actions) => actions,
+            Err(e) => {
+                tracing::debug!("cannot follow notification actions: {e}");
+                return;
+            }
+        };
+        let mut login: Option<Child> = None;
+        while let Some(signal) = actions.next().await {
+            let Ok(args) = signal.args() else { continue };
+            let ours = self.login_ids.lock().expect("ids").contains(&args.id);
+            if ours && LOGIN_ACTIONS.contains(&args.action_key) {
+                start_login(&mut login);
+            }
         }
     }
 
     pub async fn report(&self, before: &Snapshot, now: &Snapshot) {
-        for (summary, body) in events(before, now, self.fr) {
-            self.send(&summary, &body).await;
+        for event in events(before, now, self.fr) {
+            let actions: &[&str] = if event.login {
+                if self.fr {
+                    &["default", "Se reconnecter", "login", "Se reconnecter"]
+                } else {
+                    &["default", "Sign in again", "login", "Sign in again"]
+                }
+            } else {
+                &[]
+            };
+            if let Some(id) = self.send_with(&event.summary, &event.body, actions).await
+                && event.login
+            {
+                self.login_ids.lock().expect("ids").insert(id);
+            }
         }
     }
 
@@ -158,23 +225,55 @@ impl Notifier {
     }
 
     async fn send(&self, summary: &str, body: &str) {
+        self.send_with(summary, body, &[]).await;
+    }
+
+    /// Shows a notification; its id, when shown.
+    async fn send_with(&self, summary: &str, body: &str, actions: &[&str]) -> Option<u32> {
         tracing::info!("{summary}: {body}");
-        if let Some(proxy) = &self.proxy
-            && let Err(e) = proxy
-                .notify(
-                    "Lokal Drive",
-                    0,
-                    "folder-remote",
-                    summary,
-                    body,
-                    &[],
-                    &HashMap::new(),
-                    -1,
-                )
-                .await
+        let proxy = self.proxy.as_ref()?;
+        match proxy
+            .notify(
+                "Lokal Drive",
+                0,
+                "folder-remote",
+                summary,
+                body,
+                actions,
+                &HashMap::new(),
+                -1,
+            )
+            .await
         {
-            tracing::debug!("cannot show a notification: {e}");
+            Ok(id) => Some(id),
+            Err(e) => {
+                tracing::debug!("cannot show a notification: {e}");
+                None
+            }
         }
+    }
+}
+
+/// Runs `lokaldrive login`, which opens the browser; at most one at a time. The daemon picks
+/// up the new login by itself.
+fn start_login(running: &mut Option<Child>) {
+    if let Some(child) = running
+        && matches!(child.try_wait(), Ok(None))
+    {
+        tracing::info!("a login is already waiting for the browser");
+        return;
+    }
+    let program = std::env::current_exe()
+        .ok()
+        .filter(|p| p.exists())
+        .unwrap_or_else(|| "lokaldrive".into());
+    match Command::new(program)
+        .arg("login")
+        .stdin(Stdio::null())
+        .spawn()
+    {
+        Ok(child) => *running = Some(child),
+        Err(e) => tracing::warn!("cannot start `lokaldrive login`: {e}"),
     }
 }
 
@@ -196,9 +295,11 @@ mod tests {
         };
         let first = events(&quiet, &troubled, false);
         assert_eq!(first.len(), 5);
-        assert!(first.iter().any(|(s, _)| s == "Google login expired"));
-        assert!(first[0].1.contains("a (conflict x).txt"));
-        assert!(first[1].0.contains("60"));
+        let login: Vec<_> = first.iter().filter(|e| e.login).collect();
+        assert_eq!(login.len(), 1);
+        assert_eq!(login[0].summary, "Google login expired");
+        assert!(first[0].body.contains("a (conflict x).txt"));
+        assert!(first[1].summary.contains("60"));
         // The same situation is not notified again.
         assert_eq!(events(&troubled, &troubled, false), []);
 
@@ -208,7 +309,8 @@ mod tests {
         };
         let next = events(&troubled, &another, true);
         assert_eq!(next.len(), 1);
-        assert!(next[0].1.contains("b (conflict x).txt"));
-        assert!(next[0].0.contains("Modifié"));
+        assert!(next[0].body.contains("b (conflict x).txt"));
+        assert!(next[0].summary.contains("Modifié"));
+        assert!(!next[0].login);
     }
 }

@@ -26,16 +26,34 @@ account is needed: the Drive API is free.
 
 ## 4. Publishing status: Testing or In production
 
-An External app starts **in Testing**. Lokal Drive works, with one catch:
+An External app starts **in Testing**. That is enough for your own use:
 
-| Status | What happens |
-|---|---|
-| **Testing** | Add your address under *Audience → Test users*. Google **revokes the login after 7 days**: Lokal Drive then shows a "Google login expired" notification, and `lokaldrive login` reconnects (everything else is kept). |
-| **In production** (unverified) | *Audience → Publish app*. The login no longer expires. At sign-in, Google warns that the app is unverified: click *Advanced* → *Go to Lokal Drive*. Limited to 100 users over the project's lifetime, which is plenty for personal use. |
+1. **Audience → Test users → Add users**: add the Google account whose Drive you sync (an
+   account you own). Only test users can sign in.
+2. Everything works, with one catch: Google **revokes the login 7 days after each sign-in**,
+   however much Lokal Drive is used meanwhile. Lokal Drive then shows a "Google login expired"
+   notification: click *Sign in again* (or run `lokaldrive login`), approve in the browser,
+   and syncing resumes by itself. Nothing is lost meanwhile: local files stay readable and
+   changes wait to be sent.
+
+To stop signing in every week, publish the app instead:
+
+| Status | Login | Sign-in screen |
+|---|---|---|
+| **Testing** | expires 7 days after each sign-in | normal |
+| **In production** (unverified): *Audience → Publish app* | never expires | Google warns that the app is unverified: click *Advanced* → *Go to Lokal Drive*. Limited to 100 users over the project's lifetime, plenty for personal use |
 
 Verification is only needed to distribute the app to the public: for your own use, an
 unverified app is fine. If the console asks for branding details before publishing (home page,
 privacy policy), fill them in once the project has a public page; meanwhile Testing works.
+
+### Why rclone did not ask every week
+
+Unless you configured your own client, rclone signs in with **its own client**, which its
+authors published and had verified by Google: its logins do not expire. With your own client in
+Testing (as rclone's documentation also recommends, for speed), rclone has the same 7-day expiry
+and needs `rclone config reconnect`. Lokal Drive has no shared client: each user brings their
+own, so nobody's quota or access depends on a project they do not control.
 
 ## 5. Sign in
 

@@ -16,7 +16,7 @@ use crate::remote::{NodeKind, RemoteChange, RemoteItem, google_doc_content, goog
 pub type Inode = u64;
 pub const ROOT_INODE: Inode = 1;
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 const META_CHANGE_TOKEN: &str = "changes_page_token";
 const META_LAST_FULL_SYNC: &str = "last_full_sync";
 const META_LOCAL_SEQ: &str = "local_seq";
@@ -37,6 +37,9 @@ pub enum StoreError {
     UnknownNode(Inode),
     #[error("an item with this name already exists")]
     NameTaken,
+    /// Items of the desktop trash are in the Drive trash: they are restored from Drive.
+    #[error("items in the trash folder cannot be moved out: restore them from Drive")]
+    InTrash,
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
@@ -308,6 +311,16 @@ impl Store {
                  UPDATE nodes SET cached_key = NULL, cached_size = NULL, last_access = NULL;
                  PRAGMA user_version = 3;",
             )?;
+        }
+        if version < 4 {
+            // Items inside ignored folders (the desktop trash, `.Trash-1000`) were waiting to be
+            // sent to Drive: they now stay local, and those on Drive go to the Drive trash.
+            let tx = conn.unchecked_transaction()?;
+            for inode in inside_ignored_folders(&tx)? {
+                leave_drive(&tx, inode)?;
+            }
+            tx.execute_batch("PRAGMA user_version = 4;")?;
+            tx.commit()?;
         }
         Ok(Self { conn })
     }
@@ -716,7 +729,7 @@ impl Store {
                 mime_type,
                 now,
                 kind == NodeKind::File,
-                naming::is_ignored(local_name),
+                naming::is_ignored(local_name) || is_ignored_node(&tx, parent)?,
                 now_ms(),
             ],
         )?;
@@ -767,11 +780,19 @@ impl Store {
         if name_taken(&tx, new_parent, new_name)? {
             return Err(StoreError::NameTaken);
         }
-        let (kind, mime_type): (i64, String) = tx.query_row(
-            "SELECT kind, mime_type FROM nodes WHERE inode = ?1",
+        let (kind, mime_type, old_parent): (i64, String, Inode) = tx.query_row(
+            "SELECT kind, mime_type, parent_inode FROM nodes WHERE inode = ?1",
             [inode],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
+        let into_ignored_folder = is_ignored_node(&tx, new_parent)?;
+        match (is_ignored_node(&tx, old_parent)?, into_ignored_folder) {
+            // Restoring from the desktop trash: the content may only be in the Drive trash.
+            (true, false) => return Err(StoreError::InTrash),
+            // Moving to the desktop trash: the item goes to the Drive trash, and stays here.
+            (false, true) => leave_drive(&tx, inode)?,
+            _ => {}
+        }
         let name = naming::drive_name(new_name);
         tx.execute(
             "UPDATE nodes SET parent_inode = ?2, parent_file_id = ?3, name = ?4, local_name = ?5, \
@@ -784,7 +805,7 @@ impl Store {
                 name,
                 new_name,
                 base_name_for(&name, NodeKind::from_db(kind), &mime_type),
-                naming::is_ignored(new_name),
+                naming::is_ignored(new_name) || into_ignored_folder,
             ],
         )?;
         refresh_pinned(&tx, inode)?;
@@ -1203,6 +1224,91 @@ fn new_local_id(conn: &Connection) -> Result<String> {
         + 1;
     set_meta(conn, META_LOCAL_SEQ, &next.to_string())?;
     Ok(format!("{LOCAL_ID_PREFIX}{next}"))
+}
+
+/// Whether `inode` is ignored (never sent to Drive), itself or through an ancestor.
+fn is_ignored_node(conn: &Connection, inode: Inode) -> Result<bool> {
+    Ok(conn
+        .query_row("SELECT ignored FROM nodes WHERE inode = ?1", [inode], |r| {
+            r.get(0)
+        })
+        .optional()?
+        .unwrap_or(false))
+}
+
+/// Not-ignored items directly inside an ignored folder.
+fn inside_ignored_folders(conn: &Connection) -> Result<Vec<Inode>> {
+    let mut stmt = conn.prepare(
+        "SELECT n.inode FROM nodes n JOIN nodes p ON n.parent_inode = p.inode \
+         WHERE n.ignored = 0 AND p.ignored = 1 ORDER BY n.inode",
+    )?;
+    let rows = stmt.query_map([], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Takes `top` and everything under it out of Drive: the topmost items that exist on Drive
+/// get a tombstone (the uploader moves them to the Drive trash, with their content), and the
+/// whole subtree becomes local and ignored. Contents cached here stay readable.
+fn leave_drive(conn: &Connection, top: Inode) -> Result<()> {
+    let subtree: Vec<(Inode, Option<Inode>, String, String, bool, bool)> = {
+        let mut stmt = conn.prepare_cached(
+            "WITH RECURSIVE sub(inode, depth) AS (
+                 SELECT ?1, 0
+                 UNION ALL
+                 SELECT n.inode, sub.depth + 1 FROM nodes n JOIN sub ON n.parent_inode = sub.inode
+             )
+             SELECT n.inode, n.parent_inode, n.file_id, n.name, n.local_only, n.ignored
+             FROM nodes n JOIN sub USING (inode) ORDER BY sub.depth, n.inode",
+        )?;
+        let rows = stmt.query_map([top], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        })?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    // Trashing a folder on Drive trashes its content: only the topmost Drive items count.
+    let mut on_drive = std::collections::HashSet::new();
+    for (inode, parent, file_id, name, local_only, ignored) in &subtree {
+        if *local_only || *ignored {
+            continue;
+        }
+        on_drive.insert(*inode);
+        if inode == &top || !parent.is_some_and(|p| on_drive.contains(&p)) {
+            conn.execute(
+                "INSERT OR REPLACE INTO tombstones (file_id, name, deleted_at) VALUES (?1, ?2, ?3)",
+                params![file_id, name, now_secs()],
+            )?;
+        }
+    }
+    for (inode, ..) in &subtree {
+        conn.execute(
+            "UPDATE nodes SET file_id = ?2, local_only = 1, ignored = 1, dirty_meta = 0, \
+             base_key = NULL, md5 = NULL, version = NULL, pin = ?3, \
+             dirty_content = CASE WHEN kind = ?4 THEN 1 ELSE 0 END WHERE inode = ?1",
+            params![
+                inode,
+                new_local_id(conn)?,
+                Pin::Inherit.to_db(),
+                NodeKind::File.to_db()
+            ],
+        )?;
+    }
+    for (inode, ..) in subtree.iter().skip(1) {
+        conn.execute(
+            "UPDATE nodes SET parent_file_id = \
+                 (SELECT p.file_id FROM nodes p WHERE p.inode = nodes.parent_inode) \
+             WHERE inode = ?1",
+            [inode],
+        )?;
+    }
+    refresh_pinned(conn, top)?;
+    Ok(())
 }
 
 /// Turns a node into a local-only one (to be uploaded as a new item), keeping its inode,

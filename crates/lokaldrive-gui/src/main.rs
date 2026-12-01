@@ -1,0 +1,328 @@
+//! Lokal Drive's window: the whole Drive as a tree, to choose what stays on this device.
+//!
+//! A plain client of the daemon: it reads the mounted folder and calls the daemon over D-Bus,
+//! so it can be closed at any time without stopping anything.
+
+mod availability;
+mod daemon;
+mod tree;
+
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::rc::Rc;
+use std::time::Duration;
+
+use adw::prelude::*;
+use gtk::{gio, glib};
+
+use crate::availability::tr;
+use crate::daemon::{Daemon, Status};
+
+const APP_ID: &str = "org.lokaldrive.LokalDrive";
+const STATUS_INTERVAL: Duration = Duration::from_secs(5);
+
+fn main() -> glib::ExitCode {
+    let app = adw::Application::builder().application_id(APP_ID).build();
+    app.connect_activate(|app| {
+        if let Some(window) = app.active_window() {
+            window.present();
+        } else {
+            build_window(app);
+        }
+    });
+    app.run()
+}
+
+/// The window's parts that change after start.
+#[derive(Clone)]
+struct Ui {
+    window: adw::ApplicationWindow,
+    toolbar: adw::ToolbarView,
+    title: adw::WindowTitle,
+    banner: adw::Banner,
+    toasts: adw::ToastOverlay,
+}
+
+fn build_window(app: &adw::Application) {
+    let title = adw::WindowTitle::new(
+        "Lokal Drive",
+        tr(
+            "Choose what stays on this device",
+            "Choisissez ce qui reste sur cet appareil",
+        ),
+    );
+    let header = adw::HeaderBar::builder().title_widget(&title).build();
+    let banner = adw::Banner::new("");
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&header);
+    toolbar.add_top_bar(&banner);
+    toolbar.set_content(Some(
+        &gtk::Spinner::builder()
+            .spinning(true)
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .build(),
+    ));
+    let toasts = adw::ToastOverlay::new();
+    toasts.set_child(Some(&toolbar));
+    let window = adw::ApplicationWindow::builder()
+        .application(app)
+        .title("Lokal Drive")
+        .default_width(760)
+        .default_height(640)
+        .content(&toasts)
+        .build();
+    let ui = Ui {
+        window,
+        toolbar,
+        title,
+        banner,
+        toasts,
+    };
+    ui.banner
+        .connect_button_clicked(|_| run_lokaldrive("login"));
+    header.pack_end(&open_folder_button(&ui));
+    ui.window.present();
+    glib::spawn_future_local(start(ui));
+}
+
+/// Waits for the daemon, shows the tree, then follows the daemon's status.
+async fn start(ui: Ui) {
+    let daemon = match Daemon::connect().await {
+        Ok(daemon) => daemon,
+        Err(e) => {
+            ui.toolbar.set_content(Some(&error_page(&e.to_string())));
+            return;
+        }
+    };
+    let status = match daemon.status().await {
+        Ok(status) => status,
+        Err(_) => start_daemon(&ui, &daemon).await,
+    };
+    let mount = PathBuf::from(&status.mount_point);
+    ui.toolbar
+        .set_content(Some(&tree::view(&mount, &daemon, &ui.toasts)));
+    show_status(&ui, &status);
+    loop {
+        glib::timeout_future(STATUS_INTERVAL).await;
+        if ui.window.root().is_none() {
+            return;
+        }
+        match daemon.status().await {
+            Ok(status) => show_status(&ui, &status),
+            Err(_) => show_stopped(&ui),
+        }
+    }
+}
+
+fn show_status(ui: &Ui, status: &Status) {
+    ui.title.set_subtitle(&summary(status));
+    if status.login_expired() {
+        ui.banner.set_title(tr(
+            "Google login expired: changes wait until you sign in again",
+            "Connexion Google expirée : les modifications attendent que vous vous reconnectiez",
+        ));
+        ui.banner
+            .set_button_label(Some(tr("Sign in again", "Se reconnecter")));
+        ui.banner.set_revealed(true);
+    } else if !status.online {
+        ui.banner.set_title(tr(
+            "Offline: files on this device stay available, changes are sent later",
+            "Hors ligne : les fichiers sur cet appareil restent disponibles, les modifications partiront plus tard",
+        ));
+        ui.banner.set_button_label(None);
+        ui.banner.set_revealed(true);
+    } else {
+        ui.banner.set_revealed(false);
+    }
+}
+
+fn show_stopped(ui: &Ui) {
+    ui.banner
+        .set_title(tr("Lokal Drive is stopped", "Lokal Drive est arrêté"));
+    ui.banner.set_button_label(None);
+    ui.banner.set_revealed(true);
+}
+
+/// "12 GB kept · 3 changes to send · Drive: 30 GB of 100 GB".
+fn summary(status: &Status) -> String {
+    let mut parts = vec![format!(
+        "{} {}",
+        glib::format_size(status.pinned_bytes),
+        tr("kept on this device", "gardés sur cet appareil")
+    )];
+    match status.pending() {
+        0 => {}
+        1 => parts.push(tr("1 change to send", "1 modification à envoyer").to_owned()),
+        n => parts.push(format!(
+            "{n} {}",
+            tr("changes to send", "modifications à envoyer")
+        )),
+    }
+    if let (Some(used), Some(limit)) = (status.quota_used, status.quota_limit) {
+        parts.push(format!(
+            "{} {} / {}",
+            tr("Drive:", "Drive :"),
+            glib::format_size(used),
+            glib::format_size(limit)
+        ));
+    }
+    parts.join(" · ")
+}
+
+fn open_folder_button(ui: &Ui) -> gtk::Button {
+    let button = gtk::Button::builder()
+        .icon_name("folder-open-symbolic")
+        .tooltip_text(tr("Open the folder", "Ouvrir le dossier"))
+        .build();
+    button.connect_clicked(glib::clone!(
+        #[weak(rename_to = window)]
+        ui.window,
+        move |_| {
+            glib::spawn_future_local(async move {
+                let Ok(daemon) = Daemon::connect().await else {
+                    return;
+                };
+                let Ok(status) = daemon.status().await else {
+                    return;
+                };
+                let launcher =
+                    gtk::FileLauncher::new(Some(&gio::File::for_path(&status.mount_point)));
+                if let Err(e) = launcher.launch_future(Some(&window)).await {
+                    eprintln!("cannot open {}: {e}", status.mount_point);
+                }
+            });
+        }
+    ));
+    button
+}
+
+/// Opening the window means wanting Lokal Drive: starts the service (stopped, or ejected
+/// from the file manager) and waits for it, offering to retry when it fails.
+async fn start_daemon(ui: &Ui, daemon: &Daemon) -> Status {
+    loop {
+        ui.toolbar.set_content(Some(&starting_page()));
+        run_lokaldrive("start");
+        loop {
+            glib::timeout_future(Duration::from_secs(2)).await;
+            if let Ok(status) = daemon.status().await {
+                return status;
+            }
+            if service_failed() {
+                break;
+            }
+        }
+        let retry = Rc::new(Cell::new(false));
+        ui.toolbar.set_content(Some(&failed_page(&retry)));
+        while !retry.get() {
+            glib::timeout_future(Duration::from_millis(300)).await;
+        }
+    }
+}
+
+/// Whether systemd gave up on the service, or waits to restart it after a failure.
+fn service_failed() -> bool {
+    Command::new("systemctl")
+        .args([
+            "--user",
+            "show",
+            "--property=ActiveState,SubState",
+            "lokaldrive",
+        ])
+        .output()
+        .is_ok_and(|out| failed_state(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// Parses `systemctl show --property=ActiveState,SubState`.
+fn failed_state(show: &str) -> bool {
+    show.lines()
+        .any(|line| line == "ActiveState=failed" || line == "SubState=auto-restart")
+}
+
+fn starting_page() -> adw::StatusPage {
+    let spinner = gtk::Spinner::builder()
+        .spinning(true)
+        .width_request(32)
+        .height_request(32)
+        .halign(gtk::Align::Center)
+        .build();
+    adw::StatusPage::builder()
+        .icon_name("folder-remote-symbolic")
+        .title(tr("Starting Lokal Drive…", "Démarrage de Lokal Drive…"))
+        .description(tr(
+            "The first start lists the whole Drive: about a minute for 100 000 items.",
+            "Le premier démarrage liste tout le Drive : environ une minute pour 100 000 éléments.",
+        ))
+        .child(&spinner)
+        .build()
+}
+
+fn failed_page(retry: &Rc<Cell<bool>>) -> adw::StatusPage {
+    let button = gtk::Button::builder()
+        .label(tr("Try again", "Réessayer"))
+        .halign(gtk::Align::Center)
+        .css_classes(["pill", "suggested-action"])
+        .build();
+    button.connect_clicked(glib::clone!(
+        #[strong]
+        retry,
+        move |_| retry.set(true)
+    ));
+    adw::StatusPage::builder()
+        .icon_name("dialog-warning-symbolic")
+        .title(tr(
+            "Lokal Drive could not start",
+            "Lokal Drive n'a pas pu démarrer",
+        ))
+        .description(tr(
+            "Not signed in yet? Run <tt>lokaldrive login</tt>. \
+             Details: <tt>journalctl --user -u lokaldrive</tt>",
+            "Pas encore connecté ? Lancez <tt>lokaldrive login</tt>. \
+             Détails : <tt>journalctl --user -u lokaldrive</tt>",
+        ))
+        .child(&button)
+        .build()
+}
+
+fn error_page(message: &str) -> adw::StatusPage {
+    adw::StatusPage::builder()
+        .icon_name("dialog-error-symbolic")
+        .title(tr(
+            "Cannot reach the session bus",
+            "Bus de session injoignable",
+        ))
+        .description(message)
+        .build()
+}
+
+/// Runs `lokaldrive <command>` next to this program, or from `PATH`.
+fn run_lokaldrive(command: &str) {
+    let sibling = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("lokaldrive")))
+        .filter(|path| path.exists());
+    let program = sibling.as_deref().unwrap_or(Path::new("lokaldrive"));
+    match Command::new(program).arg(command).spawn() {
+        // Reaped in the background: `start` returns once the folder is mounted.
+        Ok(mut child) => {
+            std::thread::spawn(move || child.wait());
+        }
+        Err(e) => eprintln!("cannot run lokaldrive {command}: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_crashing_or_given_up_service_counts_as_failed() {
+        assert!(failed_state("ActiveState=failed\nSubState=failed\n"));
+        assert!(failed_state(
+            "ActiveState=activating\nSubState=auto-restart\n"
+        ));
+        assert!(!failed_state("ActiveState=activating\nSubState=start\n"));
+        assert!(!failed_state("ActiveState=active\nSubState=running\n"));
+    }
+}

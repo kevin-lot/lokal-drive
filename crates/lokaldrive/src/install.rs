@@ -11,7 +11,12 @@ use anyhow::{Context as _, Result, bail};
 
 pub const UNIT_NAME: &str = "lokaldrive.service";
 const DESKTOP_FILE: &str = "lokaldrive-open.desktop";
-const LAUNCHER_FILE: &str = "lokaldrive.desktop";
+/// Named after the window's application id, so the desktop shows the window under this entry.
+const LAUNCHER_FILE: &str = "org.lokaldrive.LokalDrive.desktop";
+/// The launcher's name before the window existed, removed on install.
+const OLD_LAUNCHER_FILE: &str = "lokaldrive.desktop";
+/// The window, installed next to `lokaldrive`.
+pub const GUI_PROGRAM: &str = "lokaldrive-gui";
 const MIME_TYPE: &str = "application/x-lokaldrive-link";
 const LINK_EXTENSIONS: &[&str] = &[
     "gdoc", "gsheet", "gslides", "gdraw", "gform", "gjam", "gmap", "gsite", "glink",
@@ -62,6 +67,8 @@ const FILE_MANAGERS: &[FileManager] = &[
 #[derive(Debug, Clone)]
 pub struct Layout {
     pub bin: PathBuf,
+    /// The window: `lokaldrive-gui`.
+    pub gui: PathBuf,
     pub unit: PathBuf,
     pub applications: PathBuf,
     pub mime: PathBuf,
@@ -90,6 +97,7 @@ impl Layout {
         let data = xdg("XDG_DATA_HOME", ".local/share");
         Ok(Self {
             bin: home.join(".local/bin/lokaldrive"),
+            gui: home.join(".local/bin").join(GUI_PROGRAM),
             unit: config.join("systemd/user").join(UNIT_NAME),
             applications: data.join("applications"),
             mime: data.join("mime"),
@@ -162,24 +170,24 @@ pub fn desktop_entry(bin: &Path) -> String {
     )
 }
 
-/// Applications menu entry: starts the service (if stopped, e.g. after an eject) and opens
-/// the Drive folder.
+/// Applications menu entry: opens the window, which starts the service if it is stopped
+/// (e.g. after an eject).
 #[must_use]
-pub fn launcher_entry(bin: &Path) -> String {
+pub fn launcher_entry(gui: &Path) -> String {
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
          Name=Lokal Drive\n\
          GenericName=Cloud storage\n\
          GenericName[fr]=Stockage en ligne\n\
-         Comment=Start Lokal Drive and open your Drive folder\n\
-         Comment[fr]=Démarrer Lokal Drive et ouvrir votre dossier Drive\n\
-         Exec={} start --open\n\
+         Comment=Choose what stays on this device\n\
+         Comment[fr]=Choisir ce qui reste sur cet appareil\n\
+         Exec={}\n\
          Icon=folder-remote\n\
          Categories=Network;FileTransfer;\n\
          Keywords=drive;google;sync;cloud;\n\
          Terminal=false\n",
-        bin.display()
+        gui.display()
     )
 }
 
@@ -193,8 +201,19 @@ pub struct Report {
 pub struct Options {
     /// Run `systemctl --user` (enable and start the service).
     pub systemctl: bool,
-    /// Copy this binary to `layout.bin` (when it runs from elsewhere).
+    /// Copy this binary to `layout.bin`, and `gui_source` to `layout.gui` (when they run
+    /// from elsewhere).
     pub copy_binary: bool,
+    /// The window built with this program: `lokaldrive-gui` next to it.
+    pub gui_source: PathBuf,
+}
+
+impl Options {
+    /// The window next to the running program.
+    pub fn gui_beside_this_program() -> Result<PathBuf> {
+        let exe = std::env::current_exe().context("cannot locate this program")?;
+        Ok(exe.with_file_name(GUI_PROGRAM))
+    }
 }
 
 /// Unit installed by the RPM and deb packages.
@@ -241,11 +260,24 @@ pub fn install(layout: &Layout, options: &Options) -> Result<Report> {
     }
 
     let current = std::env::current_exe().context("cannot locate this program")?;
-    if options.copy_binary && current != layout.bin {
-        write_atomic(&layout.bin, &std::fs::read(&current)?, 0o755)?;
-        report
-            .done
-            .push(format!("program copied to {}", layout.bin.display()));
+    if options.copy_binary {
+        if !options.gui_source.is_file() {
+            bail!(
+                "{} is missing: build everything with `cargo build --release`",
+                options.gui_source.display()
+            );
+        }
+        for (source, target) in [
+            (current.as_path(), &layout.bin),
+            (options.gui_source.as_path(), &layout.gui),
+        ] {
+            if source != target {
+                write_atomic(target, &std::fs::read(source)?, 0o755)?;
+                report
+                    .done
+                    .push(format!("program copied to {}", target.display()));
+            }
+        }
     }
     if !path_contains(layout.bin.parent().unwrap_or(Path::new("/"))) {
         report.hints.push(format!(
@@ -271,12 +303,13 @@ pub fn install(layout: &Layout, options: &Options) -> Result<Report> {
     )?;
     write_atomic(
         &layout.applications.join(LAUNCHER_FILE),
-        launcher_entry(&layout.bin).as_bytes(),
+        launcher_entry(&layout.gui).as_bytes(),
         0o644,
     )?;
-    report.done.push(
-        "\"Lokal Drive\" in the applications menu (starts it and opens the folder)".to_owned(),
-    );
+    remove_if_present(&layout.applications.join(OLD_LAUNCHER_FILE))?;
+    report
+        .done
+        .push("\"Lokal Drive\" in the applications menu (opens the window)".to_owned());
     run_optional("update-mime-database", &[layout.mime.as_os_str()]);
     run_optional(
         "update-desktop-database",
@@ -347,14 +380,13 @@ pub fn uninstall(layout: &Layout, options: &Options) -> Result<Report> {
         layout.unit.clone(),
         layout.applications.join(DESKTOP_FILE),
         layout.applications.join(LAUNCHER_FILE),
+        layout.applications.join(OLD_LAUNCHER_FILE),
         layout.mime.join("packages/lokaldrive.xml"),
         layout.extension("nautilus"),
         layout.extension("nemo"),
     ] {
-        match std::fs::remove_file(&path) {
-            Ok(()) => report.done.push(format!("removed {}", path.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e).with_context(|| format!("cannot remove {}", path.display())),
+        if remove_if_present(&path)? {
+            report.done.push(format!("removed {}", path.display()));
         }
     }
     if options.systemctl {
@@ -367,10 +399,19 @@ pub fn uninstall(layout: &Layout, options: &Options) -> Result<Report> {
     );
     report.hints.push(
         "kept: ~/.config/lokaldrive (settings), ~/.local/share/lokaldrive (state), \
-         ~/.cache/lokaldrive (contents), and the program itself"
+         ~/.cache/lokaldrive (contents), and the programs themselves"
             .to_owned(),
     );
     Ok(report)
+}
+
+/// Whether `path` was there.
+fn remove_if_present(path: &Path) -> Result<bool> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e).with_context(|| format!("cannot remove {}", path.display())),
+    }
 }
 
 /// Writes through a temporary file so a crash never leaves a half-written file.
@@ -447,6 +488,7 @@ mod tests {
     fn layout(root: &Path) -> Layout {
         Layout {
             bin: root.join("bin/lokaldrive"),
+            gui: root.join("bin").join(GUI_PROGRAM),
             unit: root.join("config/systemd/user").join(UNIT_NAME),
             applications: root.join("share/applications"),
             mime: root.join("share/mime"),
@@ -478,15 +520,28 @@ mod tests {
     fn install_and_uninstall_files_without_systemctl() {
         let dir = tempfile::tempdir().unwrap();
         let layout = layout(dir.path());
+        let built = dir.path().join("build").join(GUI_PROGRAM);
         let options = Options {
             systemctl: false,
             copy_binary: true,
+            gui_source: built.clone(),
         };
+        let missing = install(&layout, &options).unwrap_err().to_string();
+        assert!(missing.contains("cargo build --release"), "{missing}");
+
+        write_atomic(&built, b"window", 0o755).unwrap();
+        let old_launcher = layout.applications.join(OLD_LAUNCHER_FILE);
+        write_atomic(&old_launcher, b"[Desktop Entry]", 0o644).unwrap();
         let report = install(&layout, &options).unwrap();
         assert!(layout.bin.is_file() && layout.unit.is_file());
+        assert_eq!(std::fs::read(&layout.gui).unwrap(), b"window");
         assert!(layout.applications.join(DESKTOP_FILE).is_file());
         let launcher = std::fs::read_to_string(layout.applications.join(LAUNCHER_FILE)).unwrap();
-        assert!(launcher.contains(&format!("Exec={} start --open", layout.bin.display())));
+        assert!(launcher.contains(&format!("Exec={}\n", layout.gui.display())));
+        assert!(
+            !old_launcher.exists(),
+            "the launcher of older versions is replaced"
+        );
         assert!(layout.mime.join("packages/lokaldrive.xml").is_file());
         assert_ne!(report.done, Vec::<String>::new());
         let unit = std::fs::read_to_string(&layout.unit).unwrap();
@@ -517,11 +572,12 @@ mod tests {
     fn packaging_files_are_up_to_date() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/files");
         let bin = Path::new(SYSTEM_BIN);
+        let gui = bin.with_file_name(GUI_PROGRAM);
         let expected = [
             ("lokaldrive.service", unit_file(bin)),
             ("lokaldrive.xml", mime_package()),
             (DESKTOP_FILE, desktop_entry(bin)),
-            (LAUNCHER_FILE, launcher_entry(bin)),
+            (LAUNCHER_FILE, launcher_entry(&gui)),
             ("lokaldrive.py", FILE_MANAGER_EXTENSION.to_owned()),
         ];
         for (name, content) in expected {

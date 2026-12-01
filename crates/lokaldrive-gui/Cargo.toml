@@ -1,0 +1,18 @@
+[package]
+name = "lokaldrive-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Window of Lokal Drive: choose what stays on this device"
+# gtk4-rs 0.11 needs 1.92; the daemon and CLI keep the workspace minimum.
+rust-version = "1.92"
+
+[lints]
+workspace = true
+
+[dependencies]
+adw = { version = "0.9", package = "libadwaita", features = ["v1_5"] }
+gtk = { version = "0.11", package = "gtk4", features = ["v4_14"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+xattr = "1"

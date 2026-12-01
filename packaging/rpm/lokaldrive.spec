@@ -6,18 +6,20 @@ License:        GPL-3.0-or-later
 Packager:       Lokal Drive <mail+lokaldrive@kevinlot.me>
 Source0:        %{name}-%{version}.tar.gz
 
-BuildRequires:  cargo >= 1.88
-BuildRequires:  rust >= 1.88
+BuildRequires:  cargo >= 1.92
+BuildRequires:  rust >= 1.92
 BuildRequires:  gcc
+BuildRequires:  gtk4-devel >= 4.14
+BuildRequires:  libadwaita-devel >= 1.5
 BuildRequires:  systemd-rpm-macros
 Requires:       fuse3
 Recommends:     xdg-utils
 
 %description
 Lokal Drive mounts the whole of My Drive as a folder. Contents are downloaded when
-opened; pinned folders always stay on this device and work offline. Local changes
-are sent back to Drive, with conflict copies instead of overwrites. Not affiliated
-with Google.
+opened; pinned folders always stay on this device and work offline. A window shows
+the whole Drive to choose what stays on this device. Local changes are sent back to
+Drive, with conflict copies instead of overwrites. Not affiliated with Google.
 
 %package        nautilus
 Summary:        Nautilus (GNOME Files) integration for Lokal Drive
@@ -47,14 +49,15 @@ for items of the Lokal Drive folder in Nemo.
 %autosetup
 
 %build
-cargo build --release --locked -p lokaldrive
+cargo build --release --locked -p lokaldrive -p lokaldrive-gui
 
 %install
 install -Dpm 0755 target/release/lokaldrive %{buildroot}%{_bindir}/lokaldrive
+install -Dpm 0755 target/release/lokaldrive-gui %{buildroot}%{_bindir}/lokaldrive-gui
 install -Dpm 0644 packaging/files/lokaldrive.service %{buildroot}%{_userunitdir}/lokaldrive.service
 install -Dpm 0644 packaging/files/lokaldrive.xml %{buildroot}%{_datadir}/mime/packages/lokaldrive.xml
 install -Dpm 0644 packaging/files/lokaldrive-open.desktop %{buildroot}%{_datadir}/applications/lokaldrive-open.desktop
-install -Dpm 0644 packaging/files/lokaldrive.desktop %{buildroot}%{_datadir}/applications/lokaldrive.desktop
+install -Dpm 0644 packaging/files/org.lokaldrive.LokalDrive.desktop %{buildroot}%{_datadir}/applications/org.lokaldrive.LokalDrive.desktop
 install -Dpm 0644 packaging/files/lokaldrive.py %{buildroot}%{_datadir}/nautilus-python/extensions/lokaldrive.py
 install -Dpm 0644 packaging/files/lokaldrive.py %{buildroot}%{_datadir}/nemo-python/extensions/lokaldrive.py
 
@@ -66,10 +69,11 @@ cargo test --release --locked --workspace
 %license LICENSE TRADEMARKS.md
 %doc README.md docs/google-cloud-setup.md
 %{_bindir}/lokaldrive
+%{_bindir}/lokaldrive-gui
 %{_userunitdir}/lokaldrive.service
 %{_datadir}/mime/packages/lokaldrive.xml
 %{_datadir}/applications/lokaldrive-open.desktop
-%{_datadir}/applications/lokaldrive.desktop
+%{_datadir}/applications/org.lokaldrive.LokalDrive.desktop
 
 %files nautilus
 %{_datadir}/nautilus-python/extensions/lokaldrive.py

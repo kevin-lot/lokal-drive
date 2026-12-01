@@ -8,7 +8,10 @@ choose**, like OneDrive's Files On-Demand on Windows.
 - **Pinned** folders always stay on this device, follow remote changes and work offline.
 - Local changes go back to Drive. When a file changed on both sides, both versions are kept:
   yours becomes `name (conflict device date).ext`.
-- One systemd user service, desktop notifications, and an integration in Nautilus and Nemo.
+- A window shows the whole Drive with a *Keep on this device* box per item.
+- One systemd user service, desktop notifications, and an integration in Nautilus and Nemo:
+  emblems on what is on this device, and *Always keep on this device* / *Free up space* in
+  the context menu.
 
 Not affiliated with Google.
 
@@ -27,20 +30,22 @@ Then install the main package and the integration of your file manager:
 
 | Package | Contents |
 |---|---|
-| `lokaldrive` | the program, the systemd user service, the Google Docs link handler, the applications menu entry |
+| `lokaldrive` | the program, the window, the systemd user service, the Google Docs link handler, the applications menu entry |
 | `lokaldrive-nautilus` | menu and Availability column in Nautilus (installed automatically with Nautilus on Fedora) |
 | `lokaldrive-nemo` | the same for Nemo (installed automatically with Nemo on Fedora) |
 
 ### From source
 
-Requirements: Rust 1.88 or later, `fuse3`.
+Requirements: Rust 1.92 or later, `fuse3`, GTK 4.14 and libadwaita 1.5 or later with their
+development files (`gtk4-devel libadwaita-devel` on Fedora, `libgtk-4-dev libadwaita-1-dev` on
+Debian and Ubuntu).
 
 ```bash
-cargo build --release -p lokaldrive
+cargo build --release
 target/release/lokaldrive install
 ```
 
-`install` copies the program to `~/.local/bin`, sets up the service and the desktop files in
+`install` copies `lokaldrive` and `lokaldrive-gui` to `~/.local/bin`, sets up the service and the desktop files in
 your home directory, and starts the service. `lokaldrive uninstall` reverts it (settings and
 data are kept).
 
@@ -60,6 +65,10 @@ data are kept).
 
 ## Use
 
+**Lokal Drive** in the applications menu opens the window (and starts the service if it is
+stopped): the whole Drive as a tree, with a *Keep on this device* box per item, the space
+used, and what is waiting to be sent.
+
 | Command | Effect |
 |---|---|
 | `lokaldrive free PATH…` | delete the local copies now; keep online only |
@@ -68,6 +77,12 @@ data are kept).
 | `lokaldrive start [--open]` / `stop` | start or stop the service (`--open` opens the folder) |
 | `lokaldrive status` | connection, pending changes, conflicts, cache, Drive space |
 | `lokaldrive unpin PATH…` | follow the parent folder's setting again |
+
+**Trash.** *Move to Trash* in Nautilus or Nemo sends the item to the Drive trash; the
+desktop trash keeps a local copy of what was on this device. Restore items from the Drive
+trash on drive.google.com (moving them out of the desktop trash is refused). Emptying the
+desktop trash, or deleting its `.Trash-1000` folder, does not touch Drive, which empties its
+trash after 30 days.
 
 The same actions are in the file manager's context menu (Nautilus, Nemo), and as extended
 attributes: `user.lokaldrive.pin` (read and write) and `user.lokaldrive.state` (read).

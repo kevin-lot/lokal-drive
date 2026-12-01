@@ -663,6 +663,8 @@ fn store_errno(error: &StoreError) -> Errno {
     match error {
         StoreError::NameTaken => Errno::EEXIST,
         StoreError::UnknownNode(_) => Errno::ENOENT,
+        // Like moving to another filesystem: `mv` and file managers copy instead.
+        StoreError::InTrash => Errno::EXDEV,
         other => internal(other),
     }
 }

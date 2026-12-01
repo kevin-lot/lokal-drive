@@ -868,3 +868,47 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn states_of_older_versions_send_the_desktop_trash_to_the_drive_trash() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.db");
+    {
+        let mut store = Store::open(&path).unwrap();
+        store
+            .load_initial(ROOT_ID, vec![file("apk", ROOT_ID, "app.apk", 1)], "t0")
+            .unwrap();
+        let trash = store
+            .create_local(ROOT_INODE, ".Trash-1000", NodeKind::Directory)
+            .unwrap();
+        let files = store
+            .create_local(trash.inode, "files", NodeKind::Directory)
+            .unwrap();
+        let apk = store.get_by_file_id("apk").unwrap().unwrap();
+        // What version 3 recorded: the folders inside the trash, and the moved file, waiting
+        // to be sent to Drive.
+        store
+            .conn
+            .execute_batch(&format!(
+                "UPDATE nodes SET ignored = 0 WHERE inode = {files};
+                 UPDATE nodes SET parent_inode = {files}, parent_file_id = '{files_id}',
+                     dirty_meta = 1 WHERE inode = {apk};
+                 PRAGMA user_version = 3;",
+                files = files.inode,
+                files_id = files.file_id,
+                apk = apk.inode,
+            ))
+            .unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    let tombstones = store.tombstones().unwrap();
+    assert_eq!(tombstones.len(), 1);
+    assert_eq!(tombstones[0].file_id, "apk");
+    let apk = store
+        .resolve(&[".Trash-1000", "files", "app.apk"])
+        .unwrap()
+        .unwrap();
+    assert!(apk.ignored && apk.local_only, "kept here, never sent");
+    assert_eq!(store.pending_stats().unwrap().folders, 0);
+    assert_eq!(store.pending_stats().unwrap().renames, 0);
+}
