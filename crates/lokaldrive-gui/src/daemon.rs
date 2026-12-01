@@ -2,7 +2,7 @@
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 const BUS_NAME: &str = "org.lokaldrive.Daemon";
 const OBJECT_PATH: &str = "/org/lokaldrive/Daemon";
@@ -40,6 +40,21 @@ pub struct Status {
     pub read_only: bool,
     /// `(name, error)` of local changes that could not be sent.
     pub upload_failures: Vec<(String, String)>,
+}
+
+/// The preferences, as the daemon's `Settings` gives them. Sizes in bytes (decimal units in
+/// `config.toml`), the interval in seconds.
+#[derive(Debug, Default, Clone, Deserialize, PartialEq, Eq, Serialize)]
+pub struct Prefs {
+    pub cache_max_bytes: u64,
+    pub max_delete: u64,
+    pub mount_point: String,
+    pub poll_interval_secs: u64,
+    pub read_only: bool,
+    /// The saved folder or writing setting waits for a restart (answer only).
+    #[serde(default, skip_serializing)]
+    pub restart_needed: bool,
+    pub thumbnail_max_bytes: u64,
 }
 
 /// What needs the user: shown on top of the status page, and counted on its tab.
@@ -113,6 +128,38 @@ impl Daemon {
             .get::<(String,)>()
             .ok_or_else(|| "unexpected reply from the daemon".to_owned())?;
         serde_json::from_str(&json).map_err(|e| e.to_string())
+    }
+
+    pub async fn settings(&self) -> Result<Prefs, String> {
+        let reply = self
+            .call(
+                "Settings",
+                None,
+                Some(glib::VariantTy::new("(s)").expect("valid")),
+                10_000,
+            )
+            .await?;
+        let (json,) = reply
+            .get::<(String,)>()
+            .ok_or_else(|| "unexpected reply from the daemon".to_owned())?;
+        serde_json::from_str(&json).map_err(|e| e.to_string())
+    }
+
+    /// Saves and applies `prefs`; tells whether a restart is needed for the rest.
+    pub async fn set_settings(&self, prefs: &Prefs) -> Result<bool, String> {
+        let json = serde_json::to_string(prefs).map_err(|e| e.to_string())?;
+        let reply = self
+            .call(
+                "SetSettings",
+                Some(&(json,).to_variant()),
+                Some(glib::VariantTy::new("(b)").expect("valid")),
+                60_000,
+            )
+            .await?;
+        let (restart,) = reply
+            .get::<(bool,)>()
+            .ok_or_else(|| "unexpected reply from the daemon".to_owned())?;
+        Ok(restart)
     }
 
     /// Sends the deletions held back by the safety limit to the Drive trash.

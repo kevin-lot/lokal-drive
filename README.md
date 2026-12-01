@@ -10,8 +10,8 @@ choose**, like OneDrive's Files On-Demand on Windows.
   yours becomes `name (conflict device date).ext`.
 - A window shows the whole Drive with a *Keep on this device* box per item.
 - One systemd user service, desktop notifications, and an integration in Nautilus and Nemo:
-  emblems on what is on this device, and *Always keep on this device* / *Free up space* in
-  the context menu.
+  an *Availability* column, and *Always keep on this device* / *Free up space* in the context
+  menu.
 
 Not affiliated with Google.
 
@@ -89,7 +89,13 @@ attributes: `user.lokaldrive.pin` (read and write) and `user.lokaldrive.state` (
 
 ## Configuration
 
-`~/.config/lokaldrive/config.toml`, every key optional:
+The window's **Preferences** tab edits these settings (comments in the file are kept). Limits
+and the check interval apply at once; changing the folder or writing restarts the service,
+which mounts the folder again: nothing is downloaded again, but close the files open from the
+Drive folder first, and bookmarks to the old folder no longer work.
+
+`~/.config/lokaldrive/config.toml`, every key optional. Sizes use decimal units like the
+desktop (`10G` = 10 GB); add `iB` for binary ones (`10GiB`).
 
 | Key | Default | Meaning |
 |---|---|---|

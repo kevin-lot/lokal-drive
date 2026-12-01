@@ -1,6 +1,7 @@
 //! `lokaldrive mount`: the daemon.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -21,6 +22,7 @@ use zbus::fdo::{RequestNameFlags, RequestNameReply};
 use crate::config::{self, Config};
 use crate::dbus::{self, Api, SyncState};
 use crate::notify::{Notifier, Snapshot};
+use crate::settings;
 
 /// Long kernel cache lifetime: remote changes are invalidated explicitly.
 const KERNEL_TTL: Duration = Duration::from_secs(3600);
@@ -56,7 +58,8 @@ impl Hooks for DaemonHooks {
 
 #[allow(clippy::too_many_lines)] // the linear start-up and main loop of the daemon
 pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()> {
-    let config = Config::load(&config::config_dir()?.join("config.toml"))?;
+    let config_path = config::config_dir()?.join("config.toml");
+    let config = Config::load(&config_path)?;
     let mount_point = match mount_point {
         Some(path) => path,
         None => config.mount_point()?,
@@ -121,6 +124,10 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
         cache_max_bytes,
         tokio::runtime::Handle::current(),
     )?);
+    // The budget may have shrunk since the last run.
+    if let Err(e) = downloads.evict(0) {
+        tracing::warn!("cannot trim the cache: {e}");
+    }
     let keeper = Arc::new(PinKeeper::new(
         Arc::clone(&store),
         Arc::clone(&downloads),
@@ -143,6 +150,18 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
         online: true,
         ..SyncState::default()
     }));
+    // Changed live by the preferences.
+    let poll_interval_secs = Arc::new(AtomicU64::new(poll_interval.as_secs()));
+    let thumbnail_max_bytes = Arc::new(AtomicU64::new(config.thumbnail_max_bytes()?));
+    let settings = Arc::new(settings::Live {
+        config_path,
+        downloads: Arc::clone(&downloads),
+        mount_point: mount_point.clone(),
+        poll_interval_secs: Arc::clone(&poll_interval_secs),
+        thumbnail_max_bytes: Arc::clone(&thumbnail_max_bytes),
+        uploader: uploader.clone(),
+        writable,
+    });
     bus.object_server()
         .at(
             dbus::OBJECT_PATH,
@@ -153,7 +172,7 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
                 store: Arc::clone(&store),
                 sync: Arc::clone(&sync_state),
                 mount_point: mount_point.clone(),
-                cache_max_bytes,
+                settings,
             },
         )
         .await?;
@@ -167,7 +186,7 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
             uid: std::os::unix::fs::MetadataExt::uid(&owner),
             gid: std::os::unix::fs::MetadataExt::gid(&owner),
             writable,
-            thumbnail_max_bytes: config.thumbnail_max_bytes()?,
+            thumbnail_max_bytes,
         },
         Arc::new(DaemonHooks {
             keeper: Arc::clone(&keeper),
@@ -239,7 +258,7 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
         invalidator,
         notifier,
         keeper,
-        poll_interval,
+        poll_interval_secs,
         full_resync_interval,
     }));
     let mut terminate = signal(SignalKind::terminate())?;
@@ -344,17 +363,19 @@ struct SyncLoop {
     invalidator: Invalidator<DriveClient>,
     notifier: fuser::Notifier,
     keeper: Arc<PinKeeper<DriveClient>>,
-    poll_interval: Duration,
+    /// Read before every wait: the preferences may change it.
+    poll_interval_secs: Arc<AtomicU64>,
     full_resync_interval: Duration,
 }
 
 /// Polls the change log, with a complete listing when one is due.
 async fn sync_loop(ctx: SyncLoop) -> Result<()> {
-    let mut ticker = tokio::time::interval(ctx.poll_interval);
-    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut polls = 0u32;
     loop {
-        ticker.tick().await;
+        if polls > 0 {
+            let secs = ctx.poll_interval_secs.load(Ordering::Relaxed);
+            tokio::time::sleep(Duration::from_secs(secs)).await;
+        }
         if polls.is_multiple_of(QUOTA_EVERY) {
             match ctx.remote.quota().await {
                 Ok(quota) => {

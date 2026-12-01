@@ -105,7 +105,7 @@ impl Mounted {
                 uid: std::os::unix::fs::MetadataExt::uid(&meta),
                 gid: std::os::unix::fs::MetadataExt::gid(&meta),
                 writable,
-                thumbnail_max_bytes: u64::MAX,
+                thumbnail_max_bytes: Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX)),
             },
             Arc::clone(&hooks) as Arc<dyn Hooks>,
         );

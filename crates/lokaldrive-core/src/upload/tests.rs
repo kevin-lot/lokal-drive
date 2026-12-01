@@ -315,6 +315,27 @@ async fn deletions_go_to_the_trash_and_mass_deletions_wait_for_confirmation() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_higher_deletion_limit_applies_at_once() {
+    let f = fixture().await;
+    let docs = f.inode(&["Documents"]);
+    for name in ["x", "y", "z"] {
+        let inode = f.create(docs, name, NodeKind::File);
+        f.write(inode, name.as_bytes());
+    }
+    f.uploader.pass().await;
+    for name in ["x", "y", "z"] {
+        let node = f.node(&["Documents", name]);
+        f.store.lock().unwrap().delete_local(node.inode).unwrap();
+    }
+    f.uploader.pass().await;
+    assert_eq!(f.uploader.report().deletions_paused, Some(3), "limit of 2");
+    f.uploader.set_max_delete(10);
+    f.uploader.pass().await;
+    assert_eq!(f.uploader.report().deletions_paused, None);
+    assert_eq!(f.pending().deletions, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_deleted_item_is_not_resurrected_before_the_trash_is_sent() {
     let f = fixture().await;
     let a = f.node(&["Documents", "a.txt"]);

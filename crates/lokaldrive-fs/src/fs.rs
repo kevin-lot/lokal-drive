@@ -62,7 +62,7 @@ pub const XATTR_PIN: &str = "user.lokaldrive.pin";
 /// Where the content is: `pinned`, `pinned-pending`, `cached` or `online`.
 pub const XATTR_STATE: &str = "user.lokaldrive.state";
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct FsOptions {
     /// How long the kernel may cache entries and attributes. Safe to keep long: every remote
     /// change is invalidated explicitly.
@@ -74,7 +74,7 @@ pub struct FsOptions {
     pub writable: bool,
     /// Thumbnailers may download online-only files up to this size; larger ones are refused,
     /// so browsing a folder of videos does not fetch them all.
-    pub thumbnail_max_bytes: u64,
+    pub thumbnail_max_bytes: Arc<AtomicU64>,
 }
 
 /// State shared between the filesystem and the change poller.
@@ -827,7 +827,7 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
                 let refused = match background_reader(req.pid()) {
                     Some(BackgroundReader::Indexer) => true,
                     Some(BackgroundReader::Thumbnailer) => {
-                        node.size > self.options.thumbnail_max_bytes
+                        node.size > self.options.thumbnail_max_bytes.load(Ordering::Relaxed)
                     }
                     None => false,
                 };

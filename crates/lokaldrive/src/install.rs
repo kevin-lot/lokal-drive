@@ -415,7 +415,7 @@ fn remove_if_present(path: &Path) -> Result<bool> {
 }
 
 /// Writes through a temporary file so a crash never leaves a half-written file.
-fn write_atomic(path: &Path, data: &[u8], mode: u32) -> Result<()> {
+pub(crate) fn write_atomic(path: &Path, data: &[u8], mode: u32) -> Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
     let dir = path.parent().context("no parent directory")?;
     std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;

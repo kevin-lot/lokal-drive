@@ -5,7 +5,7 @@
 //! operations: ten saves of a file are one upload, and replaying after an outage is just
 //! another pass.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
@@ -63,6 +63,8 @@ pub struct Uploader<R> {
     downloads: Arc<Downloads<R>>,
     config: UploaderConfig,
     deletions_confirmed: AtomicBool,
+    /// Starts as `config.max_delete`; changed live by the preferences.
+    max_delete: AtomicUsize,
     wake: Notify,
     report: Mutex<UploadReport>,
 }
@@ -84,12 +86,14 @@ impl<R: RemoteDrive> Uploader<R> {
         downloads: Arc<Downloads<R>>,
         config: UploaderConfig,
     ) -> Self {
+        let max_delete = AtomicUsize::new(config.max_delete);
         Self {
             remote,
             store,
             downloads,
             config,
             deletions_confirmed: AtomicBool::new(false),
+            max_delete,
             wake: Notify::new(),
             report: Mutex::default(),
         }
@@ -97,6 +101,12 @@ impl<R: RemoteDrive> Uploader<R> {
 
     fn store(&self) -> MutexGuard<'_, Store> {
         self.store.lock().expect("store mutex poisoned")
+    }
+
+    /// Changes the number of deletions sent without confirmation.
+    pub fn set_max_delete(&self, max: usize) {
+        self.max_delete.store(max, Ordering::Relaxed);
+        self.wake();
     }
 
     /// Requests a pass soon (after a local change).
@@ -237,7 +247,7 @@ impl<R: RemoteDrive> Uploader<R> {
 
         let tombstones = self.store().tombstones()?;
         let confirmed = self.deletions_confirmed.swap(false, Ordering::SeqCst);
-        if tombstones.len() > self.config.max_delete && !confirmed {
+        if tombstones.len() > self.max_delete.load(Ordering::Relaxed) && !confirmed {
             tracing::warn!(
                 count = tombstones.len(),
                 "deletions paused: run `lokaldrive resume --confirm` to send them"

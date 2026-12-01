@@ -173,7 +173,8 @@ pub struct Downloads<R> {
     remote: Arc<R>,
     store: Arc<Mutex<Store>>,
     dir: PathBuf,
-    max_bytes: u64,
+    /// Budget of evictable content; changed live by the preferences.
+    max_bytes: AtomicU64,
     handle: Handle,
     inflight: Arc<Inflight>,
     next_part: AtomicU64,
@@ -205,7 +206,7 @@ impl<R: RemoteDrive> Downloads<R> {
             remote,
             store,
             dir,
-            max_bytes,
+            max_bytes: AtomicU64::new(max_bytes),
             handle,
             inflight: Arc::default(),
             next_part: AtomicU64::new(0),
@@ -431,17 +432,29 @@ impl<R: RemoteDrive> Downloads<R> {
         Ok(written)
     }
 
+    /// Budget of evictable content.
+    #[must_use]
+    pub fn max_bytes(&self) -> u64 {
+        self.max_bytes.load(Ordering::Relaxed)
+    }
+
+    /// Changes the cache budget; a smaller one deletes the oldest content at once.
+    pub fn set_max_bytes(&self, max: u64) -> Result<(), CacheError> {
+        self.max_bytes.store(max, Ordering::Relaxed);
+        self.evict(0)
+    }
+
     /// Deletes least recently used unpinned content until it fits in the cache budget.
     /// Open files keep working: their descriptors outlive the unlink.
     pub fn evict(&self, keep: Inode) -> Result<(), CacheError> {
         let store = self.store();
         // Pinned content is not subject to the budget.
         let mut usage = store.evictable_usage()?;
-        if usage <= self.max_bytes {
+        if usage <= self.max_bytes.load(Ordering::Relaxed) {
             return Ok(());
         }
         for entry in store.cached_lru()? {
-            if usage <= self.max_bytes {
+            if usage <= self.max_bytes.load(Ordering::Relaxed) {
                 break;
             }
             if entry.inode == keep {
@@ -714,6 +727,23 @@ mod tests {
                 .join(f.node("a").inode.to_string())
                 .exists()
         );
+    }
+
+    #[test]
+    fn a_smaller_budget_applies_at_once() {
+        let f = fixture(
+            FakeDrive::default(),
+            &[("a", b"aaaaaaaa"), ("b", b"bbbbbbbb")],
+            1 << 20,
+        );
+        for name in ["a", "b"] {
+            f.read_all(name);
+            f.wait_done(name);
+        }
+        assert_eq!(f.store.lock().unwrap().cache_usage().unwrap(), 16);
+        f.downloads.set_max_bytes(8).unwrap();
+        assert_eq!(f.downloads.max_bytes(), 8);
+        assert!(f.store.lock().unwrap().cache_usage().unwrap() <= 8);
     }
 
     fn gated(files: &[(&str, &[u8])]) -> (Fixture, Arc<tokio::sync::Semaphore>) {

@@ -6,6 +6,7 @@
 
 mod availability;
 mod daemon;
+mod prefs;
 mod status;
 mod tree;
 
@@ -101,13 +102,13 @@ async fn start(ui: Ui) {
         Ok(status) => status,
         Err(_) => start_daemon(&ui, &daemon).await,
     };
-    let mount = PathBuf::from(&status.mount_point);
-    ui.stack.add_titled_with_icon(
-        &tree::view(&mount, &daemon, &ui.toasts),
-        Some("drive"),
-        "Drive",
-        "folder-remote-symbolic",
-    );
+    // The tree is rebuilt when the folder moves (preferences, then a restart).
+    let drive = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let mut mount = PathBuf::from(&status.mount_point);
+    let mut tree = tree::view(&mount, &daemon, &ui.toasts);
+    drive.append(&tree);
+    ui.stack
+        .add_titled_with_icon(&drive, Some("drive"), "Drive", "folder-remote-symbolic");
     let page = status::StatusPage::new(&daemon, &ui.toasts);
     let status_tab = ui.stack.add_titled_with_icon(
         page.widget(),
@@ -115,9 +116,24 @@ async fn start(ui: Ui) {
         tr("Status", "État"),
         "emblem-synchronizing-symbolic",
     );
+    let prefs = prefs::PrefsPage::new(&daemon, &ui.toasts, &ui.window);
+    ui.stack.add_titled_with_icon(
+        prefs.widget(),
+        Some("preferences"),
+        tr("Preferences", "Préférences"),
+        "preferences-system-symbolic",
+    );
+    prefs.load().await;
     ui.toolbar.set_content(Some(&ui.stack));
     let mut status = status;
     loop {
+        if Path::new(&status.mount_point) != mount {
+            mount = PathBuf::from(&status.mount_point);
+            drive.remove(&tree);
+            tree = tree::view(&mount, &daemon, &ui.toasts);
+            drive.append(&tree);
+            prefs.load().await;
+        }
         show_status(&ui, &status);
         page.update(&status);
         let problems = status.attention().count();

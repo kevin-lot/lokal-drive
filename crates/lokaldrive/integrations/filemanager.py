@@ -1,7 +1,6 @@
 # Lokal Drive extension for Nautilus (GNOME Files) and Nemo (Cinnamon Files).
 #
 # Adds, for items inside the Lokal Drive mount:
-#   - emblems on what is on this device;
 #   - an "Availability" column (list view);
 #   - "Always keep on this device" (checkable) and "Free up space" in the context menu.
 # Requires nautilus-python or nemo-python: Python is the only scripting language both accept.
@@ -51,12 +50,6 @@ INTERFACE = "org.lokaldrive.Daemon1"
 OBJECT_PATH = "/org/lokaldrive/Daemon"
 XATTR_STATE = "user.lokaldrive.state"
 
-# Over items on this device, like OneDrive's check marks. Online-only items have none.
-EMBLEMS = {
-    "cached": "emblem-downloads",
-    "pinned": "emblem-default",
-    "pinned-pending": "emblem-synchronizing",
-}
 KEPT = ("pinned", "pinned-pending")
 
 _FRENCH = any(os.environ.get(v, "").startswith("fr") for v in ("LANG", "LANGUAGE"))
@@ -110,8 +103,6 @@ class LokalDriveExtension(
         state = _state(path) if path else None
         if state in _TEXT:
             file.add_string_attribute("lokaldrive_availability", _(state))
-        if state in EMBLEMS:
-            file.add_emblem(EMBLEMS[state])
 
     def get_file_items(self, *args):
         # Nautilus 43+: (files); Nemo: (window, files).

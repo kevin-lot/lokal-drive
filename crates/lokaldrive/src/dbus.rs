@@ -68,7 +68,7 @@ pub struct Api {
     pub store: Arc<Mutex<Store>>,
     pub sync: Arc<Mutex<SyncState>>,
     pub mount_point: PathBuf,
-    pub cache_max_bytes: u64,
+    pub settings: Arc<crate::settings::Live>,
 }
 
 fn unix_secs(time: SystemTime) -> u64 {
@@ -125,7 +125,7 @@ impl Api {
         let quota = *self.quota.lock().expect("quota mutex poisoned");
         Ok(Status {
             cache_bytes: store.cache_usage()?,
-            cache_max_bytes: self.cache_max_bytes,
+            cache_max_bytes: self.settings.downloads.max_bytes(),
             conflicts: uploads.conflicts,
             deletions_paused: uploads.deletions_paused,
             evictable_bytes: store.evictable_usage()?,
@@ -201,6 +201,28 @@ impl Api {
             }
             None => Err(fdo::Error::Failed("mounted read-only".to_owned())),
         }
+    }
+
+    /// The preferences, as JSON (see `settings::Prefs`).
+    fn settings(&self) -> fdo::Result<String> {
+        let prefs = self
+            .settings
+            .current()
+            .map_err(|e| fdo::Error::Failed(format!("{e:#}")))?;
+        serde_json::to_string(&prefs).map_err(|e| fdo::Error::Failed(e.to_string()))
+    }
+
+    /// Saves and applies the preferences (JSON, see `settings::Prefs`); answers whether a
+    /// restart is needed for the rest (the folder, writing).
+    async fn set_settings(&self, prefs: String) -> fdo::Result<bool> {
+        let prefs: crate::settings::Prefs =
+            serde_json::from_str(&prefs).map_err(|e| fdo::Error::InvalidArgs(e.to_string()))?;
+        let settings = Arc::clone(&self.settings);
+        // A smaller cache deletes files: off the async loop.
+        tokio::task::spawn_blocking(move || settings.apply(&prefs))
+            .await
+            .map_err(|e| fdo::Error::Failed(e.to_string()))?
+            .map_err(|e| fdo::Error::Failed(format!("{e:#}")))
     }
 
     /// Current state of the daemon, as JSON (see `Status`).

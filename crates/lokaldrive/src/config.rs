@@ -69,15 +69,17 @@ impl Config {
     /// Reads the configuration file; a missing file means defaults.
     pub fn load(path: &Path) -> Result<Self> {
         match std::fs::read_to_string(path) {
-            Ok(text) => {
-                let config: Self =
-                    toml::from_str(&text).with_context(|| format!("invalid {}", path.display()))?;
-                config.validate()?;
-                Ok(config)
-            }
+            Ok(text) => Self::parse(&text).with_context(|| format!("invalid {}", path.display())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
         }
+    }
+
+    /// Parses and validates the text of a configuration file.
+    pub fn parse(text: &str) -> Result<Self> {
+        let config: Self = toml::from_str(text)?;
+        config.validate()?;
+        Ok(config)
     }
 
     fn validate(&self) -> Result<()> {
@@ -124,14 +126,15 @@ impl Config {
     }
 }
 
-/// Parses `10G`, `500M`, `1.5T`, `4096`… (binary units; optional `B`/`iB` suffix).
+/// Parses `10G`, `500M`, `1.5T`, `4096`…: decimal units like the desktop shows sizes
+/// (`10G` = 10 000 000 000 bytes), binary ones with `iB` (`10GiB`); an optional `B` suffix.
 pub fn parse_size(text: &str) -> Result<u64> {
     let trimmed = text.trim();
     let upper = trimmed.to_ascii_uppercase();
-    let without_b = upper
-        .strip_suffix("IB")
-        .or_else(|| upper.strip_suffix('B'))
-        .unwrap_or(&upper);
+    let (without_b, binary) = match upper.strip_suffix("IB") {
+        Some(rest) => (rest, true),
+        None => (upper.strip_suffix('B').unwrap_or(&upper), false),
+    };
     let (number, unit) = match without_b
         .char_indices()
         .find(|(_, c)| c.is_ascii_alphabetic())
@@ -139,14 +142,16 @@ pub fn parse_size(text: &str) -> Result<u64> {
         Some((i, _)) => without_b.split_at(i),
         None => (without_b, ""),
     };
-    let multiplier: u64 = match unit {
-        "" => 1,
-        "K" => 1 << 10,
-        "M" => 1 << 20,
-        "G" => 1 << 30,
-        "T" => 1 << 40,
+    let power = match unit {
+        "" => 0,
+        "K" => 1,
+        "M" => 2,
+        "G" => 3,
+        "T" => 4,
         _ => bail!("invalid size {text:?} (expected e.g. 500M or 10G)"),
     };
+    let base: u64 = if binary { 1024 } else { 1000 };
+    let multiplier = base.pow(power);
     let value: f64 = number
         .trim()
         .parse()
@@ -162,7 +167,7 @@ pub fn parse_size(text: &str) -> Result<u64> {
     Ok((value * multiplier as f64) as u64)
 }
 
-fn home() -> Result<PathBuf> {
+pub(crate) fn home() -> Result<PathBuf> {
     Ok(PathBuf::from(
         std::env::var_os("HOME").context("HOME is not set")?,
     ))
@@ -203,11 +208,12 @@ mod tests {
     #[test]
     fn sizes() {
         assert_eq!(parse_size("4096").unwrap(), 4096);
-        assert_eq!(parse_size("500M").unwrap(), 500 << 20);
-        assert_eq!(parse_size("10G").unwrap(), 10 << 30);
+        assert_eq!(parse_size("500M").unwrap(), 500_000_000);
+        assert_eq!(parse_size("10G").unwrap(), 10_000_000_000);
         assert_eq!(parse_size("10GiB").unwrap(), 10 << 30);
-        assert_eq!(parse_size(" 2gb ").unwrap(), 2 << 30);
-        assert_eq!(parse_size("1.5T").unwrap(), 3 << 39);
+        assert_eq!(parse_size("500mib").unwrap(), 500 << 20);
+        assert_eq!(parse_size(" 2gb ").unwrap(), 2_000_000_000);
+        assert_eq!(parse_size("1.5T").unwrap(), 1_500_000_000_000);
         assert!(parse_size("10X").is_err());
         assert!(parse_size("-1G").is_err());
         assert!(parse_size("G").is_err());
@@ -220,7 +226,7 @@ mod tests {
         assert!(config.read_only, "writing to Drive is opt-in");
         assert_eq!(config.safety.max_delete, 50);
         assert_eq!(config.poll_interval().unwrap(), Duration::from_secs(15));
-        assert_eq!(config.cache_max_bytes().unwrap(), 10 << 30);
+        assert_eq!(config.cache_max_bytes().unwrap(), 10_000_000_000);
         assert!(config.mount_point().unwrap().ends_with("LokalDrive"));
     }
 
@@ -237,7 +243,7 @@ mod tests {
         let config = Config::load(&path).unwrap();
         assert_eq!(config.mount_point().unwrap(), PathBuf::from("/mnt/drive"));
         assert_eq!(config.poll_interval().unwrap(), Duration::from_secs(60));
-        assert_eq!(config.cache_max_bytes().unwrap(), 2 << 30);
+        assert_eq!(config.cache_max_bytes().unwrap(), 2_000_000_000);
         assert!(!config.read_only);
         assert_eq!(config.safety.max_delete, 5);
 

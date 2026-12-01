@@ -5,6 +5,7 @@ mod dbus;
 mod install;
 mod mount;
 mod notify;
+mod settings;
 
 use std::io::{IsTerminal as _, Write as _};
 use std::path::PathBuf;
@@ -422,13 +423,14 @@ fn format_entry(entry: &DriveFile, long: bool) -> String {
     format!("{size:>9}  {modified:<16}  {name}")
 }
 
+/// Decimal units, like the desktop and `config.toml` (`10.0G` = 10 GB).
 fn human_size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "K", "M", "G", "T"];
     #[allow(clippy::cast_precision_loss)] // display only
     let mut value = bytes as f64;
     let mut unit = 0;
-    while value >= 1024.0 && unit < UNITS.len() - 1 {
-        value /= 1024.0;
+    while value >= 1000.0 && unit < UNITS.len() - 1 {
+        value /= 1000.0;
         unit += 1;
     }
     if unit == 0 {
@@ -662,7 +664,8 @@ mod tests {
     #[test]
     fn human_sizes() {
         assert_eq!(human_size(0), "0B");
-        assert_eq!(human_size(1023), "1023B");
-        assert_eq!(human_size(10 * 1024 * 1024 * 1024), "10.0G");
+        assert_eq!(human_size(999), "999B");
+        assert_eq!(human_size(10_000_000_000), "10.0G");
+        assert_eq!(human_size(1_500_000), "1.5M");
     }
 }

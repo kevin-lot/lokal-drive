@@ -1,0 +1,203 @@
+//! Preferences changed from the window (D-Bus `Settings`, `SetSettings`): written to
+//! `config.toml`, keeping its comments and other keys. Limits and intervals apply at once; the
+//! folder and writing need a restart, since the folder is mounted again.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use anyhow::{Context as _, Result, bail};
+use lokaldrive_core::cache::Downloads;
+use lokaldrive_core::upload::Uploader;
+use lokaldrive_gdrive::DriveClient;
+use serde::{Deserialize, Serialize};
+
+use crate::config::{self, Config};
+
+/// What the window shows and edits. Sizes in bytes, the interval in seconds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Prefs {
+    pub cache_max_bytes: u64,
+    pub max_delete: usize,
+    /// Absolute path.
+    pub mount_point: String,
+    pub poll_interval_secs: u64,
+    pub read_only: bool,
+    /// The saved folder or writing setting differs from the running one (answer only).
+    #[serde(default)]
+    pub restart_needed: bool,
+    pub thumbnail_max_bytes: u64,
+}
+
+/// The running daemon's settings that can change without a restart.
+pub struct Live {
+    pub config_path: PathBuf,
+    pub downloads: Arc<Downloads<DriveClient>>,
+    /// Where the running daemon is mounted.
+    pub mount_point: PathBuf,
+    pub poll_interval_secs: Arc<AtomicU64>,
+    pub thumbnail_max_bytes: Arc<AtomicU64>,
+    pub uploader: Option<Arc<Uploader<DriveClient>>>,
+    pub writable: bool,
+}
+
+impl Live {
+    pub fn current(&self) -> Result<Prefs> {
+        let config = Config::load(&self.config_path)?;
+        let mut prefs = prefs_of(&config)?;
+        prefs.restart_needed = self.restart_needed(&config)?;
+        Ok(prefs)
+    }
+
+    /// Saves `prefs` and applies what can be; tells whether a restart is still needed.
+    pub fn apply(&self, prefs: &Prefs) -> Result<bool> {
+        check_mount_point(Path::new(&prefs.mount_point), &self.mount_point)?;
+        let text = match std::fs::read_to_string(&self.config_path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e).context("cannot read the configuration"),
+        };
+        let updated = edit(&text, prefs, &config::home()?)?;
+        let config = Config::parse(&updated)?;
+        crate::install::write_atomic(&self.config_path, updated.as_bytes(), 0o644)?;
+
+        self.downloads.set_max_bytes(config.cache_max_bytes()?)?;
+        self.thumbnail_max_bytes
+            .store(config.thumbnail_max_bytes()?, Ordering::Relaxed);
+        self.poll_interval_secs
+            .store(config.poll_interval()?.as_secs(), Ordering::Relaxed);
+        if let Some(uploader) = &self.uploader {
+            uploader.set_max_delete(config.safety.max_delete);
+        }
+        self.restart_needed(&config)
+    }
+
+    fn restart_needed(&self, config: &Config) -> Result<bool> {
+        Ok(config.mount_point()? != self.mount_point || config.read_only == self.writable)
+    }
+}
+
+fn prefs_of(config: &Config) -> Result<Prefs> {
+    Ok(Prefs {
+        cache_max_bytes: config.cache_max_bytes()?,
+        max_delete: config.safety.max_delete,
+        mount_point: config.mount_point()?.display().to_string(),
+        poll_interval_secs: config.poll_interval()?.as_secs(),
+        read_only: config.read_only,
+        restart_needed: false,
+        thumbnail_max_bytes: config.thumbnail_max_bytes()?,
+    })
+}
+
+/// A new folder must be absolute, outside the Drive, and empty (or not exist yet).
+fn check_mount_point(new: &Path, running: &Path) -> Result<()> {
+    if new == running {
+        return Ok(());
+    }
+    if !new.is_absolute() {
+        bail!("{} is not an absolute path", new.display());
+    }
+    if new.starts_with(running) {
+        bail!("the folder cannot be inside the Drive folder itself");
+    }
+    if new.exists() {
+        let mut entries = std::fs::read_dir(new)
+            .with_context(|| format!("{} is not a usable folder", new.display()))?;
+        if entries.next().is_some() {
+            bail!("{} is not empty", new.display());
+        }
+    }
+    Ok(())
+}
+
+/// `text` with the keys of `prefs` set, the rest (comments, other keys) unchanged.
+fn edit(text: &str, prefs: &Prefs, home: &Path) -> Result<String> {
+    use toml_edit::value;
+    let mut doc: toml_edit::DocumentMut = text.parse().context("invalid configuration")?;
+    let mount_point = match Path::new(&prefs.mount_point).strip_prefix(home) {
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => prefs.mount_point.clone(),
+    };
+    doc["mount_point"] = value(mount_point);
+    doc["poll_interval"] = value(format!("{}s", prefs.poll_interval_secs));
+    doc["read_only"] = value(prefs.read_only);
+    doc["cache"]["max_size"] = value(size_text(prefs.cache_max_bytes));
+    doc["cache"]["thumbnail_max_size"] = value(size_text(prefs.thumbnail_max_bytes));
+    doc["safety"]["max_delete"] = value(i64::try_from(prefs.max_delete)?);
+    Ok(doc.to_string())
+}
+
+/// `10G`, `500M` or a plain number of bytes, as `config.toml` writes sizes (decimal units).
+fn size_text(bytes: u64) -> String {
+    const MB: u64 = 1_000_000;
+    const GB: u64 = 1_000_000_000;
+    match bytes {
+        0 => "0".to_owned(),
+        b if b % GB == 0 => format!("{}G", b / GB),
+        b if b % MB == 0 => format!("{}M", b / MB),
+        b => b.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn prefs() -> Prefs {
+        Prefs {
+            cache_max_bytes: 20_000_000_000,
+            max_delete: 100,
+            mount_point: "/home/u/Drive".to_owned(),
+            poll_interval_secs: 60,
+            read_only: false,
+            restart_needed: false,
+            thumbnail_max_bytes: 5_000_000,
+        }
+    }
+
+    #[test]
+    fn editing_keeps_comments_and_other_keys() {
+        let text = "# My settings\nmount_point = \"~/GoogleDrive\" # here\n\
+                    full_resync_interval = \"12h\"\n\n[cache]\nmax_size = \"10G\"\n";
+        let out = edit(text, &prefs(), Path::new("/home/u")).unwrap();
+        assert!(out.starts_with("# My settings\n"), "{out}");
+        assert!(out.contains("full_resync_interval = \"12h\""));
+        let config = Config::parse(&out).unwrap();
+        assert_eq!(config.mount_point, "~/Drive");
+        assert_eq!(config.cache_max_bytes().unwrap(), 20_000_000_000);
+        assert_eq!(config.thumbnail_max_bytes().unwrap(), 5_000_000);
+        assert_eq!(config.poll_interval().unwrap().as_secs(), 60);
+        assert_eq!(config.safety.max_delete, 100);
+        assert!(!config.read_only);
+    }
+
+    #[test]
+    fn an_empty_file_gets_every_key() {
+        let out = edit("", &prefs(), Path::new("/elsewhere")).unwrap();
+        let config = Config::parse(&out).unwrap();
+        assert_eq!(config.mount_point, "/home/u/Drive");
+        assert_eq!(config.safety.max_delete, 100);
+    }
+
+    #[test]
+    fn sizes_are_written_in_the_largest_exact_unit() {
+        assert_eq!(size_text(10_000_000_000), "10G");
+        assert_eq!(size_text(500_000_000), "500M");
+        assert_eq!(size_text(1234), "1234");
+        assert_eq!(size_text(0), "0");
+    }
+
+    #[test]
+    fn the_new_folder_must_be_empty_and_outside_the_drive() {
+        let dir = tempfile::tempdir().unwrap();
+        let running = dir.path().join("Drive");
+        assert!(check_mount_point(&running, &running).is_ok(), "unchanged");
+        assert!(check_mount_point(&dir.path().join("New"), &running).is_ok());
+        assert!(check_mount_point(&running.join("sub"), &running).is_err());
+        assert!(check_mount_point(Path::new("relative"), &running).is_err());
+        let full = dir.path().join("Full");
+        std::fs::create_dir(&full).unwrap();
+        std::fs::write(full.join("x"), b"x").unwrap();
+        assert!(check_mount_point(&full, &running).is_err());
+    }
+}
