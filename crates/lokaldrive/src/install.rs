@@ -655,6 +655,62 @@ mod tests {
         );
     }
 
+    /// `mise-tasks/version` in a throwaway repository: tag, commits after it, changes.
+    #[test]
+    fn the_version_follows_tags_commits_and_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        std::fs::create_dir(dir.path().join("mise-tasks")).unwrap();
+        std::fs::copy(
+            root.join("mise-tasks/version"),
+            dir.path().join("mise-tasks/version"),
+        )
+        .unwrap();
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+                .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .unwrap()
+                .status;
+            assert!(status.success(), "git {args:?}");
+        };
+        let version = |ci: bool| {
+            let mut command = std::process::Command::new("bash");
+            command.arg(dir.path().join("mise-tasks/version"));
+            command.env_remove("CI");
+            if ci {
+                command.env("CI", "true");
+            }
+            let output = command.output().unwrap();
+            output
+                .status
+                .success()
+                .then(|| String::from_utf8(output.stdout).unwrap().trim().to_owned())
+        };
+        let commit = |message: &str| {
+            git(&["add", "-A"]);
+            git(&["commit", "-q", "--allow-empty", "-m", message]);
+        };
+        git(&["init", "-q"]);
+        commit("first");
+        assert!(version(false).unwrap().starts_with("0.0.0-1.1.g"));
+
+        git(&["tag", "-a", "v1.2.3", "-m", "1.2.3"]);
+        assert_eq!(version(true).unwrap(), "1.2.3-1");
+        commit("second");
+        assert!(version(true).unwrap().starts_with("1.2.3-1.1.g"));
+
+        std::fs::write(dir.path().join("new.txt"), "change").unwrap();
+        let dirty = version(false).unwrap();
+        let (_, time) = dirty.split_once(".dirty.").unwrap();
+        assert_eq!(time.len(), 12, "{dirty}: one number, YYYYMMDDhhmm");
+        assert!(time.starts_with("20") && time.bytes().all(|b| b.is_ascii_digit()));
+        assert_eq!(version(true), None, "the CI refuses uncommitted changes");
+    }
+
     #[test]
     fn link_files_only_open_google_urls() {
         let content = lokaldrive_core::remote::google_doc_content("abc");

@@ -11,9 +11,28 @@ fn main() {
         return;
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    // Described again after a commit, a new tag, or a change staged.
-    for watched in [".git/HEAD", ".git/index", ".git/refs/tags"] {
-        println!("cargo::rerun-if-changed={}", root.join(watched).display());
+    // Described again after a commit, a new tag, or a change staged… Only paths that exist:
+    // Cargo runs this again on every build for a missing one. Git gives them (a worktree
+    // has its own HEAD and index).
+    let mut args = vec!["rev-parse"];
+    for name in ["HEAD", "index", "packed-refs", "refs/tags"] {
+        args.extend(["--git-path", name]);
+    }
+    for path in git(&root, &args).unwrap_or_default().lines() {
+        let path = root.join(path);
+        if path.exists() {
+            println!("cargo::rerun-if-changed={}", path.display());
+        }
+    }
+    // …or any change to a tracked file: a build with uncommitted changes gets a new `.dirty`
+    // time each time they change.
+    for file in git(&root, &["ls-files", "-z"])
+        .unwrap_or_default()
+        .split('\0')
+    {
+        if !file.is_empty() {
+            println!("cargo::rerun-if-changed={}", root.join(file).display());
+        }
     }
     let described = Command::new("bash")
         .arg(root.join("mise-tasks/version"))
@@ -25,4 +44,16 @@ fn main() {
         return; // no git (an archive of the sources): 0.0.0
     };
     println!("cargo::rustc-env=LOKALDRIVE_BUILD={version}");
+}
+
+/// The output of `git args` in `root`, if git runs there.
+fn git(root: &Path, args: &[&str]) -> Option<String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    String::from_utf8(output.stdout).ok()
 }

@@ -5,7 +5,7 @@ What changed in each release of Lokal Drive. The format follows
 [Semantic Versioning](https://semver.org/).
 
 The version is the last git tag `v<version>`; no file holds it. Packages built after it tell
-how far: `0.1.0-1.3.gabc1234` three commits later, with `.dirty.<date>.<time>` for
+how far: `0.1.0-1.3.gabc1234` three commits later, with `.dirty.<YYYYMMDDhhmm>` for
 uncommitted changes (`lokaldrive --version`, `rpm -q lokaldrive`, and under the window's
 title).
 
@@ -37,7 +37,9 @@ title).
   address from `LOKALDRIVE_TEST_GOOGLE`; release builds ignore it.
 - The version is the last git tag, as in the packages' names: `Cargo.toml` no longer holds
   it, and deb packages built between releases are numbered like the RPMs, so `apt install`
-  upgrades too. Builds from source (`cargo build`) carry it as well.
+  upgrades too. Builds from source (`cargo build`) carry it as well. A build with
+  uncommitted changes adds `.dirty.<YYYYMMDDhhmm>` (one number, also valid for SemVer); the
+  CI refuses to build with uncommitted changes.
 - The deb build image installs cargo-deb's own package (pinned, checked against its
   SHA-256) instead of compiling it.
 - `mise run release` publishes a tagged version on GitHub, with its packages and its part

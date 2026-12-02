@@ -4,8 +4,9 @@ set -euo pipefail
 
 # The version is the last tag v<version> (git describe), as in lite-lsp and Podkast: no file
 # holds it. Printed as <version>-<release>: on the tag, release 1; after it,
-# 1.<commits since>.g<commit>; with uncommitted changes, also .dirty.<date>.<time>, so each try
-# installs over the last. Before the first tag, 0.0.0. A later build sorts after an earlier one
+# 1.<commits since>.g<commit>; with uncommitted changes, also .dirty.<YYYYMMDDhhmm>, so each
+# try installs over the last (local builds only: the CI refuses it). Before the first tag,
+# 0.0.0. A later build sorts after an earlier one
 # for rpm and dpkg (upgrades). The one place that computes it: `mise run package` and the
 # programs' build.rs (a build from source) call it.
 cd "$(dirname "$0")/.."
@@ -26,7 +27,15 @@ release=1
 if [[ -z "$described" ]] || ((commits > 0)); then
   release="1.$commits.g$commit"
 fi
-if [[ -n "$(git status --porcelain)" ]]; then
-  release="$release.dirty.$(date +%Y%m%d.%H%M)"
+# Without the index refresh: build.rs watches .git/index, a write would rebuild each time.
+changes=$(git --no-optional-locks status --porcelain)
+if [[ -n "$changes" && -n "${CI:-}" ]]; then
+  echo "Uncommitted changes in the CI: a build there must come from a commit." >&2
+  echo "$changes" >&2
+  exit 1
+fi
+# One number, starting with the year: never a leading zero (valid for SemVer too).
+if [[ -n "$changes" ]]; then
+  release="$release.dirty.$(date +%Y%m%d%H%M)"
 fi
 echo "$version-$release"

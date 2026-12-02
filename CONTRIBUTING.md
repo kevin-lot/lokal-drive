@@ -54,6 +54,10 @@ Without the window, use `lokaldrive login` to sign in. Then, with the packages, 
 The version is the last git tag `v<version>`. No file contains it. Three commits after
 `v0.1.0`, a build has the version `0.1.0-1.3.gabc1234`. `mise run version` shows it.
 
+A local build with uncommitted changes also gets the time of the build:
+`0.1.0-1.3.gabc1234.dirty.202612021430`. Thus each new try installs over the last one. The
+CI does not accept uncommitted changes: there, the version task stops with an error.
+
 ## Release
 
 1. In [CHANGELOG.md](CHANGELOG.md), move the *Unreleased* part below the new version.
