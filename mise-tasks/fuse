@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Mount tests: real FUSE mounts (needs fuse3 and access to /dev/fuse)"
+set -euo pipefail
+
+cargo test --locked -p lokaldrive-fs -- --include-ignored

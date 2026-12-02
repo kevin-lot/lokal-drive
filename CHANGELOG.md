@@ -15,6 +15,12 @@ the window's title).
 - The window says when Lokal Drive does not respond, and shows "Loading…" under a folder
   whose content waits for it.
 
+### Changed
+
+- Development and the CI go through [mise](https://mise.jdx.dev): a pinned Rust
+  (`mise.toml`) and tasks (`mise run check`, `fuse`, `package`, `install`).
+- The minimum Rust version in `Cargo.toml` is 1.92, as the packages and the README say.
+
 ### Fixed
 
 - After the daemon was killed (crash, watchdog), the next start could fail with "Transport

@@ -113,6 +113,19 @@ desktop (`10G` = 10 GB); add `iB` for binary ones (`10GiB`).
 | `read_only` | `true` | when true, no local change is accepted nor sent |
 | `safety.max_delete` | `50` | more pending deletions wait for `lokaldrive resume --confirm` |
 
+## Development
+
+[mise](https://mise.jdx.dev) sets up the pinned Rust (`mise.toml`) and runs the tasks; the CI
+(`.github/workflows/ci.yml`) runs the same ones:
+
+```bash
+mise install                # the Rust of mise.toml, with clippy and rustfmt
+mise run check              # format, clippy, tests, the extension's syntax
+mise run fuse               # real FUSE mounts (needs fuse3)
+mise run package rpm        # or deb: packages in a container (packaging/out)
+mise run install            # installs the packages built last, restarts the service
+```
+
 ## Design
 
 See [PLAN.md](PLAN.md) (in French): architecture, naming rules for duplicate names, conflict

@@ -1,0 +1,5 @@
+# Tool versions for this project: `mise install` sets them up, here and in the CI
+# (.github/workflows/ci.yml). Tasks: `mise tasks` (scripts in mise-tasks/).
+# The packages are built with the Rust of each distribution, in a container (package.sh).
+[tools]
+rust = { version = "1.100.1", components = "clippy,rustfmt", profile = "minimal" }

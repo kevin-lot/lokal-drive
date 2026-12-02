@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+#MISE description="Build the rpm or deb packages in a container (packaging/package.sh)"
+#USAGE arg "<format>" help="rpm or deb"
+set -euo pipefail
+
+packaging/package.sh "${usage_format:?}"

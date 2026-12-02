@@ -53,7 +53,7 @@ where
 {
     // Start with as many equal windows as requests in flight, from the epoch (clients may
     // set old modification times) to slightly in the future (clock skew).
-    let end = now + Duration::from_secs(86_400);
+    let end = now + Duration::from_hours(24);
     let span = end.duration_since(UNIX_EPOCH).unwrap_or_default();
     let parallel = parallel.max(1);
     let slices = u32::try_from(parallel).unwrap_or(u32::MAX);

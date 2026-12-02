@@ -4,7 +4,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Format, lint (clippy) and tests on each target distribution (PLAN.md §9); nothing to ship.
+  # Format, lint (clippy), tests and the extension's syntax on each target distribution
+  # (PLAN.md §9), with the Rust of mise.toml; nothing to ship.
   check:
     container: ${{ matrix.image }}
     name: ${{ matrix.distro }}
@@ -13,37 +14,22 @@ jobs:
       - name: System packages
         run: ${{ matrix.setup }}
       - uses: actions/checkout@v4
-      - name: Rust toolchain
-        run: |
-          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal -c clippy,rustfmt
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      - name: Format
-        run: cargo fmt --all --check
-      - name: Clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Tests
-        run: cargo test --locked --workspace
+      - uses: jdx/mise-action@v5
+      - name: Check
+        run: mise run check
     strategy:
       fail-fast: false
       matrix:
         include:
           - distro: debian-stable
             image: docker.io/library/debian:stable
-            setup: apt-get -qq update && apt-get -qq install -y build-essential ca-certificates curl git libadwaita-1-dev libgtk-4-dev
+            setup: apt-get -qq update && apt-get -qq install -y build-essential ca-certificates curl git libadwaita-1-dev libgtk-4-dev python3
           - distro: fedora
             image: registry.fedoraproject.org/fedora:latest
-            setup: dnf -y -q install curl gcc git gtk4-devel libadwaita-devel
+            setup: dnf -y -q install curl gcc git gtk4-devel libadwaita-devel python3
           - distro: ubuntu-24.04
             image: docker.io/library/ubuntu:24.04
-            setup: apt-get -qq update && apt-get -qq install -y build-essential ca-certificates curl git libadwaita-1-dev libgtk-4-dev
-
-  # The Nautilus/Nemo extension only displays and forwards (the daemon decides): it must parse.
-  extension:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Extension syntax
-        run: python3 -m py_compile crates/lokaldrive/integrations/filemanager.py
+            setup: apt-get -qq update && apt-get -qq install -y build-essential ca-certificates curl git libadwaita-1-dev libgtk-4-dev python3
 
   # Real FUSE mounts: needs /dev/fuse, available on the GitHub runner itself.
   fuse:
@@ -55,20 +41,26 @@ jobs:
           sudo apt-get -qq update
           sudo apt-get -qq install -y fuse3
           sudo chmod 666 /dev/fuse
+      - uses: jdx/mise-action@v5
       - name: Mount tests
-        run: cargo test --locked -p lokaldrive-fs -- --include-ignored
+        run: mise run fuse
 
   # The installable packages, built only once every check above passed.
   package:
-    needs: [check, extension, fuse]
+    needs: [check, fuse]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # Tasks only: the packages are built with each distribution's Rust, in a container.
+      - uses: jdx/mise-action@v5
+        with:
+          install: false
       - name: Package ${{ matrix.format }}
         # The complete build: tests inside the package build, debug packages.
         env:
           FULL: 1
-        run: packaging/package.sh ${{ matrix.format }}
+          MISE_TASK_RUN_AUTO_INSTALL: false
+        run: mise run package ${{ matrix.format }}
       - uses: actions/upload-artifact@v4
         with:
           name: package-${{ matrix.format }}

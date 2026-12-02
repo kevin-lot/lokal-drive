@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+#MISE description="Install the packages built last (packaging/out) and restart the service"
+set -euo pipefail
+
+# package.sh empties packaging/out of older packages of the same format; the debug packages
+# (FULL=1) are left out.
+out=packaging/out
+if command -v dnf >/dev/null; then
+  mapfile -t packages < <(find "$out" -maxdepth 1 -name '*.rpm' ! -name '*-debug*' | sort)
+  install=(sudo dnf install -y)
+else
+  mapfile -t packages < <(find "$out" -maxdepth 1 -name '*.deb' ! -name '*-dbgsym*' | sort)
+  install=(sudo apt-get install -y)
+fi
+if ((${#packages[@]} == 0)); then
+  echo "No package in $out: mise run package rpm (or deb)" >&2
+  exit 1
+fi
+"${install[@]}" "${packages[@]}"
+# Only when it runs: a stopped service stays stopped.
+systemctl --user try-restart lokaldrive
+lokaldrive --version

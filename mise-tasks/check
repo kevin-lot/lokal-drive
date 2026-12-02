@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+#MISE description="Format, lint (clippy) and test everything; the CI runs the same"
+set -euo pipefail
+
+cargo fmt --all --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --workspace
+# The Nautilus/Nemo extension only displays and forwards (the daemon decides): it must parse.
+python3 -m py_compile crates/lokaldrive/integrations/filemanager.py
