@@ -30,7 +30,9 @@ version=${build%%-*}
 release=${build#*-}
 echo "Building $build" >&2
 
-# The working tree (committed or not), without build outputs.
+# The working tree (committed or not), without build outputs. Only this one: a tarball of
+# another version left in packaging/out would be unpacked too.
+rm -f "$out"/lokaldrive-*.tar.gz
 tarball="$out/lokaldrive-$version.tar.gz"
 tar --exclude=./.package-cache --exclude=./target --exclude=./packaging/out --exclude=./packaging/repo \
     --exclude=.git \
@@ -82,7 +84,7 @@ EOF
         -e CARGO_HOME=/cache/cargo -e CARGO_TARGET_DIR=/cache/target \
         -e LOKALDRIVE_BUILD="$build" "$image" bash -euc "
         mkdir -p ~/rpmbuild/SOURCES
-        cp /packaging/out/*.tar.gz ~/rpmbuild/SOURCES/
+        cp /packaging/out/lokaldrive-$version.tar.gz ~/rpmbuild/SOURCES/
         rpmbuild -bb $options /packaging/rpm/lokaldrive.spec
         cp ~/rpmbuild/RPMS/*/*.rpm /packaging/out/"
     ;;
@@ -108,9 +110,9 @@ EOF
     # shellcheck disable=SC2016 # $LOKALDRIVE_BUILD is expanded in the container
     "$engine" run --rm -v "$PWD/packaging:/packaging:Z" -v "$(cache deb):/cache:Z" \
         -e CARGO_TARGET_DIR=/cache/target -e LOKALDRIVE_BUILD="$build" \
-        "$image" bash -euc '
+        -e TARBALL="${tarball#"$out"/}" "$image" bash -euc '
         mkdir -p /cache/registry && ln -sfn /cache/registry ~/.cargo/registry
-        mkdir /build && tar -xzf /packaging/out/*.tar.gz -C /build --strip-components=1
+        mkdir /build && tar -xzf "/packaging/out/$TARBALL" -C /build --strip-components=1
         cd /build
         sed -i "s/@VERSION@/$LOKALDRIVE_BUILD/" crates/lokaldrive/Cargo.toml
         cargo build --release --locked -p lokaldrive-gui

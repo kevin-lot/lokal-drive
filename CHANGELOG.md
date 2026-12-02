@@ -11,6 +11,10 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 
 ## [Unreleased]
 
+### Fixed
+
+- `mise run package deb` failed when `packaging/out` held the tarball of another version.
+
 ## [0.2.0] - 2026-12-02
 
 ### Added
