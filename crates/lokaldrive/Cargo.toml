@@ -65,9 +65,10 @@ assets = [
     ["../../docs/google-cloud-setup.md", "usr/share/doc/lokaldrive/", "644"],
 ]
 
+# `@VERSION@`: the crate version, put in by `mise run package deb` (cargo-deb cannot).
 [package.metadata.deb.variants.nautilus]
 name = "lokaldrive-nautilus"
-depends = "lokaldrive (= 0.1.0-1), python3-nautilus"
+depends = "lokaldrive (= @VERSION@-1), python3-nautilus"
 enhances = "nautilus"
 recommends = ""
 suggests = ""
@@ -76,7 +77,7 @@ assets = [["integrations/filemanager.py", "usr/share/nautilus-python/extensions/
 
 [package.metadata.deb.variants.nemo]
 name = "lokaldrive-nemo"
-depends = "lokaldrive (= 0.1.0-1), nemo-python"
+depends = "lokaldrive (= @VERSION@-1), nemo-python"
 enhances = "nemo"
 recommends = ""
 suggests = ""

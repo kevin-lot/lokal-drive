@@ -98,13 +98,17 @@ EOF
 )
     # The registry only: the toolchain and cargo-deb stay in the image's ~/.cargo. The deb
     # revision stays 1 (the integrations depend on it); the programs carry the build.
+    # cargo-deb cannot put the version in a dependency: the integrations' `@VERSION@` is
+    # replaced in the copy of the sources.
     rm -f "$out"/*.deb
+    # shellcheck disable=SC2016 # $VERSION is expanded in the container
     "$engine" run --rm -v "$PWD/packaging:/packaging:Z" -v "$(cache deb):/cache:Z" \
-        -e CARGO_TARGET_DIR=/cache/target -e LOKALDRIVE_BUILD="$build" \
+        -e CARGO_TARGET_DIR=/cache/target -e LOKALDRIVE_BUILD="$build" -e VERSION="$version" \
         "$image" bash -euc '
         mkdir -p /cache/registry && ln -sfn /cache/registry ~/.cargo/registry
         mkdir /build && tar -xzf /packaging/out/*.tar.gz -C /build --strip-components=1
         cd /build
+        sed -i "s/@VERSION@/$VERSION/" crates/lokaldrive/Cargo.toml
         cargo build --release --locked -p lokaldrive-gui
         cargo deb -p lokaldrive --locked -o /packaging/out/
         cargo deb -p lokaldrive --variant nautilus --no-build -o /packaging/out/

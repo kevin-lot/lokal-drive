@@ -630,9 +630,8 @@ mod tests {
         }
     }
 
-    /// The packages follow the crate version: the spec gets it from `mise run package`, the
-    /// deb integrations repeat it; a release bumps them together, with an entry in the
-    /// changelogs.
+    /// The packages follow the crate version, given by `mise run package` (the spec's
+    /// Version, the deb integrations' dependency); a release adds an entry to the changelogs.
     #[test]
     fn package_versions_follow_the_crate() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -650,9 +649,9 @@ mod tests {
         );
         let deb = std::fs::read_to_string(root.join("crates/lokaldrive/Cargo.toml")).unwrap();
         assert_eq!(
-            deb.matches(&format!("lokaldrive (= {version}-1)")).count(),
+            deb.matches("lokaldrive (= @VERSION@-1)").count(),
             2,
-            "the deb integrations depend on another version"
+            "the deb integrations' dependency does not come from Cargo.toml"
         );
         let changelog = std::fs::read_to_string(root.join("CHANGELOG.md")).unwrap();
         assert!(
