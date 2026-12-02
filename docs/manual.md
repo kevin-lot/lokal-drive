@@ -4,7 +4,7 @@ This manual tells how to install, start, use and configure Lokal Drive.
 
 ## Install
 
-Fedora:
+Fedora (the releases that Fedora supports):
 
 ```bash
 sudo curl --fail --location --output /etc/yum.repos.d/lokaldrive.repo --show-error --silent https://kevin-lot.github.io/lokal-drive/lokaldrive.repo

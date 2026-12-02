@@ -143,7 +143,7 @@ jobs:
   # from the signed repositories, with dnf or apt checking the signatures.
   test-install:
     container: ${{ matrix.image }}
-    name: test-install (${{ matrix.format }})
+    name: test-install (${{ matrix.distro }})
     needs: [repo]
     runs-on: ubuntu-latest
     steps:
@@ -166,13 +166,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # The Fedora releases: as FEDORA_RELEASES in mise.toml.
         include:
-          - format: deb
+          - distro: debian-stable
             image: docker.io/library/debian:stable
             setup: |
               apt-get --quiet=2 update
               apt-get --quiet=2 install --yes ca-certificates curl
-          - format: rpm
-            image: registry.fedoraproject.org/fedora:latest
-            setup: |
-              dnf --assumeyes --quiet install curl
+          - distro: fedora-44
+            image: registry.fedoraproject.org/fedora:44
+            setup: dnf --assumeyes --quiet install curl
+          - distro: fedora-45
+            image: registry.fedoraproject.org/fedora:45
+            setup: dnf --assumeyes --quiet install curl

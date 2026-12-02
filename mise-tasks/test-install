@@ -16,7 +16,7 @@ out=$(realpath packaging/out)
 repo=$(realpath --canonicalize-missing packaging/repo)
 from_repo() {
   sed --regexp-extended \
-    "s#^(baseurl|gpgkey|URIs)(=|: )https?://[^ ]*/(rpm|deb/|lokaldrive.asc)\$#\\1\\2file://$repo/\\3#" \
+    "s#^(baseurl|gpgkey|URIs)(=|: )https?://[^ ]*/(rpm/[^ ]*|deb/|lokaldrive.asc)\$#\\1\\2file://$repo/\\3#" \
     "$repo/$1"
 }
 
@@ -65,6 +65,10 @@ libraries_found() {
   ! ldd "$1" | grep --quiet "not found"
 }
 # shellcheck disable=SC2329 # called through check
+for_this_fedora() {
+  [[ $package == *".fc$(rpm --eval '%{fedora}')" ]]
+}
+# shellcheck disable=SC2329 # called through check
 same_version() {
   [[ $program != 0.0.0 && ${package#"$program"} != "$package" ]]
 }
@@ -80,6 +84,9 @@ package_version() {
 }
 package=$(package_version)
 check "lokaldrive $program, from the package $package" same_version
+if [[ $format == rpm ]]; then
+  check "the RPM of this Fedora release" for_this_fedora
+fi
 check "libraries of lokaldrive" libraries_found /usr/bin/lokaldrive
 check "libraries of lokaldrive-gui" libraries_found /usr/bin/lokaldrive-gui
 check "desktop files" desktop-file-validate /usr/share/applications/lokaldrive-open.desktop \

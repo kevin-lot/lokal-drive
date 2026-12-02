@@ -23,6 +23,7 @@ link to it from tracked files.
 - Release: `mise run release` on the pushed tag publishes the GitHub release. The release
   starts the Pages workflow, which signs and publishes the dnf and apt repositories on
   https://kevin-lot.github.io/lokal-drive/ (environment `github-pages`: `main` and `v*` tags).
+- At each Fedora release: `FEDORA_RELEASES` in `mise.toml` and the `test-install` matrix.
 - Debug-only test hooks (`LOKALDRIVE_TEST_GOOGLE`, `LOKALDRIVE_TEST_CALL_TIMEOUT_MS`) must
   stay out of release builds.
 - GitHub Actions: use the official `actions/*` actions, not third-party ones.

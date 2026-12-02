@@ -3,7 +3,7 @@
 # The website the Pages workflow (.github/workflows/pages.yml) publishes on each release, so
 # that `dnf upgrade` and `apt upgrade` find new versions:
 #
-#   rpm/                    the RPMs, signed, and their index (repodata/, signed)
+#   rpm/<release>/          the RPMs of a Fedora release, signed, and their index (signed)
 #   deb/                    the deb packages and their flat index (Packages, signed InRelease)
 #   lokaldrive.asc          the public signing key
 #   lokaldrive.repo         the file to put in /etc/yum.repos.d/
@@ -64,15 +64,22 @@ fi
 
   site=/packaging/repo
   rm --force --recursive "$site"
-  mkdir --parents "$site/deb" "$site/rpm"
+  mkdir --parents "$site/deb"
   cp /packaging/out/*.deb "$site/deb/"
-  cp /packaging/out/*.rpm "$site/rpm/"
-
-  # rpmsign warns that there is no terminal: only that is left out.
-  rpmsign --addsign --define "_gpg_name $key" \
-    "$site"/rpm/*.rpm 2> >(grep --invert-match GPG_TTY >&2) >/dev/null
-  createrepo_c --quiet "$site/rpm"
-  sign --armor --detach-sign "$site/rpm/repodata/repomd.xml"
+  # One repository for each Fedora release, from the `.fc<release>` of the RPMs: dnf reads
+  # rpm/$releasever.
+  for rpm in /packaging/out/*.rpm; do
+    [[ $rpm =~ \.fc([0-9]+)\. ]]
+    mkdir --parents "$site/rpm/${BASH_REMATCH[1]}"
+    cp "$rpm" "$site/rpm/${BASH_REMATCH[1]}/"
+  done
+  for release in "$site"/rpm/*; do
+    # rpmsign warns that there is no terminal: only that is left out.
+    rpmsign --addsign --define "_gpg_name $key" \
+      "$release"/*.rpm 2> >(grep --invert-match GPG_TTY >&2) >/dev/null
+    createrepo_c --quiet "$release"
+    sign --armor --detach-sign "$release/repodata/repomd.xml"
+  done
 
   cd "$site/deb"
   apt-ftparchive packages . >Packages
@@ -87,7 +94,7 @@ fi
   cat >lokaldrive.repo <<EOF
 [lokaldrive]
 name=Lokal Drive
-baseurl=$URL/rpm
+baseurl=$URL/rpm/\$releasever
 enabled=1
 gpgcheck=1
 repo_gpgcheck=1

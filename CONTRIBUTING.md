@@ -70,6 +70,10 @@ CI does not accept uncommitted changes: there, the version task stops with an er
    mise run release
    ```
 
+At each Fedora release, change `FEDORA_RELEASES` in `mise.toml` (the supported releases) and
+the `test-install` matrix in `.github/workflows/ci.yml`. Each release gets its RPMs and its
+dnf repository.
+
 The release starts the Pages workflow (`.github/workflows/pages.yml`). This workflow builds
 the dnf and apt repositories from the packages of the release, signs them and publishes them
 on GitHub Pages.

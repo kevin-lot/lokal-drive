@@ -11,7 +11,8 @@
 #   CLEAN=1     forgets the Cargo cache first (a build from scratch);
 #   PACKAGE_CACHE=dir: keeps the Cargo cache in dir/rpm or dir/deb instead of a volume (the CI
 #               saves that folder between runs);
-#   FEDORA=45, DEBIAN=13: distribution versions (defaults: latest Fedora, Debian stable).
+#   FEDORA_RELEASES="44 45": the Fedora releases to build RPMs for (default: mise.toml);
+#   DEBIAN=13: the Debian release of the deb packages (default: Debian stable).
 # Short forms that have no long form: `command -v`, `sh -s`, rustup's `-y`, `rpmbuild -bb`.
 set -o errexit -o nounset -o pipefail
 
@@ -70,10 +71,11 @@ cache() {
   echo "$volume"
 }
 
-case "${usage_format:?}" in
-rpm)
-  image=$(builder rpm <<EOF
-FROM registry.fedoraproject.org/fedora:${FEDORA:-latest}
+# One set of RPMs for each Fedora release (`.fc45`…): each links to the libraries of its release.
+rpm_for() {
+  local fedora=$1 image
+  image=$(builder "rpm-$fedora" <<EOF
+FROM registry.fedoraproject.org/fedora:$fedora
 RUN dnf --assumeyes --quiet install gcc gtk4-devel libadwaita-devel rpm-build systemd-rpm-macros \
   && dnf clean all
 RUN curl --fail --show-error --silent https://sh.rustup.rs | sh -s -- --default-toolchain $rust \
@@ -81,15 +83,22 @@ RUN curl --fail --show-error --silent https://sh.rustup.rs | sh -s -- --default-
 ENV PATH=/root/.cargo/bin:\$PATH
 EOF
   )
-  rm --force "$out"/*.rpm
   "$engine" run --env CARGO_HOME=/cache/cargo --env CARGO_TARGET_DIR=/cache/target \
-    --env LOKALDRIVE_BUILD="$build" --rm --volume "$(cache rpm):/cache:Z" \
+    --env LOKALDRIVE_BUILD="$build" --rm --volume "$(cache "rpm-$fedora"):/cache:Z" \
     --volume "$PWD/packaging:/packaging:Z" "$image" bash -o errexit -o nounset -o pipefail -c "
     mkdir --parents ~/rpmbuild/SOURCES
     cp /packaging/out/lokaldrive-$version.tar.gz ~/rpmbuild/SOURCES/
     rpmbuild -bb --define 'lokaldrive_release $release' --define 'lokaldrive_version $version' \
       /packaging/rpm/lokaldrive.spec
     cp ~/rpmbuild/RPMS/*/*.rpm /packaging/out/"
+}
+
+case "${usage_format:?}" in
+rpm)
+  rm --force "$out"/*.rpm
+  for fedora in ${FEDORA_RELEASES:?}; do
+    rpm_for "$fedora"
+  done
   ;;
 deb)
   image=$(builder deb <<EOF

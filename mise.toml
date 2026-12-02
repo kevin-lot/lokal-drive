@@ -3,5 +3,10 @@
 # The packages are built in a container with this same Rust (mise run package).
 # No Python here: the Nautilus/Nemo extension runs in the Python of the file manager, so the
 # CI tests it with the python3 of each distribution (mise run check).
+[env]
+# The Fedora releases that get RPMs (`mise run package rpm`): the supported ones. Change it at
+# each Fedora release, with the test-install matrix of .github/workflows/ci.yml.
+FEDORA_RELEASES = "44 45"
+
 [tools]
 rust = { version = "1.100.1", components = "clippy,rustfmt", profile = "minimal" }

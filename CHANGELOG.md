@@ -13,6 +13,9 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 
 ### Changed
 
+- Each supported Fedora release (44 and 45) gets its own RPMs and dnf repository
+  (`rpm/<release>`): an RPM links to the libraries of its release. The `.repo` file changes:
+  download it again.
 - The test tasks start with `test-`, as their CI jobs: `mise run test-fuse` (was `fuse`) and
   `mise run test-install` (was `install-test`).
 - Scripts, CI steps and commands in the docs use long options (`--force`, not `-f`).
