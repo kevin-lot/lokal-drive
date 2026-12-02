@@ -11,6 +11,8 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-02
+
 ### Added
 
 - Lokal Drive has signed dnf and apt repositories on GitHub Pages. After you add one,
