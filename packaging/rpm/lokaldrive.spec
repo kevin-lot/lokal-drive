@@ -1,5 +1,6 @@
 Name:           lokaldrive
-Version:        0.1.0
+# The version of Cargo.toml, given by `mise run package`.
+Version:        %{lokaldrive_version}
 # 1 for a release; 1.<date>.<time>.git<commit> for a local build (mise run package), which
 # sorts after the release it follows, so `dnf install` upgrades to it.
 Release:        %{?lokaldrive_release}%{!?lokaldrive_release:1}%{?dist}

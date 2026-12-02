@@ -77,7 +77,7 @@ RUN curl -sSf https://sh.rustup.rs | sh -s -- -y -q --profile minimal --default-
 ENV PATH=/root/.cargo/bin:\$PATH
 EOF
 )
-    options="--define 'lokaldrive_release $release'"
+    options="--define 'lokaldrive_version $version' --define 'lokaldrive_release $release'"
     if [ -z "${FULL:-}" ]; then
         options="$options --nocheck --define 'debug_package %{nil}'"
     fi

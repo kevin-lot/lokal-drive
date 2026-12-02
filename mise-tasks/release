@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+#MISE description="Publish the tagged commit: build its packages and create its GitHub release"
+set -euo pipefail
+
+# Runs on a commit tagged v<version> (the version of Cargo.toml), with nothing uncommitted,
+# once the tag is pushed. The tests are a step of their own, before the packages, which are
+# built without them. The release notes are the version's section of CHANGELOG.md.
+cd "$(dirname "$0")/.."
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+tag="v$version"
+out=packaging/out
+notes="$out/release-notes.md"
+
+if [[ "$(git describe --tags --exact-match --match 'v*' HEAD 2>/dev/null)" != "$tag" ]]; then
+  echo "No tag $tag on this commit (version of Cargo.toml): git tag -a $tag" >&2
+  exit 1
+fi
+if [[ -n "$(git status --porcelain)" ]]; then
+  echo "Uncommitted changes: commit them first" >&2
+  exit 1
+fi
+if ! git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+  echo "Tag not on GitHub: git push origin $tag" >&2
+  exit 1
+fi
+
+mkdir -p "$out"
+# The section of this version, without its title, up to the next version.
+awk -v title="## [$version]" '
+  index($0, title) == 1 { found = 1; next }
+  found && /^## \[/ { exit }
+  found { print }
+' CHANGELOG.md >"$notes"
+if [[ ! -s "$notes" ]]; then
+  echo "No section [$version] in CHANGELOG.md" >&2
+  exit 1
+fi
+
+mise run check
+mise run package rpm
+mise run package deb
+mapfile -t packages < <(find "$out" -maxdepth 1 \( -name '*.rpm' -o -name '*.deb' \) | sort)
+
+gh release create "$tag" "${packages[@]}" --verify-tag \
+  --title "Lokal Drive $version" --notes-file "$notes" --latest

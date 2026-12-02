@@ -125,6 +125,16 @@ mise run check              # format, clippy, tests (the file manager extension 
 mise run fuse               # real FUSE mounts (needs fuse3)
 mise run package rpm        # or deb: packages in a container (packaging/out)
 mise run install            # installs the packages built last, restarts the service
+mise run release            # publishes the tagged commit on GitHub, with its packages
+```
+
+To release a version: set it in `Cargo.toml`, move the
+*Unreleased* part of [CHANGELOG.md](CHANGELOG.md) under its number, commit, then:
+
+```bash
+git tag -a v0.2.0 -m "Lokal Drive 0.2.0"
+git push origin main v0.2.0
+mise run release
 ```
 
 ## Design

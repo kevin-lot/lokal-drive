@@ -12,8 +12,8 @@ Commands live in the README, the one reference: "Install" (packages, from source
   runs it.
 - Never print or commit the Google login (`credentials.json`, the keyring entry) nor the
   OAuth client secret.
-- Each user-visible change gets a line in CHANGELOG.md, under Unreleased. Tag (`v<version>`)
-  and release only when the user asks.
+- Each user-visible change gets a line in CHANGELOG.md, under Unreleased. Tag (`v<version>`),
+  push and release (`mise run release`) only when the user asks.
 
 ## Conventions
 
