@@ -19,6 +19,9 @@ engine=$(command -v podman || command -v docker)
 # The Rust of mise.toml, as everywhere else: a new version makes new build images.
 rust=$(mise config get -f mise.toml tools.rust.version)
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+# The cargo-deb release used for the deb packages, and the SHA-256 of its package.
+cargo_deb=3.8.0
+cargo_deb_sha256=c6bd0a4affaa232814cc615b2597457f1d44fdfe1c8ebd643f3a491a1f244040
 out=packaging/out
 mkdir -p "$out"
 
@@ -102,12 +105,16 @@ deb)
 FROM docker.io/library/debian:${DEBIAN:-stable}
 RUN apt-get -qq update && apt-get -qq install -y curl build-essential pkg-config \
     ca-certificates libadwaita-1-dev libgtk-4-dev >/dev/null && rm -rf /var/lib/apt/lists/*
-RUN curl -sSf https://sh.rustup.rs | sh -s -- -y -q --profile minimal --default-toolchain $rust \
-    && /root/.cargo/bin/cargo install -q cargo-deb --locked
+RUN curl -sSf https://sh.rustup.rs | sh -s -- -y -q --profile minimal --default-toolchain $rust
+# cargo-deb's own package, rather than compiled: pinned, and checked against its checksum.
+RUN curl -sSfL -o /tmp/cargo-deb.deb \
+    https://github.com/kornelski/cargo-deb/releases/download/v$cargo_deb/cargo-deb_$cargo_deb-1_amd64.deb \
+    && echo "$cargo_deb_sha256  /tmp/cargo-deb.deb" | sha256sum -c --quiet \
+    && apt-get -qq install -y /tmp/cargo-deb.deb >/dev/null && rm /tmp/cargo-deb.deb
 ENV PATH=/root/.cargo/bin:\$PATH
 EOF
 )
-    # The registry only: the toolchain and cargo-deb stay in the image's ~/.cargo. The deb
+    # The registry only: the toolchain stays in the image's ~/.cargo. The deb
     # revision stays 1 (the integrations depend on it); the programs carry the build.
     # cargo-deb cannot put the version in a dependency: the integrations' `@VERSION@` is
     # replaced in the copy of the sources.

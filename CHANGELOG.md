@@ -28,6 +28,8 @@ the window's title).
 - A test runs the whole daemon (`lokaldrive mount`) against a fake Google on a private D-Bus
   bus: mount, reading, `lokaldrive status`, stop. Debug builds read the fake Google's
   address from `LOKALDRIVE_TEST_GOOGLE`; release builds ignore it.
+- The deb build image installs cargo-deb's own package (pinned, checked against its
+  SHA-256) instead of compiling it.
 - `mise run release` publishes a tagged version on GitHub, with its packages and its part
   of this changelog.
 - The Nautilus/Nemo extension has tests (emblems, column, menu, D-Bus calls), run by
