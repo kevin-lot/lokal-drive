@@ -11,6 +11,12 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 
 ## [Unreleased]
 
+### Changed
+
+- The home page of the repositories has a light and a dark theme (a button keeps the
+  choice) and an animation: files go from Google Drive to the folder and to the computer.
+  Everything is in the one HTML file.
+
 ## [0.2.1] - 2026-12-03
 
 ### Changed

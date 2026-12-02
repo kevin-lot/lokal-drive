@@ -4,35 +4,204 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Lokal Drive</title>
+<meta name="description" content="All of your Google Drive as a folder on Linux.">
+<!-- One file, no dependency: the styles, the script and the pictures are all in this page. -->
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M9 24h15a6 6 0 0 0 0-12 8 8 0 0 0-15-2A7 7 0 0 0 9 24z' fill='%234f8ef7'/%3E%3C/svg%3E">
+<script>
+  // The theme before the first paint: the saved choice, otherwise the one of the system.
+  try {
+    const saved = localStorage.getItem("theme");
+    if (saved) document.documentElement.dataset.theme = saved;
+  } catch (e) {}
+</script>
 <style>
-  :root { color-scheme: light dark; }
-  body { font: 16px/1.5 system-ui, sans-serif; margin: 3rem auto; max-width: 40rem; padding: 0 1rem; }
-  h2 { font-size: 1.1rem; margin-top: 2rem; }
-  li { margin: 0.3rem 0; }
+  :root {
+    --accent: #2f6fe4;
+    --bg: #f6f8fc;
+    --card: #ffffffd9;
+    --line: #d9e0ec;
+    --muted: #5b6475;
+    --sky: #dfe9fb;
+    --text: #172033;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --accent: #7aa7ff;
+      --bg: #0e1320;
+      --card: #161d2ed9;
+      --line: #27324a;
+      --muted: #9aa6bf;
+      --sky: #1a2440;
+      --text: #e8edf7;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --accent: #7aa7ff;
+    --bg: #0e1320;
+    --card: #161d2ed9;
+    --line: #27324a;
+    --muted: #9aa6bf;
+    --sky: #1a2440;
+    --text: #e8edf7;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  a { color: var(--accent); }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 16px/1.55 system-ui, sans-serif;
+    margin: 0;
+    transition: background 0.3s, color 0.3s;
+  }
+  code { font-size: 0.9em; }
+  h1 { font-size: 2.4rem; letter-spacing: -0.02em; margin: 0 0 0.3rem; }
+  h2 { font-size: 1rem; letter-spacing: 0.04em; margin: 0 0 0.6rem; text-transform: uppercase; }
+  li { margin: 0.35rem 0; }
+  main { margin: 0 auto; max-width: 46rem; padding: 3rem 1rem; }
+  ul { margin: 0; padding-left: 1.2rem; }
+  .card {
+    backdrop-filter: blur(6px);
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    margin-top: 1.2rem;
+    padding: 1.2rem 1.4rem;
+  }
+  .features { display: grid; gap: 0.8rem; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); }
+  .features div { align-items: flex-start; display: flex; gap: 0.6rem; }
+  .features svg { flex: none; height: 1.6rem; width: 1.6rem; }
+  .lead { color: var(--muted); font-size: 1.15rem; margin: 0; }
+  .note { color: var(--muted); font-size: 0.85rem; margin-top: 2rem; text-align: center; }
+  .scene { display: block; margin-bottom: 1.5rem; width: 100%; }
+  .scene .file { fill: var(--accent); }
+  .scene .shape { fill: var(--sky); stroke: var(--accent); stroke-opacity: 0.45; stroke-width: 2; }
+  .scene .trail { fill: none; stroke: var(--accent); stroke-dasharray: 5 9; stroke-opacity: 0.35; stroke-width: 2; }
+  .scene text { fill: var(--muted); font-size: 13px; text-anchor: middle; }
+  .theme {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    color: var(--text);
+    cursor: pointer;
+    font-size: 1.1rem;
+    height: 2.4rem;
+    position: fixed;
+    right: 1rem;
+    top: 1rem;
+    width: 2.4rem;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    body { transition: none; }
+  }
 </style>
 </head>
 <body>
-<h1>Lokal Drive</h1>
-<p>Lokal Drive shows all of your Google Drive as a folder on Linux. It downloads a file only
-when you open it. Lokal Drive is not affiliated with Google.</p>
 
-<h2>Documentation</h2>
-<ul>
-  <li><a href="https://github.com/kevin-lot/lokal-drive/blob/main/docs/manual.md">Manual</a>: install, start, use, configuration</li>
-  <li><a href="https://github.com/kevin-lot/lokal-drive/blob/main/docs/google-cloud-setup.md">Create your Google OAuth client</a></li>
-</ul>
+<button class="theme" type="button" title="Light or dark theme" aria-label="Light or dark theme">◐</button>
 
-<h2>Packages</h2>
-<ul>
-  <li><a href="lokaldrive.repo">lokaldrive.repo</a>: the dnf repository (Fedora)</li>
-  <li><a href="lokaldrive.sources">lokaldrive.sources</a>: the apt repository (Debian, Ubuntu)</li>
-  <li><a href="lokaldrive.asc">lokaldrive.asc</a>: the signing key</li>
-  <li><a href="https://github.com/kevin-lot/lokal-drive/releases/latest">Latest release</a></li>
-</ul>
+<main>
+  <!-- Files travel from Google Drive to the folder and to the computer. -->
+  <svg class="scene" viewBox="0 0 800 210" aria-hidden="true">
+    <path id="to-folder" class="trail" d="M190 96C330 20 420 200 545 140"/>
+    <path id="to-laptop" class="trail" d="M190 88C370 -15 560 30 690 92"/>
+    <path class="shape" d="M70 150h115a42 42 0 0 0 0-84 58 58 0 0 0-110-14A47 47 0 0 0 70 150z"/>
+    <path class="shape" d="M515 100h30l12 13h58a8 8 0 0 1 8 8v58a8 8 0 0 1-8 8H515a8 8 0 0 1-8-8v-71a8 8 0 0 1 8-8z"/>
+    <rect class="shape" x="668" y="70" width="104" height="68" rx="6"/>
+    <path class="shape" d="M652 144h136l-12 14H664z"/>
+    <text x="130" y="186">Google Drive</text>
+    <text x="565" y="207">~/LokalDrive</text>
+    <text x="720" y="186">this computer</text>
+    <g class="file">
+      <path d="M-8-11h11l5 5v17H-8z"/>
+      <animateMotion begin="0s" dur="6s" repeatCount="indefinite"><mpath href="#to-folder"/></animateMotion>
+      <animate attributeName="opacity" begin="0s" dur="6s" keyTimes="0;0.12;0.85;1" repeatCount="indefinite" values="0;1;1;0"/>
+    </g>
+    <g class="file">
+      <path d="M-8-11h11l5 5v17H-8z"/>
+      <animateMotion begin="-2s" dur="6s" repeatCount="indefinite"><mpath href="#to-folder"/></animateMotion>
+      <animate attributeName="opacity" begin="-2s" dur="6s" keyTimes="0;0.12;0.85;1" repeatCount="indefinite" values="0;1;1;0"/>
+    </g>
+    <g class="file">
+      <path d="M-8-11h11l5 5v17H-8z"/>
+      <animateMotion begin="-1s" dur="5s" repeatCount="indefinite"><mpath href="#to-laptop"/></animateMotion>
+      <animate attributeName="opacity" begin="-1s" dur="5s" keyTimes="0;0.12;0.85;1" repeatCount="indefinite" values="0;1;1;0"/>
+    </g>
+    <g class="file">
+      <path d="M-8-11h11l5 5v17H-8z"/>
+      <animateMotion begin="-3.5s" dur="5s" repeatCount="indefinite"><mpath href="#to-laptop"/></animateMotion>
+      <animate attributeName="opacity" begin="-3.5s" dur="5s" keyTimes="0;0.12;0.85;1" repeatCount="indefinite" values="0;1;1;0"/>
+    </g>
+  </svg>
+  <h1>Lokal Drive</h1>
+  <p class="lead">All of your Google Drive as a folder on Linux. A file downloads only when you
+  open it. You select the files that stay on this computer.</p>
 
-<h2>Source</h2>
-<ul>
-  <li><a href="https://github.com/kevin-lot/lokal-drive">github.com/kevin-lot/lokal-drive</a></li>
-</ul>
+  <section class="card">
+    <div class="features">
+      <div>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="var(--accent)" d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+        <span>All of My Drive as a folder, also without a network.</span>
+      </div>
+      <div>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="var(--accent)" d="M7 19h10a5 5 0 0 0 0-10 6 6 0 0 0-11.3-1.5A5.5 5.5 0 0 0 7 19z"/></svg>
+        <span>Files download when you open them.</span>
+      </div>
+      <div>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="#2fa36b"/><path d="M7 12.5l3.2 3.2L17 9" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span>Pinned folders stay on this computer and work offline.</span>
+      </div>
+      <div>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="var(--accent)" d="M12 3l9 5v8l-9 5-9-5V8zm0 2.3L5 9.2v5.6l7 3.9 7-3.9V9.2z"/></svg>
+        <span>Your changes go back to Drive. A conflict keeps the two versions.</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Documentation</h2>
+    <ul>
+      <li><a href="https://github.com/kevin-lot/lokal-drive/blob/main/docs/manual.md">Manual</a>: install, start, use, configuration</li>
+      <li><a href="https://github.com/kevin-lot/lokal-drive/blob/main/docs/google-cloud-setup.md">Create your Google OAuth client</a></li>
+    </ul>
+  </section>
+
+  <section class="card">
+    <h2>Packages</h2>
+    <ul>
+      <li><a href="lokaldrive.repo">lokaldrive.repo</a>: the dnf repository (Fedora)</li>
+      <li><a href="lokaldrive.sources">lokaldrive.sources</a>: the apt repository (Debian, Ubuntu)</li>
+      <li><a href="lokaldrive.asc">lokaldrive.asc</a>: the signing key</li>
+      <li><a href="https://github.com/kevin-lot/lokal-drive/releases/latest">Latest release</a></li>
+    </ul>
+  </section>
+
+  <section class="card">
+    <h2>Source</h2>
+    <ul>
+      <li><a href="https://github.com/kevin-lot/lokal-drive">github.com/kevin-lot/lokal-drive</a> (GPL-3.0-or-later)</li>
+    </ul>
+  </section>
+
+  <p class="note">Lokal Drive is not affiliated with Google.</p>
+</main>
+
+<script>
+  // The theme button: light ↔ dark, kept for the next visits.
+  const root = document.documentElement;
+  const dark = () => root.dataset.theme
+    ? root.dataset.theme === "dark"
+    : matchMedia("(prefers-color-scheme: dark)").matches;
+  document.querySelector(".theme").addEventListener("click", () => {
+    root.dataset.theme = dark() ? "light" : "dark";
+    try { localStorage.setItem("theme", root.dataset.theme); } catch (e) {}
+  });
+  // No moving background for people who ask the system for less motion.
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    document.querySelector(".scene").pauseAnimations();
+  }
+</script>
 </body>
 </html>
