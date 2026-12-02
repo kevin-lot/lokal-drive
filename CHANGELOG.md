@@ -20,6 +20,8 @@ the window's title).
 - Development and the CI go through [mise](https://mise.jdx.dev): a pinned Rust
   (`mise.toml`) and tasks (`mise run check`, `fuse`, `package`, `install`).
 - Packages are built with `mise run package rpm` (or `deb`); `packaging/package.sh` is gone.
+- The Nautilus/Nemo extension has tests (emblems, column, menu, D-Bus calls), run by
+  `mise run check` without a file manager.
 - One Rust version everywhere, the one of `mise.toml` (1.100.1): development, the CI and the
   package builds; `rust-version` in `Cargo.toml` is 1.100.
 

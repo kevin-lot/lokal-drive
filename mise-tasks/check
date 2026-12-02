@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-#MISE description="Format, lint (clippy) and test everything; the CI runs the same"
+#MISE description="Format, lint (clippy) and test everything, the extension too; the CI runs the same"
 set -euo pipefail
 
 cargo fmt --all --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --workspace
-# The Nautilus/Nemo extension only displays and forwards (the daemon decides): it must parse.
-python3 -m py_compile crates/lokaldrive/integrations/filemanager.py
+# The Nautilus/Nemo extension, with a fake file manager and D-Bus (no other dependency).
+python3 -m unittest discover -s crates/lokaldrive/integrations
