@@ -1,3 +1,4 @@
+/.package-cache/
 /target
 __pycache__/
 packaging/out/

@@ -89,14 +89,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # Tasks only: the packages are built with each distribution's Rust, in a container.
+      # Tasks only: the packages are built in a container, with the Rust of mise.toml.
       - uses: jdx/mise-action@v5
         with:
           install: false
+      # The Cargo cache of the build container (downloads, compiled crates), kept between runs.
+      - uses: actions/cache@v4
+        with:
+          key: package-${{ matrix.format }}-${{ hashFiles('Cargo.lock', 'mise.toml') }}
+          path: .package-cache
+          restore-keys: package-${{ matrix.format }}-
       - name: Package ${{ matrix.format }}
         # Packages only: the check jobs above ran the tests.
         env:
           MISE_TASK_RUN_AUTO_INSTALL: false
+          PACKAGE_CACHE: .package-cache
         run: mise run package ${{ matrix.format }}
       - uses: actions/upload-artifact@v4
         with:

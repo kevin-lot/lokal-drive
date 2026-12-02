@@ -9,6 +9,8 @@
 # (lokaldrive-build-rpm, lokaldrive-build-deb), so only what changed is compiled again.
 #
 #   CLEAN=1     forgets the Cargo cache first (a build from scratch);
+#   PACKAGE_CACHE=dir: keeps the Cargo cache in dir/rpm or dir/deb instead of a volume (the CI
+#               saves that folder between runs);
 #   FEDORA=45, DEBIAN=13: distribution versions (defaults: latest Fedora, Debian stable).
 set -euo pipefail
 
@@ -42,7 +44,7 @@ echo "Building $build" >&2
 
 # The working tree (committed or not), without build outputs.
 tarball="$out/lokaldrive-$version.tar.gz"
-tar --exclude=./target --exclude=./packaging/out --exclude=.git \
+tar --exclude=./.package-cache --exclude=./target --exclude=./packaging/out --exclude=.git \
     --transform "s,^\.,lokaldrive-$version," -czf "$tarball" .
 
 # Builds the image described on stdin once, named after its content: a change makes a new one.
@@ -59,6 +61,15 @@ builder() {
 
 # The Cargo cache of a format, emptied first with CLEAN=1.
 cache() {
+    if [ -n "${PACKAGE_CACHE:-}" ]; then
+        local dir="$PACKAGE_CACHE/$1"
+        if [ -n "${CLEAN:-}" ]; then
+            rm -rf "$dir"
+        fi
+        mkdir -p "$dir"
+        realpath "$dir"
+        return
+    fi
     local volume="lokaldrive-build-$1"
     if [ -n "${CLEAN:-}" ]; then
         "$engine" volume rm -f "$volume" >/dev/null 2>&1 || true
