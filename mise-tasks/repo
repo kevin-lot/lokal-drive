@@ -8,6 +8,7 @@
 #   lokaldrive.asc          the public signing key
 #   lokaldrive.repo         the file to put in /etc/yum.repos.d/
 #   lokaldrive.sources      the file to put in /etc/apt/sources.list.d/ (the key inside)
+#   index.html              the home page (packaging/pages/index.html): links only
 #
 # Built in a container (podman or docker), from packaging/out/*.rpm and *.deb. Only these
 # packages are published: the repositories hold the latest release, all an upgrade needs.
@@ -105,6 +106,6 @@ EOF
     printf "Types: deb\nURIs: %s/deb/\nSuites: ./\nSigned-By:\n" "$URL"
     sed "s/^\$/./; s/^/ /" lokaldrive.asc
   } >lokaldrive.sources
-  printf "<!doctype html><title>Lokal Drive</title><p>dnf and apt repositories of " >index.html
-  printf "<a href=\"https://github.com/kevin-lot/lokal-drive\">Lokal Drive</a>.\n" >>index.html'
+  # The home page: links to the docs, the repository files and the source.
+  cp /packaging/pages/index.html "$site/"'
 find packaging/repo -maxdepth 2 -type f | sort

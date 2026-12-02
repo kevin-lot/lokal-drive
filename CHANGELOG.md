@@ -13,6 +13,8 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 
 ### Changed
 
+- The home page of the repositories (https://kevin-lot.github.io/lokal-drive/) links to the
+  manual, the Google client guide, the repository files and the source.
 - Each supported Fedora release (44 and 45) gets its own RPMs and dnf repository
   (`rpm/<release>`): an RPM links to the libraries of its release. The `.repo` file changes:
   download it again.
