@@ -1,83 +1,88 @@
 # Changelog
 
-What changed in each release of Lokal Drive. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
+This file records the changes in each release of Lokal Drive. It uses the
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format. The release numbers follow
 [Semantic Versioning](https://semver.org/).
 
-The version is the last git tag `v<version>`; no file holds it. Packages built after it tell
-how far: `0.1.0-1.3.gabc1234` three commits later, with `.dirty.<YYYYMMDDhhmm>` for
-uncommitted changes (`lokaldrive --version`, `rpm -q lokaldrive`, and under the window's
-title).
+The version is the last git tag `v<version>`. No file contains it. A build after the tag
+shows the number of commits after it: `0.1.0-1.3.gabc1234` is three commits after `v0.1.0`.
+A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the version, use
+`lokaldrive --version` or `rpm -q lokaldrive`, or look below the title of the window.
 
 ## [Unreleased]
 
 ### Added
 
-- dnf and apt repositories on GitHub Pages, signed: once added, `dnf upgrade` and
-  `apt upgrade` install new versions (manual: "Install"). The CI installs the
-  packages through them.
-- The window says when Lokal Drive does not respond, and shows "Loading…" under a folder
-  whose content waits for it.
+- Lokal Drive has signed dnf and apt repositories on GitHub Pages. After you add one,
+  `dnf upgrade` and `apt upgrade` install the new versions (manual: "Install"). The CI
+  installs the packages from these repositories.
+- The window tells you when Lokal Drive does not respond. Below a folder that waits for its
+  content, the window shows "Loading…".
 
 ### Changed
 
-- The README is shorter, in Simplified Technical English. The install, the use and the
-  configuration move to docs/manual.md (also in the packages). Builds from source, the tasks and the release
-  steps move to CONTRIBUTING.md.
-- Development and the CI go through [mise](https://mise.jdx.dev): a pinned Rust
-  (`mise.toml`) and tasks (`mise run check`, `fuse`, `package`, `install`).
-- Packages are built with `mise run package rpm` (or `deb`); `packaging/package.sh` is gone.
-- The CI installs the packages in clean Fedora and Debian images and checks them (programs,
-  libraries, desktop files, service, extensions), and keeps Cargo's cache between runs.
-- `mise run package` builds the packages only: the tests are a step of their own
-  (`mise run check`, which `mise run release` runs before building), and there are no debug packages
-  any more (`FULL=1` is gone).
-- A test runs the whole daemon (`lokaldrive mount`) against a fake Google on a private D-Bus
-  bus: mount, reading, `lokaldrive status`, stop. Debug builds read the fake Google's
-  address from `LOKALDRIVE_TEST_GOOGLE`; release builds ignore it.
-- The version is the last git tag, as in the packages' names: `Cargo.toml` no longer holds
-  it, and deb packages built between releases are numbered like the RPMs, so `apt install`
-  upgrades too. Builds from source (`cargo build`) carry it as well. A build with
-  uncommitted changes adds `.dirty.<YYYYMMDDhhmm>` (one number, also valid for SemVer); the
-  CI refuses to build with uncommitted changes.
-- The deb build image installs cargo-deb's own package (pinned, checked against its
-  SHA-256) instead of compiling it.
-- `mise run release` publishes a tagged version on GitHub, with its packages and its part
-  of this changelog.
-- The Nautilus/Nemo extension has tests (emblems, column, menu, D-Bus calls), run by
-  `mise run check` without a file manager.
-- One Rust version everywhere, the one of `mise.toml` (1.100.1): development, the CI and the
-  package builds; `rust-version` in `Cargo.toml` is 1.100.
+- The README is shorter and uses Simplified Technical English. The install, start, use and
+  configuration steps are now in docs/manual.md. The packages contain this manual.
+  CONTRIBUTING.md contains the build from source, the tasks and the release steps.
+- Development and the CI use [mise](https://mise.jdx.dev). `mise.toml` sets the Rust
+  version. The tasks are `mise run check`, `fuse`, `package` and `install`.
+- To build the packages, use `mise run package rpm` (or `deb`). `packaging/package.sh` is
+  removed.
+- The CI installs the packages in clean Fedora and Debian images. Then it checks the
+  programs, the libraries, the desktop files, the service and the extensions. The CI keeps
+  the Cargo cache between runs.
+- `mise run package` only builds the packages. The tests are a different step:
+  `mise run check`. `mise run release` runs this step before the build. There are no debug
+  packages now, and `FULL=1` is removed.
+- A test runs the full daemon (`lokaldrive mount`) with a fake Google on a private D-Bus
+  bus. It mounts the folder, reads a file, runs `lokaldrive status` and stops. Debug builds
+  read the address of the fake Google from `LOKALDRIVE_TEST_GOOGLE`. Release builds ignore
+  this variable.
+- The version is the last git tag. `Cargo.toml` does not contain it now. The deb packages
+  and the RPM packages use the same numbers, so `apt install` also upgrades between
+  releases. A build from source (`cargo build`) also shows this version.
+- A build with uncommitted changes adds `.dirty.<YYYYMMDDhhmm>`. This is one number, so the
+  version is also valid for SemVer. The CI does not build with uncommitted changes.
+- The deb build image installs the cargo-deb package. The version of this package is fixed,
+  and the build checks its SHA-256. Before, the image compiled cargo-deb.
+- `mise run release` publishes a tagged version on GitHub. The release contains the
+  packages and the part of this file for that version.
+- The Nautilus and Nemo extension has tests: emblems, column, menu and D-Bus calls.
+  `mise run check` runs them without a file manager.
+- Development, the CI and the package builds use the same Rust version: the version in
+  `mise.toml` (1.100.1). `rust-version` in `Cargo.toml` is 1.100.
 
 ### Fixed
 
-- A file moved to the desktop trash while its download was ending could not be opened
-  there (input/output error). The move now waits for the download to end.
-- After the daemon was killed (crash, watchdog), the next start could fail with "Transport
-  endpoint is not connected" instead of clearing the dead mount, and systemd kept retrying.
-- Stopping while files were open in the folder (a video player, a shell) ended in an error
-  and a misleading hint: the folder is now detached and the stop is a normal one.
-- The window froze while the daemon was busy: the state of each row is now read in the
-  background, one batch at a time.
-- The window said "Lokal Drive is stopped" for a few seconds only, then hid it again.
-- While the service started, the window asked systemd for its state without waiting
-  asynchronously: a slow systemd froze it.
-- `lokaldrive status`, `pin`, `free` and `resume` waited forever when the daemon did not
-  answer: they now give up after 30 seconds and say so.
-- An item moved to the file manager's trash, then restored from the Drive trash (the window
-  or drive.google.com), stayed in the file manager's trash too: it now leaves it, and a
-  folder comes back with everything it held, without downloading it again.
+- A file moved to the desktop trash at the end of its download gave an input/output error
+  when you opened it there. Now the move waits until the download is complete.
+- After the daemon stopped abruptly (crash, watchdog), the next start could fail with
+  "Transport endpoint is not connected". systemd then tried to start it again and again.
+  Now the start removes the old mount.
+- If files in the folder were open (a video player, a shell), the stop gave an error and an
+  incorrect hint. Now Lokal Drive detaches the folder and stops correctly.
+- The window stopped responding when the daemon was busy. Now the window reads the state of
+  the rows in the background, one group at a time.
+- The window showed "Lokal Drive is stopped" for some seconds only, and then hid it.
+- When the service started, the window waited for the answer of systemd. A slow systemd
+  stopped the window. Now the window does not wait.
+- `lokaldrive status`, `pin`, `free` and `resume` waited without limit when the daemon did
+  not answer. Now they stop after 30 seconds and tell you why.
+- You moved an item to the trash of the file manager, then restored it from the Drive trash
+  (the window or drive.google.com). The item stayed in the trash of the file manager. Now it
+  leaves that trash. A folder comes back with all its content, and Lokal Drive does not
+  download it again.
 
 ### Security
 
-- `lokaldrive login` no longer takes `--client-secret`: on the command line, other users of
-  the computer could read it (`ps`). The secret is asked for, hidden, or read from
-  `LOKALDRIVE_CLIENT_SECRET`, as the window does.
-- During the sign-in, another program on the computer can no longer block or cancel it: a
-  wrong `state` or a silent connection to the local port is ignored.
-- `credentials.json` (when there is no keyring) is written through a fresh temporary file,
-  never one left in place or a link, in a folder only you can enter.
-- Tokens never show in debug output.
+- `lokaldrive login` does not accept `--client-secret` now. On the command line, other
+  users of the computer could read the secret with `ps`. Now `lokaldrive login` asks for the
+  secret and hides it, or reads it from `LOKALDRIVE_CLIENT_SECRET`. The window does the same.
+- During the sign-in, other programs on the computer cannot block or cancel it now.
+  Lokal Drive ignores a wrong `state` and a connection to the local port that sends nothing.
+- Without a keyring, Lokal Drive writes `credentials.json` through a new temporary file. It
+  never uses an old file or a link. Only you can open the folder of this file.
+- Debug output does not show the tokens.
 
 ## [0.1.0] - 2026-12-02
 
