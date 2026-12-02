@@ -422,6 +422,35 @@ pub fn run_lokaldrive(command: &str) {
 mod tests {
     use super::*;
 
+    fn status(online: bool, last_error: Option<&str>) -> Status {
+        Status {
+            last_error: last_error.map(str::to_owned),
+            online,
+            ..Status::default()
+        }
+    }
+
+    #[test]
+    fn no_banner_while_all_is_well() {
+        assert_eq!(banner(&status(true, None)), None);
+        assert_eq!(banner(&status(true, Some("quota exceeded"))), None);
+    }
+
+    #[test]
+    fn an_expired_login_comes_first_with_its_button() {
+        let expired = Some("OAuth error: invalid_grant: Token has been expired or revoked");
+        let (_, button) = banner(&status(false, expired)).unwrap();
+        assert!(button.is_some(), "sign in again");
+    }
+
+    #[test]
+    fn waiting_for_the_keyring_is_not_called_offline() {
+        let offline = banner(&status(false, None)).unwrap();
+        let waiting = banner(&status(false, Some("waiting for the session's keyring"))).unwrap();
+        assert_ne!(waiting.0, offline.0);
+        assert_eq!((waiting.1, offline.1), (None, None));
+    }
+
     #[test]
     fn a_crashing_or_given_up_service_counts_as_failed() {
         assert!(failed_state("ActiveState=failed\nSubState=failed\n"));

@@ -21,13 +21,40 @@ const ATTRIBUTES: &str = "standard::name,standard::display-name,standard::symbol
                           standard::type,standard::size,standard::is-hidden";
 const REFRESH: Duration = Duration::from_secs(2);
 
-/// Reads the state of the rows on screen in batches, on a worker thread. One batch at a time:
-/// a request during a batch makes another one right after it.
+/// One batch at a time: a request during a batch asks for exactly one more after it, however
+/// many came (a daemon that answers slowly must not pile up reads).
+#[derive(Default)]
+struct Batches {
+    again: Cell<bool>,
+    running: Cell<bool>,
+}
+
+impl Batches {
+    /// Whether to start a batch now.
+    fn request(&self) -> bool {
+        if self.running.get() {
+            self.again.set(true);
+            return false;
+        }
+        self.running.set(true);
+        true
+    }
+
+    /// A batch ended: whether to run another one at once.
+    fn done(&self) -> bool {
+        if self.again.replace(false) {
+            return true;
+        }
+        self.running.set(false);
+        false
+    }
+}
+
+/// Reads the state of the rows on screen in batches, on a worker thread.
 #[derive(Default)]
 struct Refresher {
-    again: Cell<bool>,
+    batches: Batches,
     rows: RefCell<Vec<Weak<Row>>>,
-    running: Cell<bool>,
 }
 
 type Rows = Rc<Refresher>;
@@ -38,23 +65,18 @@ impl Refresher {
     }
 
     fn request(self: &Rc<Self>) {
-        if self.running.get() {
-            self.again.set(true);
-            return;
+        if self.batches.request() {
+            glib::spawn_future_local(Rc::clone(self).run());
         }
-        self.running.set(true);
-        glib::spawn_future_local(Rc::clone(self).run());
     }
 
     async fn run(self: Rc<Self>) {
         loop {
-            self.again.set(false);
             self.read_batch().await;
-            if !self.again.get() {
-                break;
+            if !self.batches.done() {
+                return;
             }
         }
-        self.running.set(false);
     }
 
     async fn read_batch(&self) {
@@ -465,6 +487,19 @@ impl Row {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_batch_at_a_time_and_one_more_for_requests_meanwhile() {
+        let batches = Batches::default();
+        assert!(batches.request(), "idle: starts");
+        // A slow daemon: requests pile up during the batch, and make one more batch only.
+        assert!(!batches.request());
+        assert!(!batches.request());
+        assert!(batches.done(), "one more for the requests meanwhile");
+        assert!(!batches.done(), "then it stops");
+        assert!(batches.request(), "idle again: starts");
+        assert!(!batches.done());
+    }
 
     #[test]
     fn detail_is_empty_until_the_state_is_read() {
