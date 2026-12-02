@@ -509,6 +509,13 @@ fn the_file_manager_trash_is_the_drive_trash() {
     // Restoring from the desktop trash is refused like a move to another disk.
     let restore = fs::rename(m.path(".Trash-1000/files/a.txt"), m.path("Documents/a.txt"));
     assert_eq!(restore.unwrap_err().raw_os_error(), Some(libc_exdev()));
+    // Restored from the Drive trash (the window, drive.google.com): back in its folder, gone
+    // from the desktop trash with its note.
+    m.drive.untrash(&a);
+    m.sync();
+    assert_eq!(read(&m.path("Documents/a.txt")), b"kept");
+    assert_eq!(m.ls(".Trash-1000/files"), Vec::<String>::new());
+    assert_eq!(m.ls(".Trash-1000/info"), Vec::<String>::new());
     // Emptying it, or deleting the folder, stays local.
     fs::remove_dir_all(m.path(".Trash-1000")).unwrap();
     m.push();

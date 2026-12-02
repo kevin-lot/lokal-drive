@@ -898,6 +898,8 @@ fn states_of_older_versions_send_the_desktop_trash_to_the_drive_trash() {
                 "UPDATE nodes SET ignored = 0 WHERE inode = {files};
                  UPDATE nodes SET parent_inode = {files}, parent_file_id = '{files_id}',
                      dirty_meta = 1 WHERE inode = {apk};
+                 DROP INDEX nodes_trashed_from;
+                 ALTER TABLE nodes DROP COLUMN trashed_from;
                  PRAGMA user_version = 3;",
                 files = files.inode,
                 files_id = files.file_id,
@@ -916,4 +918,101 @@ fn states_of_older_versions_send_the_desktop_trash_to_the_drive_trash() {
     assert!(apk.ignored && apk.local_only, "kept here, never sent");
     assert_eq!(store.pending_stats().unwrap().folders, 0);
     assert_eq!(store.pending_stats().unwrap().renames, 0);
+}
+
+/// The desktop trash of the mount: `.Trash-1000/files` and `.Trash-1000/info`.
+fn desktop_trash(store: &mut Store) -> (Inode, Inode) {
+    let trash = store
+        .create_local(ROOT_INODE, ".Trash-1000", NodeKind::Directory)
+        .unwrap();
+    let files = store
+        .create_local(trash.inode, "files", NodeKind::Directory)
+        .unwrap();
+    let info = store
+        .create_local(trash.inode, "info", NodeKind::Directory)
+        .unwrap();
+    (files.inode, info.inode)
+}
+
+/// What Nautilus and Nemo do on "Move to Trash", then the item restored from the Drive trash
+/// (the window, or drive.google.com): it leaves the desktop trash, its note too.
+#[test]
+fn an_item_restored_on_drive_leaves_the_desktop_trash() {
+    let mut store = loaded(vec![
+        folder("docs", ROOT_ID, "Documents", 1),
+        file("apk", "docs", "app.apk", 2),
+        file("other", "docs", "other.pdf", 3),
+    ]);
+    let (files, info) = desktop_trash(&mut store);
+    let docs = node(&store, "docs").inode;
+    let apk = node(&store, "apk").inode;
+    for (id, name) in [("apk", "app.apk"), ("other", "other.pdf")] {
+        let inode = node(&store, id).inode;
+        store.rename_local(inode, files, name).unwrap();
+        store
+            .create_local(info, &format!("{name}.trashinfo"), NodeKind::File)
+            .unwrap();
+    }
+    // The uploader moved both to the Drive trash; then app.apk is restored there.
+    store.clear_tombstone("apk").unwrap();
+    store.clear_tombstone("other").unwrap();
+    let outcome = change(
+        &mut store,
+        RemoteChange::Changed(file("apk", "docs", "app.apk", 4)),
+    );
+
+    assert_eq!(listing(&store, docs), ["app.apk"]);
+    assert_eq!(listing(&store, files), ["other.pdf"]);
+    assert_eq!(listing(&store, info), ["other.pdf.trashinfo"]);
+    let back = node(&store, "apk");
+    assert_eq!(back.inode, apk, "the same file, with its cached content");
+    assert!(!back.ignored && !back.local_only && !back.dirty_content);
+    assert_eq!(store.tombstones().unwrap(), []);
+    for (parent, name) in [(files, "app.apk"), (info, "app.apk.trashinfo")] {
+        assert!(outcome.invalidations.contains(&Invalidation::Entry {
+            parent,
+            name: name.to_owned(),
+        }));
+    }
+}
+
+/// A whole folder in the desktop trash: restored on Drive, it comes back with what it held,
+/// even when Drive reports the folder only. What was made inside the trash goes.
+#[test]
+fn a_folder_restored_on_drive_comes_back_with_its_content() {
+    let mut store = loaded(vec![
+        folder("projet", ROOT_ID, "Projet", 1),
+        folder("sub", "projet", "Sub", 2),
+        file("x", "sub", "x.pdf", 3),
+    ]);
+    let (files, _) = desktop_trash(&mut store);
+    let projet = node(&store, "projet").inode;
+    store.rename_local(projet, files, "Projet").unwrap();
+    let sub = store
+        .resolve(&[".Trash-1000", "files", "Projet", "Sub"])
+        .unwrap()
+        .unwrap();
+    store
+        .create_local(sub.inode, "made-in-trash.txt", NodeKind::File)
+        .unwrap();
+    store.clear_tombstone("projet").unwrap();
+
+    change(
+        &mut store,
+        RemoteChange::Changed(folder("projet", ROOT_ID, "Projet", 4)),
+    );
+
+    assert_eq!(listing(&store, files), Vec::<String>::new());
+    assert_eq!(listing(&store, ROOT_INODE), [".Trash-1000", "Projet"]);
+    assert_eq!(node(&store, "projet").inode, projet);
+    let sub = node(&store, "sub");
+    assert_eq!(listing(&store, sub.inode), ["x.pdf"]);
+    let x = node(&store, "x");
+    assert_eq!(x.parent_inode, Some(sub.inode));
+    assert!(!x.ignored && !x.local_only);
+    assert_eq!(
+        store.pending_stats().unwrap().uploads,
+        0,
+        "nothing to send back"
+    );
 }

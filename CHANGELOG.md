@@ -32,6 +32,9 @@ the window's title).
 - The window froze while the daemon was busy: the state of each row is now read in the
   background, one batch at a time.
 - The window said "Lokal Drive is stopped" for a few seconds only, then hid it again.
+- An item moved to the file manager's trash, then restored from the Drive trash (the window
+  or drive.google.com), stayed in the file manager's trash too: it now leaves it, and a
+  folder comes back with everything it held, without downloading it again.
 
 ## [0.1.0] - 2026-12-02
 

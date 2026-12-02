@@ -16,7 +16,7 @@ use crate::remote::{NodeKind, RemoteChange, RemoteItem, google_doc_content, goog
 pub type Inode = u64;
 pub const ROOT_INODE: Inode = 1;
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 const META_CHANGE_TOKEN: &str = "changes_page_token";
 const META_LAST_FULL_SYNC: &str = "last_full_sync";
 const META_LOCAL_SEQ: &str = "local_seq";
@@ -312,6 +312,15 @@ impl Store {
                  PRAGMA user_version = 3;",
             )?;
         }
+        if version < 5 {
+            // What each desktop trash copy stood for on Drive, to take it back when restored
+            // there. Before the step to 4, which already moves items to the desktop trash.
+            conn.execute_batch(
+                "ALTER TABLE nodes ADD COLUMN trashed_from TEXT;
+                 CREATE INDEX nodes_trashed_from ON nodes(trashed_from)
+                     WHERE trashed_from IS NOT NULL;",
+            )?;
+        }
         if version < 4 {
             // Items inside ignored folders (the desktop trash, `.Trash-1000`) were waiting to be
             // sent to Drive: they now stay local, and those on Drive go to the Drive trash.
@@ -321,6 +330,9 @@ impl Store {
             }
             tx.execute_batch("PRAGMA user_version = 4;")?;
             tx.commit()?;
+        }
+        if version < 5 {
+            conn.execute_batch("PRAGMA user_version = 5;")?;
         }
         Ok(Self { conn })
     }
@@ -1274,6 +1286,11 @@ fn leave_drive(conn: &Connection, top: Inode) -> Result<()> {
             continue;
         }
         on_drive.insert(*inode);
+        // What each copy stood for on Drive, to take it back if it is restored there.
+        conn.execute(
+            "UPDATE nodes SET trashed_from = ?2 WHERE inode = ?1",
+            params![inode, file_id],
+        )?;
         if inode == &top || !parent.is_some_and(|p| on_drive.contains(&p)) {
             conn.execute(
                 "INSERT OR REPLACE INTO tombstones (file_id, name, deleted_at) VALUES (?1, ?2, ?3)",
@@ -1430,6 +1447,7 @@ fn upsert(tx: &Transaction<'_>, item: &RemoteItem, outcome: &mut ApplyOutcome) -
         // Deleted locally, trash pending: do not bring it back.
         return Ok(());
     }
+    take_back_from_desktop_trash(tx, &item.id, outcome)?;
     let existing = node_by_file_id(tx, &item.id)?;
     if existing.as_ref().is_some_and(|n| n.inode == ROOT_INODE) {
         return Ok(());
@@ -1589,6 +1607,125 @@ fn remove(tx: &Transaction<'_>, file_id: &str, outcome: &mut ApplyOutcome) -> Re
     }
     tx.execute("DELETE FROM nodes WHERE inode = ?1", [node.inode])?;
     outcome.invalidate(Invalidation::Inode(node.inode));
+    Ok(())
+}
+
+/// Back on Drive (restored from the Drive trash): its copy in the desktop trash
+/// (`.Trash-1000/files/…`) becomes the Drive item again, with what it holds and its cached
+/// contents, and its `.trashinfo` goes; the caller then moves it back to its Drive folder.
+/// Items made inside the desktop trash, never on Drive, go.
+fn take_back_from_desktop_trash(
+    tx: &Transaction<'_>,
+    file_id: &str,
+    outcome: &mut ApplyOutcome,
+) -> Result<()> {
+    let Some((top, parent, local_name)) = tx
+        .query_row(
+            "SELECT inode, parent_inode, local_name FROM nodes WHERE trashed_from = ?1",
+            [file_id],
+            |r| {
+                Ok((
+                    r.get::<_, Inode>(0)?,
+                    r.get::<_, Option<Inode>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            },
+        )
+        .optional()?
+    else {
+        return Ok(());
+    };
+    if let (Some(files), Some(name)) = (parent, local_name)
+        && let Some(info) = trash_info_of(tx, files, &name)?
+    {
+        forget_subtree(tx, info, outcome)?;
+    }
+    let subtree: Vec<(Inode, bool)> = {
+        let mut stmt = tx.prepare_cached(
+            "WITH RECURSIVE sub(inode, depth) AS (
+                 SELECT ?1, 0
+                 UNION ALL
+                 SELECT n.inode, sub.depth + 1 FROM nodes n JOIN sub ON n.parent_inode = sub.inode
+             )
+             SELECT n.inode, n.trashed_from IS NOT NULL FROM nodes n JOIN sub USING (inode)
+             ORDER BY sub.depth, n.inode",
+        )?;
+        let rows = stmt.query_map([top], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for (inode, from_drive) in &subtree {
+        if *from_drive {
+            tx.execute(
+                "UPDATE nodes SET file_id = trashed_from, trashed_from = NULL, local_only = 0, \
+                 ignored = 0, dirty_content = 0, dirty_meta = 0 WHERE inode = ?1",
+                [inode],
+            )?;
+            continue;
+        }
+        // Already gone with a folder made here.
+        if tx
+            .query_row("SELECT 1 FROM nodes WHERE inode = ?1", [inode], |_| Ok(()))
+            .optional()?
+            .is_some()
+        {
+            forget_subtree(tx, *inode, outcome)?;
+        }
+    }
+    for (inode, _) in subtree.iter().skip(1) {
+        tx.execute(
+            "UPDATE nodes SET parent_file_id = \
+                 (SELECT p.file_id FROM nodes p WHERE p.inode = nodes.parent_inode) \
+             WHERE inode = ?1",
+            [inode],
+        )?;
+    }
+    Ok(())
+}
+
+/// The `info/<name>.trashinfo` file next to the `files` folder holding a trashed item.
+fn trash_info_of(tx: &Transaction<'_>, files: Inode, name: &str) -> Result<Option<Inode>> {
+    Ok(tx
+        .query_row(
+            "SELECT info.inode FROM nodes files
+             JOIN nodes dir ON dir.parent_inode = files.parent_inode AND dir.local_name = 'info'
+             JOIN nodes info ON info.parent_inode = dir.inode AND info.local_name = ?2
+             WHERE files.inode = ?1 AND files.local_name = 'files'",
+            params![files, format!("{name}.trashinfo")],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Deletes a local item and everything under it, with their cached contents.
+fn forget_subtree(tx: &Transaction<'_>, top: Inode, outcome: &mut ApplyOutcome) -> Result<()> {
+    let (parent, name): (Option<Inode>, Option<String>) = tx.query_row(
+        "SELECT parent_inode, local_name FROM nodes WHERE inode = ?1",
+        [top],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if let (Some(parent), Some(name)) = (parent, name) {
+        outcome.invalidate(Invalidation::Entry { parent, name });
+        outcome.invalidate(Invalidation::Inode(parent));
+    }
+    let subtree: Vec<(Inode, bool)> = {
+        let mut stmt = tx.prepare_cached(
+            "WITH RECURSIVE sub(inode) AS (
+                 SELECT ?1
+                 UNION ALL
+                 SELECT n.inode FROM nodes n JOIN sub ON n.parent_inode = sub.inode
+             )
+             SELECT n.inode, n.cached_key IS NOT NULL FROM nodes n JOIN sub USING (inode)",
+        )?;
+        let rows = stmt.query_map([top], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for (inode, cached) in subtree {
+        if cached {
+            outcome.dropped_blobs.push(inode);
+        }
+        tx.execute("DELETE FROM nodes WHERE inode = ?1", [inode])?;
+        outcome.invalidate(Invalidation::Inode(inode));
+    }
     Ok(())
 }
 
