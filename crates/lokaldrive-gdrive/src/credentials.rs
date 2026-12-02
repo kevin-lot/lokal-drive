@@ -5,7 +5,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -158,19 +158,25 @@ impl CredentialStore {
     }
 }
 
-/// Writes `data` atomically to a file only the owner can read.
+/// Writes `data` atomically to a file only the owner can read, in a folder only the owner can
+/// enter when this creates it.
 fn write_private(path: &Path, data: &[u8]) -> Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
-    fs::create_dir_all(dir)?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
     let tmp = path.with_extension("tmp");
+    // A fresh file, never a leftover or a symbolic link placed there: created with its mode.
+    match fs::remove_file(&tmp) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
     let mut file = OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(0o600)
         .open(&tmp)?;
-    // `mode` only applies on creation: enforce it on a pre-existing temp file too.
-    file.set_permissions(fs::Permissions::from_mode(0o600))?;
     file.write_all(data)?;
     file.sync_all()?;
     fs::rename(&tmp, path)?;
@@ -228,10 +234,29 @@ mod tests {
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
         );
+        let folder = fs::metadata(dir.path().join("nested")).unwrap();
+        assert_eq!(folder.permissions().mode() & 0o777, 0o700);
 
         store.delete().unwrap();
         assert_eq!(store.load().unwrap(), None);
         store.delete().unwrap();
+    }
+
+    #[test]
+    fn a_link_left_in_place_of_the_temporary_file_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("credentials.json");
+        let elsewhere = dir.path().join("elsewhere");
+        fs::write(&elsewhere, "untouched").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, path.with_extension("tmp")).unwrap();
+
+        CredentialStore::File(path.clone()).save(&sample()).unwrap();
+
+        assert_eq!(fs::read_to_string(&elsewhere).unwrap(), "untouched");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 
     #[test]

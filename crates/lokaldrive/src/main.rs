@@ -28,6 +28,9 @@ const VERSION: &str = match option_env!("LOKALDRIVE_BUILD") {
     None => env!("CARGO_PKG_VERSION"),
 };
 
+/// Where `login` reads the OAuth client secret when it cannot ask for it.
+const CLIENT_SECRET_VARIABLE: &str = "LOKALDRIVE_CLIENT_SECRET";
+
 #[derive(Parser)]
 #[command(version = VERSION, about = "On-demand Google Drive sync for Linux")]
 struct Cli {
@@ -39,12 +42,11 @@ struct Cli {
 enum Command {
     /// Connect a Google account (opens the browser).
     Login {
-        /// OAuth client ID of your own Google Cloud project ("Desktop app" type).
+        /// OAuth client ID of your own Google Cloud project ("Desktop app" type). Its secret
+        /// is asked for (hidden), or read from `LOKALDRIVE_CLIENT_SECRET`: never on the command
+        /// line, where other users of the computer could read it.
         #[arg(long, env = "LOKALDRIVE_CLIENT_ID")]
         client_id: Option<String>,
-        /// OAuth client secret matching the client ID.
-        #[arg(long, env = "LOKALDRIVE_CLIENT_SECRET", hide_env_values = true)]
-        client_secret: Option<String>,
     },
     /// Revoke access and forget the stored credentials.
     Logout,
@@ -150,10 +152,10 @@ fn main() -> ExitCode {
 
 async fn run(command: Command) -> Result<()> {
     match command {
-        Command::Login {
-            client_id,
-            client_secret,
-        } => login(client_id, client_secret).await,
+        Command::Login { client_id } => {
+            let client_secret = std::env::var(CLIENT_SECRET_VARIABLE).ok();
+            login(client_id, client_secret).await
+        }
         Command::Logout => logout().await,
         Command::Account { json } => account(json).await,
         Command::Setup {
@@ -333,8 +335,8 @@ fn prompt_client(
 ) -> Result<ClientCredentials> {
     if !std::io::stdin().is_terminal() {
         bail!(
-            "no OAuth client configured: pass --client-id and --client-secret \
-             (see docs/google-cloud-setup.md)"
+            "no OAuth client configured: pass --client-id, and the secret in \
+             {CLIENT_SECRET_VARIABLE} (see docs/google-cloud-setup.md)"
         );
     }
     println!("No OAuth client configured yet (see docs/google-cloud-setup.md).");
@@ -627,6 +629,15 @@ async fn doctor() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Other users of the computer can read a process's command line (`ps`).
+    #[test]
+    fn the_client_secret_is_never_taken_from_the_command_line() {
+        let secret = Cli::try_parse_from(["lokaldrive", "login", "--client-secret", "s"]);
+        assert!(secret.is_err());
+        let id = Cli::try_parse_from(["lokaldrive", "login", "--client-id", "id"]).unwrap();
+        assert!(matches!(id.command, Command::Login { client_id: Some(ref c) } if c == "id"));
+    }
 
     fn entry(name: &str, mime: &str, size: Option<u64>) -> DriveFile {
         DriveFile {

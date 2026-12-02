@@ -20,6 +20,10 @@ pub const DRIVE_SCOPE: &str = "https://www.googleapis.com/auth/drive";
 /// How long `login` waits for the user to finish consenting in the browser.
 pub const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// How long a connection to the loopback redirect may take to send its request: a silent one
+/// must not hold the browser's back.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// The user's own OAuth client ("Desktop app" type in Google Cloud Console).
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ClientCredentials {
@@ -125,11 +129,22 @@ fn redirect_code(url: &Url, expected_state: &str) -> Result<String> {
 
 /// Waits for the browser to hit the loopback redirect and returns the authorization code.
 ///
-/// Requests for other paths (e.g. `/favicon.ico`) are answered with 404 and ignored.
+/// Anything else on the port is answered and ignored, so it cannot end the login: requests
+/// for other paths (e.g. `/favicon.ico`), a wrong `state` (another local program), and
+/// connections that stay silent.
 pub async fn receive_code(listener: &TcpListener, expected_state: &str) -> Result<String> {
+    receive_code_within(listener, expected_state, REQUEST_TIMEOUT).await
+}
+
+async fn receive_code_within(
+    listener: &TcpListener,
+    expected_state: &str,
+    request_timeout: Duration,
+) -> Result<String> {
     loop {
         let (mut stream, _) = listener.accept().await?;
-        let Some(target) = read_request_target(&mut stream).await? else {
+        let request = tokio::time::timeout(request_timeout, read_request_target(&mut stream));
+        let Ok(Ok(Some(target))) = request.await else {
             continue;
         };
         let Ok(url) = Url::parse("http://localhost").and_then(|base| base.join(&target)) else {
@@ -138,6 +153,13 @@ pub async fn receive_code(listener: &TcpListener, expected_state: &str) -> Resul
         };
         if url.path() != "/" {
             respond(&mut stream, "404 Not Found", "").await;
+            continue;
+        }
+        if !url
+            .query_pairs()
+            .any(|(k, v)| k == "state" && v == expected_state)
+        {
+            respond(&mut stream, "400 Bad Request", "Unexpected request.").await;
             continue;
         }
         let outcome = redirect_code(&url, expected_state);
@@ -189,11 +211,24 @@ async fn respond(stream: &mut tokio::net::TcpStream, status: &str, body: &str) {
     let _ = stream.shutdown().await;
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct TokenResponse {
     pub access_token: String,
     pub expires_in: u64,
     pub refresh_token: Option<String>,
+}
+
+impl std::fmt::Debug for TokenResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenResponse")
+            .field("access_token", &"<redacted>")
+            .field("expires_in", &self.expires_in)
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -352,6 +387,18 @@ mod tests {
         out
     }
 
+    #[test]
+    fn debug_output_redacts_the_tokens() {
+        let tokens = TokenResponse {
+            access_token: "ya29.secret".to_owned(),
+            expires_in: 3599,
+            refresh_token: Some("1//secret".to_owned()),
+        };
+        let shown = format!("{tokens:?}");
+        assert!(!shown.contains("secret"), "{shown}");
+        assert!(shown.contains("3599"));
+    }
+
     #[tokio::test]
     async fn loopback_returns_code_and_ignores_other_paths() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -366,17 +413,27 @@ mod tests {
         assert_eq!(server.await.unwrap().unwrap(), "4/abc");
     }
 
+    /// Another local program cannot end the login: neither with a wrong state nor by
+    /// connecting and staying silent.
     #[tokio::test]
-    async fn loopback_rejects_wrong_state() {
+    async fn loopback_ignores_wrong_states_and_silent_connections() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { receive_code(&listener, "good").await });
+        let server = tokio::spawn(async move {
+            receive_code_within(&listener, "good", Duration::from_millis(200)).await
+        });
         assert!(
             get(addr, "/?state=evil&code=x")
                 .await
                 .starts_with("HTTP/1.1 400")
         );
-        assert!(matches!(server.await.unwrap(), Err(Error::OAuth(_))));
+        let _silent = TcpStream::connect(addr).await.unwrap();
+        assert!(
+            get(addr, "/?state=good&code=right")
+                .await
+                .starts_with("HTTP/1.1 200")
+        );
+        assert_eq!(server.await.unwrap().unwrap(), "right");
     }
 
     #[tokio::test]

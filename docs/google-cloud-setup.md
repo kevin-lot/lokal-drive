@@ -63,5 +63,6 @@ lokaldrive login
 
 The command asks for the client ID, then the secret (hidden). The browser opens; once access is
 granted, the client and the login are stored in the system keyring, and later logins ask for
-nothing. `lokaldrive logout` revokes and forgets them. For scripts, `--client-id` and
-`--client-secret` (or `LOKALDRIVE_CLIENT_ID` and `LOKALDRIVE_CLIENT_SECRET`) skip the prompts.
+nothing. `lokaldrive logout` revokes and forgets them. For scripts, `--client-id` (or
+`LOKALDRIVE_CLIENT_ID`) and `LOKALDRIVE_CLIENT_SECRET` skip the prompts. The secret is never
+given on the command line: other users of the computer could read it there.

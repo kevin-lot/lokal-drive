@@ -45,6 +45,17 @@ the window's title).
   or drive.google.com), stayed in the file manager's trash too: it now leaves it, and a
   folder comes back with everything it held, without downloading it again.
 
+### Security
+
+- `lokaldrive login` no longer takes `--client-secret`: on the command line, other users of
+  the computer could read it (`ps`). The secret is asked for, hidden, or read from
+  `LOKALDRIVE_CLIENT_SECRET`, as the window does.
+- During the sign-in, another program on the computer can no longer block or cancel it: a
+  wrong `state` or a silent connection to the local port is ignored.
+- `credentials.json` (when there is no keyring) is written through a fresh temporary file,
+  never one left in place or a link, in a folder only you can enter.
+- Tokens never show in debug output.
+
 ## [0.1.0] - 2026-12-02
 
 First release: on-demand Google Drive for Linux, replacing rclone.
