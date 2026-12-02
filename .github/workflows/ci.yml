@@ -1,7 +1,16 @@
-# Keys and lists are in alphabetical order; steps keep their execution order.
+# Keys are in alphabetical order, except: `jobs` is the last top-level key, and a job comes after
+# the jobs in its needs. Steps keep their execution order.
 
 env:
+  # Incremental builds only help a developer: in the CI they make the cache larger.
+  CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: always
+
+name: CI
+
+on:
+  pull_request:
+  push:
 
 jobs:
   # Format, lint (clippy), tests (the extension too) on each target distribution,
@@ -15,10 +24,17 @@ jobs:
         run: ${{ matrix.setup }}
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
-      # Downloaded and compiled crates, kept between runs; after mise, whose Rust it keys on.
-      - uses: Swatinem/rust-cache@v2
+      # Cargo's downloads and the compiled crates, kept between runs; after mise, whose Rust
+      # version is in the key (mise.toml).
+      - uses: actions/cache@v6
         with:
-          key: ${{ matrix.distro }}
+          key: cargo-${{ matrix.distro }}-${{ hashFiles('Cargo.lock', 'mise.toml') }}
+          path: |
+            ~/.cargo/git/db
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            target
+          restore-keys: cargo-${{ matrix.distro }}-
       - name: Check
         run: mise run check
     strategy:
@@ -35,41 +51,6 @@ jobs:
             image: docker.io/library/ubuntu:24.04
             setup: apt-get -qq update && apt-get -qq install -y build-essential ca-certificates curl git libadwaita-1-dev libgtk-4-dev python3
 
-  # The packages installed in a clean official image of their distribution, as a user gets them:
-  # from the signed repositories, with dnf or apt checking the signatures.
-  install:
-    container: ${{ matrix.image }}
-    name: install (${{ matrix.format }})
-    needs: [repo]
-    runs-on: ubuntu-latest
-    steps:
-      - name: System packages
-        run: ${{ matrix.setup }}
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with:
-          name: repo
-          path: packaging/repo
-      # Tasks only: nothing is compiled here.
-      - uses: jdx/mise-action@v5
-        with:
-          install: false
-      - name: Install and check
-        env:
-          FROM_REPO: 1
-          MISE_TASK_RUN_AUTO_INSTALL: false
-        run: mise run install-test
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - format: deb
-            image: docker.io/library/debian:stable
-            setup: apt-get -qq update && apt-get -qq install -y ca-certificates curl
-          - format: rpm
-            image: registry.fedoraproject.org/fedora:latest
-            setup: dnf -y -q install curl
-
   # Real FUSE mounts and the whole daemon: needs /dev/fuse, available on the GitHub runner itself.
   fuse:
     runs-on: ubuntu-latest
@@ -81,7 +62,15 @@ jobs:
           sudo apt-get -qq install -y dbus fuse3
           sudo chmod 666 /dev/fuse
       - uses: jdx/mise-action@v5
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/cache@v6
+        with:
+          key: cargo-fuse-${{ hashFiles('Cargo.lock', 'mise.toml') }}
+          path: |
+            ~/.cargo/git/db
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            target
+          restore-keys: cargo-fuse-
       - name: Mount tests
         run: mise run fuse
 
@@ -118,7 +107,6 @@ jobs:
       matrix:
         format: [deb, rpm]
 
-
   # The dnf and apt repositories of the packages, signed with a throwaway key: the Pages
   # workflow builds the same with the real one, on each release.
   repo:
@@ -144,8 +132,37 @@ jobs:
           name: repo
           path: packaging/repo
 
-name: CI
-
-on:
-  pull_request:
-  push:
+  # The packages installed in a clean official image of their distribution, as a user gets them:
+  # from the signed repositories, with dnf or apt checking the signatures.
+  install:
+    container: ${{ matrix.image }}
+    name: install (${{ matrix.format }})
+    needs: [repo]
+    runs-on: ubuntu-latest
+    steps:
+      - name: System packages
+        run: ${{ matrix.setup }}
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: repo
+          path: packaging/repo
+      # Tasks only: nothing is compiled here.
+      - uses: jdx/mise-action@v5
+        with:
+          install: false
+      - name: Install and check
+        env:
+          FROM_REPO: 1
+          MISE_TASK_RUN_AUTO_INSTALL: false
+        run: mise run install-test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - format: deb
+            image: docker.io/library/debian:stable
+            setup: apt-get -qq update && apt-get -qq install -y ca-certificates curl
+          - format: rpm
+            image: registry.fedoraproject.org/fedora:latest
+            setup: dnf -y -q install curl

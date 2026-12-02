@@ -1,11 +1,24 @@
 # Publishes the dnf and apt repositories on GitHub Pages for each release, so that
 # `dnf upgrade` and `apt upgrade` find it (docs/manual.md). One-time setup: CONTRIBUTING.md,
 # "Release".
-# Keys and lists are in alphabetical order; steps keep their execution order.
+# Keys are in alphabetical order, except: `jobs` is the last top-level key, and a job comes after
+# the jobs in its needs. Steps keep their execution order.
 
 concurrency:
   cancel-in-progress: false
   group: pages
+
+name: Pages
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+  pages: write
 
 jobs:
   publish:
@@ -33,15 +46,3 @@ jobs:
           path: packaging/repo
       - id: deploy
         uses: actions/deploy-pages@v5
-
-name: Pages
-
-on:
-  release:
-    types: [published]
-  workflow_dispatch:
-
-permissions:
-  contents: read
-  id-token: write
-  pages: write
