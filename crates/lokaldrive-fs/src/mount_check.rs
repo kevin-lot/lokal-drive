@@ -20,60 +20,60 @@ const TTL: Duration = Duration::ZERO;
 /// Why FUSE is unusable for this user.
 #[derive(Debug, thiserror::Error)]
 pub enum MountCheckError {
+    #[error("data read through the FUSE mount is corrupted")]
+    DataMismatch,
     #[error("cannot mount a FUSE filesystem: {0} (is the fuse3 package installed?)")]
     Mount(#[source] io::Error),
     #[error("cannot read through the FUSE mount: {0}")]
     Read(#[source] io::Error),
-    #[error("data read through the FUSE mount is corrupted")]
-    DataMismatch,
-    #[error("cannot unmount the FUSE filesystem: {0}")]
-    Unmount(#[source] io::Error),
     #[error("cannot prepare the check directory: {0}")]
     Setup(#[from] io::Error),
+    #[error("cannot unmount the FUSE filesystem: {0}")]
+    Unmount(#[source] io::Error),
 }
 
 struct CheckFs {
-    uid: u32,
     gid: u32,
     mounted_at: SystemTime,
+    uid: u32,
 }
 
 impl CheckFs {
     fn attr(&self, ino: INodeNo) -> FileAttr {
         let (kind, size, perm, nlink) = shape(ino);
         FileAttr {
-            ino,
-            size,
-            blocks: size.div_ceil(512),
             atime: self.mounted_at,
-            mtime: self.mounted_at,
-            ctime: self.mounted_at,
-            crtime: self.mounted_at,
-            kind,
-            perm,
-            nlink,
-            uid: self.uid,
-            gid: self.gid,
-            rdev: 0,
-            flags: 0,
             blksize: 4096,
+            blocks: size.div_ceil(512),
+            crtime: self.mounted_at,
+            ctime: self.mounted_at,
+            flags: 0,
+            gid: self.gid,
+            ino,
+            kind,
+            mtime: self.mounted_at,
+            nlink,
+            perm,
+            rdev: 0,
+            size,
+            uid: self.uid,
         }
     }
 }
 
 impl Filesystem for CheckFs {
-    fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
-        if parent != INodeNo::ROOT || name != FILE_NAME {
-            return reply.error(Errno::ENOENT);
-        }
-        reply.entry(&TTL, &self.attr(FILE_INO), fuser::Generation(0));
-    }
-
     fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
         if ino != INodeNo::ROOT && ino != FILE_INO {
             return reply.error(Errno::ENOENT);
         }
         reply.attr(&TTL, &self.attr(ino));
+    }
+
+    fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
+        if parent != INodeNo::ROOT || name != FILE_NAME {
+            return reply.error(Errno::ENOENT);
+        }
+        reply.entry(&TTL, &self.attr(FILE_INO), fuser::Generation(0));
     }
 
     fn read(
@@ -106,9 +106,9 @@ pub fn check() -> Result<(), MountCheckError> {
     let owner = std::fs::metadata(&mount_point)?;
 
     let fs = CheckFs {
-        uid: std::os::unix::fs::MetadataExt::uid(&owner),
         gid: std::os::unix::fs::MetadataExt::gid(&owner),
         mounted_at: SystemTime::now(),
+        uid: std::os::unix::fs::MetadataExt::uid(&owner),
     };
     let mut config = Config::default();
     config

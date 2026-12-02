@@ -21,34 +21,53 @@ const CLIENT_SUFFIX: &str = ".apps.googleusercontent.com";
 /// answers yes, so the window falls back to starting the service as before.
 pub async fn logged_in() -> bool {
     match lokaldrive(&["account", "--json"], &[]).await {
+        Err(_) => true,
         Ok(out) => serde_json::from_str::<serde_json::Value>(&out)
             .ok()
             .and_then(|v| v["logged_in"].as_bool())
             .unwrap_or(true),
-        Err(_) => true,
     }
 }
 
 /// Runs the assistant in `toolbar` until the service is set up and starting.
 pub async fn run(
+    toasts: &adw::ToastOverlay,
     toolbar: &adw::ToolbarView,
     window: &adw::ApplicationWindow,
-    toasts: &adw::ToastOverlay,
 ) {
     let (mut client_id, mut client_secret) = client_page(toolbar).await;
     loop {
-        match sign_in(toolbar, &client_id, &client_secret).await {
-            Ok(email) => {
-                folder_page(toolbar, window, toasts, &email).await;
-                return;
-            }
+        match sign_in(&client_id, &client_secret, toolbar).await {
             Err(error) => {
-                if !failed_sign_in(toolbar, &error).await {
+                if !failed_sign_in(&error, toolbar).await {
                     (client_id, client_secret) = client_page(toolbar).await;
                 }
             }
+            Ok(email) => {
+                folder_page(&email, toasts, toolbar, window).await;
+                return;
+            }
         }
     }
+}
+
+/// Waits for one click on `button`.
+async fn clicked(button: &gtk::Button) {
+    let (sender, receiver) = oneshot::channel::<()>();
+    let sender = RefCell::new(Some(sender));
+    let handler = button.connect_clicked(move |_| {
+        if let Some(sender) = sender.borrow_mut().take() {
+            let _ = sender.send(());
+        }
+    });
+    let _ = receiver.await;
+    button.disconnect(handler);
+}
+
+/// The two values look like a Google desktop client.
+fn client_ok(id: &str, secret: &str) -> bool {
+    let id = id.trim();
+    id.len() > CLIENT_SUFFIX.len() && id.ends_with(CLIENT_SUFFIX) && !secret.trim().is_empty()
 }
 
 /// Step 1: what the Google client is, where to create it, and its two values.
@@ -99,8 +118,7 @@ async fn client_page(toolbar: &adw::ToolbarView) -> (String, String) {
 
     let content = column(&[links.upcast_ref(), fields.upcast_ref(), next.upcast_ref()]);
     toolbar.set_content(Some(&page(
-        "dialog-password-symbolic",
-        tr("Connect your Google Drive", "Connectez votre Google Drive"),
+        &content,
         tr(
             "Lokal Drive uses your own free Google Cloud project: create its client once \
              (Desktop app type, about 5 minutes with the guide), then paste its two values.",
@@ -108,52 +126,34 @@ async fn client_page(toolbar: &adw::ToolbarView) -> (String, String) {
              une fois (type « Application de bureau », environ 5 minutes avec le guide), puis \
              collez ses deux valeurs.",
         ),
-        &content,
+        "dialog-password-symbolic",
+        tr("Connect your Google Drive", "Connectez votre Google Drive"),
     )));
     clicked(&next).await;
     (id.text().trim().to_owned(), secret.text().trim().to_owned())
 }
 
-/// Step 2: `lokaldrive login` opens the browser; answers the account's address.
-async fn sign_in(
-    toolbar: &adw::ToolbarView,
-    client_id: &str,
-    client_secret: &str,
-) -> Result<String, String> {
-    let spinner = gtk::Spinner::builder()
-        .spinning(true)
-        .width_request(32)
-        .height_request(32)
-        .halign(gtk::Align::Center)
-        .build();
-    toolbar.set_content(Some(&page(
-        "web-browser-symbolic",
-        tr(
-            "Allow access in your browser",
-            "Autorisez l'accès dans le navigateur",
-        ),
-        tr(
-            "Your browser opened Google's sign-in page. Choose your account and allow Lokal \
-             Drive; with an app in Testing, Google warns that it is not verified: continue.",
-            "Le navigateur a ouvert la page de connexion de Google. Choisissez votre compte et \
-             autorisez Lokal Drive ; avec une application en mode Test, Google prévient qu'elle \
-             n'est pas validée : continuez.",
-        ),
-        &spinner,
-    )));
-    let out = lokaldrive(
-        &["login"],
-        &[
-            ("LOKALDRIVE_CLIENT_ID", client_id),
-            ("LOKALDRIVE_CLIENT_SECRET", client_secret),
-        ],
-    )
-    .await?;
-    Ok(connected_as(&out).unwrap_or_default())
+fn column(children: &[&gtk::Widget]) -> gtk::Box {
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 24);
+    for child in children {
+        column.append(*child);
+    }
+    column
+}
+
+/// The address in `lokaldrive login`'s last line: "Connected as me@example.com. Credentials…".
+fn connected_as(out: &str) -> Option<String> {
+    let line = out.lines().rev().find(|l| l.starts_with("Connected as "))?;
+    let rest = line.strip_prefix("Connected as ")?;
+    Some(rest.split(". ").next()?.trim_end_matches('.').to_owned())
+}
+
+fn default_folder() -> PathBuf {
+    glib::home_dir().join("GoogleDrive")
 }
 
 /// The sign-in failed: answers `true` to try again with the same client, `false` to go back.
-async fn failed_sign_in(toolbar: &adw::ToolbarView, error: &str) -> bool {
+async fn failed_sign_in(error: &str, toolbar: &adw::ToolbarView) -> bool {
     let again = suggested(tr("Try again", "Réessayer"));
     let back = gtk::Button::builder()
         .label(tr("Change the client", "Changer de client"))
@@ -166,10 +166,10 @@ async fn failed_sign_in(toolbar: &adw::ToolbarView, error: &str) -> bool {
     buttons.append(&back);
     buttons.append(&again);
     toolbar.set_content(Some(&page(
+        &buttons,
+        error,
         "dialog-warning-symbolic",
         tr("The sign-in did not work", "La connexion n'a pas abouti"),
-        error,
-        &buttons,
     )));
     let (sender, receiver) = oneshot::channel();
     let sender = Rc::new(RefCell::new(Some(sender)));
@@ -186,10 +186,10 @@ async fn failed_sign_in(toolbar: &adw::ToolbarView, error: &str) -> bool {
 
 /// Step 3: the folder and writing, then `lokaldrive setup` and `lokaldrive install`.
 async fn folder_page(
+    email: &str,
+    toasts: &adw::ToastOverlay,
     toolbar: &adw::ToolbarView,
     window: &adw::ApplicationWindow,
-    toasts: &adw::ToastOverlay,
-    email: &str,
 ) {
     let folder = Rc::new(RefCell::new(default_folder()));
     let row = adw::ActionRow::builder()
@@ -240,18 +240,13 @@ async fn folder_page(
     let finish = suggested(tr("Start Lokal Drive", "Démarrer Lokal Drive"));
     let content = column(&[group.upcast_ref(), finish.upcast_ref()]);
     let signed_in = signed_in(email);
-    toolbar.set_content(Some(&page(
-        "folder-remote-symbolic",
-        tr("Where should your Drive appear?", "Où faire apparaître votre Drive ?"),
-        &format!(
+    toolbar.set_content(Some(&page(&content, &format!(
             "{signed_in} {}",
             tr(
                 "An empty or new folder; nothing is downloaded until you open a file or choose to keep it on this device.",
                 "Un dossier vide ou nouveau ; rien n'est téléchargé tant que vous n'ouvrez pas un fichier ou ne choisissez pas de le garder sur cet appareil.",
             )
-        ),
-        &content,
-    )));
+        ), "folder-remote-symbolic", tr("Where should your Drive appear?", "Où faire apparaître votre Drive ?"))));
     loop {
         clicked(&finish).await;
         let path = folder.borrow().display().to_string();
@@ -260,8 +255,8 @@ async fn folder_page(
             args.push("--read-only");
         }
         match lokaldrive(&args, &[]).await {
-            Ok(_) => break,
             Err(e) => toasts.add_toast(adw::Toast::new(&e)),
+            Ok(_) => break,
         }
     }
     // Enables the service for this user and starts it. The first listing takes a while: the
@@ -269,29 +264,15 @@ async fn folder_page(
     crate::run_lokaldrive("install");
 }
 
-/// "Connected as me@example.com.", or without the address when it is unknown.
-fn signed_in(email: &str) -> String {
-    if email.is_empty() {
-        return tr("Connected to Google.", "Connecté à Google.").to_owned();
-    }
-    format!("{} {email}.", tr("Connected as", "Connecté en tant que"))
-}
-
-fn default_folder() -> PathBuf {
-    glib::home_dir().join("GoogleDrive")
-}
-
-/// The two values look like a Google desktop client.
-fn client_ok(id: &str, secret: &str) -> bool {
-    let id = id.trim();
-    id.len() > CLIENT_SUFFIX.len() && id.ends_with(CLIENT_SUFFIX) && !secret.trim().is_empty()
-}
-
-/// The address in `lokaldrive login`'s last line: "Connected as me@example.com. Credentials…".
-fn connected_as(out: &str) -> Option<String> {
-    let line = out.lines().rev().find(|l| l.starts_with("Connected as "))?;
-    let rest = line.strip_prefix("Connected as ")?;
-    Some(rest.split(". ").next()?.trim_end_matches('.').to_owned())
+/// The meaningful line of a failed command's error output.
+fn last_error_line(err: &str) -> String {
+    err.lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .map_or_else(
+            || tr("Lokal Drive failed", "Lokal Drive a échoué").to_owned(),
+            |l| l.trim().trim_start_matches("Error: ").to_owned(),
+        )
 }
 
 /// Runs `lokaldrive` with `args` and extra environment; its output, or its error message.
@@ -317,23 +298,72 @@ async fn lokaldrive(args: &[&str], env: &[(&str, &str)]) -> Result<String, Strin
     Ok(out.map_or_default(|s| s.to_string()))
 }
 
-/// The meaningful line of a failed command's error output.
-fn last_error_line(err: &str) -> String {
-    err.lines()
-        .rev()
-        .find(|l| !l.trim().is_empty())
-        .map_or_else(
-            || tr("Lokal Drive failed", "Lokal Drive a échoué").to_owned(),
-            |l| l.trim().trim_start_matches("Error: ").to_owned(),
-        )
-}
-
 fn open_uri(uri: &str) {
     gtk::UriLauncher::new(uri).launch(gtk::Window::NONE, gio::Cancellable::NONE, |result| {
         if let Err(e) = result {
             eprintln!("cannot open the link: {e}");
         }
     });
+}
+
+fn page(
+    child: &impl IsA<gtk::Widget>,
+    description: &str,
+    icon: &str,
+    title: &str,
+) -> adw::StatusPage {
+    adw::StatusPage::builder()
+        .icon_name(icon)
+        .title(title)
+        .description(glib::markup_escape_text(description).as_str())
+        .child(child)
+        .build()
+}
+
+/// Step 2: `lokaldrive login` opens the browser; answers the account's address.
+async fn sign_in(
+    client_id: &str,
+    client_secret: &str,
+    toolbar: &adw::ToolbarView,
+) -> Result<String, String> {
+    let spinner = gtk::Spinner::builder()
+        .spinning(true)
+        .width_request(32)
+        .height_request(32)
+        .halign(gtk::Align::Center)
+        .build();
+    toolbar.set_content(Some(&page(
+        &spinner,
+        tr(
+            "Your browser opened Google's sign-in page. Choose your account and allow Lokal \
+             Drive; with an app in Testing, Google warns that it is not verified: continue.",
+            "Le navigateur a ouvert la page de connexion de Google. Choisissez votre compte et \
+             autorisez Lokal Drive ; avec une application en mode Test, Google prévient qu'elle \
+             n'est pas validée : continuez.",
+        ),
+        "web-browser-symbolic",
+        tr(
+            "Allow access in your browser",
+            "Autorisez l'accès dans le navigateur",
+        ),
+    )));
+    let out = lokaldrive(
+        &["login"],
+        &[
+            ("LOKALDRIVE_CLIENT_ID", client_id),
+            ("LOKALDRIVE_CLIENT_SECRET", client_secret),
+        ],
+    )
+    .await?;
+    Ok(connected_as(&out).unwrap_or_default())
+}
+
+/// "Connected as me@example.com.", or without the address when it is unknown.
+fn signed_in(email: &str) -> String {
+    if email.is_empty() {
+        return tr("Connected to Google.", "Connecté à Google.").to_owned();
+    }
+    format!("{} {email}.", tr("Connected as", "Connecté en tant que"))
 }
 
 fn suggested(label: &str) -> gtk::Button {
@@ -344,44 +374,17 @@ fn suggested(label: &str) -> gtk::Button {
         .build()
 }
 
-fn column(children: &[&gtk::Widget]) -> gtk::Box {
-    let column = gtk::Box::new(gtk::Orientation::Vertical, 24);
-    for child in children {
-        column.append(*child);
-    }
-    column
-}
-
-fn page(
-    icon: &str,
-    title: &str,
-    description: &str,
-    child: &impl IsA<gtk::Widget>,
-) -> adw::StatusPage {
-    adw::StatusPage::builder()
-        .icon_name(icon)
-        .title(title)
-        .description(glib::markup_escape_text(description).as_str())
-        .child(child)
-        .build()
-}
-
-/// Waits for one click on `button`.
-async fn clicked(button: &gtk::Button) {
-    let (sender, receiver) = oneshot::channel::<()>();
-    let sender = RefCell::new(Some(sender));
-    let handler = button.connect_clicked(move |_| {
-        if let Some(sender) = sender.borrow_mut().take() {
-            let _ = sender.send(());
-        }
-    });
-    let _ = receiver.await;
-    button.disconnect(handler);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn errors_show_their_last_line_without_prefix() {
+        assert_eq!(
+            last_error_line("warning\nError: timed out waiting for the browser\n\n"),
+            "timed out waiting for the browser"
+        );
+    }
 
     #[test]
     fn only_desktop_client_ids_are_accepted() {
@@ -400,13 +403,5 @@ mod tests {
                    Connected as me@example.com. Credentials stored in the system keyring.\n";
         assert_eq!(connected_as(out).as_deref(), Some("me@example.com"));
         assert_eq!(connected_as("nothing"), None);
-    }
-
-    #[test]
-    fn errors_show_their_last_line_without_prefix() {
-        assert_eq!(
-            last_error_line("warning\nError: timed out waiting for the browser\n\n"),
-            "timed out waiting for the browser"
-        );
     }
 }

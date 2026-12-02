@@ -18,36 +18,41 @@ use crate::{Error, Result};
 const KEYRING_SERVICE: &str = "lokaldrive";
 const KEYRING_USER: &str = "google-drive";
 
-/// Everything needed to obtain access tokens without user interaction.
-#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct StoredCredentials {
-    pub client: ClientCredentials,
-    pub refresh_token: String,
-}
-
-impl std::fmt::Debug for StoredCredentials {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("StoredCredentials")
-            .field("client", &self.client)
-            .field("refresh_token", &"<redacted>")
-            .finish()
-    }
-}
-
 /// Where credentials are kept.
 pub enum CredentialStore {
-    Keyring(KeyringEntry),
     File(PathBuf),
+    Keyring(KeyringEntry),
 }
 
 impl CredentialStore {
+    pub fn delete(&self) -> Result<()> {
+        match self {
+            Self::File(path) => match fs::remove_file(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+                _ => Ok(()),
+            },
+            Self::Keyring(entry) => match entry.delete_credential() {
+                Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
+                Err(e) => Err(Error::Credentials(e.to_string())),
+            },
+        }
+    }
+
+    /// Human-readable location, for status output.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        match self {
+            Self::File(path) => path.display().to_string(),
+            Self::Keyring(_) => "system keyring (Secret Service)".to_owned(),
+        }
+    }
+
     /// Uses the Secret Service when reachable, otherwise the given file.
     ///
     /// Blocking (D-Bus round trips): call from a blocking context.
     #[must_use]
     pub fn detect(fallback_file: PathBuf) -> Self {
         match Self::keyring() {
-            Ok(store) => store,
             Err(e) => {
                 tracing::warn!(
                     "Secret Service unavailable ({e}); storing credentials in {}",
@@ -55,6 +60,39 @@ impl CredentialStore {
                 );
                 Self::File(fallback_file)
             }
+            Ok(store) => store,
+        }
+    }
+
+    pub fn load(&self) -> Result<Option<StoredCredentials>> {
+        let json = match self {
+            Self::File(path) => match fs::read_to_string(path) {
+                Ok(json) => {
+                    warn_if_readable_by_others(path);
+                    json
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(e.into()),
+            },
+            Self::Keyring(entry) => match entry.get_password() {
+                Ok(json) => json,
+                Err(keyring_core::Error::NoEntry) => return Ok(None),
+                Err(e) => return Err(Error::Credentials(e.to_string())),
+            },
+        };
+        serde_json::from_str(&json)
+            .map(Some)
+            .map_err(|e| Error::Credentials(format!("corrupted credentials: {e}")))
+    }
+
+    pub fn save(&self, credentials: &StoredCredentials) -> Result<()> {
+        let json =
+            serde_json::to_string(credentials).map_err(|e| Error::Credentials(e.to_string()))?;
+        match self {
+            Self::File(path) => write_private(json.as_bytes(), path),
+            Self::Keyring(entry) => entry
+                .set_password(&json)
+                .map_err(|e| Error::Credentials(e.to_string())),
         }
     }
 
@@ -71,67 +109,13 @@ impl CredentialStore {
             Err(e) => Err(Error::Credentials(e.to_string())),
         }
     }
-
-    /// Human-readable location, for status output.
-    #[must_use]
-    pub fn describe(&self) -> String {
-        match self {
-            Self::Keyring(_) => "system keyring (Secret Service)".to_owned(),
-            Self::File(path) => path.display().to_string(),
-        }
-    }
-
-    pub fn load(&self) -> Result<Option<StoredCredentials>> {
-        let json = match self {
-            Self::Keyring(entry) => match entry.get_password() {
-                Ok(json) => json,
-                Err(keyring_core::Error::NoEntry) => return Ok(None),
-                Err(e) => return Err(Error::Credentials(e.to_string())),
-            },
-            Self::File(path) => match fs::read_to_string(path) {
-                Ok(json) => {
-                    warn_if_readable_by_others(path);
-                    json
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-                Err(e) => return Err(e.into()),
-            },
-        };
-        serde_json::from_str(&json)
-            .map(Some)
-            .map_err(|e| Error::Credentials(format!("corrupted credentials: {e}")))
-    }
-
-    pub fn save(&self, credentials: &StoredCredentials) -> Result<()> {
-        let json =
-            serde_json::to_string(credentials).map_err(|e| Error::Credentials(e.to_string()))?;
-        match self {
-            Self::Keyring(entry) => entry
-                .set_password(&json)
-                .map_err(|e| Error::Credentials(e.to_string())),
-            Self::File(path) => write_private(path, json.as_bytes()),
-        }
-    }
-
-    pub fn delete(&self) -> Result<()> {
-        match self {
-            Self::Keyring(entry) => match entry.delete_credential() {
-                Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
-                Err(e) => Err(Error::Credentials(e.to_string())),
-            },
-            Self::File(path) => match fs::remove_file(path) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-                _ => Ok(()),
-            },
-        }
-    }
 }
 
 impl std::fmt::Debug for CredentialStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Keyring(_) => f.write_str("Keyring"),
             Self::File(path) => f.debug_tuple("File").field(path).finish(),
+            Self::Keyring(_) => f.write_str("Keyring"),
         }
     }
 }
@@ -140,14 +124,6 @@ impl std::fmt::Debug for CredentialStore {
 /// dropped, which panics when the last owner is an async task ("Cannot start a runtime from
 /// within a runtime").
 pub struct KeyringEntry(Option<Entry>);
-
-impl std::ops::Deref for KeyringEntry {
-    type Target = Entry;
-
-    fn deref(&self) -> &Entry {
-        self.0.as_ref().expect("present until dropped")
-    }
-}
 
 impl Drop for KeyringEntry {
     fn drop(&mut self) {
@@ -158,9 +134,44 @@ impl Drop for KeyringEntry {
     }
 }
 
+impl std::ops::Deref for KeyringEntry {
+    type Target = Entry;
+
+    fn deref(&self) -> &Entry {
+        self.0.as_ref().expect("present until dropped")
+    }
+}
+
+/// Everything needed to obtain access tokens without user interaction.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StoredCredentials {
+    pub client: ClientCredentials,
+    pub refresh_token: String,
+}
+
+impl std::fmt::Debug for StoredCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredCredentials")
+            .field("client", &self.client)
+            .field("refresh_token", &"<redacted>")
+            .finish()
+    }
+}
+
+fn warn_if_readable_by_others(path: &Path) {
+    if let Ok(meta) = fs::metadata(path)
+        && meta.permissions().mode() & 0o077 != 0
+    {
+        tracing::warn!(
+            "{} is accessible by other users; run `chmod 600` on it",
+            path.display()
+        );
+    }
+}
+
 /// Writes `data` atomically to a file only the owner can read, in a folder only the owner can
 /// enter when this creates it.
-fn write_private(path: &Path, data: &[u8]) -> Result<()> {
+fn write_private(data: &[u8], path: &Path) -> Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     fs::DirBuilder::new()
         .recursive(true)
@@ -183,64 +194,9 @@ fn write_private(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn warn_if_readable_by_others(path: &Path) {
-    if let Ok(meta) = fs::metadata(path)
-        && meta.permissions().mode() & 0o077 != 0
-    {
-        tracing::warn!(
-            "{} is accessible by other users; run `chmod 600` on it",
-            path.display()
-        );
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// `lokaldrive account` and `ls` panicked when releasing the store in async code.
-    #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "needs the session's keyring"]
-    async fn the_keyring_store_can_be_released_inside_async_code() {
-        let dir = tempfile::tempdir().unwrap();
-        let fallback = dir.path().join("credentials.json");
-        let store = tokio::task::spawn_blocking(move || CredentialStore::detect(fallback))
-            .await
-            .unwrap();
-        assert!(matches!(store, CredentialStore::Keyring(_)), "{store:?}");
-        drop(store);
-    }
-
-    fn sample() -> StoredCredentials {
-        StoredCredentials {
-            client: ClientCredentials {
-                client_id: "id".to_owned(),
-                client_secret: "cs".to_owned(),
-            },
-            refresh_token: "rt".to_owned(),
-        }
-    }
-
-    #[test]
-    fn file_store_round_trips_with_private_permissions() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("nested/credentials.json");
-        let store = CredentialStore::File(path.clone());
-
-        assert_eq!(store.load().unwrap(), None);
-        store.save(&sample()).unwrap();
-        assert_eq!(store.load().unwrap(), Some(sample()));
-        assert_eq!(
-            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        let folder = fs::metadata(dir.path().join("nested")).unwrap();
-        assert_eq!(folder.permissions().mode() & 0o777, 0o700);
-
-        store.delete().unwrap();
-        assert_eq!(store.load().unwrap(), None);
-        store.delete().unwrap();
-    }
 
     #[test]
     fn a_link_left_in_place_of_the_temporary_file_is_not_followed() {
@@ -272,5 +228,49 @@ mod tests {
     fn debug_output_redacts_secrets() {
         let debug = format!("{:?}", sample());
         assert!(!debug.contains("\"rt\"") && !debug.contains("\"cs\""));
+    }
+
+    #[test]
+    fn file_store_round_trips_with_private_permissions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested/credentials.json");
+        let store = CredentialStore::File(path.clone());
+
+        assert_eq!(store.load().unwrap(), None);
+        store.save(&sample()).unwrap();
+        assert_eq!(store.load().unwrap(), Some(sample()));
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let folder = fs::metadata(dir.path().join("nested")).unwrap();
+        assert_eq!(folder.permissions().mode() & 0o777, 0o700);
+
+        store.delete().unwrap();
+        assert_eq!(store.load().unwrap(), None);
+        store.delete().unwrap();
+    }
+
+    fn sample() -> StoredCredentials {
+        StoredCredentials {
+            client: ClientCredentials {
+                client_id: "id".to_owned(),
+                client_secret: "cs".to_owned(),
+            },
+            refresh_token: "rt".to_owned(),
+        }
+    }
+
+    /// `lokaldrive account` and `ls` panicked when releasing the store in async code.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs the session's keyring"]
+    async fn the_keyring_store_can_be_released_inside_async_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let fallback = dir.path().join("credentials.json");
+        let store = tokio::task::spawn_blocking(move || CredentialStore::detect(fallback))
+            .await
+            .unwrap();
+        assert!(matches!(store, CredentialStore::Keyring(_)), "{store:?}");
+        drop(store);
     }
 }

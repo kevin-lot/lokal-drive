@@ -19,6 +19,24 @@ const SECRET_SERVICE: &str = "org.freedesktop.secrets";
 /// Shown by `status` and the window while the session's keyring has not appeared yet.
 pub const WAITING: &str = "waiting for the session's keyring";
 
+/// The login for the Drive client: from `file` when it exists (no desktop), else from the
+/// keyring once `present`; an error meanwhile, so the client simply tries again later.
+pub fn source(file: PathBuf, present: Arc<AtomicBool>) -> CredentialSource {
+    let keyring: Mutex<Option<CredentialStore>> = Mutex::default();
+    Arc::new(move || {
+        if file.exists() {
+            return CredentialStore::File(file.clone()).load();
+        }
+        if !present.load(Ordering::SeqCst) {
+            return Err(Error::NotYetAvailable(WAITING.to_owned()));
+        }
+        let mut store = keyring.lock().expect("keyring mutex poisoned");
+        store
+            .get_or_insert_with(|| CredentialStore::detect(file.clone()))
+            .load()
+    })
+}
+
 /// Whether the secret service is on the bus, kept up to date by its D-Bus announcements
 /// (`NameOwnerChanged`): no polling, no time limit.
 pub async fn watch() -> Arc<AtomicBool> {
@@ -55,24 +73,6 @@ pub async fn watch() -> Arc<AtomicBool> {
         }
     });
     present
-}
-
-/// The login for the Drive client: from `file` when it exists (no desktop), else from the
-/// keyring once `present`; an error meanwhile, so the client simply tries again later.
-pub fn source(file: PathBuf, present: Arc<AtomicBool>) -> CredentialSource {
-    let keyring: Mutex<Option<CredentialStore>> = Mutex::default();
-    Arc::new(move || {
-        if file.exists() {
-            return CredentialStore::File(file.clone()).load();
-        }
-        if !present.load(Ordering::SeqCst) {
-            return Err(Error::NotYetAvailable(WAITING.to_owned()));
-        }
-        let mut store = keyring.lock().expect("keyring mutex poisoned");
-        store
-            .get_or_insert_with(|| CredentialStore::detect(file.clone()))
-            .load()
-    })
 }
 
 #[cfg(test)]

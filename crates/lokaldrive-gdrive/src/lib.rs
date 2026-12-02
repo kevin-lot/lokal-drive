@@ -13,31 +13,31 @@ pub use credentials::{CredentialStore, StoredCredentials};
 pub use drive::{CredentialSource, DriveClient, DriveFile};
 pub use trash::TrashedItem;
 
+pub type Result<T> = std::result::Result<T, Error>;
+
 /// Errors raised while talking to Google.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("HTTP request failed: {0}")]
-    Http(#[from] reqwest::Error),
+    #[error("ambiguous path: {count} items named {name:?} in the same folder")]
+    Ambiguous { count: usize, name: String },
     #[error("Google API error {status}: {message}")]
-    Api { status: u16, message: String },
-    #[error("OAuth error: {0}")]
-    OAuth(String),
+    Api { message: String, status: u16 },
     #[error("credential store error: {0}")]
     Credentials(String),
+    #[error("HTTP request failed: {0}")]
+    Http(#[from] reqwest::Error),
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("path not found: {0}")]
+    NotFound(String),
+    #[error("not logged in: run `lokaldrive login` first")]
+    NotLoggedIn,
     /// The login cannot be read yet, but will be (the session's keyring is starting).
     #[error("{0}")]
     NotYetAvailable(String),
-    #[error("not logged in: run `lokaldrive login` first")]
-    NotLoggedIn,
-    #[error("path not found: {0}")]
-    NotFound(String),
-    #[error("ambiguous path: {count} items named {name:?} in the same folder")]
-    Ambiguous { name: String, count: usize },
-    #[error("I/O error: {0}")]
-    Io(#[from] std::io::Error),
+    #[error("OAuth error: {0}")]
+    OAuth(String),
 }
-
-pub type Result<T> = std::result::Result<T, Error>;
 
 /// HTTP client shared by OAuth and Drive calls. The user agent carries no personal data.
 /// `version`: the program's, sent to Google in the `User-Agent`.

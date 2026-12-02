@@ -71,14 +71,10 @@ impl StatusPage {
         })
     }
 
-    pub fn widget(&self) -> &adw::PreferencesPage {
-        &self.page
-    }
-
     pub fn update(&self, status: &Status) {
         self.connection.set_subtitle(&connection(status));
         self.last_sync
-            .set_subtitle(&ago(status.last_sync, now_secs()));
+            .set_subtitle(&ago(now_secs(), status.last_sync));
         self.to_send.set_subtitle(&to_send(status));
         self.kept.set_subtitle(&kept(status));
         self.temporary.set_subtitle(&format!(
@@ -101,66 +97,20 @@ impl StatusPage {
         }
     }
 
-    /// Puts the "Needs attention" group on top, or removes it.
-    fn show_attention(&self, attention: &Attention) {
-        if let Some(old) = self.attention.take() {
-            self.page.remove(&old);
-        }
-        if attention.count() == 0 {
-            return;
-        }
-        let group = adw::PreferencesGroup::builder()
-            .title(tr("Needs attention", "À regarder"))
-            .build();
-        if let Some(count) = attention.deletions_paused {
-            group.add(&self.deletions_row(count));
-        }
-        for copy in &attention.conflicts {
-            group.add(&problem_row(
-                "dialog-warning-symbolic",
-                copy,
-                tr(
-                    "Edited on both sides: both versions are kept, yours under this name",
-                    "Modifié des deux côtés : les deux versions sont gardées, la vôtre sous ce nom",
-                ),
-            ));
-        }
-        for (name, error) in &attention.upload_failures {
-            group.add(&problem_row(
-                "network-error-symbolic",
-                name,
-                &format!("{} {error}", tr("Not sent yet:", "Pas encore envoyé :")),
-            ));
-        }
-        for (name, error) in &attention.pin_failures {
-            group.add(&problem_row(
-                "network-error-symbolic",
-                name,
-                &format!(
-                    "{} {error}",
-                    tr("Not downloaded yet:", "Pas encore téléchargé :")
-                ),
-            ));
-        }
-        // Groups are shown in the order they were added: put this one first again.
-        self.page.remove(&self.sync);
-        self.page.remove(&self.space);
-        self.page.add(&group);
-        self.page.add(&self.sync);
-        self.page.add(&self.space);
-        self.attention.replace(Some(group));
+    pub fn widget(&self) -> &adw::PreferencesPage {
+        &self.page
     }
 
     fn deletions_row(&self, count: usize) -> adw::ActionRow {
         let row = problem_row(
             "user-trash-symbolic",
-            &format!(
-                "{count} {}",
-                tr("deletions on hold", "suppressions en attente")
-            ),
             tr(
                 "More than the safety limit at once: check, then send them to the Drive trash",
                 "Plus que la limite de sécurité d'un coup : vérifiez, puis envoyez-les à la corbeille Drive",
+            ),
+            &format!(
+                "{count} {}",
+                tr("deletions on hold", "suppressions en attente")
             ),
         );
         let send = gtk::Button::builder()
@@ -183,53 +133,60 @@ impl StatusPage {
         row.add_suffix(&send);
         row
     }
-}
 
-fn row(title: &str) -> adw::ActionRow {
-    adw::ActionRow::builder().title(title).build()
-}
-
-fn problem_row(icon: &str, title: &str, subtitle: &str) -> adw::ActionRow {
-    let row = adw::ActionRow::builder()
-        .title(glib::markup_escape_text(title).as_str())
-        .subtitle(glib::markup_escape_text(subtitle).as_str())
-        .subtitle_lines(2)
-        .build();
-    row.add_prefix(&gtk::Image::from_icon_name(icon));
-    row
-}
-
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
-fn connection(status: &Status) -> String {
-    let link = link(status);
-    if !status.read_only {
-        return link.to_owned();
+    /// Puts the "Needs attention" group on top, or removes it.
+    fn show_attention(&self, attention: &Attention) {
+        if let Some(old) = self.attention.take() {
+            self.page.remove(&old);
+        }
+        if attention.count() == 0 {
+            return;
+        }
+        let group = adw::PreferencesGroup::builder()
+            .title(tr("Needs attention", "À regarder"))
+            .build();
+        if let Some(count) = attention.deletions_paused {
+            group.add(&self.deletions_row(count));
+        }
+        for copy in &attention.conflicts {
+            group.add(&problem_row(
+                "dialog-warning-symbolic",
+                tr(
+                    "Edited on both sides: both versions are kept, yours under this name",
+                    "Modifié des deux côtés : les deux versions sont gardées, la vôtre sous ce nom",
+                ),
+                copy,
+            ));
+        }
+        for (name, error) in &attention.upload_failures {
+            group.add(&problem_row(
+                "network-error-symbolic",
+                &format!("{} {error}", tr("Not sent yet:", "Pas encore envoyé :")),
+                name,
+            ));
+        }
+        for (name, error) in &attention.pin_failures {
+            group.add(&problem_row(
+                "network-error-symbolic",
+                &format!(
+                    "{} {error}",
+                    tr("Not downloaded yet:", "Pas encore téléchargé :")
+                ),
+                name,
+            ));
+        }
+        // Groups are shown in the order they were added: put this one first again.
+        self.page.remove(&self.sync);
+        self.page.remove(&self.space);
+        self.page.add(&group);
+        self.page.add(&self.sync);
+        self.page.add(&self.space);
+        self.attention.replace(Some(group));
     }
-    format!("{link} · {}", tr("read-only", "lecture seule"))
-}
-
-/// The state of the link to Google.
-fn link(status: &Status) -> &'static str {
-    if status.login_expired() {
-        return tr("Google login expired", "Connexion Google expirée");
-    }
-    if status.waiting_for_keyring() {
-        return tr("Waiting for the keyring", "En attente du trousseau");
-    }
-    either(
-        status.online,
-        tr("Online", "En ligne"),
-        tr("Offline", "Hors ligne"),
-    )
 }
 
 /// "just now", "2 min ago"…
-fn ago(then: Option<u64>, now: u64) -> String {
+fn ago(now: u64, then: Option<u64>) -> String {
     let Some(then) = then else {
         return tr("Not yet", "Pas encore").to_owned();
     };
@@ -244,20 +201,12 @@ fn ago(then: Option<u64>, now: u64) -> String {
     format!("{elapsed} ago")
 }
 
-fn to_send(status: &Status) -> String {
-    match status.pending() {
-        0 => tr("Nothing, all sent", "Rien, tout est envoyé").to_owned(),
-        1 => format!(
-            "{} ({})",
-            tr("1 change", "1 modification"),
-            glib::format_size(status.pending_upload_bytes)
-        ),
-        n => format!(
-            "{n} {} ({})",
-            tr("changes", "modifications"),
-            glib::format_size(status.pending_upload_bytes)
-        ),
+fn connection(status: &Status) -> String {
+    let link = link(status);
+    if !status.read_only {
+        return link.to_owned();
     }
+    format!("{link} · {}", tr("read-only", "lecture seule"))
 }
 
 fn kept(status: &Status) -> String {
@@ -278,18 +227,71 @@ fn kept(status: &Status) -> String {
     )
 }
 
+/// The state of the link to Google.
+fn link(status: &Status) -> &'static str {
+    if status.login_expired() {
+        return tr("Google login expired", "Connexion Google expirée");
+    }
+    if status.waiting_for_keyring() {
+        return tr("Waiting for the keyring", "En attente du trousseau");
+    }
+    either(
+        status.online,
+        tr("Offline", "Hors ligne"),
+        tr("Online", "En ligne"),
+    )
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn problem_row(icon: &str, subtitle: &str, title: &str) -> adw::ActionRow {
+    let row = adw::ActionRow::builder()
+        .title(glib::markup_escape_text(title).as_str())
+        .subtitle(glib::markup_escape_text(subtitle).as_str())
+        .subtitle_lines(2)
+        .build();
+    row.add_prefix(&gtk::Image::from_icon_name(icon));
+    row
+}
+
+fn row(title: &str) -> adw::ActionRow {
+    adw::ActionRow::builder().title(title).build()
+}
+
+fn to_send(status: &Status) -> String {
+    match status.pending() {
+        0 => tr("Nothing, all sent", "Rien, tout est envoyé").to_owned(),
+        1 => format!(
+            "{} ({})",
+            tr("1 change", "1 modification"),
+            glib::format_size(status.pending_upload_bytes)
+        ),
+        n => format!(
+            "{n} {} ({})",
+            tr("changes", "modifications"),
+            glib::format_size(status.pending_upload_bytes)
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn times_are_relative() {
-        // Tests run with the build environment's locale: compare in both languages.
-        let now = 10_000;
-        assert_eq!(ago(None, now), tr("Not yet", "Pas encore"));
-        assert_eq!(ago(Some(now - 5), now), tr("Just now", "À l'instant"));
-        assert_eq!(ago(Some(now - 125), now), tr("2 min ago", "il y a 2 min"));
-        assert_eq!(ago(Some(now - 7300), now), tr("2 h ago", "il y a 2 h"));
+    fn attention_counts_every_problem() {
+        let status = Status {
+            conflicts: vec!["a (conflict).txt".into()],
+            deletions_paused: Some(60),
+            upload_failures: vec![("b".into(), "quota".into())],
+            ..Status::default()
+        };
+        assert_eq!(status.attention().count(), 3);
+        assert_eq!(Status::default().attention().count(), 0);
     }
 
     #[test]
@@ -308,14 +310,12 @@ mod tests {
     }
 
     #[test]
-    fn attention_counts_every_problem() {
-        let status = Status {
-            conflicts: vec!["a (conflict).txt".into()],
-            deletions_paused: Some(60),
-            upload_failures: vec![("b".into(), "quota".into())],
-            ..Status::default()
-        };
-        assert_eq!(status.attention().count(), 3);
-        assert_eq!(Status::default().attention().count(), 0);
+    fn times_are_relative() {
+        // Tests run with the build environment's locale: compare in both languages.
+        let now = 10_000;
+        assert_eq!(ago(now, None), tr("Not yet", "Pas encore"));
+        assert_eq!(ago(now, Some(now - 5)), tr("Just now", "À l'instant"));
+        assert_eq!(ago(now, Some(now - 125)), tr("2 min ago", "il y a 2 min"));
+        assert_eq!(ago(now, Some(now - 7300)), tr("2 h ago", "il y a 2 h"));
     }
 }

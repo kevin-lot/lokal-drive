@@ -26,88 +26,41 @@ pub struct KeeperReport {
     pub last_pass: Option<SystemTime>,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum PinError {
+    #[error(transparent)]
+    Cache(#[from] CacheError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
 pub struct PinKeeper<R> {
-    store: Arc<Mutex<Store>>,
-    downloads: Arc<Downloads<R>>,
     concurrency: usize,
-    wake: Notify,
+    downloads: Arc<Downloads<R>>,
     report: Mutex<KeeperReport>,
+    store: Arc<Mutex<Store>>,
+    wake: Notify,
 }
 
 impl<R: RemoteDrive> PinKeeper<R> {
-    pub fn new(store: Arc<Mutex<Store>>, downloads: Arc<Downloads<R>>, concurrency: usize) -> Self {
+    pub fn new(concurrency: usize, downloads: Arc<Downloads<R>>, store: Arc<Mutex<Store>>) -> Self {
         Self {
-            store,
-            downloads,
             concurrency: concurrency.max(1),
-            wake: Notify::new(),
+            downloads,
             report: Mutex::default(),
-        }
-    }
-
-    fn store(&self) -> MutexGuard<'_, Store> {
-        self.store.lock().expect("store mutex poisoned")
-    }
-
-    /// Requests a pass (after remote changes or a pin).
-    pub fn wake(&self) {
-        self.wake.notify_one();
-    }
-
-    #[must_use]
-    pub fn report(&self) -> KeeperReport {
-        self.report.lock().expect("report mutex poisoned").clone()
-    }
-
-    /// Applies a pin setting and its immediate effect: `OnlineOnly` frees the content at once,
-    /// `Inherit` makes it evictable, `Pinned` schedules the downloads.
-    pub fn set_pin(&self, inode: Inode, pin: Pin) -> Result<(), PinError> {
-        self.store().set_pin(inode, pin)?;
-        match pin {
-            Pin::OnlineOnly => self.downloads.free(inode)?,
-            Pin::Inherit => self.downloads.evict(0)?,
-            Pin::Pinned => {}
-        }
-        self.wake();
-        Ok(())
-    }
-
-    /// Checks or unchecks "Always keep on this device", as in the file manager and the window.
-    pub fn set_kept(&self, inode: Inode, kept: bool) -> Result<(), PinError> {
-        if kept {
-            return self.set_pin(inode, Pin::Pinned);
-        }
-        let pin = {
-            let store = self.store();
-            let node = store.get(inode)?.ok_or(StoreError::UnknownNode(inode))?;
-            let parent_kept = match node.parent_inode {
-                Some(parent) => store.get(parent)?.is_some_and(|p| p.pinned),
-                None => false,
-            };
-            released(node.pin, parent_kept)
-        };
-        self.set_pin(inode, pin)
-    }
-
-    /// Runs passes forever: on every wake-up, and every `retry` to recover from failures.
-    pub async fn run(self: Arc<Self>, retry: Duration) {
-        loop {
-            self.pass().await;
-            tokio::select! {
-                () = self.wake.notified() => {}
-                () = tokio::time::sleep(retry) => {}
-            }
+            store,
+            wake: Notify::new(),
         }
     }
 
     /// Downloads every pinned file whose current content is missing.
     pub async fn pass(&self) -> KeeperReport {
         let missing = match self.store().pinned_missing() {
-            Ok(missing) => missing,
             Err(e) => {
                 tracing::error!("cannot list pinned files: {e}");
                 return self.report();
             }
+            Ok(missing) => missing,
         };
         if !missing.is_empty() {
             tracing::info!(files = missing.len(), "downloading pinned files");
@@ -147,14 +100,61 @@ impl<R: RemoteDrive> PinKeeper<R> {
         *self.report.lock().expect("report mutex poisoned") = report.clone();
         report
     }
-}
 
-#[derive(Debug, thiserror::Error)]
-pub enum PinError {
-    #[error(transparent)]
-    Store(#[from] StoreError),
-    #[error(transparent)]
-    Cache(#[from] CacheError),
+    #[must_use]
+    pub fn report(&self) -> KeeperReport {
+        self.report.lock().expect("report mutex poisoned").clone()
+    }
+
+    /// Runs passes forever: on every wake-up, and every `retry` to recover from failures.
+    pub async fn run(self: Arc<Self>, retry: Duration) {
+        loop {
+            self.pass().await;
+            tokio::select! {
+                () = self.wake.notified() => {}
+                () = tokio::time::sleep(retry) => {}
+            }
+        }
+    }
+
+    /// Checks or unchecks "Always keep on this device", as in the file manager and the window.
+    pub fn set_kept(&self, inode: Inode, kept: bool) -> Result<(), PinError> {
+        if kept {
+            return self.set_pin(inode, Pin::Pinned);
+        }
+        let pin = {
+            let store = self.store();
+            let node = store.get(inode)?.ok_or(StoreError::UnknownNode(inode))?;
+            let parent_kept = match node.parent_inode {
+                None => false,
+                Some(parent) => store.get(parent)?.is_some_and(|p| p.pinned),
+            };
+            released(node.pin, parent_kept)
+        };
+        self.set_pin(inode, pin)
+    }
+
+    /// Applies a pin setting and its immediate effect: `OnlineOnly` frees the content at once,
+    /// `Inherit` makes it evictable, `Pinned` schedules the downloads.
+    pub fn set_pin(&self, inode: Inode, pin: Pin) -> Result<(), PinError> {
+        self.store().set_pin(inode, pin)?;
+        match pin {
+            Pin::Inherit => self.downloads.evict(0)?,
+            Pin::OnlineOnly => self.downloads.free(inode)?,
+            Pin::Pinned => {}
+        }
+        self.wake();
+        Ok(())
+    }
+
+    /// Requests a pass (after remote changes or a pin).
+    pub fn wake(&self) {
+        self.wake.notify_one();
+    }
+
+    fn store(&self) -> MutexGuard<'_, Store> {
+        self.store.lock().expect("store mutex poisoned")
+    }
 }
 
 /// The setting that stops keeping an item: removing its own pin, unless its folder is kept
@@ -174,51 +174,13 @@ mod tests {
     use crate::testing::{FakeDrive, ROOT_ID};
 
     struct Fixture {
-        drive: Arc<FakeDrive>,
-        store: Arc<Mutex<Store>>,
-        keeper: PinKeeper<FakeDrive>,
         dir: tempfile::TempDir,
-    }
-
-    async fn fixture() -> Fixture {
-        let drive = Arc::new(FakeDrive::default());
-        let docs = drive.create_folder(ROOT_ID, "Documents");
-        drive.create_file(&docs, "a.txt", b"aaaa");
-        drive.create_file(&docs, "b.txt", b"bbbb");
-        drive.create_file(ROOT_ID, "other.txt", b"other");
-        let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
-        initial_sync(&*drive, &store).await.unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let downloads = Arc::new(
-            Downloads::new(
-                Arc::clone(&drive),
-                Arc::clone(&store),
-                dir.path().to_path_buf(),
-                1 << 20,
-                tokio::runtime::Handle::current(),
-            )
-            .unwrap(),
-        );
-        let keeper = PinKeeper::new(Arc::clone(&store), downloads, 2);
-        Fixture {
-            drive,
-            store,
-            keeper,
-            dir,
-        }
+        drive: Arc<FakeDrive>,
+        keeper: PinKeeper<FakeDrive>,
+        store: Arc<Mutex<Store>>,
     }
 
     impl Fixture {
-        fn inode(&self, path: &[&str]) -> Inode {
-            self.store
-                .lock()
-                .unwrap()
-                .resolve(path)
-                .unwrap()
-                .unwrap()
-                .inode
-        }
-
         fn cached(&self, path: &[&str]) -> bool {
             self.store
                 .lock()
@@ -228,32 +190,83 @@ mod tests {
                 .unwrap()
                 .is_cached()
         }
+
+        fn inode(&self, path: &[&str]) -> Inode {
+            self.store
+                .lock()
+                .unwrap()
+                .resolve(path)
+                .unwrap()
+                .unwrap()
+                .inode
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn failures_are_reported_and_retried() {
+        let f = fixture().await;
+        f.drive.fail_downloads(true);
+        f.keeper
+            .set_pin(f.inode(&["Documents"]), Pin::Pinned)
+            .unwrap();
+        let report = f.keeper.pass().await;
+        assert_eq!(report.downloaded, 0);
+        assert_eq!(report.failures.len(), 2);
+        assert_eq!(f.keeper.report(), report);
+
+        f.drive.fail_downloads(false);
+        assert_eq!(f.keeper.pass().await.downloaded, 2);
+    }
+
+    async fn fixture() -> Fixture {
+        let drive = Arc::new(FakeDrive::default());
+        let docs = drive.create_folder("Documents", ROOT_ID);
+        drive.create_file(b"aaaa", "a.txt", &docs);
+        drive.create_file(b"bbbb", "b.txt", &docs);
+        drive.create_file(b"other", "other.txt", ROOT_ID);
+        let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+        initial_sync(&*drive, &store).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let downloads = Arc::new(
+            Downloads::new(
+                dir.path().to_path_buf(),
+                tokio::runtime::Handle::current(),
+                1 << 20,
+                Arc::clone(&drive),
+                Arc::clone(&store),
+            )
+            .unwrap(),
+        );
+        let keeper = PinKeeper::new(2, downloads, Arc::clone(&store));
+        Fixture {
+            dir,
+            drive,
+            keeper,
+            store,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn freeing_deletes_local_content_at_once() {
+        let f = fixture().await;
+        let docs = f.inode(&["Documents"]);
+        f.keeper.set_pin(docs, Pin::Pinned).unwrap();
+        f.keeper.pass().await;
+        let blobs = || std::fs::read_dir(f.dir.path()).unwrap().count();
+        assert_eq!(blobs(), 2);
+
+        f.keeper.set_pin(docs, Pin::OnlineOnly).unwrap();
+        assert!(!f.cached(&["Documents", "a.txt"]));
+        assert_eq!(blobs(), 0);
+        assert_eq!(
+            f.keeper.pass().await.downloaded,
+            0,
+            "online-only content is not fetched"
+        );
     }
 
     fn pin_of(f: &Fixture, path: &[&str]) -> Pin {
         f.store.lock().unwrap().resolve(path).unwrap().unwrap().pin
-    }
-
-    #[test]
-    fn unchecking_follows_the_folder_again_unless_the_folder_is_kept() {
-        assert_eq!(released(Pin::Pinned, false), Pin::Inherit);
-        assert_eq!(released(Pin::Pinned, true), Pin::OnlineOnly);
-        assert_eq!(released(Pin::Inherit, true), Pin::OnlineOnly);
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn the_keep_box_pins_and_releases() {
-        let f = fixture().await;
-        let docs = f.inode(&["Documents"]);
-        let a = f.inode(&["Documents", "a.txt"]);
-        f.keeper.set_kept(docs, true).unwrap();
-        assert_eq!(pin_of(&f, &["Documents"]), Pin::Pinned);
-        // Inside the kept folder: unchecking frees the file.
-        f.keeper.set_kept(a, false).unwrap();
-        assert_eq!(pin_of(&f, &["Documents", "a.txt"]), Pin::OnlineOnly);
-        // The folder itself: back to following its parent.
-        f.keeper.set_kept(docs, false).unwrap();
-        assert_eq!(pin_of(&f, &["Documents"]), Pin::Inherit);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -276,7 +289,7 @@ mod tests {
             .unwrap()
             .unwrap()
             .file_id;
-        f.drive.create_file(&docs_id, "c.txt", b"cccc");
+        f.drive.create_file(b"cccc", "c.txt", &docs_id);
         let a_id = f
             .store
             .lock()
@@ -285,7 +298,7 @@ mod tests {
             .unwrap()
             .unwrap()
             .file_id;
-        f.drive.update_content(&a_id, b"a2");
+        f.drive.update_content(b"a2", &a_id);
         poll_changes(&*f.drive, &f.store).await.unwrap();
         assert!(!f.cached(&["Documents", "a.txt"]));
         assert_eq!(f.keeper.pass().await.downloaded, 2);
@@ -302,37 +315,24 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn failures_are_reported_and_retried() {
-        let f = fixture().await;
-        f.drive.fail_downloads(true);
-        f.keeper
-            .set_pin(f.inode(&["Documents"]), Pin::Pinned)
-            .unwrap();
-        let report = f.keeper.pass().await;
-        assert_eq!(report.downloaded, 0);
-        assert_eq!(report.failures.len(), 2);
-        assert_eq!(f.keeper.report(), report);
-
-        f.drive.fail_downloads(false);
-        assert_eq!(f.keeper.pass().await.downloaded, 2);
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn freeing_deletes_local_content_at_once() {
+    async fn the_keep_box_pins_and_releases() {
         let f = fixture().await;
         let docs = f.inode(&["Documents"]);
-        f.keeper.set_pin(docs, Pin::Pinned).unwrap();
-        f.keeper.pass().await;
-        let blobs = || std::fs::read_dir(f.dir.path()).unwrap().count();
-        assert_eq!(blobs(), 2);
+        let a = f.inode(&["Documents", "a.txt"]);
+        f.keeper.set_kept(docs, true).unwrap();
+        assert_eq!(pin_of(&f, &["Documents"]), Pin::Pinned);
+        // Inside the kept folder: unchecking frees the file.
+        f.keeper.set_kept(a, false).unwrap();
+        assert_eq!(pin_of(&f, &["Documents", "a.txt"]), Pin::OnlineOnly);
+        // The folder itself: back to following its parent.
+        f.keeper.set_kept(docs, false).unwrap();
+        assert_eq!(pin_of(&f, &["Documents"]), Pin::Inherit);
+    }
 
-        f.keeper.set_pin(docs, Pin::OnlineOnly).unwrap();
-        assert!(!f.cached(&["Documents", "a.txt"]));
-        assert_eq!(blobs(), 0);
-        assert_eq!(
-            f.keeper.pass().await.downloaded,
-            0,
-            "online-only content is not fetched"
-        );
+    #[test]
+    fn unchecking_follows_the_folder_again_unless_the_folder_is_kept() {
+        assert_eq!(released(Pin::Pinned, false), Pin::Inherit);
+        assert_eq!(released(Pin::Pinned, true), Pin::OnlineOnly);
+        assert_eq!(released(Pin::Inherit, true), Pin::OnlineOnly);
     }
 }

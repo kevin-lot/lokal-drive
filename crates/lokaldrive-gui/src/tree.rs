@@ -21,6 +21,8 @@ const ATTRIBUTES: &str = "standard::name,standard::display-name,standard::symbol
                           standard::type,standard::size,standard::is-hidden";
 const REFRESH: Duration = Duration::from_secs(2);
 
+type Rows = Rc<Refresher>;
+
 /// One batch at a time: a request during a batch asks for exactly one more after it, however
 /// many came (a daemon that answers slowly must not pile up reads).
 #[derive(Default)]
@@ -30,6 +32,15 @@ struct Batches {
 }
 
 impl Batches {
+    /// A batch ended: whether to run another one at once.
+    fn done(&self) -> bool {
+        if self.again.replace(false) {
+            return true;
+        }
+        self.running.set(false);
+        false
+    }
+
     /// Whether to start a batch now.
     fn request(&self) -> bool {
         if self.running.get() {
@@ -38,15 +49,6 @@ impl Batches {
         }
         self.running.set(true);
         true
-    }
-
-    /// A batch ended: whether to run another one at once.
-    fn done(&self) -> bool {
-        if self.again.replace(false) {
-            return true;
-        }
-        self.running.set(false);
-        false
     }
 }
 
@@ -60,21 +62,6 @@ struct Refresher {
 impl Refresher {
     fn add(&self, row: &Rc<Row>) {
         self.rows.borrow_mut().push(Rc::downgrade(row));
-    }
-
-    fn request(self: &Rc<Self>) {
-        if self.batches.request() {
-            glib::spawn_future_local(Rc::clone(self).run());
-        }
-    }
-
-    async fn run(self: Rc<Self>) {
-        loop {
-            self.read_batch().await;
-            if !self.batches.done() {
-                return;
-            }
-        }
     }
 
     async fn read_batch(&self) {
@@ -100,12 +87,25 @@ impl Refresher {
             return;
         };
         for ((row, path), state) in targets.iter().zip(states) {
-            row.show_availability(path, state);
+            row.show_availability(state, path);
+        }
+    }
+
+    fn request(self: &Rc<Self>) {
+        if self.batches.request() {
+            glib::spawn_future_local(Rc::clone(self).run());
+        }
+    }
+
+    async fn run(self: Rc<Self>) {
+        loop {
+            self.read_batch().await;
+            if !self.batches.done() {
+                return;
+            }
         }
     }
 }
-
-type Rows = Rc<Refresher>;
 
 /// The widgets of one row, reused by GTK for whichever item scrolls into view.
 struct Row {
@@ -127,11 +127,91 @@ struct Row {
 }
 
 impl Row {
+    /// Shows the item now bound to this row: its name and icon at once, its state once read.
+    fn bind(self: &Rc<Self>) {
+        let Some(tree_row) = self
+            .list_item
+            .upgrade()
+            .and_then(|item| item.item())
+            .and_downcast::<gtk::TreeListRow>()
+        else {
+            self.path.replace(None);
+            self.unwatch();
+            return;
+        };
+        if self.expander.list_row().as_ref() != Some(&tree_row) {
+            self.expander.set_list_row(Some(&tree_row));
+        }
+        self.watch(&tree_row);
+        let Some(info) = tree_row.item().and_downcast::<gio::FileInfo>() else {
+            return;
+        };
+        self.name.set_label(&info.display_name());
+        self.icon.set_from_gicon(
+            &info
+                .symbolic_icon()
+                .unwrap_or_else(|| gio::ThemedIcon::new("text-x-generic-symbolic").upcast()),
+        );
+        self.folder
+            .set(info.file_type() == gio::FileType::Directory);
+        self.size.set(u64::try_from(info.size()).unwrap_or(0));
+        let path = file_of(&info).and_then(|f| f.path());
+        if *self.path.borrow() == path {
+            return; // the same item: keep its state until the next read
+        }
+        self.path.replace(path);
+        self.show_state(None);
+    }
+
+    /// The user flipped the box: the daemon applies it.
+    fn flip(&self, daemon: &Daemon, rows: &Rows, toasts: &adw::ToastOverlay) {
+        let Some(path) = self.path.borrow().clone() else {
+            return;
+        };
+        let kept = self.keep.is_active();
+        glib::spawn_future_local(glib::clone!(
+            #[strong]
+            daemon,
+            #[weak]
+            toasts,
+            #[strong]
+            rows,
+            async move {
+                let target = path.to_string_lossy().into_owned();
+                if let Err(e) = daemon.set_kept(kept, vec![target]).await {
+                    toasts.add_toast(adw::Toast::new(&e));
+                }
+                // Children of a folder change too.
+                rows.request();
+            }
+        ));
+    }
+
+    /// "Loading…" while the folder is expanded and its listing not done.
+    fn follow_listing(&self, tree_row: &gtk::TreeListRow) {
+        let mut watch = self.watch.borrow_mut();
+        let Some(watch) = watch.as_mut() else {
+            return;
+        };
+        if let Some(loading) = watch.loading.take() {
+            loading.unbind();
+        }
+        self.loading.set_visible(false);
+        let Some(list) = tree_row.is_expanded().then(|| listing(tree_row)).flatten() else {
+            return;
+        };
+        watch.loading = Some(
+            list.bind_property("loading", &self.loading, "visible")
+                .sync_create()
+                .build(),
+        );
+    }
+
     fn new(
-        list_item: &gtk::ListItem,
         daemon: &Daemon,
-        toasts: &adw::ToastOverlay,
+        list_item: &gtk::ListItem,
         rows: &Rows,
+        toasts: &adw::ToastOverlay,
     ) -> Rc<Self> {
         let icon = gtk::Image::new();
         let name = gtk::Label::builder()
@@ -202,7 +282,7 @@ impl Row {
                 if let Some(row) = weak.upgrade()
                     && !row.updating.get()
                 {
-                    row.flip(&daemon, &toasts, &rows);
+                    row.flip(&daemon, &rows, &toasts);
                 }
             }
         ));
@@ -219,40 +299,33 @@ impl Row {
         row
     }
 
-    /// Shows the item now bound to this row: its name and icon at once, its state once read.
-    fn bind(self: &Rc<Self>) {
-        let Some(tree_row) = self
-            .list_item
-            .upgrade()
-            .and_then(|item| item.item())
-            .and_downcast::<gtk::TreeListRow>()
-        else {
-            self.path.replace(None);
-            self.unwatch();
+    /// The state read for `path`, unless the row shows another item by now.
+    fn show_availability(&self, availability: Option<Availability>, path: &Path) {
+        if self.path.borrow().as_deref() != Some(path) {
+            return;
+        }
+        self.show_state(availability);
+    }
+
+    fn show_state(&self, availability: Option<Availability>) {
+        self.detail
+            .set_label(&detail(availability, self.folder.get(), self.size.get()));
+        self.updating.set(true);
+        self.keep.set_sensitive(availability.is_some());
+        self.keep
+            .set_active(availability.is_some_and(Availability::kept));
+        self.updating.set(false);
+    }
+
+    fn unwatch(&self) {
+        self.loading.set_visible(false);
+        let Some(watch) = self.watch.take() else {
             return;
         };
-        if self.expander.list_row().as_ref() != Some(&tree_row) {
-            self.expander.set_list_row(Some(&tree_row));
+        watch.tree_row.disconnect(watch.expanded);
+        if let Some(loading) = watch.loading {
+            loading.unbind();
         }
-        self.watch(&tree_row);
-        let Some(info) = tree_row.item().and_downcast::<gio::FileInfo>() else {
-            return;
-        };
-        self.name.set_label(&info.display_name());
-        self.icon.set_from_gicon(
-            &info
-                .symbolic_icon()
-                .unwrap_or_else(|| gio::ThemedIcon::new("text-x-generic-symbolic").upcast()),
-        );
-        self.folder
-            .set(info.file_type() == gio::FileType::Directory);
-        self.size.set(u64::try_from(info.size()).unwrap_or(0));
-        let path = file_of(&info).and_then(|f| f.path());
-        if *self.path.borrow() == path {
-            return; // the same item: keep its state until the next read
-        }
-        self.path.replace(path);
-        self.show_state(None);
     }
 
     /// Follows `tree_row` being expanded, to show while its listing loads.
@@ -279,79 +352,6 @@ impl Row {
         }));
         self.follow_listing(tree_row);
     }
-
-    fn unwatch(&self) {
-        self.loading.set_visible(false);
-        let Some(watch) = self.watch.take() else {
-            return;
-        };
-        watch.tree_row.disconnect(watch.expanded);
-        if let Some(loading) = watch.loading {
-            loading.unbind();
-        }
-    }
-
-    /// "Loading…" while the folder is expanded and its listing not done.
-    fn follow_listing(&self, tree_row: &gtk::TreeListRow) {
-        let mut watch = self.watch.borrow_mut();
-        let Some(watch) = watch.as_mut() else {
-            return;
-        };
-        if let Some(loading) = watch.loading.take() {
-            loading.unbind();
-        }
-        self.loading.set_visible(false);
-        let Some(list) = tree_row.is_expanded().then(|| listing(tree_row)).flatten() else {
-            return;
-        };
-        watch.loading = Some(
-            list.bind_property("loading", &self.loading, "visible")
-                .sync_create()
-                .build(),
-        );
-    }
-
-    /// The state read for `path`, unless the row shows another item by now.
-    fn show_availability(&self, path: &Path, availability: Option<Availability>) {
-        if self.path.borrow().as_deref() != Some(path) {
-            return;
-        }
-        self.show_state(availability);
-    }
-
-    fn show_state(&self, availability: Option<Availability>) {
-        self.detail
-            .set_label(&detail(availability, self.folder.get(), self.size.get()));
-        self.updating.set(true);
-        self.keep.set_sensitive(availability.is_some());
-        self.keep
-            .set_active(availability.is_some_and(Availability::kept));
-        self.updating.set(false);
-    }
-
-    /// The user flipped the box: the daemon applies it.
-    fn flip(&self, daemon: &Daemon, toasts: &adw::ToastOverlay, rows: &Rows) {
-        let Some(path) = self.path.borrow().clone() else {
-            return;
-        };
-        let kept = self.keep.is_active();
-        glib::spawn_future_local(glib::clone!(
-            #[strong]
-            daemon,
-            #[weak]
-            toasts,
-            #[strong]
-            rows,
-            async move {
-                let target = path.to_string_lossy().into_owned();
-                if let Err(e) = daemon.set_kept(vec![target], kept).await {
-                    toasts.add_toast(adw::Toast::new(&e));
-                }
-                // Children of a folder change too.
-                rows.request();
-            }
-        ));
-    }
 }
 
 /// What a row follows of its folder: being expanded, and its listing still loading.
@@ -362,7 +362,7 @@ struct Watch {
 }
 
 /// Builds the tree of the folder mounted at `mount`.
-pub fn view(mount: &Path, daemon: &Daemon, toasts: &adw::ToastOverlay) -> gtk::Widget {
+pub fn view(daemon: &Daemon, mount: &Path, toasts: &adw::ToastOverlay) -> gtk::Widget {
     let tree = gtk::TreeListModel::new(
         directory(&gio::File::for_path(mount)),
         false,
@@ -387,7 +387,7 @@ pub fn view(mount: &Path, daemon: &Daemon, toasts: &adw::ToastOverlay) -> gtk::W
         toasts,
         move |_, object| {
             let list_item = object.downcast_ref::<gtk::ListItem>().expect("a list item");
-            let row = Row::new(list_item, &daemon, &toasts, &rows);
+            let row = Row::new(&daemon, list_item, &rows, &toasts);
             rows.add(&row);
         }
     ));
@@ -419,6 +419,24 @@ pub fn view(mount: &Path, daemon: &Daemon, toasts: &adw::ToastOverlay) -> gtk::W
         .upcast()
 }
 
+/// Folders first, then names in a case-insensitive order.
+fn compare(a: (bool, &str), b: (bool, &str)) -> Ordering {
+    b.0.cmp(&a.0)
+        .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
+        .then_with(|| a.1.cmp(b.1))
+}
+
+/// "12 MB · On this device", or only the state for a folder; nothing while unknown.
+fn detail(availability: Option<Availability>, folder: bool, size: u64) -> String {
+    let Some(availability) = availability else {
+        return String::new();
+    };
+    if folder {
+        return availability.label().to_owned();
+    }
+    format!("{} · {}", glib::format_size(size), availability.label())
+}
+
 /// A folder's content, folders first, then by name.
 fn directory(file: &gio::File) -> gio::ListModel {
     let list = gtk::DirectoryList::new(Some(ATTRIBUTES), Some(file));
@@ -445,22 +463,11 @@ fn directory(file: &gio::File) -> gio::ListModel {
     gtk::SortListModel::new(Some(shown), Some(sorter)).upcast()
 }
 
-/// "12 MB · On this device", or only the state for a folder; nothing while unknown.
-fn detail(availability: Option<Availability>, folder: bool, size: u64) -> String {
-    let Some(availability) = availability else {
-        return String::new();
-    };
-    if folder {
-        return availability.label().to_owned();
-    }
-    format!("{} · {}", glib::format_size(size), availability.label())
-}
-
-/// Folders first, then names in a case-insensitive order.
-fn compare(a: (bool, &str), b: (bool, &str)) -> Ordering {
-    b.0.cmp(&a.0)
-        .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
-        .then_with(|| a.1.cmp(b.1))
+/// The file behind a `DirectoryList` entry.
+fn file_of(info: &gio::FileInfo) -> Option<gio::File> {
+    info.attribute_object("standard::file")?
+        .downcast::<gio::File>()
+        .ok()
 }
 
 /// The listing behind an expanded folder (see `directory`).
@@ -477,29 +484,9 @@ fn listing(tree_row: &gtk::TreeListRow) -> Option<gtk::DirectoryList> {
         .ok()
 }
 
-/// The file behind a `DirectoryList` entry.
-fn file_of(info: &gio::FileInfo) -> Option<gio::File> {
-    info.attribute_object("standard::file")?
-        .downcast::<gio::File>()
-        .ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn one_batch_at_a_time_and_one_more_for_requests_meanwhile() {
-        let batches = Batches::default();
-        assert!(batches.request(), "idle: starts");
-        // A slow daemon: requests pile up during the batch, and make one more batch only.
-        assert!(!batches.request());
-        assert!(!batches.request());
-        assert!(batches.done(), "one more for the requests meanwhile");
-        assert!(!batches.done(), "then it stops");
-        assert!(batches.request(), "idle again: starts");
-        assert!(!batches.done());
-    }
 
     #[test]
     fn detail_is_empty_until_the_state_is_read() {
@@ -537,5 +524,18 @@ mod tests {
                 (false, "b.txt"),
             ]
         );
+    }
+
+    #[test]
+    fn one_batch_at_a_time_and_one_more_for_requests_meanwhile() {
+        let batches = Batches::default();
+        assert!(batches.request(), "idle: starts");
+        // A slow daemon: requests pile up during the batch, and make one more batch only.
+        assert!(!batches.request());
+        assert!(!batches.request());
+        assert!(batches.done(), "one more for the requests meanwhile");
+        assert!(!batches.done(), "then it stops");
+        assert!(batches.request(), "idle again: starts");
+        assert!(!batches.done());
     }
 }

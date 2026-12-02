@@ -21,15 +21,15 @@ use lokaldrive_gdrive::{
 };
 use tokio::net::TcpListener;
 
+/// Where `login` reads the OAuth client secret when it cannot ask for it.
+const CLIENT_SECRET_VARIABLE: &str = "LOKALDRIVE_CLIENT_SECRET";
+
 /// The version from the last git tag: `0.1.0-1` on it, `0.1.0-1.3.gabc1234` three commits
 /// later (`LOKALDRIVE_BUILD`, from `mise run package` or `build.rs`); `0.0.0` without git.
 const VERSION: &str = match option_env!("LOKALDRIVE_BUILD") {
-    Some(build) => build,
     None => env!("CARGO_PKG_VERSION"),
+    Some(build) => build,
 };
-
-/// Where `login` reads the OAuth client secret when it cannot ask for it.
-const CLIENT_SECRET_VARIABLE: &str = "LOKALDRIVE_CLIENT_SECRET";
 
 #[derive(Parser)]
 #[command(version = VERSION, about = "On-demand Google Drive sync for Linux")]
@@ -40,6 +40,25 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Tell whether a Google client and login are stored (never shows them).
+    Account {
+        /// Machine-readable output, for the window.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check that this system supports what Lokal Drive needs.
+    Doctor,
+    /// Free up space: delete the local copies now and keep these items online only.
+    Free {
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
+    /// Install the systemd user service and the desktop integrations, then start the service.
+    Install {
+        /// Write the files without enabling or starting the service.
+        #[arg(long)]
+        no_start: bool,
+    },
     /// Connect a Google account (opens the browser).
     Login {
         /// OAuth client ID of your own Google Cloud project ("Desktop app" type). Its secret
@@ -50,11 +69,32 @@ enum Command {
     },
     /// Revoke access and forget the stored credentials.
     Logout,
-    /// Tell whether a Google client and login are stored (never shows them).
-    Account {
-        /// Machine-readable output, for the window.
-        #[arg(long)]
-        json: bool,
+    /// List a Drive folder.
+    Ls {
+        /// Show size and modification time.
+        #[arg(short, long)]
+        long: bool,
+        /// Path from the root of My Drive.
+        #[arg(default_value = "/")]
+        path: String,
+    },
+    /// Mount My Drive (read-only for now) and keep it in sync until interrupted.
+    Mount {
+        /// Overrides `mount_point` from the configuration file.
+        mount_point: Option<PathBuf>,
+    },
+    /// Open a Google Docs link file (`.gdoc`…) in the browser.
+    Open { file: PathBuf },
+    /// Always keep these files or folders on this device (and their future content).
+    Pin {
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
+    /// Send the local deletions held back by the safety limit (`[safety] max_delete`).
+    Resume {
+        /// Confirms that the pending deletions are intended.
+        #[arg(long, required = true)]
+        confirm: bool,
     },
     /// Choose the folder and whether local changes are sent, before the first start.
     Setup {
@@ -65,224 +105,30 @@ enum Command {
         #[arg(long)]
         read_only: bool,
     },
-    /// List a Drive folder.
-    Ls {
-        /// Path from the root of My Drive.
-        #[arg(default_value = "/")]
-        path: String,
-        /// Show size and modification time.
-        #[arg(short, long)]
-        long: bool,
-    },
-    /// Mount My Drive (read-only for now) and keep it in sync until interrupted.
-    Mount {
-        /// Overrides `mount_point` from the configuration file.
-        mount_point: Option<PathBuf>,
-    },
-    /// Always keep these files or folders on this device (and their future content).
-    Pin {
-        #[arg(required = true)]
-        paths: Vec<PathBuf>,
-    },
-    /// Stop forcing these items to stay on this device (they stay cached until evicted).
-    Unpin {
-        #[arg(required = true)]
-        paths: Vec<PathBuf>,
-    },
-    /// Free up space: delete the local copies now and keep these items online only.
-    Free {
-        #[arg(required = true)]
-        paths: Vec<PathBuf>,
-    },
-    /// Show what the daemon is doing.
-    Status,
-    /// Send the local deletions held back by the safety limit (`[safety] max_delete`).
-    Resume {
-        /// Confirms that the pending deletions are intended.
-        #[arg(long, required = true)]
-        confirm: bool,
-    },
-    /// Install the systemd user service and the desktop integrations, then start the service.
-    Install {
-        /// Write the files without enabling or starting the service.
-        #[arg(long)]
-        no_start: bool,
-    },
-    /// Stop the service and remove what `install` added (settings and data are kept).
-    Uninstall,
     /// Start the service (after an eject, for instance) and wait until the folder is mounted.
     Start {
         /// Then open the folder in the file manager.
         #[arg(long)]
         open: bool,
     },
+    /// Show what the daemon is doing.
+    Status,
     /// Stop the service: the folder is unmounted, pending changes are kept for the next start.
     Stop,
-    /// Open a Google Docs link file (`.gdoc`…) in the browser.
-    Open { file: PathBuf },
-    /// Check that this system supports what Lokal Drive needs.
-    Doctor,
+    /// Stop the service and remove what `install` added (settings and data are kept).
+    Uninstall,
+    /// Stop forcing these items to stay on this device (they stay cached until evicted).
+    Unpin {
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
 }
 
-fn main() -> ExitCode {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "lokaldrive=info,fuser=error,warn".into()),
-        )
-        .with_writer(std::io::stderr)
-        .init();
-
-    let cli = Cli::parse();
-    let runtime = match tokio::runtime::Runtime::new() {
-        Ok(rt) => rt,
-        Err(e) => {
-            eprintln!("error: cannot start the async runtime: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    match runtime.block_on(run(cli.command)) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("error: {:#}", dbus::explained(e));
-            ExitCode::FAILURE
-        }
+fn access(read_only: bool) -> &'static str {
+    if read_only {
+        return "read-only";
     }
-}
-
-async fn run(command: Command) -> Result<()> {
-    match command {
-        Command::Login { client_id } => {
-            let client_secret = std::env::var(CLIENT_SECRET_VARIABLE).ok();
-            login(client_id, client_secret).await
-        }
-        Command::Logout => logout().await,
-        Command::Account { json } => account(json).await,
-        Command::Setup {
-            mount_point,
-            read_only,
-        } => settings::setup(
-            &config::config_dir()?.join("config.toml"),
-            &std::path::absolute(&mount_point)?,
-            read_only,
-        ),
-        Command::Ls { path, long } => ls(&path, long).await,
-        Command::Mount { mount_point } => mount::run(daemon_client().await?, mount_point).await,
-        Command::Pin { paths } => set_pin(&paths, "pinned").await,
-        Command::Unpin { paths } => set_pin(&paths, "inherit").await,
-        Command::Free { paths } => set_pin(&paths, "online-only").await,
-        Command::Status => status().await,
-        Command::Resume { .. } => {
-            dbus::connect()
-                .await?
-                .confirm_deletions()
-                .await
-                .map_err(daemon_error)?;
-            println!("Pending deletions will be sent to the Drive trash.");
-            Ok(())
-        }
-        Command::Install { no_start } => {
-            let report = install::install(
-                &install::Layout::from_env()?,
-                &install::Options {
-                    systemctl: !no_start,
-                    copy_binary: true,
-                    gui_source: install::Options::gui_beside_this_program()?,
-                },
-            )?;
-            print_report(&report);
-            Ok(())
-        }
-        Command::Uninstall => {
-            let report = install::uninstall(
-                &install::Layout::from_env()?,
-                &install::Options {
-                    systemctl: true,
-                    copy_binary: false,
-                    gui_source: PathBuf::new(),
-                },
-            )?;
-            print_report(&report);
-            Ok(())
-        }
-        Command::Open { file } => install::open_link(&file),
-        Command::Start { open } => {
-            // `Type=notify`: returns once the folder is mounted.
-            install::systemctl(&["start", install::UNIT_NAME])?;
-            if open {
-                let config = config::Config::load(&config::config_dir()?.join("config.toml"))?;
-                std::process::Command::new("xdg-open")
-                    .arg(config.mount_point()?)
-                    .spawn()
-                    .context("cannot open the folder")?;
-            }
-            Ok(())
-        }
-        Command::Stop => install::systemctl(&["stop", install::UNIT_NAME]),
-        Command::Doctor => doctor().await,
-    }
-}
-
-async fn credential_store() -> Result<CredentialStore> {
-    let fallback = config::config_dir()?.join("credentials.json");
-    Ok(tokio::task::spawn_blocking(move || CredentialStore::detect(fallback)).await?)
-}
-
-async fn load_credentials(
-    store: CredentialStore,
-) -> Result<(CredentialStore, Option<StoredCredentials>)> {
-    Ok(tokio::task::spawn_blocking(move || {
-        let creds = store.load();
-        creds.map(|c| (store, c))
-    })
-    .await??)
-}
-
-async fn authenticated_client() -> Result<DriveClient> {
-    let (_, creds) = load_credentials(credential_store().await?).await?;
-    let creds = creds.ok_or(lokaldrive_gdrive::Error::NotLoggedIn)?;
-    Ok(DriveClient::new(
-        lokaldrive_gdrive::http_client(VERSION)?,
-        creds,
-    ))
-}
-
-/// The daemon's client: it mounts at once, and reads the login when the session's keyring is
-/// there (see `keyring`); a later `lokaldrive login` is picked up without a restart.
-async fn daemon_client() -> Result<DriveClient> {
-    let file = config::config_dir()?.join("credentials.json");
-    let present = keyring::watch().await;
-    let http = lokaldrive_gdrive::http_client(VERSION)?;
-    let source = keyring::source(file, present);
-    #[cfg(debug_assertions)]
-    if let Some(fake) = fake_google()? {
-        let (api_base, endpoints) = fake;
-        return Ok(DriveClient::from_source_with_endpoints(
-            http, source, api_base, endpoints,
-        ));
-    }
-    Ok(DriveClient::from_source(http, source))
-}
-
-/// A fake Google for the daemon's tests (`tests/daemon.rs`): its address in
-/// `LOKALDRIVE_TEST_GOOGLE`, the Drive API under `/drive/v3/`, tokens under `/token`. Debug
-/// builds only: in a release, this would send the login elsewhere.
-#[cfg(debug_assertions)]
-fn fake_google() -> Result<Option<(url::Url, OAuthEndpoints)>> {
-    let Some(base) = std::env::var_os("LOKALDRIVE_TEST_GOOGLE") else {
-        return Ok(None);
-    };
-    let base = url::Url::parse(&base.to_string_lossy()).context("LOKALDRIVE_TEST_GOOGLE")?;
-    tracing::warn!("using the fake Google at {base}");
-    let at = |path: &str| base.join(path).context("LOKALDRIVE_TEST_GOOGLE");
-    Ok(Some((
-        at("drive/v3/")?,
-        OAuthEndpoints {
-            authorize: at("authorize")?,
-            revoke: at("revoke")?,
-            token: at("token")?,
-        },
-    )))
+    "read-write"
 }
 
 /// Whether a login is stored, and where; never the secrets themselves.
@@ -306,135 +152,71 @@ async fn account(json: bool) -> Result<()> {
     Ok(())
 }
 
-async fn login(client_id: Option<String>, client_secret: Option<String>) -> Result<()> {
-    let (store, existing) = load_credentials(credential_store().await?).await?;
-    let client = match (client_id, client_secret, existing) {
-        (Some(client_id), Some(client_secret), _) => ClientCredentials {
-            client_id,
-            client_secret,
+fn ago(unix_secs: Option<u64>) -> String {
+    let Some(secs) = unix_secs else {
+        return "never".to_owned();
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let elapsed = std::time::Duration::from_secs(now.saturating_sub(secs));
+    format!("{} ago", humantime::format_duration(elapsed))
+}
+
+async fn authenticated_client() -> Result<DriveClient> {
+    let (_, creds) = load_credentials(credential_store().await?).await?;
+    let creds = creds.ok_or(lokaldrive_gdrive::Error::NotLoggedIn)?;
+    Ok(DriveClient::new(
+        creds,
+        lokaldrive_gdrive::http_client(VERSION)?,
+    ))
+}
+
+fn connection(s: &dbus::Status) -> String {
+    if s.online {
+        return format!("online, last sync {}", ago(s.last_sync));
+    }
+    format!(
+        "OFFLINE ({}), last sync {}",
+        s.last_error.as_deref().unwrap_or("unknown error"),
+        ago(s.last_sync)
+    )
+}
+
+async fn credential_store() -> Result<CredentialStore> {
+    let fallback = config::config_dir()?.join("credentials.json");
+    Ok(tokio::task::spawn_blocking(move || CredentialStore::detect(fallback)).await?)
+}
+
+/// The daemon's client: it mounts at once, and reads the login when the session's keyring is
+/// there (see `keyring`); a later `lokaldrive login` is picked up without a restart.
+async fn daemon_client() -> Result<DriveClient> {
+    let file = config::config_dir()?.join("credentials.json");
+    let present = keyring::watch().await;
+    let http = lokaldrive_gdrive::http_client(VERSION)?;
+    let source = keyring::source(file, present);
+    #[cfg(debug_assertions)]
+    if let Some(fake) = fake_google()? {
+        let (api_base, endpoints) = fake;
+        return Ok(DriveClient::from_source_with_endpoints(
+            api_base, endpoints, http, source,
+        ));
+    }
+    Ok(DriveClient::from_source(http, source))
+}
+
+/// The daemon's message for a D-Bus error, without the error name.
+fn daemon_error(error: zbus::Error) -> anyhow::Error {
+    match error {
+        zbus::Error::FDO(e) => match *e {
+            zbus::fdo::Error::InvalidArgs(detail) | zbus::fdo::Error::Failed(detail) => {
+                anyhow::anyhow!(detail)
+            }
+            other => other.into(),
         },
-        (None, None, Some(creds)) => creds.client,
-        (client_id, client_secret, _) => prompt_client(client_id, client_secret)?,
-    };
-
-    let http = lokaldrive_gdrive::http_client(VERSION)?;
-    let endpoints = OAuthEndpoints::default();
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let redirect_uri = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
-    let pkce = Pkce::generate()?;
-    let state = auth::random_token()?;
-    let url = auth::authorize_url(&endpoints, &client, &redirect_uri, &pkce, &state);
-
-    println!("Open this URL to authorize Lokal Drive:\n\n  {url}\n");
-    if std::process::Command::new("xdg-open")
-        .arg(url.as_str())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .is_err()
-    {
-        println!("(could not open a browser automatically)");
+        zbus::Error::MethodError(_, Some(detail), _) => anyhow::anyhow!(detail),
+        other => other.into(),
     }
-
-    let code = tokio::time::timeout(auth::LOGIN_TIMEOUT, auth::receive_code(&listener, &state))
-        .await
-        .context("timed out waiting for the browser authorization")??;
-    let tokens =
-        auth::exchange_code(&http, &endpoints, &client, &code, &redirect_uri, &pkce).await?;
-    let refresh_token = tokens
-        .refresh_token
-        .context("Google returned no refresh token; revoke the app's access and retry")?;
-    let creds = StoredCredentials {
-        client,
-        refresh_token,
-    };
-
-    let email = DriveClient::new(http, creds.clone())
-        .account_email()
-        .await?;
-    let location = store.describe();
-    tokio::task::spawn_blocking(move || store.save(&creds)).await??;
-    println!("Connected as {email}. Credentials stored in the {location}.");
-    Ok(())
-}
-
-/// Asks for whatever part of the OAuth client was not given on the command line.
-fn prompt_client(
-    client_id: Option<String>,
-    client_secret: Option<String>,
-) -> Result<ClientCredentials> {
-    if !std::io::stdin().is_terminal() {
-        bail!(
-            "no OAuth client configured: pass --client-id, and the secret in \
-             {CLIENT_SECRET_VARIABLE} (see docs/google-cloud-setup.md)"
-        );
-    }
-    println!("No OAuth client configured yet (see docs/google-cloud-setup.md).");
-    let client_id = match client_id {
-        Some(id) => id,
-        None => prompt_line("OAuth client ID: ")?,
-    };
-    let client_secret = match client_secret {
-        Some(secret) => secret,
-        None => rpassword::prompt_password("OAuth client secret (hidden): ")?,
-    };
-    validated_client(&client_id, &client_secret)
-}
-
-fn prompt_line(prompt: &str) -> Result<String> {
-    print!("{prompt}");
-    std::io::stdout().flush()?;
-    let mut line = String::new();
-    std::io::stdin().read_line(&mut line)?;
-    Ok(line)
-}
-
-/// Trims pasted values and rejects obviously wrong ones before opening the browser.
-fn validated_client(client_id: &str, client_secret: &str) -> Result<ClientCredentials> {
-    let client_id = client_id.trim();
-    let client_secret = client_secret.trim();
-    if !client_id.ends_with(".apps.googleusercontent.com")
-        || client_id.contains(char::is_whitespace)
-    {
-        bail!("this does not look like a Google OAuth client ID (…apps.googleusercontent.com)");
-    }
-    if client_secret.is_empty() || client_secret.contains(char::is_whitespace) {
-        bail!("the OAuth client secret is empty or malformed");
-    }
-    Ok(ClientCredentials {
-        client_id: client_id.to_owned(),
-        client_secret: client_secret.to_owned(),
-    })
-}
-
-async fn logout() -> Result<()> {
-    let (store, creds) = load_credentials(credential_store().await?).await?;
-    let Some(creds) = creds else {
-        println!("Not logged in.");
-        return Ok(());
-    };
-    let http = lokaldrive_gdrive::http_client(VERSION)?;
-    if let Err(e) = auth::revoke(&http, &OAuthEndpoints::default(), &creds.refresh_token).await {
-        eprintln!(
-            "warning: could not revoke the token at Google ({e}); forgetting it locally anyway"
-        );
-    }
-    tokio::task::spawn_blocking(move || store.delete()).await??;
-    println!("Logged out.");
-    Ok(())
-}
-
-async fn ls(path: &str, long: bool) -> Result<()> {
-    let client = authenticated_client().await?;
-    let entries = match client.resolve_path(path).await? {
-        None => client.list_children("root").await?,
-        Some(folder) if folder.is_folder() => client.list_children(&folder.id).await?,
-        Some(file) => vec![file],
-    };
-    for entry in &entries {
-        println!("{}", format_entry(entry, long));
-    }
-    Ok(())
 }
 
 /// Folders end with a `/`, like `ls -F`.
@@ -443,6 +225,37 @@ fn display_name(entry: &DriveFile) -> String {
         return format!("{}/", entry.name);
     }
     entry.name.clone()
+}
+
+async fn doctor() -> Result<()> {
+    print!("FUSE mount ... ");
+    if let Err(e) = tokio::task::spawn_blocking(lokaldrive_fs::mount_check::check).await? {
+        println!("FAILED");
+        bail!("{e}")
+    }
+    println!("ok");
+    Ok(())
+}
+
+/// A fake Google for the daemon's tests (`tests/daemon.rs`): its address in
+/// `LOKALDRIVE_TEST_GOOGLE`, the Drive API under `/drive/v3/`, tokens under `/token`. Debug
+/// builds only: in a release, this would send the login elsewhere.
+#[cfg(debug_assertions)]
+fn fake_google() -> Result<Option<(url::Url, OAuthEndpoints)>> {
+    let Some(base) = std::env::var_os("LOKALDRIVE_TEST_GOOGLE") else {
+        return Ok(None);
+    };
+    let base = url::Url::parse(&base.to_string_lossy()).context("LOKALDRIVE_TEST_GOOGLE")?;
+    tracing::warn!("using the fake Google at {base}");
+    let at = |path: &str| base.join(path).context("LOKALDRIVE_TEST_GOOGLE");
+    Ok(Some((
+        at("drive/v3/")?,
+        OAuthEndpoints {
+            authorize: at("authorize")?,
+            revoke: at("revoke")?,
+            token: at("token")?,
+        },
+    )))
 }
 
 fn format_entry(entry: &DriveFile, long: bool) -> String {
@@ -479,17 +292,264 @@ fn human_size(bytes: u64) -> String {
     format!("{value:.1}{}", UNITS[unit])
 }
 
-/// The daemon's message for a D-Bus error, without the error name.
-fn daemon_error(error: zbus::Error) -> anyhow::Error {
-    match error {
-        zbus::Error::MethodError(_, Some(detail), _) => anyhow::anyhow!(detail),
-        zbus::Error::FDO(e) => match *e {
-            zbus::fdo::Error::InvalidArgs(detail) | zbus::fdo::Error::Failed(detail) => {
-                anyhow::anyhow!(detail)
-            }
-            other => other.into(),
+async fn load_credentials(
+    store: CredentialStore,
+) -> Result<(CredentialStore, Option<StoredCredentials>)> {
+    Ok(tokio::task::spawn_blocking(move || {
+        let creds = store.load();
+        creds.map(|c| (store, c))
+    })
+    .await??)
+}
+
+/// What is waiting to be sent; nothing when mounted read-only.
+fn local_changes(s: &dbus::Status) -> Option<String> {
+    if s.read_only {
+        return None;
+    }
+    let pending = s.pending_folders + s.pending_uploads + s.pending_renames + s.pending_deletions;
+    if pending == 0 {
+        return Some("all sent to Drive".to_owned());
+    }
+    Some(format!(
+        "{} to upload ({}), {} new folders, {} renames, {} deletions",
+        s.pending_uploads,
+        human_size(s.pending_upload_bytes),
+        s.pending_folders,
+        s.pending_renames,
+        s.pending_deletions
+    ))
+}
+
+async fn login(client_id: Option<String>, client_secret: Option<String>) -> Result<()> {
+    let (store, existing) = load_credentials(credential_store().await?).await?;
+    let client = match (client_id, client_secret, existing) {
+        (Some(client_id), Some(client_secret), _) => ClientCredentials {
+            client_id,
+            client_secret,
         },
-        other => other.into(),
+        (None, None, Some(creds)) => creds.client,
+        (client_id, client_secret, _) => prompt_client(client_id, client_secret)?,
+    };
+
+    let http = lokaldrive_gdrive::http_client(VERSION)?;
+    let endpoints = OAuthEndpoints::default();
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let redirect_uri = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
+    let pkce = Pkce::generate()?;
+    let state = auth::random_token()?;
+    let url = auth::authorize_url(&client, &endpoints, &pkce, &redirect_uri, &state);
+
+    println!("Open this URL to authorize Lokal Drive:\n\n  {url}\n");
+    if std::process::Command::new("xdg-open")
+        .arg(url.as_str())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .is_err()
+    {
+        println!("(could not open a browser automatically)");
+    }
+
+    let code = tokio::time::timeout(auth::LOGIN_TIMEOUT, auth::receive_code(&state, &listener))
+        .await
+        .context("timed out waiting for the browser authorization")??;
+    let tokens =
+        auth::exchange_code(&client, &code, &endpoints, &http, &pkce, &redirect_uri).await?;
+    let refresh_token = tokens
+        .refresh_token
+        .context("Google returned no refresh token; revoke the app's access and retry")?;
+    let creds = StoredCredentials {
+        client,
+        refresh_token,
+    };
+
+    let email = DriveClient::new(creds.clone(), http)
+        .account_email()
+        .await?;
+    let location = store.describe();
+    tokio::task::spawn_blocking(move || store.save(&creds)).await??;
+    println!("Connected as {email}. Credentials stored in the {location}.");
+    Ok(())
+}
+
+async fn logout() -> Result<()> {
+    let (store, creds) = load_credentials(credential_store().await?).await?;
+    let Some(creds) = creds else {
+        println!("Not logged in.");
+        return Ok(());
+    };
+    let http = lokaldrive_gdrive::http_client(VERSION)?;
+    if let Err(e) = auth::revoke(&OAuthEndpoints::default(), &http, &creds.refresh_token).await {
+        eprintln!(
+            "warning: could not revoke the token at Google ({e}); forgetting it locally anyway"
+        );
+    }
+    tokio::task::spawn_blocking(move || store.delete()).await??;
+    println!("Logged out.");
+    Ok(())
+}
+
+async fn ls(long: bool, path: &str) -> Result<()> {
+    let client = authenticated_client().await?;
+    let entries = match client.resolve_path(path).await? {
+        None => client.list_children("root").await?,
+        Some(folder) if folder.is_folder() => client.list_children(&folder.id).await?,
+        Some(file) => vec![file],
+    };
+    for entry in &entries {
+        println!("{}", format_entry(entry, long));
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "lokaldrive=info,fuser=error,warn".into()),
+        )
+        .with_writer(std::io::stderr)
+        .init();
+
+    let cli = Cli::parse();
+    let runtime = match tokio::runtime::Runtime::new() {
+        Err(e) => {
+            eprintln!("error: cannot start the async runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+        Ok(rt) => rt,
+    };
+    match runtime.block_on(run(cli.command)) {
+        Err(e) => {
+            eprintln!("error: {:#}", dbus::explained(e));
+            ExitCode::FAILURE
+        }
+        Ok(()) => ExitCode::SUCCESS,
+    }
+}
+
+fn pinned_missing(s: &dbus::Status) -> String {
+    if s.pinned_missing_files == 0 {
+        return "all on this device".to_owned();
+    }
+    format!(
+        "{} files ({}) still to download",
+        s.pinned_missing_files,
+        human_size(s.pinned_missing_bytes)
+    )
+}
+
+fn print_report(report: &install::Report) {
+    for line in &report.done {
+        println!("✓ {line}");
+    }
+    for hint in &report.hints {
+        println!("! {hint}");
+    }
+}
+
+/// Asks for whatever part of the OAuth client was not given on the command line.
+fn prompt_client(
+    client_id: Option<String>,
+    client_secret: Option<String>,
+) -> Result<ClientCredentials> {
+    if !std::io::stdin().is_terminal() {
+        bail!(
+            "no OAuth client configured: pass --client-id, and the secret in \
+             {CLIENT_SECRET_VARIABLE} (see docs/google-cloud-setup.md)"
+        );
+    }
+    println!("No OAuth client configured yet (see docs/google-cloud-setup.md).");
+    let client_id = match client_id {
+        None => prompt_line("OAuth client ID: ")?,
+        Some(id) => id,
+    };
+    let client_secret = match client_secret {
+        None => rpassword::prompt_password("OAuth client secret (hidden): ")?,
+        Some(secret) => secret,
+    };
+    validated_client(&client_id, &client_secret)
+}
+
+fn prompt_line(prompt: &str) -> Result<String> {
+    print!("{prompt}");
+    std::io::stdout().flush()?;
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(line)
+}
+
+async fn run(command: Command) -> Result<()> {
+    match command {
+        Command::Login { client_id } => {
+            let client_secret = std::env::var(CLIENT_SECRET_VARIABLE).ok();
+            login(client_id, client_secret).await
+        }
+        Command::Logout => logout().await,
+        Command::Account { json } => account(json).await,
+        Command::Setup {
+            mount_point,
+            read_only,
+        } => settings::setup(
+            &config::config_dir()?.join("config.toml"),
+            &std::path::absolute(&mount_point)?,
+            read_only,
+        ),
+        Command::Ls { long, path } => ls(long, &path).await,
+        Command::Mount { mount_point } => mount::run(daemon_client().await?, mount_point).await,
+        Command::Pin { paths } => set_pin(&paths, "pinned").await,
+        Command::Unpin { paths } => set_pin(&paths, "inherit").await,
+        Command::Free { paths } => set_pin(&paths, "online-only").await,
+        Command::Status => status().await,
+        Command::Resume { .. } => {
+            dbus::connect()
+                .await?
+                .confirm_deletions()
+                .await
+                .map_err(daemon_error)?;
+            println!("Pending deletions will be sent to the Drive trash.");
+            Ok(())
+        }
+        Command::Install { no_start } => {
+            let report = install::install(
+                &install::Layout::from_env()?,
+                &install::Options {
+                    copy_binary: true,
+                    gui_source: install::Options::gui_beside_this_program()?,
+                    systemctl: !no_start,
+                },
+            )?;
+            print_report(&report);
+            Ok(())
+        }
+        Command::Uninstall => {
+            let report = install::uninstall(
+                &install::Layout::from_env()?,
+                &install::Options {
+                    copy_binary: false,
+                    gui_source: PathBuf::new(),
+                    systemctl: true,
+                },
+            )?;
+            print_report(&report);
+            Ok(())
+        }
+        Command::Open { file } => install::open_link(&file),
+        Command::Start { open } => {
+            // `Type=notify`: returns once the folder is mounted.
+            install::systemctl(&["start", install::UNIT_NAME])?;
+            if open {
+                let config = config::Config::load(&config::config_dir()?.join("config.toml"))?;
+                std::process::Command::new("xdg-open")
+                    .arg(config.mount_point()?)
+                    .spawn()
+                    .context("cannot open the folder")?;
+            }
+            Ok(())
+        }
+        Command::Stop => install::systemctl(&["stop", install::UNIT_NAME]),
+        Command::Doctor => doctor().await,
     }
 }
 
@@ -504,25 +564,14 @@ async fn set_pin(paths: &[PathBuf], state: &str) -> Result<()> {
         .await
         .map_err(daemon_error)?;
     let verb = match state {
-        "pinned" => "Pinned (downloading in the background)",
         "online-only" => "Freed",
+        "pinned" => "Pinned (downloading in the background)",
         _ => "Unpinned",
     };
     for path in paths {
         println!("{verb}: {path}");
     }
     Ok(())
-}
-
-fn ago(unix_secs: Option<u64>) -> String {
-    let Some(secs) = unix_secs else {
-        return "never".to_owned();
-    };
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    let elapsed = std::time::Duration::from_secs(now.saturating_sub(secs));
-    format!("{} ago", humantime::format_duration(elapsed))
 }
 
 async fn status() -> Result<()> {
@@ -585,80 +634,62 @@ async fn status() -> Result<()> {
     Ok(())
 }
 
-fn access(read_only: bool) -> &'static str {
-    if read_only {
-        return "read-only";
+/// Trims pasted values and rejects obviously wrong ones before opening the browser.
+fn validated_client(client_id: &str, client_secret: &str) -> Result<ClientCredentials> {
+    let client_id = client_id.trim();
+    let client_secret = client_secret.trim();
+    if !client_id.ends_with(".apps.googleusercontent.com")
+        || client_id.contains(char::is_whitespace)
+    {
+        bail!("this does not look like a Google OAuth client ID (…apps.googleusercontent.com)");
     }
-    "read-write"
-}
-
-fn connection(s: &dbus::Status) -> String {
-    if s.online {
-        return format!("online, last sync {}", ago(s.last_sync));
+    if client_secret.is_empty() || client_secret.contains(char::is_whitespace) {
+        bail!("the OAuth client secret is empty or malformed");
     }
-    format!(
-        "OFFLINE ({}), last sync {}",
-        s.last_error.as_deref().unwrap_or("unknown error"),
-        ago(s.last_sync)
-    )
-}
-
-fn pinned_missing(s: &dbus::Status) -> String {
-    if s.pinned_missing_files == 0 {
-        return "all on this device".to_owned();
-    }
-    format!(
-        "{} files ({}) still to download",
-        s.pinned_missing_files,
-        human_size(s.pinned_missing_bytes)
-    )
-}
-
-/// What is waiting to be sent; nothing when mounted read-only.
-fn local_changes(s: &dbus::Status) -> Option<String> {
-    if s.read_only {
-        return None;
-    }
-    let pending = s.pending_folders + s.pending_uploads + s.pending_renames + s.pending_deletions;
-    if pending == 0 {
-        return Some("all sent to Drive".to_owned());
-    }
-    Some(format!(
-        "{} to upload ({}), {} new folders, {} renames, {} deletions",
-        s.pending_uploads,
-        human_size(s.pending_upload_bytes),
-        s.pending_folders,
-        s.pending_renames,
-        s.pending_deletions
-    ))
-}
-
-fn print_report(report: &install::Report) {
-    for line in &report.done {
-        println!("✓ {line}");
-    }
-    for hint in &report.hints {
-        println!("! {hint}");
-    }
-}
-
-async fn doctor() -> Result<()> {
-    print!("FUSE mount ... ");
-    match tokio::task::spawn_blocking(lokaldrive_fs::mount_check::check).await? {
-        Ok(()) => {
-            println!("ok");
-            Ok(())
-        }
-        Err(e) => {
-            println!("FAILED");
-            bail!("{e}")
-        }
-    }
+    Ok(ClientCredentials {
+        client_id: client_id.to_owned(),
+        client_secret: client_secret.to_owned(),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn entry(mime: &str, name: &str, size: Option<u64>) -> DriveFile {
+        DriveFile {
+            id: "x".to_owned(),
+            md5_checksum: None,
+            mime_type: mime.to_owned(),
+            modified_time: Some("2026-11-30T14:05:09.123Z".to_owned()),
+            name: name.to_owned(),
+            size,
+        }
+    }
+
+    #[test]
+    fn formats_entries() {
+        let folder = entry(lokaldrive_gdrive::drive::FOLDER_MIME, "Documents", None);
+        assert_eq!(format_entry(&folder, false), "Documents/");
+        let doc = entry("application/vnd.google-apps.document", "Plan", None);
+        assert_eq!(
+            format_entry(&doc, true),
+            "     gdoc  2026-11-30 14:05  Plan"
+        );
+        let pdf = entry("application/pdf", "a.pdf", Some(1536));
+        assert_eq!(
+            format_entry(&pdf, true),
+            "     1.5K  2026-11-30 14:05  a.pdf"
+        );
+    }
+
+    #[test]
+    fn human_sizes() {
+        assert_eq!(human_size(0), "0B");
+        assert_eq!(human_size(999), "999B");
+        assert_eq!(human_size(10_000_000_000), "10.0G");
+        assert_eq!(human_size(1_500_000), "1.5M");
+    }
 
     /// Other users of the computer can read a process's command line (`ps`).
     #[test]
@@ -669,33 +700,6 @@ mod tests {
         assert!(matches!(id.command, Command::Login { client_id: Some(ref c) } if c == "id"));
     }
 
-    fn entry(name: &str, mime: &str, size: Option<u64>) -> DriveFile {
-        DriveFile {
-            id: "x".to_owned(),
-            name: name.to_owned(),
-            mime_type: mime.to_owned(),
-            size,
-            modified_time: Some("2026-11-30T14:05:09.123Z".to_owned()),
-            md5_checksum: None,
-        }
-    }
-
-    #[test]
-    fn formats_entries() {
-        let folder = entry("Documents", lokaldrive_gdrive::drive::FOLDER_MIME, None);
-        assert_eq!(format_entry(&folder, false), "Documents/");
-        let doc = entry("Plan", "application/vnd.google-apps.document", None);
-        assert_eq!(
-            format_entry(&doc, true),
-            "     gdoc  2026-11-30 14:05  Plan"
-        );
-        let pdf = entry("a.pdf", "application/pdf", Some(1536));
-        assert_eq!(
-            format_entry(&pdf, true),
-            "     1.5K  2026-11-30 14:05  a.pdf"
-        );
-    }
-
     #[test]
     fn validates_pasted_client_credentials() {
         let ok = validated_client(" 123-abc.apps.googleusercontent.com\n", "GOCSPX-x\r\n").unwrap();
@@ -703,13 +707,5 @@ mod tests {
         assert_eq!(ok.client_secret, "GOCSPX-x");
         assert!(validated_client("not-an-id", "s").is_err());
         assert!(validated_client("1-a.apps.googleusercontent.com", "  ").is_err());
-    }
-
-    #[test]
-    fn human_sizes() {
-        assert_eq!(human_size(0), "0B");
-        assert_eq!(human_size(999), "999B");
-        assert_eq!(human_size(10_000_000_000), "10.0G");
-        assert_eq!(human_size(1_500_000), "1.5M");
     }
 }

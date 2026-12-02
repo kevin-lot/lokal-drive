@@ -21,6 +21,14 @@ pub struct TrashPage {
 }
 
 impl TrashPage {
+    /// Reads the Drive trash again.
+    pub async fn load(self: &Rc<Self>) {
+        match self.daemon.trash().await {
+            Err(e) => self.toasts.add_toast(adw::Toast::new(&e)),
+            Ok(items) => self.show(&items),
+        }
+    }
+
     pub fn new(
         daemon: &Daemon,
         toasts: &adw::ToastOverlay,
@@ -55,12 +63,130 @@ impl TrashPage {
         &self.root
     }
 
-    /// Reads the Drive trash again.
-    pub async fn load(self: &Rc<Self>) {
-        match self.daemon.trash().await {
-            Ok(items) => self.show(&items),
-            Err(e) => self.toasts.add_toast(adw::Toast::new(&e)),
+    /// Asks before an irreversible action; cancelling is the default.
+    async fn confirm(&self, body: &str, heading: &str) -> bool {
+        let dialog = adw::AlertDialog::new(Some(heading), Some(body));
+        dialog.add_responses(&[
+            ("cancel", tr("Cancel", "Annuler")),
+            ("delete", tr("Delete for good", "Supprimer définitivement")),
+        ]);
+        dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        dialog.choose_future(Some(&self.window)).await == "delete"
+    }
+
+    async fn delete(self: &Rc<Self>, item: &TrashItem) {
+        let body = format!(
+            "« {} » {}",
+            item.name,
+            either(
+                item.folder,
+                tr(
+                    "will be deleted for good. This cannot be undone.",
+                    "sera supprimé définitivement. C'est irréversible.",
+                ),
+                tr(
+                    "and everything in it will be deleted for good. This cannot be undone.",
+                    "et tout son contenu seront supprimés définitivement. C'est irréversible.",
+                )
+            )
+        );
+        if !self
+            .confirm(&body, tr("Delete for good?", "Supprimer définitivement ?"))
+            .await
+        {
+            return;
         }
+        if let Err(e) = self.daemon.delete_forever(vec![item.id.clone()]).await {
+            self.toasts.add_toast(adw::Toast::new(&e));
+        }
+        self.load().await;
+    }
+
+    async fn empty_all(self: &Rc<Self>, count: usize) {
+        let body = format!(
+            "{count} {}",
+            tr(
+                "items and their content will be deleted for good. This cannot be undone.",
+                "éléments et leur contenu seront supprimés définitivement. C'est irréversible.",
+            )
+        );
+        if !self
+            .confirm(
+                &body,
+                tr("Empty the Drive trash?", "Vider la corbeille Drive ?"),
+            )
+            .await
+        {
+            return;
+        }
+        if let Err(e) = self.daemon.empty_trash().await {
+            self.toasts.add_toast(adw::Toast::new(&e));
+        }
+        self.load().await;
+    }
+
+    async fn restore(self: &Rc<Self>, item: &TrashItem) {
+        match self.daemon.restore(vec![item.id.clone()]).await {
+            Err(e) => self.toasts.add_toast(adw::Toast::new(&e)),
+            Ok(()) => self.toasts.add_toast(adw::Toast::new(&format!(
+                "{} « {} » {}",
+                tr("Restored:", "Restauré :"),
+                item.name,
+                tr(
+                    "comes back in the Drive folder shortly",
+                    "revient dans le dossier Drive sous peu"
+                )
+            ))),
+        }
+        self.load().await;
+    }
+
+    fn row(self: &Rc<Self>, item: &TrashItem) -> adw::ActionRow {
+        let row = adw::ActionRow::builder()
+            .title(glib::markup_escape_text(&item.name).as_str())
+            .subtitle(glib::markup_escape_text(&details(item)).as_str())
+            .build();
+        let icon = either(item.folder, "text-x-generic-symbolic", "folder-symbolic");
+        row.add_prefix(&gtk::Image::from_icon_name(icon));
+        let restore = gtk::Button::builder()
+            .icon_name("edit-undo-symbolic")
+            .tooltip_text(tr("Restore", "Restaurer"))
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        let delete = gtk::Button::builder()
+            .icon_name("edit-delete-symbolic")
+            .tooltip_text(either(
+                item.owned,
+                tr(
+                    "Shared with you: only its owner can delete it for good",
+                    "Partagé avec vous : seul son propriétaire peut le supprimer définitivement",
+                ),
+                tr("Delete for good", "Supprimer définitivement"),
+            ))
+            .sensitive(item.owned)
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        let this = Rc::clone(self);
+        let target = item.clone();
+        restore.connect_clicked(move |_| {
+            let this = Rc::clone(&this);
+            let target = target.clone();
+            glib::spawn_future_local(async move { this.restore(&target).await });
+        });
+        let this = Rc::clone(self);
+        let target = item.clone();
+        delete.connect_clicked(move |_| {
+            let this = Rc::clone(&this);
+            let target = target.clone();
+            glib::spawn_future_local(async move { this.delete(&target).await });
+        });
+        row.add_suffix(&restore);
+        row.add_suffix(&delete);
+        row
     }
 
     fn show(self: &Rc<Self>, items: &[TrashItem]) {
@@ -97,132 +223,6 @@ impl TrashPage {
         self.group.replace(Some(group));
         self.root.set_visible_child_name("list");
     }
-
-    fn row(self: &Rc<Self>, item: &TrashItem) -> adw::ActionRow {
-        let row = adw::ActionRow::builder()
-            .title(glib::markup_escape_text(&item.name).as_str())
-            .subtitle(glib::markup_escape_text(&details(item)).as_str())
-            .build();
-        let icon = either(item.folder, "folder-symbolic", "text-x-generic-symbolic");
-        row.add_prefix(&gtk::Image::from_icon_name(icon));
-        let restore = gtk::Button::builder()
-            .icon_name("edit-undo-symbolic")
-            .tooltip_text(tr("Restore", "Restaurer"))
-            .valign(gtk::Align::Center)
-            .css_classes(["flat"])
-            .build();
-        let delete = gtk::Button::builder()
-            .icon_name("edit-delete-symbolic")
-            .tooltip_text(either(
-                item.owned,
-                tr("Delete for good", "Supprimer définitivement"),
-                tr(
-                    "Shared with you: only its owner can delete it for good",
-                    "Partagé avec vous : seul son propriétaire peut le supprimer définitivement",
-                ),
-            ))
-            .sensitive(item.owned)
-            .valign(gtk::Align::Center)
-            .css_classes(["flat"])
-            .build();
-        let this = Rc::clone(self);
-        let target = item.clone();
-        restore.connect_clicked(move |_| {
-            let this = Rc::clone(&this);
-            let target = target.clone();
-            glib::spawn_future_local(async move { this.restore(&target).await });
-        });
-        let this = Rc::clone(self);
-        let target = item.clone();
-        delete.connect_clicked(move |_| {
-            let this = Rc::clone(&this);
-            let target = target.clone();
-            glib::spawn_future_local(async move { this.delete(&target).await });
-        });
-        row.add_suffix(&restore);
-        row.add_suffix(&delete);
-        row
-    }
-
-    async fn restore(self: &Rc<Self>, item: &TrashItem) {
-        match self.daemon.restore(vec![item.id.clone()]).await {
-            Ok(()) => self.toasts.add_toast(adw::Toast::new(&format!(
-                "{} « {} » {}",
-                tr("Restored:", "Restauré :"),
-                item.name,
-                tr(
-                    "comes back in the Drive folder shortly",
-                    "revient dans le dossier Drive sous peu"
-                )
-            ))),
-            Err(e) => self.toasts.add_toast(adw::Toast::new(&e)),
-        }
-        self.load().await;
-    }
-
-    async fn delete(self: &Rc<Self>, item: &TrashItem) {
-        let body = format!(
-            "« {} » {}",
-            item.name,
-            either(
-                item.folder,
-                tr(
-                    "and everything in it will be deleted for good. This cannot be undone.",
-                    "et tout son contenu seront supprimés définitivement. C'est irréversible.",
-                ),
-                tr(
-                    "will be deleted for good. This cannot be undone.",
-                    "sera supprimé définitivement. C'est irréversible.",
-                ),
-            )
-        );
-        if !self
-            .confirm(tr("Delete for good?", "Supprimer définitivement ?"), &body)
-            .await
-        {
-            return;
-        }
-        if let Err(e) = self.daemon.delete_forever(vec![item.id.clone()]).await {
-            self.toasts.add_toast(adw::Toast::new(&e));
-        }
-        self.load().await;
-    }
-
-    async fn empty_all(self: &Rc<Self>, count: usize) {
-        let body = format!(
-            "{count} {}",
-            tr(
-                "items and their content will be deleted for good. This cannot be undone.",
-                "éléments et leur contenu seront supprimés définitivement. C'est irréversible.",
-            )
-        );
-        if !self
-            .confirm(
-                tr("Empty the Drive trash?", "Vider la corbeille Drive ?"),
-                &body,
-            )
-            .await
-        {
-            return;
-        }
-        if let Err(e) = self.daemon.empty_trash().await {
-            self.toasts.add_toast(adw::Toast::new(&e));
-        }
-        self.load().await;
-    }
-
-    /// Asks before an irreversible action; cancelling is the default.
-    async fn confirm(&self, heading: &str, body: &str) -> bool {
-        let dialog = adw::AlertDialog::new(Some(heading), Some(body));
-        dialog.add_responses(&[
-            ("cancel", tr("Cancel", "Annuler")),
-            ("delete", tr("Delete for good", "Supprimer définitivement")),
-        ]);
-        dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
-        dialog.set_default_response(Some("cancel"));
-        dialog.set_close_response("cancel");
-        dialog.choose_future(Some(&self.window)).await == "delete"
-    }
 }
 
 /// "Folder · trashed on 20 November 2026" or "12 MB · modified on …" (My Drive does not give
@@ -231,8 +231,8 @@ fn details(item: &TrashItem) -> String {
     let size = item.size.map(glib::format_size);
     let what = either(
         item.folder,
-        tr("Folder", "Dossier").to_owned(),
         size.map_or_else(String::new, |s| s.to_string()),
+        tr("Folder", "Dossier").to_owned(),
     );
     let (label, time) = match (&item.trashed_time, &item.modified_time) {
         (Some(t), _) => (tr("trashed on", "mis à la corbeille le"), Some(t)),
@@ -255,6 +255,20 @@ fn details(item: &TrashItem) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn details_name_the_kind_size_and_date() {
+        let file = details(&item(
+            false,
+            Some(12_000_000),
+            Some("2026-11-20T10:00:00.000Z"),
+        ));
+        assert!(file.contains("12") && file.contains("2026"), "{file}");
+        assert!(file.contains(" · "));
+        let folder = details(&item(true, None, None));
+        assert_eq!(folder, tr("Folder", "Dossier"));
+        assert_eq!(details(&item(false, None, None)), "");
+    }
+
     fn item(folder: bool, size: Option<u64>, time: Option<&str>) -> TrashItem {
         TrashItem {
             folder,
@@ -273,19 +287,5 @@ mod tests {
         file.modified_time = Some("2026-11-10T10:00:00.000Z".to_owned());
         let text = details(&file);
         assert!(text.starts_with(tr("modified on", "modifié le")), "{text}");
-    }
-
-    #[test]
-    fn details_name_the_kind_size_and_date() {
-        let file = details(&item(
-            false,
-            Some(12_000_000),
-            Some("2026-11-20T10:00:00.000Z"),
-        ));
-        assert!(file.contains("12") && file.contains("2026"), "{file}");
-        assert!(file.contains(" · "));
-        let folder = details(&item(true, None, None));
-        assert_eq!(folder, tr("Folder", "Dossier"));
-        assert_eq!(details(&item(false, None, None)), "");
     }
 }

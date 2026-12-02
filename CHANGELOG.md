@@ -21,6 +21,7 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 
 ### Changed
 
+- `lokaldrive --help` shows the commands in alphabetical order.
 - The README is shorter and uses Simplified Technical English. The install, start, use and
   configuration steps are now in docs/manual.md. The packages contain this manual.
   CONTRIBUTING.md contains the build from source, the tasks and the release steps.

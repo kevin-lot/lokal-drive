@@ -29,8 +29,8 @@ const APP_ID: &str = "org.lokaldrive.LokalDrive";
 /// Shown under the sidebar's title: the version, from the last git tag (`LOKALDRIVE_BUILD`,
 /// from `mise run package` or `build.rs`).
 const VERSION: &str = match option_env!("LOKALDRIVE_BUILD") {
-    Some(build) => build,
     None => env!("CARGO_PKG_VERSION"),
+    Some(build) => build,
 };
 const STATUS_INTERVAL: Duration = Duration::from_secs(5);
 /// A status slower than this shows "not responding" while the call goes on.
@@ -63,23 +63,51 @@ pub fn lokaldrive_program() -> PathBuf {
 /// Runs `lokaldrive <command>` in the background.
 pub fn run_lokaldrive(command: &str) {
     match Command::new(lokaldrive_program()).arg(command).spawn() {
+        Err(e) => eprintln!("cannot run lokaldrive {command}: {e}"),
         // Reaped in the background: `start` returns once the folder is mounted.
         Ok(mut child) => {
             std::thread::spawn(move || child.wait());
         }
-        Err(e) => eprintln!("cannot run lokaldrive {command}: {e}"),
     }
 }
 
-fn main() -> glib::ExitCode {
-    let app = adw::Application::builder().application_id(APP_ID).build();
-    app.connect_activate(|app| {
-        if let Some(window) = app.active_window() {
-            return window.present();
-        }
-        build_window(app);
-    });
-    app.run()
+/// Adds a page to the stack and its row on the left.
+fn add_page(icon: &str, name: &str, title: &str, ui: &Ui, widget: &impl IsA<gtk::Widget>) {
+    ui.stack
+        .add_titled_with_icon(widget, Some(name), title, icon);
+    ui.sidebar.add(icon, name, title);
+}
+
+/// The banner's text and button, when the link to Google needs saying.
+fn banner(status: &Status) -> Option<(&'static str, Option<&'static str>)> {
+    if status.login_expired() {
+        return Some((
+            tr(
+                "Google login expired: changes wait until you sign in again",
+                "Connexion Google expirée : les modifications attendent que vous vous reconnectiez",
+            ),
+            Some(tr("Sign in again", "Se reconnecter")),
+        ));
+    }
+    if status.waiting_for_keyring() {
+        return Some((
+            tr(
+                "Waiting for your session's keyring to connect to Google; files on this device are available",
+                "En attente du trousseau de la session pour se connecter à Google ; les fichiers sur cet appareil sont disponibles",
+            ),
+            None,
+        ));
+    }
+    if !status.online {
+        return Some((
+            tr(
+                "Offline: files on this device stay available, changes are sent later",
+                "Hors ligne : les fichiers sur cet appareil restent disponibles, les modifications partiront plus tard",
+            ),
+            None,
+        ));
+    }
+    None
 }
 
 fn build_window(app: &adw::Application) {
@@ -145,246 +173,14 @@ fn build_window(app: &adw::Application) {
     glib::spawn_future_local(start(ui));
 }
 
-/// Adds a page to the stack and its row on the left.
-fn add_page(ui: &Ui, widget: &impl IsA<gtk::Widget>, name: &str, title: &str, icon: &str) {
-    ui.stack
-        .add_titled_with_icon(widget, Some(name), title, icon);
-    ui.sidebar.add(name, title, icon);
-}
-
-/// Waits for the daemon, shows the tree, then follows the daemon's status.
-async fn start(ui: Ui) {
-    let daemon = match Daemon::connect().await {
-        Ok(daemon) => daemon,
-        Err(e) => {
-            ui.toolbar.set_content(Some(&error_page(&e.to_string())));
-            return;
-        }
-    };
-    // To look at or test the assistant on a set-up machine.
-    if std::env::var_os("LOKALDRIVE_SHOW_SETUP").is_some() {
-        setup::run(&ui.toolbar, &ui.window, &ui.toasts).await;
-    }
-    let status = running_status(&ui, &daemon).await;
-    // The tree is rebuilt when the folder moves (preferences, then a restart).
-    let drive = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let mut mount = PathBuf::from(&status.mount_point);
-    let mut tree = tree::view(&mount, &daemon, &ui.toasts);
-    drive.append(&tree);
-    // Pages in the order of the sidebar.
-    add_page(&ui, &drive, "drive", "Drive", "folder-remote-symbolic");
-    let prefs = prefs::PrefsPage::new(&daemon, &ui.toasts, &ui.window);
-    add_page(
-        &ui,
-        prefs.widget(),
-        "preferences",
-        tr("Preferences", "Préférences"),
-        "preferences-system-symbolic",
-    );
-    let page = status::StatusPage::new(&daemon, &ui.toasts);
-    add_page(
-        &ui,
-        page.widget(),
-        "status",
-        tr("Status", "État"),
-        "emblem-synchronizing-symbolic",
-    );
-    let trash = trash::TrashPage::new(&daemon, &ui.toasts, &ui.window);
-    add_page(
-        &ui,
-        trash.widget(),
-        "trash",
-        tr("Trash", "Corbeille"),
-        "user-trash-symbolic",
-    );
-    // Read when shown: the trash changes from elsewhere too (drive.google.com).
-    ui.stack.connect_visible_child_name_notify(move |stack| {
-        if stack.visible_child_name().as_deref() == Some("trash") {
-            let trash = Rc::clone(&trash);
-            glib::spawn_future_local(async move { trash.load().await });
-        }
-    });
-    prefs.load().await;
-    ui.toolbar.set_content(Some(&ui.stack));
-    ui.split.set_show_sidebar(true);
-    let mut status = status;
-    loop {
-        if Path::new(&status.mount_point) != mount {
-            mount = PathBuf::from(&status.mount_point);
-            drive.remove(&tree);
-            tree = tree::view(&mount, &daemon, &ui.toasts);
-            drive.append(&tree);
-            prefs.load().await;
-        }
-        show_status(&ui, &status);
-        page.update(&status);
-        ui.sidebar.set_badge("status", status.attention().count());
-        let Some(next) = next_status(&ui, &daemon).await else {
-            return;
-        };
-        status = next;
-    }
-}
-
-/// The daemon's next status, every few seconds, saying meanwhile when it is silent or
-/// stopped. `None` once the window is closed.
-async fn next_status(ui: &Ui, daemon: &Daemon) -> Option<Status> {
-    loop {
-        glib::timeout_future(STATUS_INTERVAL).await;
-        ui.window.root()?; // closed
-        match status_or_silence(ui, daemon).await {
-            Ok(status) => return Some(status),
-            Err(StatusError::NotResponding) => show_not_responding(ui),
-            Err(StatusError::Stopped(_)) => show_stopped(ui),
-        }
-    }
-}
-
-/// The daemon's status, after starting it (and the first-start assistant) when needed.
-async fn running_status(ui: &Ui, daemon: &Daemon) -> Status {
-    if let Ok(status) = daemon.status().await {
-        return status;
-    }
-    // Not running: never set up yet means the first-start assistant.
-    if !setup::logged_in().await {
-        setup::run(&ui.toolbar, &ui.window, &ui.toasts).await;
-    }
-    start_daemon(ui, daemon).await
-}
-
-fn show_status(ui: &Ui, status: &Status) {
-    let Some((title, button)) = banner(status) else {
-        return ui.banner.set_revealed(false);
-    };
-    ui.banner.set_title(title);
-    ui.banner.set_button_label(button);
-    ui.banner.set_revealed(true);
-}
-
-/// The banner's text and button, when the link to Google needs saying.
-fn banner(status: &Status) -> Option<(&'static str, Option<&'static str>)> {
-    if status.login_expired() {
-        return Some((
-            tr(
-                "Google login expired: changes wait until you sign in again",
-                "Connexion Google expirée : les modifications attendent que vous vous reconnectiez",
-            ),
-            Some(tr("Sign in again", "Se reconnecter")),
-        ));
-    }
-    if status.waiting_for_keyring() {
-        return Some((
-            tr(
-                "Waiting for your session's keyring to connect to Google; files on this device are available",
-                "En attente du trousseau de la session pour se connecter à Google ; les fichiers sur cet appareil sont disponibles",
-            ),
-            None,
-        ));
-    }
-    if !status.online {
-        return Some((
-            tr(
-                "Offline: files on this device stay available, changes are sent later",
-                "Hors ligne : les fichiers sur cet appareil restent disponibles, les modifications partiront plus tard",
-            ),
-            None,
-        ));
-    }
-    None
-}
-
-/// The daemon's status, showing "not responding" when it takes a while.
-async fn status_or_silence(ui: &Ui, daemon: &Daemon) -> Result<Status, StatusError> {
-    let call = daemon.status();
-    let mut call = std::pin::pin!(call);
-    if let Ok(answer) = glib::future_with_timeout(STATUS_SLOW, call.as_mut()).await {
-        return answer;
-    }
-    show_not_responding(ui);
-    call.await
-}
-
-fn show_not_responding(ui: &Ui) {
-    ui.banner.set_title(tr(
-        "Lokal Drive is not responding: the folder waits until it is free again",
-        "Lokal Drive ne répond pas : le dossier attend qu'il se libère",
-    ));
-    ui.banner.set_button_label(None);
-    ui.banner.set_revealed(true);
-}
-
-fn show_stopped(ui: &Ui) {
-    ui.banner
-        .set_title(tr("Lokal Drive is stopped", "Lokal Drive est arrêté"));
-    ui.banner.set_button_label(None);
-    ui.banner.set_revealed(true);
-}
-
-/// Opening the window means wanting Lokal Drive: starts the service (stopped, or ejected
-/// from the file manager) and waits for it, offering to retry when it fails.
-async fn start_daemon(ui: &Ui, daemon: &Daemon) -> Status {
-    loop {
-        ui.toolbar.set_content(Some(&starting_page()));
-        run_lokaldrive("start");
-        loop {
-            glib::timeout_future(Duration::from_secs(2)).await;
-            if let Ok(status) = daemon.status().await {
-                return status;
-            }
-            if service_failed().await {
-                break;
-            }
-        }
-        let retry = Rc::new(Cell::new(false));
-        ui.toolbar.set_content(Some(&failed_page(&retry)));
-        while !retry.get() {
-            glib::timeout_future(Duration::from_millis(300)).await;
-        }
-    }
-}
-
-/// Whether systemd gave up on the service, or waits to restart it after a failure. Asked
-/// without blocking the window: systemd can be slow to answer (a busy machine, a resume).
-async fn service_failed() -> bool {
-    let Ok(process) = gio::Subprocess::newv(
-        &[
-            "systemctl".as_ref(),
-            "--user".as_ref(),
-            "show".as_ref(),
-            "--property=ActiveState,SubState".as_ref(),
-            "lokaldrive".as_ref(),
-        ],
-        gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE,
-    ) else {
-        return false;
-    };
-    let Ok((Some(out), _)) = process.communicate_utf8_future(None).await else {
-        return false;
-    };
-    failed_state(&out)
-}
-
-/// Parses `systemctl show --property=ActiveState,SubState`.
-fn failed_state(show: &str) -> bool {
-    show.lines()
-        .any(|line| line == "ActiveState=failed" || line == "SubState=auto-restart")
-}
-
-fn starting_page() -> adw::StatusPage {
-    let spinner = gtk::Spinner::builder()
-        .spinning(true)
-        .width_request(32)
-        .height_request(32)
-        .halign(gtk::Align::Center)
-        .build();
+fn error_page(message: &str) -> adw::StatusPage {
     adw::StatusPage::builder()
-        .icon_name("folder-remote-symbolic")
-        .title(tr("Starting Lokal Drive…", "Démarrage de Lokal Drive…"))
-        .description(tr(
-            "The first start lists the whole Drive: about a minute for 100 000 items.",
-            "Le premier démarrage liste tout le Drive : environ une minute pour 100 000 éléments.",
+        .icon_name("dialog-error-symbolic")
+        .title(tr(
+            "Cannot reach the session bus",
+            "Bus de session injoignable",
         ))
-        .child(&spinner)
+        .description(message)
         .build()
 }
 
@@ -415,49 +211,224 @@ fn failed_page(retry: &Rc<Cell<bool>>) -> adw::StatusPage {
         .build()
 }
 
-fn error_page(message: &str) -> adw::StatusPage {
+/// Parses `systemctl show --property=ActiveState,SubState`.
+fn failed_state(show: &str) -> bool {
+    show.lines()
+        .any(|line| line == "ActiveState=failed" || line == "SubState=auto-restart")
+}
+
+fn main() -> glib::ExitCode {
+    let app = adw::Application::builder().application_id(APP_ID).build();
+    app.connect_activate(|app| {
+        if let Some(window) = app.active_window() {
+            return window.present();
+        }
+        build_window(app);
+    });
+    app.run()
+}
+
+/// The daemon's next status, every few seconds, saying meanwhile when it is silent or
+/// stopped. `None` once the window is closed.
+async fn next_status(daemon: &Daemon, ui: &Ui) -> Option<Status> {
+    loop {
+        glib::timeout_future(STATUS_INTERVAL).await;
+        ui.window.root()?; // closed
+        match status_or_silence(daemon, ui).await {
+            Ok(status) => return Some(status),
+            Err(StatusError::NotResponding) => show_not_responding(ui),
+            Err(StatusError::Stopped(_)) => show_stopped(ui),
+        }
+    }
+}
+
+/// The daemon's status, after starting it (and the first-start assistant) when needed.
+async fn running_status(daemon: &Daemon, ui: &Ui) -> Status {
+    if let Ok(status) = daemon.status().await {
+        return status;
+    }
+    // Not running: never set up yet means the first-start assistant.
+    if !setup::logged_in().await {
+        setup::run(&ui.toasts, &ui.toolbar, &ui.window).await;
+    }
+    start_daemon(daemon, ui).await
+}
+
+/// Whether systemd gave up on the service, or waits to restart it after a failure. Asked
+/// without blocking the window: systemd can be slow to answer (a busy machine, a resume).
+async fn service_failed() -> bool {
+    let Ok(process) = gio::Subprocess::newv(
+        &[
+            "systemctl".as_ref(),
+            "--user".as_ref(),
+            "show".as_ref(),
+            "--property=ActiveState,SubState".as_ref(),
+            "lokaldrive".as_ref(),
+        ],
+        gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE,
+    ) else {
+        return false;
+    };
+    let Ok((Some(out), _)) = process.communicate_utf8_future(None).await else {
+        return false;
+    };
+    failed_state(&out)
+}
+
+fn show_not_responding(ui: &Ui) {
+    ui.banner.set_title(tr(
+        "Lokal Drive is not responding: the folder waits until it is free again",
+        "Lokal Drive ne répond pas : le dossier attend qu'il se libère",
+    ));
+    ui.banner.set_button_label(None);
+    ui.banner.set_revealed(true);
+}
+
+fn show_status(status: &Status, ui: &Ui) {
+    let Some((title, button)) = banner(status) else {
+        return ui.banner.set_revealed(false);
+    };
+    ui.banner.set_title(title);
+    ui.banner.set_button_label(button);
+    ui.banner.set_revealed(true);
+}
+
+fn show_stopped(ui: &Ui) {
+    ui.banner
+        .set_title(tr("Lokal Drive is stopped", "Lokal Drive est arrêté"));
+    ui.banner.set_button_label(None);
+    ui.banner.set_revealed(true);
+}
+
+/// Waits for the daemon, shows the tree, then follows the daemon's status.
+async fn start(ui: Ui) {
+    let daemon = match Daemon::connect().await {
+        Err(e) => {
+            ui.toolbar.set_content(Some(&error_page(&e.to_string())));
+            return;
+        }
+        Ok(daemon) => daemon,
+    };
+    // To look at or test the assistant on a set-up machine.
+    if std::env::var_os("LOKALDRIVE_SHOW_SETUP").is_some() {
+        setup::run(&ui.toasts, &ui.toolbar, &ui.window).await;
+    }
+    let status = running_status(&daemon, &ui).await;
+    // The tree is rebuilt when the folder moves (preferences, then a restart).
+    let drive = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let mut mount = PathBuf::from(&status.mount_point);
+    let mut tree = tree::view(&daemon, &mount, &ui.toasts);
+    drive.append(&tree);
+    // Pages in the order of the sidebar.
+    add_page("folder-remote-symbolic", "drive", "Drive", &ui, &drive);
+    let prefs = prefs::PrefsPage::new(&daemon, &ui.toasts, &ui.window);
+    add_page(
+        "preferences-system-symbolic",
+        "preferences",
+        tr("Preferences", "Préférences"),
+        &ui,
+        prefs.widget(),
+    );
+    let page = status::StatusPage::new(&daemon, &ui.toasts);
+    add_page(
+        "emblem-synchronizing-symbolic",
+        "status",
+        tr("Status", "État"),
+        &ui,
+        page.widget(),
+    );
+    let trash = trash::TrashPage::new(&daemon, &ui.toasts, &ui.window);
+    add_page(
+        "user-trash-symbolic",
+        "trash",
+        tr("Trash", "Corbeille"),
+        &ui,
+        trash.widget(),
+    );
+    // Read when shown: the trash changes from elsewhere too (drive.google.com).
+    ui.stack.connect_visible_child_name_notify(move |stack| {
+        if stack.visible_child_name().as_deref() == Some("trash") {
+            let trash = Rc::clone(&trash);
+            glib::spawn_future_local(async move { trash.load().await });
+        }
+    });
+    prefs.load().await;
+    ui.toolbar.set_content(Some(&ui.stack));
+    ui.split.set_show_sidebar(true);
+    let mut status = status;
+    loop {
+        if Path::new(&status.mount_point) != mount {
+            mount = PathBuf::from(&status.mount_point);
+            drive.remove(&tree);
+            tree = tree::view(&daemon, &mount, &ui.toasts);
+            drive.append(&tree);
+            prefs.load().await;
+        }
+        show_status(&status, &ui);
+        page.update(&status);
+        ui.sidebar.set_badge(status.attention().count(), "status");
+        let Some(next) = next_status(&daemon, &ui).await else {
+            return;
+        };
+        status = next;
+    }
+}
+
+/// Opening the window means wanting Lokal Drive: starts the service (stopped, or ejected
+/// from the file manager) and waits for it, offering to retry when it fails.
+async fn start_daemon(daemon: &Daemon, ui: &Ui) -> Status {
+    loop {
+        ui.toolbar.set_content(Some(&starting_page()));
+        run_lokaldrive("start");
+        loop {
+            glib::timeout_future(Duration::from_secs(2)).await;
+            if let Ok(status) = daemon.status().await {
+                return status;
+            }
+            if service_failed().await {
+                break;
+            }
+        }
+        let retry = Rc::new(Cell::new(false));
+        ui.toolbar.set_content(Some(&failed_page(&retry)));
+        while !retry.get() {
+            glib::timeout_future(Duration::from_millis(300)).await;
+        }
+    }
+}
+
+fn starting_page() -> adw::StatusPage {
+    let spinner = gtk::Spinner::builder()
+        .spinning(true)
+        .width_request(32)
+        .height_request(32)
+        .halign(gtk::Align::Center)
+        .build();
     adw::StatusPage::builder()
-        .icon_name("dialog-error-symbolic")
-        .title(tr(
-            "Cannot reach the session bus",
-            "Bus de session injoignable",
+        .icon_name("folder-remote-symbolic")
+        .title(tr("Starting Lokal Drive…", "Démarrage de Lokal Drive…"))
+        .description(tr(
+            "The first start lists the whole Drive: about a minute for 100 000 items.",
+            "Le premier démarrage liste tout le Drive : environ une minute pour 100 000 éléments.",
         ))
-        .description(message)
+        .child(&spinner)
         .build()
+}
+
+/// The daemon's status, showing "not responding" when it takes a while.
+async fn status_or_silence(daemon: &Daemon, ui: &Ui) -> Result<Status, StatusError> {
+    let call = daemon.status();
+    let mut call = std::pin::pin!(call);
+    if let Ok(answer) = glib::future_with_timeout(STATUS_SLOW, call.as_mut()).await {
+        return answer;
+    }
+    show_not_responding(ui);
+    call.await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn status(online: bool, last_error: Option<&str>) -> Status {
-        Status {
-            last_error: last_error.map(str::to_owned),
-            online,
-            ..Status::default()
-        }
-    }
-
-    #[test]
-    fn no_banner_while_all_is_well() {
-        assert_eq!(banner(&status(true, None)), None);
-        assert_eq!(banner(&status(true, Some("quota exceeded"))), None);
-    }
-
-    #[test]
-    fn an_expired_login_comes_first_with_its_button() {
-        let expired = Some("OAuth error: invalid_grant: Token has been expired or revoked");
-        let (_, button) = banner(&status(false, expired)).unwrap();
-        assert!(button.is_some(), "sign in again");
-    }
-
-    #[test]
-    fn waiting_for_the_keyring_is_not_called_offline() {
-        let offline = banner(&status(false, None)).unwrap();
-        let waiting = banner(&status(false, Some("waiting for the session's keyring"))).unwrap();
-        assert_ne!(waiting.0, offline.0);
-        assert_eq!((waiting.1, offline.1), (None, None));
-    }
 
     #[test]
     fn a_crashing_or_given_up_service_counts_as_failed() {
@@ -467,5 +438,34 @@ mod tests {
         ));
         assert!(!failed_state("ActiveState=activating\nSubState=start\n"));
         assert!(!failed_state("ActiveState=active\nSubState=running\n"));
+    }
+
+    #[test]
+    fn an_expired_login_comes_first_with_its_button() {
+        let expired = Some("OAuth error: invalid_grant: Token has been expired or revoked");
+        let (_, button) = banner(&status(expired, false)).unwrap();
+        assert!(button.is_some(), "sign in again");
+    }
+
+    #[test]
+    fn no_banner_while_all_is_well() {
+        assert_eq!(banner(&status(None, true)), None);
+        assert_eq!(banner(&status(Some("quota exceeded"), true)), None);
+    }
+
+    fn status(last_error: Option<&str>, online: bool) -> Status {
+        Status {
+            last_error: last_error.map(str::to_owned),
+            online,
+            ..Status::default()
+        }
+    }
+
+    #[test]
+    fn waiting_for_the_keyring_is_not_called_offline() {
+        let offline = banner(&status(None, false)).unwrap();
+        let waiting = banner(&status(Some("waiting for the session's keyring"), false)).unwrap();
+        assert_ne!(waiting.0, offline.0);
+        assert_eq!((waiting.1, offline.1), (None, None));
     }
 }

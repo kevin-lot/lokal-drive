@@ -26,29 +26,66 @@ pub struct TrashedItem {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct Entry {
+    #[serde(default)]
+    explicitly_trashed: bool,
+    id: String,
+    mime_type: String,
+    modified_time: Option<String>,
+    name: String,
+    #[serde(default)]
+    owned_by_me: bool,
+    #[serde(default, deserialize_with = "de_opt_u64")]
+    size: Option<u64>,
+    trashed_time: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Page {
     #[serde(default)]
     files: Vec<Entry>,
     next_page_token: Option<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Entry {
-    id: String,
-    name: String,
-    mime_type: String,
-    #[serde(default, deserialize_with = "de_opt_u64")]
-    size: Option<u64>,
-    modified_time: Option<String>,
-    trashed_time: Option<String>,
-    #[serde(default)]
-    owned_by_me: bool,
-    #[serde(default)]
-    explicitly_trashed: bool,
-}
-
 impl DriveClient {
+    /// Deletes an item for good, skipping the trash's 30 days. Irreversible.
+    pub async fn delete_forever(&self, file_id: &str) -> Result<()> {
+        check_id(file_id)?;
+        match self
+            .send(
+                None,
+                Method::DELETE,
+                &[],
+                self.api_url(&format!("files/{file_id}")),
+            )
+            .await
+        {
+            Ok(_) | Err(Error::Api { status: 404, .. }) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Deletes everything in the trash for good. Irreversible.
+    pub async fn empty_trash(&self) -> Result<()> {
+        self.send(None, Method::DELETE, &[], self.api_url("files/trash"))
+            .await
+            .map(drop)
+    }
+
+    /// Takes an item out of the trash, back to its folder.
+    pub async fn restore(&self, file_id: &str) -> Result<()> {
+        check_id(file_id)?;
+        self.send(
+            Some(&serde_json::json!({ "trashed": false })),
+            Method::PATCH,
+            &[("fields", "id")],
+            self.api_url(&format!("files/{file_id}")),
+        )
+        .await
+        .map(drop)
+    }
+
     /// The items trashed themselves, most recent first (by trashing time when Drive gives it,
     /// else by modification time).
     pub async fn trashed(&self) -> Result<Vec<TrashedItem>> {
@@ -82,51 +119,14 @@ impl DriveClient {
                     }),
             );
             match page.next_page_token {
-                Some(next) => page_token = Some(next),
                 None => break,
+                Some(next) => page_token = Some(next),
             }
         }
         // RFC 3339 times in UTC sort as text.
         let when = |i: &TrashedItem| i.trashed_time.clone().or_else(|| i.modified_time.clone());
         items.sort_by_key(|i| std::cmp::Reverse(when(i)));
         Ok(items)
-    }
-
-    /// Takes an item out of the trash, back to its folder.
-    pub async fn restore(&self, file_id: &str) -> Result<()> {
-        check_id(file_id)?;
-        self.send(
-            Method::PATCH,
-            self.api_url(&format!("files/{file_id}")),
-            &[("fields", "id")],
-            Some(&serde_json::json!({ "trashed": false })),
-        )
-        .await
-        .map(drop)
-    }
-
-    /// Deletes an item for good, skipping the trash's 30 days. Irreversible.
-    pub async fn delete_forever(&self, file_id: &str) -> Result<()> {
-        check_id(file_id)?;
-        match self
-            .send(
-                Method::DELETE,
-                self.api_url(&format!("files/{file_id}")),
-                &[],
-                None,
-            )
-            .await
-        {
-            Ok(_) | Err(Error::Api { status: 404, .. }) => Ok(()),
-            Err(e) => Err(e),
-        }
-    }
-
-    /// Deletes everything in the trash for good. Irreversible.
-    pub async fn empty_trash(&self) -> Result<()> {
-        self.send(Method::DELETE, self.api_url("files/trash"), &[], None)
-            .await
-            .map(drop)
     }
 }
 
@@ -157,7 +157,7 @@ mod tests {
             .await;
         let base = Url::parse(&server.uri()).unwrap();
         DriveClient::with_endpoints(
-            reqwest::Client::new(),
+            base.join("/drive/v3/").unwrap(),
             StoredCredentials {
                 client: ClientCredentials {
                     client_id: "id".to_owned(),
@@ -165,12 +165,12 @@ mod tests {
                 },
                 refresh_token: "rt".to_owned(),
             },
-            base.join("/drive/v3/").unwrap(),
             OAuthEndpoints {
                 authorize: base.join("/auth").unwrap(),
-                token: base.join("/token").unwrap(),
                 revoke: base.join("/revoke").unwrap(),
+                token: base.join("/token").unwrap(),
             },
+            reqwest::Client::new(),
         )
     }
 

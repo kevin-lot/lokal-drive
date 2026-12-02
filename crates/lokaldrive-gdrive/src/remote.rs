@@ -27,29 +27,42 @@ const MULTIPART_MAX: u64 = 5 << 20;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ApiItem {
-    id: String,
-    name: String,
-    mime_type: String,
+struct ApiChange {
+    change_type: Option<String>,
+    file: Option<ApiItem>,
+    file_id: Option<String>,
     #[serde(default)]
-    parents: Vec<String>,
-    #[serde(default, deserialize_with = "de_opt_u64")]
-    size: Option<u64>,
-    modified_time: Option<String>,
-    created_time: Option<String>,
-    md5_checksum: Option<String>,
-    /// Drive encodes int64 values as strings.
-    #[serde(default, deserialize_with = "de_opt_u64")]
-    version: Option<u64>,
-    #[serde(default)]
-    trashed: bool,
-    shortcut_details: Option<ShortcutDetails>,
+    removed: bool,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ShortcutDetails {
-    target_id: Option<String>,
+struct ApiItem {
+    created_time: Option<String>,
+    id: String,
+    md5_checksum: Option<String>,
+    mime_type: String,
+    modified_time: Option<String>,
+    name: String,
+    #[serde(default)]
+    parents: Vec<String>,
+    shortcut_details: Option<ShortcutDetails>,
+    #[serde(default, deserialize_with = "de_opt_u64")]
+    size: Option<u64>,
+    #[serde(default)]
+    trashed: bool,
+    /// Drive encodes int64 values as strings.
+    #[serde(default, deserialize_with = "de_opt_u64")]
+    version: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangeList {
+    #[serde(default)]
+    changes: Vec<ApiChange>,
+    new_start_page_token: Option<String>,
+    next_page_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -62,112 +75,28 @@ struct ItemList {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ChangeList {
-    #[serde(default)]
-    changes: Vec<ApiChange>,
-    next_page_token: Option<String>,
-    new_start_page_token: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ApiChange {
-    change_type: Option<String>,
-    #[serde(default)]
-    removed: bool,
-    file_id: Option<String>,
-    file: Option<ApiItem>,
-}
-
-impl From<ApiItem> for RemoteItem {
-    fn from(api: ApiItem) -> Self {
-        Self {
-            id: api.id,
-            name: api.name,
-            mime_type: api.mime_type,
-            parents: api.parents,
-            size: api.size,
-            modified: parse_time(api.modified_time.as_deref()),
-            created: parse_time(api.created_time.as_deref()),
-            md5: api.md5_checksum,
-            version: api.version.and_then(|v| i64::try_from(v).ok()),
-            trashed: api.trashed,
-            shortcut_target: api.shortcut_details.and_then(|s| s.target_id),
-        }
-    }
-}
-
-impl From<Error> for RemoteError {
-    fn from(error: Error) -> Self {
-        let transient = match &error {
-            Error::Http(e) => e.is_timeout() || e.is_connect() || e.is_request() || e.is_body(),
-            Error::Api { status, .. } => *status == 429 || *status >= 500,
-            Error::Io(_) | Error::NotYetAvailable(_) => true,
-            _ => false,
-        };
-        Self {
-            message: error.to_string(),
-            transient,
-        }
-    }
+struct ShortcutDetails {
+    target_id: Option<String>,
 }
 
 impl DriveClient {
-    /// Picks the cheapest upload: one multipart request for small files, a resumable session
-    /// otherwise.
-    async fn upload(
-        &self,
-        method: Method,
-        url: Url,
-        metadata: &serde_json::Value,
-        source: &Path,
-    ) -> Result<RemoteItem, RemoteError> {
-        let io = |e: std::io::Error| RemoteError::permanent(format!("{}: {e}", source.display()));
-        let size = tokio::fs::metadata(source).await.map_err(io)?.len();
-        if size > MULTIPART_MAX {
-            return self.resumable_upload(method, url, metadata, source).await;
-        }
-        let content = tokio::fs::read(source).await.map_err(io)?;
-        let boundary = format!("lokaldrive-{}", crate::auth::random_token()?);
-        let mut body = format!(
-            "--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{metadata}\r\n\
-             --{boundary}\r\nContent-Type: application/octet-stream\r\n\r\n"
-        )
-        .into_bytes();
-        body.extend_from_slice(&content);
-        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-        let item: ApiItem = self
-            .send_bytes(
-                method,
-                url,
-                &[("uploadType", "multipart"), ("fields", ITEM_FIELDS)],
-                &format!("multipart/related; boundary={boundary}"),
-                &body,
-            )
-            .await?
-            .json()
-            .await
-            .map_err(Error::from)?;
-        Ok(item.into())
-    }
-
     /// Resumable upload: one request creates the session with the metadata, a second streams
     /// the content (never loaded in memory).
     async fn resumable_upload(
         &self,
-        method: Method,
-        url: Url,
         metadata: &serde_json::Value,
+        method: Method,
         source: &Path,
+        url: Url,
     ) -> Result<RemoteItem, RemoteError> {
         let io = |e: std::io::Error| RemoteError::permanent(format!("{}: {e}", source.display()));
         let size = tokio::fs::metadata(source).await.map_err(io)?.len();
         let session = self
             .send(
-                method,
-                url,
-                &[("uploadType", "resumable"), ("fields", ITEM_FIELDS)],
                 Some(metadata),
+                method,
+                &[("uploadType", "resumable"), ("fields", ITEM_FIELDS)],
+                url,
             )
             .await?;
         let location = session
@@ -191,21 +120,126 @@ impl DriveClient {
         let status = response.status().as_u16();
         if !response.status().is_success() {
             let message = response.text().await.unwrap_or_default();
-            return Err(Error::Api { status, message }.into());
+            return Err(Error::Api { message, status }.into());
         }
         let item: ApiItem = response.json().await.map_err(Error::from)?;
+        Ok(item.into())
+    }
+
+    /// Picks the cheapest upload: one multipart request for small files, a resumable session
+    /// otherwise.
+    async fn upload(
+        &self,
+        metadata: &serde_json::Value,
+        method: Method,
+        source: &Path,
+        url: Url,
+    ) -> Result<RemoteItem, RemoteError> {
+        let io = |e: std::io::Error| RemoteError::permanent(format!("{}: {e}", source.display()));
+        let size = tokio::fs::metadata(source).await.map_err(io)?.len();
+        if size > MULTIPART_MAX {
+            return self.resumable_upload(metadata, method, source, url).await;
+        }
+        let content = tokio::fs::read(source).await.map_err(io)?;
+        let boundary = format!("lokaldrive-{}", crate::auth::random_token()?);
+        let mut body = format!(
+            "--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{metadata}\r\n\
+             --{boundary}\r\nContent-Type: application/octet-stream\r\n\r\n"
+        )
+        .into_bytes();
+        body.extend_from_slice(&content);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let item: ApiItem = self
+            .send_bytes(
+                &body,
+                &format!("multipart/related; boundary={boundary}"),
+                method,
+                &[("uploadType", "multipart"), ("fields", ITEM_FIELDS)],
+                url,
+            )
+            .await?
+            .json()
+            .await
+            .map_err(Error::from)?;
         Ok(item.into())
     }
 }
 
 impl RemoteDrive for DriveClient {
-    async fn root_id(&self) -> Result<String, RemoteError> {
-        #[derive(Deserialize)]
-        struct Root {
-            id: String,
+    async fn changes(&self, page_token: &str) -> Result<ChangesPage, RemoteError> {
+        let fields = format!(
+            "nextPageToken,newStartPageToken,changes(changeType,removed,fileId,file({ITEM_FIELDS}))"
+        );
+        let list: ChangeList = self
+            .get_json(
+                "changes",
+                &[
+                    ("pageToken", page_token),
+                    ("pageSize", "1000"),
+                    ("includeRemoved", "true"),
+                    ("restrictToMyDrive", "true"),
+                    ("spaces", "drive"),
+                    ("fields", fields.as_str()),
+                ],
+            )
+            .await?;
+        let changes = list
+            .changes
+            .into_iter()
+            // Shared drive changes are out of scope.
+            .filter(|c| c.change_type.as_deref().is_none_or(|t| t == "file"))
+            .filter_map(|c| match (c.removed, c.file, c.file_id) {
+                (false, Some(file), _) => Some(RemoteChange::Changed(file.into())),
+                (_, _, Some(file_id)) => Some(RemoteChange::Removed { file_id }),
+                _ => None,
+            })
+            .collect();
+        Ok(ChangesPage {
+            changes,
+            new_start_page_token: list.new_start_page_token,
+            next_page_token: list.next_page_token,
+        })
+    }
+
+    async fn create_folder(&self, name: &str, parent_id: &str) -> Result<RemoteItem, RemoteError> {
+        let metadata = serde_json::json!({
+            "name": name, "mimeType": FOLDER_MIME, "parents": [parent_id]
+        });
+        let item: ApiItem = self
+            .send(
+                Some(&metadata),
+                Method::POST,
+                &[("fields", ITEM_FIELDS)],
+                self.api_url("files"),
+            )
+            .await?
+            .json()
+            .await
+            .map_err(Error::from)?;
+        Ok(item.into())
+    }
+
+    async fn download(&self, file_id: &str, sink: Sink<'_>) -> Result<(), RemoteError> {
+        check_file_id(file_id)?;
+        let mut response = self
+            .get(&format!("files/{file_id}"), &[("alt", "media")])
+            .await?;
+        while let Some(chunk) = response.chunk().await.map_err(Error::from)? {
+            sink(&chunk).map_err(|e| RemoteError::permanent(format!("cache write: {e}")))?;
         }
-        let root: Root = self.get_json("files/root", &[("fields", "id")]).await?;
-        Ok(root.id)
+        Ok(())
+    }
+
+    async fn get_item(&self, file_id: &str) -> Result<Option<RemoteItem>, RemoteError> {
+        check_file_id(file_id)?;
+        match self
+            .get_json::<ApiItem>(&format!("files/{file_id}"), &[("fields", ITEM_FIELDS)])
+            .await
+        {
+            Ok(item) => Ok(Some(item.into())),
+            Err(Error::Api { status: 404, .. }) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
     }
 
     async fn list_all(&self) -> Result<Vec<RemoteItem>, RemoteError> {
@@ -245,175 +279,6 @@ impl RemoteDrive for DriveClient {
         Ok(listed)
     }
 
-    async fn start_page_token(&self) -> Result<String, RemoteError> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Start {
-            start_page_token: String,
-        }
-        let start: Start = self.get_json("changes/startPageToken", &[]).await?;
-        Ok(start.start_page_token)
-    }
-
-    async fn changes(&self, page_token: &str) -> Result<ChangesPage, RemoteError> {
-        let fields = format!(
-            "nextPageToken,newStartPageToken,changes(changeType,removed,fileId,file({ITEM_FIELDS}))"
-        );
-        let list: ChangeList = self
-            .get_json(
-                "changes",
-                &[
-                    ("pageToken", page_token),
-                    ("pageSize", "1000"),
-                    ("includeRemoved", "true"),
-                    ("restrictToMyDrive", "true"),
-                    ("spaces", "drive"),
-                    ("fields", fields.as_str()),
-                ],
-            )
-            .await?;
-        let changes = list
-            .changes
-            .into_iter()
-            // Shared drive changes are out of scope.
-            .filter(|c| c.change_type.as_deref().is_none_or(|t| t == "file"))
-            .filter_map(|c| match (c.removed, c.file, c.file_id) {
-                (false, Some(file), _) => Some(RemoteChange::Changed(file.into())),
-                (_, _, Some(file_id)) => Some(RemoteChange::Removed { file_id }),
-                _ => None,
-            })
-            .collect();
-        Ok(ChangesPage {
-            changes,
-            next_page_token: list.next_page_token,
-            new_start_page_token: list.new_start_page_token,
-        })
-    }
-
-    async fn read_range(
-        &self,
-        file_id: &str,
-        offset: u64,
-        len: u64,
-    ) -> Result<Vec<u8>, RemoteError> {
-        check_file_id(file_id)?;
-        if len == 0 {
-            return Ok(Vec::new());
-        }
-        let range = format!("bytes={offset}-{}", offset + len - 1);
-        let response = self
-            .send_with(
-                Method::GET,
-                self.api_url(&format!("files/{file_id}")),
-                &[("alt", "media")],
-                |request| request.header(reqwest::header::RANGE, range.as_str()),
-            )
-            .await;
-        match response {
-            Ok(r) => Ok(r.bytes().await.map_err(Error::from)?.to_vec()),
-            // Past the end of the file.
-            Err(Error::Api { status: 416, .. }) => Ok(Vec::new()),
-            Err(e) => Err(e.into()),
-        }
-    }
-
-    async fn get_item(&self, file_id: &str) -> Result<Option<RemoteItem>, RemoteError> {
-        check_file_id(file_id)?;
-        match self
-            .get_json::<ApiItem>(&format!("files/{file_id}"), &[("fields", ITEM_FIELDS)])
-            .await
-        {
-            Ok(item) => Ok(Some(item.into())),
-            Err(Error::Api { status: 404, .. }) => Ok(None),
-            Err(e) => Err(e.into()),
-        }
-    }
-
-    async fn create_folder(&self, parent_id: &str, name: &str) -> Result<RemoteItem, RemoteError> {
-        let metadata = serde_json::json!({
-            "name": name, "mimeType": FOLDER_MIME, "parents": [parent_id]
-        });
-        let item: ApiItem = self
-            .send(
-                Method::POST,
-                self.api_url("files"),
-                &[("fields", ITEM_FIELDS)],
-                Some(&metadata),
-            )
-            .await?
-            .json()
-            .await
-            .map_err(Error::from)?;
-        Ok(item.into())
-    }
-
-    async fn upload_new(
-        &self,
-        parent_id: &str,
-        name: &str,
-        source: &Path,
-    ) -> Result<RemoteItem, RemoteError> {
-        let metadata = serde_json::json!({ "name": name, "parents": [parent_id] });
-        let url = self.upload_base().join("files").expect("static endpoint");
-        self.upload(Method::POST, url, &metadata, source).await
-    }
-
-    async fn upload_content(
-        &self,
-        file_id: &str,
-        source: &Path,
-    ) -> Result<RemoteItem, RemoteError> {
-        check_file_id(file_id)?;
-        let url = self
-            .upload_base()
-            .join(&format!("files/{file_id}"))
-            .expect("checked file id");
-        self.upload(Method::PATCH, url, &serde_json::json!({}), source)
-            .await
-    }
-
-    async fn update_metadata(
-        &self,
-        file_id: &str,
-        name: &str,
-        move_from_to: Option<(&str, &str)>,
-    ) -> Result<RemoteItem, RemoteError> {
-        check_file_id(file_id)?;
-        let mut query = vec![("fields", ITEM_FIELDS)];
-        if let Some((from, to)) = move_from_to {
-            query.push(("removeParents", from));
-            query.push(("addParents", to));
-        }
-        let item: ApiItem = self
-            .send(
-                Method::PATCH,
-                self.api_url(&format!("files/{file_id}")),
-                &query,
-                Some(&serde_json::json!({ "name": name })),
-            )
-            .await?
-            .json()
-            .await
-            .map_err(Error::from)?;
-        Ok(item.into())
-    }
-
-    async fn trash(&self, file_id: &str) -> Result<(), RemoteError> {
-        check_file_id(file_id)?;
-        match self
-            .send(
-                Method::PATCH,
-                self.api_url(&format!("files/{file_id}")),
-                &[("fields", "id")],
-                Some(&serde_json::json!({ "trashed": true })),
-            )
-            .await
-        {
-            Ok(_) | Err(Error::Api { status: 404, .. }) => Ok(()),
-            Err(e) => Err(e.into()),
-        }
-    }
-
     async fn quota(&self) -> Result<Quota, RemoteError> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -431,20 +296,155 @@ impl RemoteDrive for DriveClient {
             .get_json("about", &[("fields", "storageQuota(limit,usage)")])
             .await?;
         Ok(Quota {
-            used: about.storage_quota.usage.unwrap_or(0),
             limit: about.storage_quota.limit,
+            used: about.storage_quota.usage.unwrap_or(0),
         })
     }
 
-    async fn download(&self, file_id: &str, sink: Sink<'_>) -> Result<(), RemoteError> {
+    async fn read_range(
+        &self,
+        file_id: &str,
+        len: u64,
+        offset: u64,
+    ) -> Result<Vec<u8>, RemoteError> {
         check_file_id(file_id)?;
-        let mut response = self
-            .get(&format!("files/{file_id}"), &[("alt", "media")])
-            .await?;
-        while let Some(chunk) = response.chunk().await.map_err(Error::from)? {
-            sink(&chunk).map_err(|e| RemoteError::permanent(format!("cache write: {e}")))?;
+        if len == 0 {
+            return Ok(Vec::new());
         }
-        Ok(())
+        let range = format!("bytes={offset}-{}", offset + len - 1);
+        let response = self
+            .send_with(
+                |request| request.header(reqwest::header::RANGE, range.as_str()),
+                Method::GET,
+                &[("alt", "media")],
+                self.api_url(&format!("files/{file_id}")),
+            )
+            .await;
+        match response {
+            Ok(r) => Ok(r.bytes().await.map_err(Error::from)?.to_vec()),
+            // Past the end of the file.
+            Err(Error::Api { status: 416, .. }) => Ok(Vec::new()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    async fn root_id(&self) -> Result<String, RemoteError> {
+        #[derive(Deserialize)]
+        struct Root {
+            id: String,
+        }
+        let root: Root = self.get_json("files/root", &[("fields", "id")]).await?;
+        Ok(root.id)
+    }
+
+    async fn start_page_token(&self) -> Result<String, RemoteError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Start {
+            start_page_token: String,
+        }
+        let start: Start = self.get_json("changes/startPageToken", &[]).await?;
+        Ok(start.start_page_token)
+    }
+
+    async fn trash(&self, file_id: &str) -> Result<(), RemoteError> {
+        check_file_id(file_id)?;
+        match self
+            .send(
+                Some(&serde_json::json!({ "trashed": true })),
+                Method::PATCH,
+                &[("fields", "id")],
+                self.api_url(&format!("files/{file_id}")),
+            )
+            .await
+        {
+            Ok(_) | Err(Error::Api { status: 404, .. }) => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    async fn update_metadata(
+        &self,
+        file_id: &str,
+        move_from_to: Option<(&str, &str)>,
+        name: &str,
+    ) -> Result<RemoteItem, RemoteError> {
+        check_file_id(file_id)?;
+        let mut query = vec![("fields", ITEM_FIELDS)];
+        if let Some((from, to)) = move_from_to {
+            query.push(("removeParents", from));
+            query.push(("addParents", to));
+        }
+        let item: ApiItem = self
+            .send(
+                Some(&serde_json::json!({ "name": name })),
+                Method::PATCH,
+                &query,
+                self.api_url(&format!("files/{file_id}")),
+            )
+            .await?
+            .json()
+            .await
+            .map_err(Error::from)?;
+        Ok(item.into())
+    }
+
+    async fn upload_content(
+        &self,
+        file_id: &str,
+        source: &Path,
+    ) -> Result<RemoteItem, RemoteError> {
+        check_file_id(file_id)?;
+        let url = self
+            .upload_base()
+            .join(&format!("files/{file_id}"))
+            .expect("checked file id");
+        self.upload(&serde_json::json!({}), Method::PATCH, source, url)
+            .await
+    }
+
+    async fn upload_new(
+        &self,
+        name: &str,
+        parent_id: &str,
+        source: &Path,
+    ) -> Result<RemoteItem, RemoteError> {
+        let metadata = serde_json::json!({ "name": name, "parents": [parent_id] });
+        let url = self.upload_base().join("files").expect("static endpoint");
+        self.upload(&metadata, Method::POST, source, url).await
+    }
+}
+
+impl From<Error> for RemoteError {
+    fn from(error: Error) -> Self {
+        let transient = match &error {
+            Error::Api { status, .. } => *status == 429 || *status >= 500,
+            Error::Http(e) => e.is_timeout() || e.is_connect() || e.is_request() || e.is_body(),
+            Error::Io(_) | Error::NotYetAvailable(_) => true,
+            _ => false,
+        };
+        Self {
+            message: error.to_string(),
+            transient,
+        }
+    }
+}
+
+impl From<ApiItem> for RemoteItem {
+    fn from(api: ApiItem) -> Self {
+        Self {
+            created: parse_time(api.created_time.as_deref()),
+            id: api.id,
+            md5: api.md5_checksum,
+            mime_type: api.mime_type,
+            modified: parse_time(api.modified_time.as_deref()),
+            name: api.name,
+            parents: api.parents,
+            shortcut_target: api.shortcut_details.and_then(|s| s.target_id),
+            size: api.size,
+            trashed: api.trashed,
+            version: api.version.and_then(|v| i64::try_from(v).ok()),
+        }
     }
 }
 
@@ -456,13 +456,6 @@ pub(crate) fn is_drive_id(file_id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// Parses Drive's RFC 3339 timestamps (`2026-11-30T14:05:09.123Z`).
-fn parse_time(value: Option<&str>) -> SystemTime {
-    value
-        .and_then(|v| humantime::parse_rfc3339(v).ok())
-        .unwrap_or(UNIX_EPOCH)
-}
-
 fn check_file_id(file_id: &str) -> Result<(), RemoteError> {
     if !is_drive_id(file_id) {
         return Err(RemoteError::permanent(format!(
@@ -470,6 +463,13 @@ fn check_file_id(file_id: &str) -> Result<(), RemoteError> {
         )));
     }
     Ok(())
+}
+
+/// Parses Drive's RFC 3339 timestamps (`2026-11-30T14:05:09.123Z`).
+fn parse_time(value: Option<&str>) -> SystemTime {
+    value
+        .and_then(|v| humantime::parse_rfc3339(v).ok())
+        .unwrap_or(UNIX_EPOCH)
 }
 
 #[cfg(test)]
@@ -481,6 +481,24 @@ mod tests {
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
+    #[tokio::test]
+    async fn classifies_errors() {
+        let server = MockServer::start().await;
+        let drive = client(&server).await;
+        Mock::given(path("/drive/v3/files/gone"))
+            .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({
+                "error": {"code": 404, "message": "File not found: gone."}
+            })))
+            .mount(&server)
+            .await;
+        let err = drive
+            .download("gone", &mut |_: &[u8]| Ok(()))
+            .await
+            .unwrap_err();
+        assert!(!err.transient);
+        assert!(err.message.contains("File not found"));
+    }
+
     async fn client(server: &MockServer) -> DriveClient {
         Mock::given(method("POST"))
             .and(path("/token"))
@@ -491,7 +509,7 @@ mod tests {
             .await;
         let base = Url::parse(&server.uri()).unwrap();
         DriveClient::with_endpoints(
-            reqwest::Client::new(),
+            base.join("/drive/v3/").unwrap(),
             StoredCredentials {
                 client: ClientCredentials {
                     client_id: "id".into(),
@@ -499,23 +517,13 @@ mod tests {
                 },
                 refresh_token: "rt".into(),
             },
-            base.join("/drive/v3/").unwrap(),
             OAuthEndpoints {
                 authorize: base.join("/auth").unwrap(),
-                token: base.join("/token").unwrap(),
                 revoke: base.join("/revoke").unwrap(),
+                token: base.join("/token").unwrap(),
             },
+            reqwest::Client::new(),
         )
-    }
-
-    #[test]
-    fn parses_drive_timestamps() {
-        let t = parse_time(Some("2026-11-30T14:05:09.123Z"));
-        let since = t.duration_since(UNIX_EPOCH).unwrap();
-        assert_eq!(since.as_secs(), 1_796_047_509); // date -u -d 2026-11-30T14:05:09Z +%s
-        assert_eq!(since.subsec_millis(), 123);
-        assert_eq!(parse_time(Some("garbage")), UNIX_EPOCH);
-        assert_eq!(parse_time(None), UNIX_EPOCH);
     }
 
     #[test]
@@ -532,6 +540,59 @@ mod tests {
         assert_eq!(item.parents, ["p"]);
         assert!(item.modified > item.created);
         assert!(!item.trashed);
+    }
+
+    #[tokio::test]
+    async fn downloads_content_in_chunks() {
+        let server = MockServer::start().await;
+        let drive = client(&server).await;
+        Mock::given(path("/drive/v3/files/abc"))
+            .and(query_param("alt", "media"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![7u8; 100_000]))
+            .mount(&server)
+            .await;
+        let mut received = Vec::new();
+        drive
+            .download("abc", &mut |chunk: &[u8]| {
+                received.extend_from_slice(chunk);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(received.len(), 100_000);
+        assert!(
+            drive
+                .download("../x", &mut |_: &[u8]| Ok(()))
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn get_item_and_quota() {
+        let server = MockServer::start().await;
+        let drive = client(&server).await;
+        Mock::given(path("/drive/v3/files/missing"))
+            .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({
+                "error": {"code": 404, "message": "File not found"}
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(path("/drive/v3/about"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "storageQuota": {"limit": "16106127360", "usage": "1024"}
+            })))
+            .mount(&server)
+            .await;
+        assert_eq!(drive.get_item("missing").await.unwrap(), None);
+        let quota = drive.quota().await.unwrap();
+        assert_eq!(
+            quota,
+            Quota {
+                used: 1024,
+                limit: Some(16_106_127_360)
+            }
+        );
     }
 
     #[tokio::test]
@@ -584,66 +645,73 @@ mod tests {
         assert!(matches!(&page.changes[1], RemoteChange::Removed { file_id } if file_id == "2"));
     }
 
+    #[test]
+    fn parses_drive_timestamps() {
+        let t = parse_time(Some("2026-11-30T14:05:09.123Z"));
+        let since = t.duration_since(UNIX_EPOCH).unwrap();
+        assert_eq!(since.as_secs(), 1_796_047_509); // date -u -d 2026-11-30T14:05:09Z +%s
+        assert_eq!(since.subsec_millis(), 123);
+        assert_eq!(parse_time(Some("garbage")), UNIX_EPOCH);
+        assert_eq!(parse_time(None), UNIX_EPOCH);
+    }
+
     #[tokio::test]
-    async fn downloads_content_in_chunks() {
+    async fn reads_byte_ranges() {
+        use wiremock::matchers::header;
         let server = MockServer::start().await;
         let drive = client(&server).await;
-        Mock::given(path("/drive/v3/files/abc"))
+        Mock::given(path("/drive/v3/files/big"))
             .and(query_param("alt", "media"))
-            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![7u8; 100_000]))
+            .and(header("range", "bytes=1000-1009"))
+            .respond_with(ResponseTemplate::new(206).set_body_bytes(b"0123456789".to_vec()))
+            .expect(1)
             .mount(&server)
             .await;
-        let mut received = Vec::new();
-        drive
-            .download("abc", &mut |chunk: &[u8]| {
-                received.extend_from_slice(chunk);
-                Ok(())
-            })
-            .await
-            .unwrap();
-        assert_eq!(received.len(), 100_000);
-        assert!(
-            drive
-                .download("../x", &mut |_: &[u8]| Ok(()))
-                .await
-                .is_err()
+        assert_eq!(
+            drive.read_range("big", 10, 1000).await.unwrap(),
+            b"0123456789"
+        );
+        assert_eq!(
+            drive.read_range("big", 0, 5).await.unwrap(),
+            Vec::<u8>::new()
         );
     }
 
     #[tokio::test]
-    async fn uploads_new_files_through_a_resumable_session() {
-        use wiremock::matchers::{body_bytes, body_json};
+    async fn small_files_are_sent_in_one_multipart_request() {
+        use wiremock::matchers::header_regex;
         let server = MockServer::start().await;
         let drive = client(&server).await;
-        let session = format!("{}/session/1", server.uri());
         Mock::given(method("POST"))
             .and(path("/upload/drive/v3/files"))
-            .and(query_param("uploadType", "resumable"))
-            .and(body_json(
-                serde_json::json!({ "name": "a.txt", "parents": ["p"] }),
+            .and(query_param("uploadType", "multipart"))
+            .and(header_regex(
+                "content-type",
+                "^multipart/related; boundary=lokaldrive-",
             ))
-            .respond_with(ResponseTemplate::new(200).insert_header("Location", session.as_str()))
-            .mount(&server)
-            .await;
-        Mock::given(method("PUT"))
-            .and(path("/session/1"))
-            .and(body_bytes(vec![
-                b'x';
-                usize::try_from(MULTIPART_MAX).unwrap() + 1
-            ]))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "id": "new", "name": "a.txt", "mimeType": "text/plain", "parents": ["p"],
-                "size": "5", "md5Checksum": "5d41402abc4b2a76b9719d911017c592", "version": "1"
+                "id": "small", "name": "s.txt", "mimeType": "text/plain"
             })))
+            .expect(1)
             .mount(&server)
             .await;
         let dir = tempfile::tempdir().unwrap();
-        let source = dir.path().join("a.txt");
-        let big = vec![b'x'; usize::try_from(MULTIPART_MAX).unwrap() + 1];
-        std::fs::write(&source, &big).unwrap();
-        let item = drive.upload_new("p", "a.txt", &source).await.unwrap();
-        assert_eq!(item.id, "new");
-        assert_eq!(item.size, Some(5));
+        let source = dir.path().join("s.txt");
+        std::fs::write(&source, b"tiny content").unwrap();
+        let item = drive.upload_new("s.txt", "p", &source).await.unwrap();
+        assert_eq!(item.id, "small");
+        let requests = server.received_requests().await.unwrap();
+        let upload = requests
+            .iter()
+            .find(|r| r.url.path() == "/upload/drive/v3/files")
+            .unwrap();
+        let body = String::from_utf8_lossy(&upload.body);
+        assert!(
+            body.contains(r#"{"name":"s.txt","parents":["p"]}"#),
+            "{body}"
+        );
+        assert!(body.contains("tiny content"));
+        assert!(body.trim_end().ends_with("--"));
     }
 
     #[tokio::test]
@@ -694,7 +762,7 @@ mod tests {
         .unwrap();
         assert_eq!(drive.upload_content("f", &source).await.unwrap().id, "f");
         let moved = drive
-            .update_metadata("f", "b.txt", Some(("old-parent", "new-parent")))
+            .update_metadata("f", Some(("old-parent", "new-parent")), "b.txt")
             .await
             .unwrap();
         assert_eq!(moved.name, "b.txt");
@@ -703,106 +771,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn small_files_are_sent_in_one_multipart_request() {
-        use wiremock::matchers::header_regex;
+    async fn uploads_new_files_through_a_resumable_session() {
+        use wiremock::matchers::{body_bytes, body_json};
         let server = MockServer::start().await;
         let drive = client(&server).await;
+        let session = format!("{}/session/1", server.uri());
         Mock::given(method("POST"))
             .and(path("/upload/drive/v3/files"))
-            .and(query_param("uploadType", "multipart"))
-            .and(header_regex(
-                "content-type",
-                "^multipart/related; boundary=lokaldrive-",
+            .and(query_param("uploadType", "resumable"))
+            .and(body_json(
+                serde_json::json!({ "name": "a.txt", "parents": ["p"] }),
             ))
+            .respond_with(ResponseTemplate::new(200).insert_header("Location", session.as_str()))
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path("/session/1"))
+            .and(body_bytes(vec![
+                b'x';
+                usize::try_from(MULTIPART_MAX).unwrap() + 1
+            ]))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "id": "small", "name": "s.txt", "mimeType": "text/plain"
+                "id": "new", "name": "a.txt", "mimeType": "text/plain", "parents": ["p"],
+                "size": "5", "md5Checksum": "5d41402abc4b2a76b9719d911017c592", "version": "1"
             })))
-            .expect(1)
             .mount(&server)
             .await;
         let dir = tempfile::tempdir().unwrap();
-        let source = dir.path().join("s.txt");
-        std::fs::write(&source, b"tiny content").unwrap();
-        let item = drive.upload_new("p", "s.txt", &source).await.unwrap();
-        assert_eq!(item.id, "small");
-        let requests = server.received_requests().await.unwrap();
-        let upload = requests
-            .iter()
-            .find(|r| r.url.path() == "/upload/drive/v3/files")
-            .unwrap();
-        let body = String::from_utf8_lossy(&upload.body);
-        assert!(
-            body.contains(r#"{"name":"s.txt","parents":["p"]}"#),
-            "{body}"
-        );
-        assert!(body.contains("tiny content"));
-        assert!(body.trim_end().ends_with("--"));
-    }
-
-    #[tokio::test]
-    async fn reads_byte_ranges() {
-        use wiremock::matchers::header;
-        let server = MockServer::start().await;
-        let drive = client(&server).await;
-        Mock::given(path("/drive/v3/files/big"))
-            .and(query_param("alt", "media"))
-            .and(header("range", "bytes=1000-1009"))
-            .respond_with(ResponseTemplate::new(206).set_body_bytes(b"0123456789".to_vec()))
-            .expect(1)
-            .mount(&server)
-            .await;
-        assert_eq!(
-            drive.read_range("big", 1000, 10).await.unwrap(),
-            b"0123456789"
-        );
-        assert_eq!(
-            drive.read_range("big", 5, 0).await.unwrap(),
-            Vec::<u8>::new()
-        );
-    }
-
-    #[tokio::test]
-    async fn get_item_and_quota() {
-        let server = MockServer::start().await;
-        let drive = client(&server).await;
-        Mock::given(path("/drive/v3/files/missing"))
-            .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({
-                "error": {"code": 404, "message": "File not found"}
-            })))
-            .mount(&server)
-            .await;
-        Mock::given(path("/drive/v3/about"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "storageQuota": {"limit": "16106127360", "usage": "1024"}
-            })))
-            .mount(&server)
-            .await;
-        assert_eq!(drive.get_item("missing").await.unwrap(), None);
-        let quota = drive.quota().await.unwrap();
-        assert_eq!(
-            quota,
-            Quota {
-                used: 1024,
-                limit: Some(16_106_127_360)
-            }
-        );
-    }
-
-    #[tokio::test]
-    async fn classifies_errors() {
-        let server = MockServer::start().await;
-        let drive = client(&server).await;
-        Mock::given(path("/drive/v3/files/gone"))
-            .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({
-                "error": {"code": 404, "message": "File not found: gone."}
-            })))
-            .mount(&server)
-            .await;
-        let err = drive
-            .download("gone", &mut |_: &[u8]| Ok(()))
-            .await
-            .unwrap_err();
-        assert!(!err.transient);
-        assert!(err.message.contains("File not found"));
+        let source = dir.path().join("a.txt");
+        let big = vec![b'x'; usize::try_from(MULTIPART_MAX).unwrap() + 1];
+        std::fs::write(&source, &big).unwrap();
+        let item = drive.upload_new("a.txt", "p", &source).await.unwrap();
+        assert_eq!(item.id, "new");
+        assert_eq!(item.size, Some(5));
     }
 }

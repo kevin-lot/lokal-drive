@@ -14,21 +14,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{self, Config};
 
-/// What the window shows and edits. Sizes in bytes, the interval in seconds.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Prefs {
-    pub cache_max_bytes: u64,
-    pub max_delete: usize,
-    /// Absolute path.
-    pub mount_point: String,
-    pub poll_interval_secs: u64,
-    pub read_only: bool,
-    /// The saved folder or writing setting differs from the running one (answer only).
-    #[serde(default)]
-    pub restart_needed: bool,
-    pub thumbnail_max_bytes: u64,
-}
-
 /// The running daemon's settings that can change without a restart.
 pub struct Live {
     pub config_path: PathBuf,
@@ -42,13 +27,6 @@ pub struct Live {
 }
 
 impl Live {
-    pub fn current(&self) -> Result<Prefs> {
-        let config = Config::load(&self.config_path)?;
-        let mut prefs = prefs_of(&config)?;
-        prefs.restart_needed = self.restart_needed(&config)?;
-        Ok(prefs)
-    }
-
     /// Saves `prefs` and applies what can be; tells whether a restart is still needed.
     pub fn apply(&self, prefs: &Prefs) -> Result<bool> {
         check_mount_point(Path::new(&prefs.mount_point), &self.mount_point)?;
@@ -64,9 +42,31 @@ impl Live {
         self.restart_needed(&config)
     }
 
+    pub fn current(&self) -> Result<Prefs> {
+        let config = Config::load(&self.config_path)?;
+        let mut prefs = prefs_of(&config)?;
+        prefs.restart_needed = self.restart_needed(&config)?;
+        Ok(prefs)
+    }
+
     fn restart_needed(&self, config: &Config) -> Result<bool> {
         Ok(config.mount_point()? != self.mount_point || config.read_only == self.writable)
     }
+}
+
+/// What the window shows and edits. Sizes in bytes, the interval in seconds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Prefs {
+    pub cache_max_bytes: u64,
+    pub max_delete: usize,
+    /// Absolute path.
+    pub mount_point: String,
+    pub poll_interval_secs: u64,
+    pub read_only: bool,
+    /// The saved folder or writing setting differs from the running one (answer only).
+    #[serde(default)]
+    pub restart_needed: bool,
+    pub thumbnail_max_bytes: u64,
 }
 
 /// `lokaldrive setup`: the folder and writing chosen before the first start (the window's
@@ -91,31 +91,6 @@ pub fn setup(config_path: &Path, mount_point: &Path, read_only: bool) -> Result<
     Ok(())
 }
 
-/// Writes `prefs` into the configuration file, keeping its comments and other keys.
-fn save(config_path: &Path, prefs: &Prefs) -> Result<Config> {
-    let text = match std::fs::read_to_string(config_path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e).context("cannot read the configuration"),
-    };
-    let updated = edit(&text, prefs, &config::home()?)?;
-    let config = Config::parse(&updated)?;
-    crate::install::write_atomic(config_path, updated.as_bytes(), 0o644)?;
-    Ok(config)
-}
-
-fn prefs_of(config: &Config) -> Result<Prefs> {
-    Ok(Prefs {
-        cache_max_bytes: config.cache_max_bytes()?,
-        max_delete: config.safety.max_delete,
-        mount_point: config.mount_point()?.display().to_string(),
-        poll_interval_secs: config.poll_interval()?.as_secs(),
-        read_only: config.read_only,
-        restart_needed: false,
-        thumbnail_max_bytes: config.thumbnail_max_bytes()?,
-    })
-}
-
 /// A new folder must be absolute, outside the Drive, and empty (or not exist yet).
 fn check_mount_point(new: &Path, running: &Path) -> Result<()> {
     if new == running {
@@ -138,12 +113,12 @@ fn check_mount_point(new: &Path, running: &Path) -> Result<()> {
 }
 
 /// `text` with the keys of `prefs` set, the rest (comments, other keys) unchanged.
-fn edit(text: &str, prefs: &Prefs, home: &Path) -> Result<String> {
+fn edit(home: &Path, prefs: &Prefs, text: &str) -> Result<String> {
     use toml_edit::value;
     let mut doc: toml_edit::DocumentMut = text.parse().context("invalid configuration")?;
     let mount_point = match Path::new(&prefs.mount_point).strip_prefix(home) {
-        Ok(rest) => format!("~/{}", rest.display()),
         Err(_) => prefs.mount_point.clone(),
+        Ok(rest) => format!("~/{}", rest.display()),
     };
     doc["mount_point"] = value(mount_point);
     doc["poll_interval"] = value(format!("{}s", prefs.poll_interval_secs));
@@ -152,6 +127,31 @@ fn edit(text: &str, prefs: &Prefs, home: &Path) -> Result<String> {
     doc["cache"]["thumbnail_max_size"] = value(size_text(prefs.thumbnail_max_bytes));
     doc["safety"]["max_delete"] = value(i64::try_from(prefs.max_delete)?);
     Ok(doc.to_string())
+}
+
+fn prefs_of(config: &Config) -> Result<Prefs> {
+    Ok(Prefs {
+        cache_max_bytes: config.cache_max_bytes()?,
+        max_delete: config.safety.max_delete,
+        mount_point: config.mount_point()?.display().to_string(),
+        poll_interval_secs: config.poll_interval()?.as_secs(),
+        read_only: config.read_only,
+        restart_needed: false,
+        thumbnail_max_bytes: config.thumbnail_max_bytes()?,
+    })
+}
+
+/// Writes `prefs` into the configuration file, keeping its comments and other keys.
+fn save(config_path: &Path, prefs: &Prefs) -> Result<Config> {
+    let text = match std::fs::read_to_string(config_path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e).context("cannot read the configuration"),
+    };
+    let updated = edit(&config::home()?, prefs, &text)?;
+    let config = Config::parse(&updated)?;
+    crate::install::write_atomic(updated.as_bytes(), 0o644, config_path)?;
+    Ok(config)
 }
 
 /// `10G`, `500M` or a plain number of bytes, as `config.toml` writes sizes (decimal units).
@@ -170,23 +170,19 @@ fn size_text(bytes: u64) -> String {
 mod tests {
     use super::*;
 
-    fn prefs() -> Prefs {
-        Prefs {
-            cache_max_bytes: 20_000_000_000,
-            max_delete: 100,
-            mount_point: "/home/u/Drive".to_owned(),
-            poll_interval_secs: 60,
-            read_only: false,
-            restart_needed: false,
-            thumbnail_max_bytes: 5_000_000,
-        }
+    #[test]
+    fn an_empty_file_gets_every_key() {
+        let out = edit(Path::new("/elsewhere"), &prefs(), "").unwrap();
+        let config = Config::parse(&out).unwrap();
+        assert_eq!(config.mount_point, "/home/u/Drive");
+        assert_eq!(config.safety.max_delete, 100);
     }
 
     #[test]
     fn editing_keeps_comments_and_other_keys() {
         let text = "# My settings\nmount_point = \"~/GoogleDrive\" # here\n\
                     full_resync_interval = \"12h\"\n\n[cache]\nmax_size = \"10G\"\n";
-        let out = edit(text, &prefs(), Path::new("/home/u")).unwrap();
+        let out = edit(Path::new("/home/u"), &prefs(), text).unwrap();
         assert!(out.starts_with("# My settings\n"), "{out}");
         assert!(out.contains("full_resync_interval = \"12h\""));
         let config = Config::parse(&out).unwrap();
@@ -198,12 +194,16 @@ mod tests {
         assert!(!config.read_only);
     }
 
-    #[test]
-    fn an_empty_file_gets_every_key() {
-        let out = edit("", &prefs(), Path::new("/elsewhere")).unwrap();
-        let config = Config::parse(&out).unwrap();
-        assert_eq!(config.mount_point, "/home/u/Drive");
-        assert_eq!(config.safety.max_delete, 100);
+    fn prefs() -> Prefs {
+        Prefs {
+            cache_max_bytes: 20_000_000_000,
+            max_delete: 100,
+            mount_point: "/home/u/Drive".to_owned(),
+            poll_interval_secs: 60,
+            read_only: false,
+            restart_needed: false,
+            thumbnail_max_bytes: 5_000_000,
+        }
     }
 
     #[test]

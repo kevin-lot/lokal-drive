@@ -22,59 +22,17 @@ pub const OBJECT_PATH: &str = "/org/lokaldrive/Daemon";
 /// How long the command line waits for the daemon: a stuck daemon must not hang it.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Connectivity as seen by the sync loop.
-#[derive(Debug, Default)]
-pub struct SyncState {
-    pub online: bool,
-    pub last_sync: Option<SystemTime>,
-    pub last_error: Option<String>,
-}
-
-/// Snapshot returned by `Status`, serialised as JSON so the interface can evolve freely.
-#[derive(Debug, Default, Serialize, Deserialize)]
-pub struct Status {
-    pub cache_bytes: u64,
-    pub cache_max_bytes: u64,
-    /// Conflict copies created recently.
-    pub conflicts: Vec<String>,
-    /// Deletions held back by the safety limit.
-    pub deletions_paused: Option<usize>,
-    pub evictable_bytes: u64,
-    pub items: u64,
-    pub last_error: Option<String>,
-    pub last_full_sync: Option<u64>,
-    pub last_sync: Option<u64>,
-    pub mount_point: String,
-    pub online: bool,
-    pub pending_deletions: u64,
-    pub pending_folders: u64,
-    pub pending_renames: u64,
-    pub pending_upload_bytes: u64,
-    pub pending_uploads: u64,
-    /// `(name, error)` of pinned files that could not be downloaded.
-    pub pin_failures: Vec<(String, String)>,
-    pub pinned_bytes: u64,
-    pub pinned_files: u64,
-    pub pinned_missing_bytes: u64,
-    pub pinned_missing_files: u64,
-    pub quota_limit: Option<u64>,
-    pub quota_used: Option<u64>,
-    pub read_only: bool,
-    /// `(name, error)` of local changes that could not be sent.
-    pub upload_failures: Vec<(String, String)>,
-}
-
 pub struct Api {
     pub keeper: Arc<PinKeeper<DriveClient>>,
-    /// `None` when mounted read-only.
-    pub uploader: Option<Arc<Uploader<DriveClient>>>,
-    pub quota: Arc<Mutex<Option<lokaldrive_core::remote::Quota>>>,
-    pub store: Arc<Mutex<Store>>,
-    pub sync: Arc<Mutex<SyncState>>,
     pub mount_point: PathBuf,
+    pub quota: Arc<Mutex<Option<lokaldrive_core::remote::Quota>>>,
     /// For the trash, which the sync engine does not handle.
     pub remote: Arc<DriveClient>,
     pub settings: Arc<crate::settings::Live>,
+    pub store: Arc<Mutex<Store>>,
+    pub sync: Arc<Mutex<SyncState>>,
+    /// `None` when mounted read-only.
+    pub uploader: Option<Arc<Uploader<DriveClient>>>,
 }
 
 impl Api {
@@ -153,23 +111,36 @@ impl Api {
 
 #[interface(name = "org.lokaldrive.Daemon1")]
 impl Api {
-    /// Sets the pin state (`pinned`, `inherit` or `online-only`) of items given by absolute path.
-    async fn set_pin(&self, paths: Vec<String>, state: String) -> fdo::Result<()> {
-        let pin: Pin = state.parse().map_err(fdo::Error::InvalidArgs)?;
-        let inodes = paths
-            .iter()
-            .map(|p| self.resolve(p))
-            .collect::<fdo::Result<Vec<_>>>()?;
-        let keeper = Arc::clone(&self.keeper);
-        // Large subtrees mean many SQLite updates and file deletions: keep them off the loop.
-        tokio::task::spawn_blocking(move || {
-            inodes
-                .into_iter()
-                .try_for_each(|inode| keeper.set_pin(inode, pin))
-        })
-        .await
-        .map_err(|e| fdo::Error::Failed(e.to_string()))?
-        .map_err(|e| fdo::Error::Failed(e.to_string()))
+    /// Sends the local deletions held back by the safety limit.
+    fn confirm_deletions(&self) -> fdo::Result<()> {
+        match &self.uploader {
+            None => Err(fdo::Error::Failed("mounted read-only".to_owned())),
+            Some(uploader) => {
+                uploader.confirm_deletions();
+                Ok(())
+            }
+        }
+    }
+
+    /// Deletes items of the Drive trash for good. Irreversible: the window confirms first.
+    async fn delete_forever(&self, ids: Vec<String>) -> fdo::Result<()> {
+        for id in &ids {
+            self.remote.delete_forever(id).await.map_err(failed)?;
+        }
+        Ok(())
+    }
+
+    /// Deletes everything in the Drive trash for good. Irreversible: the window confirms first.
+    async fn empty_trash(&self) -> fdo::Result<()> {
+        self.remote.empty_trash().await.map_err(failed)
+    }
+
+    /// Takes items out of the Drive trash; they come back with the next check for changes.
+    async fn restore(&self, ids: Vec<String>) -> fdo::Result<()> {
+        for id in &ids {
+            self.remote.restore(id).await.map_err(failed)?;
+        }
+        Ok(())
     }
 
     /// Checks (`true`) or unchecks "Always keep on this device" for items given by absolute
@@ -190,51 +161,23 @@ impl Api {
         .map_err(|e| fdo::Error::Failed(e.to_string()))
     }
 
-    /// Sends the local deletions held back by the safety limit.
-    fn confirm_deletions(&self) -> fdo::Result<()> {
-        match &self.uploader {
-            Some(uploader) => {
-                uploader.confirm_deletions();
-                Ok(())
-            }
-            None => Err(fdo::Error::Failed("mounted read-only".to_owned())),
-        }
-    }
-
-    /// The items of the Drive trash, as JSON (see `lokaldrive_gdrive::TrashedItem`).
-    async fn trash(&self) -> fdo::Result<String> {
-        let items = self.remote.trashed().await.map_err(failed)?;
-        serde_json::to_string(&items).map_err(failed)
-    }
-
-    /// Takes items out of the Drive trash; they come back with the next check for changes.
-    async fn restore(&self, ids: Vec<String>) -> fdo::Result<()> {
-        for id in &ids {
-            self.remote.restore(id).await.map_err(failed)?;
-        }
-        Ok(())
-    }
-
-    /// Deletes items of the Drive trash for good. Irreversible: the window confirms first.
-    async fn delete_forever(&self, ids: Vec<String>) -> fdo::Result<()> {
-        for id in &ids {
-            self.remote.delete_forever(id).await.map_err(failed)?;
-        }
-        Ok(())
-    }
-
-    /// Deletes everything in the Drive trash for good. Irreversible: the window confirms first.
-    async fn empty_trash(&self) -> fdo::Result<()> {
-        self.remote.empty_trash().await.map_err(failed)
-    }
-
-    /// The preferences, as JSON (see `settings::Prefs`).
-    fn settings(&self) -> fdo::Result<String> {
-        let prefs = self
-            .settings
-            .current()
-            .map_err(|e| fdo::Error::Failed(format!("{e:#}")))?;
-        serde_json::to_string(&prefs).map_err(|e| fdo::Error::Failed(e.to_string()))
+    /// Sets the pin state (`pinned`, `inherit` or `online-only`) of items given by absolute path.
+    async fn set_pin(&self, paths: Vec<String>, state: String) -> fdo::Result<()> {
+        let pin: Pin = state.parse().map_err(fdo::Error::InvalidArgs)?;
+        let inodes = paths
+            .iter()
+            .map(|p| self.resolve(p))
+            .collect::<fdo::Result<Vec<_>>>()?;
+        let keeper = Arc::clone(&self.keeper);
+        // Large subtrees mean many SQLite updates and file deletions: keep them off the loop.
+        tokio::task::spawn_blocking(move || {
+            inodes
+                .into_iter()
+                .try_for_each(|inode| keeper.set_pin(inode, pin))
+        })
+        .await
+        .map_err(|e| fdo::Error::Failed(e.to_string()))?
+        .map_err(|e| fdo::Error::Failed(e.to_string()))
     }
 
     /// Saves and applies the preferences (JSON, see `settings::Prefs`); answers whether a
@@ -250,12 +193,27 @@ impl Api {
             .map_err(|e| fdo::Error::Failed(format!("{e:#}")))
     }
 
+    /// The preferences, as JSON (see `settings::Prefs`).
+    fn settings(&self) -> fdo::Result<String> {
+        let prefs = self
+            .settings
+            .current()
+            .map_err(|e| fdo::Error::Failed(format!("{e:#}")))?;
+        serde_json::to_string(&prefs).map_err(|e| fdo::Error::Failed(e.to_string()))
+    }
+
     /// Current state of the daemon, as JSON (see `Status`).
     fn status(&self) -> fdo::Result<String> {
         let status = self
             .status_snapshot()
             .map_err(|e| fdo::Error::Failed(e.to_string()))?;
         serde_json::to_string(&status).map_err(|e| fdo::Error::Failed(e.to_string()))
+    }
+
+    /// The items of the Drive trash, as JSON (see `lokaldrive_gdrive::TrashedItem`).
+    async fn trash(&self) -> fdo::Result<String> {
+        let items = self.remote.trashed().await.map_err(failed)?;
+        serde_json::to_string(&items).map_err(failed)
     }
 }
 
@@ -268,6 +226,48 @@ pub trait Daemon {
     async fn set_pin(&self, paths: Vec<String>, state: &str) -> zbus::Result<()>;
     async fn status(&self) -> zbus::Result<String>;
     async fn confirm_deletions(&self) -> zbus::Result<()>;
+}
+
+/// Snapshot returned by `Status`, serialised as JSON so the interface can evolve freely.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Status {
+    pub cache_bytes: u64,
+    pub cache_max_bytes: u64,
+    /// Conflict copies created recently.
+    pub conflicts: Vec<String>,
+    /// Deletions held back by the safety limit.
+    pub deletions_paused: Option<usize>,
+    pub evictable_bytes: u64,
+    pub items: u64,
+    pub last_error: Option<String>,
+    pub last_full_sync: Option<u64>,
+    pub last_sync: Option<u64>,
+    pub mount_point: String,
+    pub online: bool,
+    pub pending_deletions: u64,
+    pub pending_folders: u64,
+    pub pending_renames: u64,
+    pub pending_upload_bytes: u64,
+    pub pending_uploads: u64,
+    /// `(name, error)` of pinned files that could not be downloaded.
+    pub pin_failures: Vec<(String, String)>,
+    pub pinned_bytes: u64,
+    pub pinned_files: u64,
+    pub pinned_missing_bytes: u64,
+    pub pinned_missing_files: u64,
+    pub quota_limit: Option<u64>,
+    pub quota_used: Option<u64>,
+    pub read_only: bool,
+    /// `(name, error)` of local changes that could not be sent.
+    pub upload_failures: Vec<(String, String)>,
+}
+
+/// Connectivity as seen by the sync loop.
+#[derive(Debug, Default)]
+pub struct SyncState {
+    pub last_error: Option<String>,
+    pub last_sync: Option<SystemTime>,
+    pub online: bool,
 }
 
 pub async fn connect() -> Result<DaemonProxy<'static>> {
@@ -311,24 +311,16 @@ pub fn normalise(path: &Path) -> Result<String> {
     let mut out = PathBuf::new();
     for component in absolute.components() {
         match component {
+            Component::CurDir => {}
             Component::ParentDir => {
                 out.pop();
             }
-            Component::CurDir => {}
             other => out.push(other),
         }
     }
     out.into_os_string()
         .into_string()
         .map_err(|p| anyhow::anyhow!("{}: not valid UTF-8", p.display()))
-}
-
-fn failed(error: impl std::fmt::Display) -> fdo::Error {
-    fdo::Error::Failed(error.to_string())
-}
-
-fn unix_secs(time: SystemTime) -> u64 {
-    time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 /// [`CALL_TIMEOUT`], shortened in debug builds by `LOKALDRIVE_TEST_CALL_TIMEOUT_MS` (the
@@ -342,6 +334,14 @@ fn call_timeout() -> Duration {
         return Duration::from_millis(ms);
     }
     CALL_TIMEOUT
+}
+
+fn failed(error: impl std::fmt::Display) -> fdo::Error {
+    fdo::Error::Failed(error.to_string())
+}
+
+fn unix_secs(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 #[cfg(test)]

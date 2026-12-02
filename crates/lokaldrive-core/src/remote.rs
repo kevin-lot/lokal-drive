@@ -8,6 +8,18 @@ pub const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
 pub const SHORTCUT_MIME: &str = "application/vnd.google-apps.shortcut";
 const GOOGLE_APPS_PREFIX: &str = "application/vnd.google-apps.";
 
+/// Receives downloaded bytes in order.
+pub type Sink<'a> = &'a mut (dyn FnMut(&[u8]) -> std::io::Result<()> + Send);
+
+#[derive(Debug, Clone, Default)]
+pub struct ChangesPage {
+    pub changes: Vec<RemoteChange>,
+    /// Present on the last page: where to resume next time.
+    pub new_start_page_token: Option<String>,
+    /// More changes are available with this token.
+    pub next_page_token: Option<String>,
+}
+
 /// How an item is exposed in the filesystem.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NodeKind {
@@ -19,6 +31,15 @@ pub enum NodeKind {
 }
 
 impl NodeKind {
+    pub(crate) fn from_db(value: i64) -> Self {
+        match value {
+            0 => Self::Directory,
+            2 => Self::GoogleDoc,
+            3 => Self::Shortcut,
+            _ => Self::File,
+        }
+    }
+
     #[must_use]
     pub fn from_mime(mime_type: &str) -> Self {
         match mime_type {
@@ -37,93 +58,24 @@ impl NodeKind {
             Self::Shortcut => 3,
         }
     }
-
-    pub(crate) fn from_db(value: i64) -> Self {
-        match value {
-            0 => Self::Directory,
-            2 => Self::GoogleDoc,
-            3 => Self::Shortcut,
-            _ => Self::File,
-        }
-    }
-}
-
-/// Metadata of a Drive item.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RemoteItem {
-    pub id: String,
-    pub name: String,
-    pub mime_type: String,
-    /// Only the first parent is used (multiple parents are a legacy Drive feature).
-    pub parents: Vec<String>,
-    pub size: Option<u64>,
-    pub modified: SystemTime,
-    pub created: SystemTime,
-    pub md5: Option<String>,
-    pub version: Option<i64>,
-    pub trashed: bool,
-    pub shortcut_target: Option<String>,
-}
-
-impl RemoteItem {
-    #[must_use]
-    pub fn kind(&self) -> NodeKind {
-        NodeKind::from_mime(&self.mime_type)
-    }
-}
-
-/// One entry of the Drive change log.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RemoteChange {
-    /// Deleted, or no longer visible to the user.
-    Removed { file_id: String },
-    /// Created or modified (a trashed item is reported here with `trashed = true`).
-    Changed(RemoteItem),
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct ChangesPage {
-    pub changes: Vec<RemoteChange>,
-    /// More changes are available with this token.
-    pub next_page_token: Option<String>,
-    /// Present on the last page: where to resume next time.
-    pub new_start_page_token: Option<String>,
-}
-
-#[derive(Debug, Clone, thiserror::Error)]
-#[error("{message}")]
-pub struct RemoteError {
-    pub message: String,
-    /// Worth retrying later (network down, quota…).
-    pub transient: bool,
-}
-
-impl RemoteError {
-    pub fn permanent(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-            transient: false,
-        }
-    }
-
-    pub fn transient(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-            transient: true,
-        }
-    }
 }
 
 /// Storage space of the account.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Quota {
-    pub used: u64,
     /// `None` for unlimited plans.
     pub limit: Option<u64>,
+    pub used: u64,
 }
 
-/// Receives downloaded bytes in order.
-pub type Sink<'a> = &'a mut (dyn FnMut(&[u8]) -> std::io::Result<()> + Send);
+/// One entry of the Drive change log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteChange {
+    /// Created or modified (a trashed item is reported here with `trashed = true`).
+    Changed(RemoteItem),
+    /// Deleted, or no longer visible to the user.
+    Removed { file_id: String },
+}
 
 /// The subset of the Drive API the sync engine uses.
 pub trait RemoteDrive: Send + Sync + 'static {
@@ -153,8 +105,8 @@ pub trait RemoteDrive: Send + Sync + 'static {
     fn read_range(
         &self,
         file_id: &str,
-        offset: u64,
         len: u64,
+        offset: u64,
     ) -> impl Future<Output = Result<Vec<u8>, RemoteError>> + Send;
 
     /// Current metadata of an item; `None` if it no longer exists.
@@ -165,15 +117,15 @@ pub trait RemoteDrive: Send + Sync + 'static {
 
     fn create_folder(
         &self,
-        parent_id: &str,
         name: &str,
+        parent_id: &str,
     ) -> impl Future<Output = Result<RemoteItem, RemoteError>> + Send;
 
     /// Creates a file with the content of `source`.
     fn upload_new(
         &self,
-        parent_id: &str,
         name: &str,
+        parent_id: &str,
         source: &Path,
     ) -> impl Future<Output = Result<RemoteItem, RemoteError>> + Send;
 
@@ -188,14 +140,71 @@ pub trait RemoteDrive: Send + Sync + 'static {
     fn update_metadata(
         &self,
         file_id: &str,
-        name: &str,
         move_from_to: Option<(&str, &str)>,
+        name: &str,
     ) -> impl Future<Output = Result<RemoteItem, RemoteError>> + Send;
 
     /// Moves an item to the Drive trash (recoverable for 30 days). Succeeds if it is gone.
     fn trash(&self, file_id: &str) -> impl Future<Output = Result<(), RemoteError>> + Send;
 
     fn quota(&self) -> impl Future<Output = Result<Quota, RemoteError>> + Send;
+}
+
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("{message}")]
+pub struct RemoteError {
+    pub message: String,
+    /// Worth retrying later (network down, quota…).
+    pub transient: bool,
+}
+
+impl RemoteError {
+    pub fn permanent(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            transient: false,
+        }
+    }
+
+    pub fn transient(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            transient: true,
+        }
+    }
+}
+
+/// Metadata of a Drive item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteItem {
+    pub created: SystemTime,
+    pub id: String,
+    pub md5: Option<String>,
+    pub mime_type: String,
+    pub modified: SystemTime,
+    pub name: String,
+    /// Only the first parent is used (multiple parents are a legacy Drive feature).
+    pub parents: Vec<String>,
+    pub shortcut_target: Option<String>,
+    pub size: Option<u64>,
+    pub trashed: bool,
+    pub version: Option<i64>,
+}
+
+impl RemoteItem {
+    #[must_use]
+    pub fn kind(&self) -> NodeKind {
+        NodeKind::from_mime(&self.mime_type)
+    }
+}
+
+/// Content of the link file exposing a Google Docs item.
+#[must_use]
+pub fn google_doc_content(file_id: &str) -> Vec<u8> {
+    format!(
+        "{{\"url\": \"https://drive.google.com/open?id={file_id}\", \"doc_id\": \"{file_id}\"}}\n"
+    )
+    .into_bytes()
 }
 
 /// Extension of the link file exposing a Google Docs item.
@@ -212,13 +221,4 @@ pub fn google_doc_extension(mime_type: &str) -> &'static str {
         Some("site") => ".gsite",
         _ => ".glink",
     }
-}
-
-/// Content of the link file exposing a Google Docs item.
-#[must_use]
-pub fn google_doc_content(file_id: &str) -> Vec<u8> {
-    format!(
-        "{{\"url\": \"https://drive.google.com/open?id={file_id}\", \"doc_id\": \"{file_id}\"}}\n"
-    )
-    .into_bytes()
 }

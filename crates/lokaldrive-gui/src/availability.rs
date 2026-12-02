@@ -30,13 +30,6 @@ impl Availability {
         }
     }
 
-    /// `None` outside the mount, or when the daemon is gone.
-    #[must_use]
-    pub fn read(path: &Path) -> Option<Self> {
-        let value = xattr::get(path, XATTR_STATE).ok()??;
-        Some(Self::from_state(std::str::from_utf8(&value).ok()?))
-    }
-
     /// Whether the "Keep on this device" box is checked.
     #[must_use]
     pub fn kept(self) -> bool {
@@ -55,6 +48,21 @@ impl Availability {
             Self::Pinned => tr("On this device", "Sur cet appareil"),
         }
     }
+
+    /// `None` outside the mount, or when the daemon is gone.
+    #[must_use]
+    pub fn read(path: &Path) -> Option<Self> {
+        let value = xattr::get(path, XATTR_STATE).ok()??;
+        Some(Self::from_state(std::str::from_utf8(&value).ok()?))
+    }
+}
+
+/// `yes` when `condition` holds, `no` otherwise.
+pub fn either<T>(condition: bool, no: T, yes: T) -> T {
+    if condition {
+        return yes;
+    }
+    no
 }
 
 /// Whether to speak French, from the usual locale variables.
@@ -69,22 +77,19 @@ pub fn french() -> bool {
     })
 }
 
-/// `yes` when `condition` holds, `no` otherwise.
-pub fn either<T>(condition: bool, yes: T, no: T) -> T {
-    if condition {
-        return yes;
-    }
-    no
-}
-
 /// The English or French text, by locale.
 pub fn tr(en: &'static str, fr: &'static str) -> &'static str {
-    either(french(), fr, en)
+    either(french(), en, fr)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn items_outside_the_mount_have_no_state() {
+        assert_eq!(Availability::read(&std::env::temp_dir()), None);
+    }
 
     #[test]
     fn states_map_to_the_check_box() {
@@ -93,10 +98,5 @@ mod tests {
         assert!(!Availability::from_state("cached").kept());
         assert!(!Availability::from_state("online").kept());
         assert_eq!(Availability::from_state("unknown"), Availability::Online);
-    }
-
-    #[test]
-    fn items_outside_the_mount_have_no_state() {
-        assert_eq!(Availability::read(&std::env::temp_dir()), None);
     }
 }

@@ -5,6 +5,18 @@
 use std::path::Path;
 use std::process::Command;
 
+/// The output of `git args` in `root`, if git runs there.
+fn git(args: &[&str], root: &Path) -> Option<String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    String::from_utf8(output.stdout).ok()
+}
+
 fn main() {
     println!("cargo::rerun-if-env-changed=LOKALDRIVE_BUILD");
     if std::env::var_os("LOKALDRIVE_BUILD").is_some() {
@@ -18,7 +30,7 @@ fn main() {
     for name in ["HEAD", "index", "packed-refs", "refs/tags"] {
         args.extend(["--git-path", name]);
     }
-    for path in git(&root, &args).unwrap_or_default().lines() {
+    for path in git(&args, &root).unwrap_or_default().lines() {
         let path = root.join(path);
         if path.exists() {
             println!("cargo::rerun-if-changed={}", path.display());
@@ -26,7 +38,7 @@ fn main() {
     }
     // …or any change to a tracked file: a build with uncommitted changes gets a new `.dirty`
     // time each time they change.
-    for file in git(&root, &["ls-files", "-z"])
+    for file in git(&["ls-files", "-z"], &root)
         .unwrap_or_default()
         .split('\0')
     {
@@ -44,16 +56,4 @@ fn main() {
         return; // no git (an archive of the sources): 0.0.0
     };
     println!("cargo::rustc-env=LOKALDRIVE_BUILD={version}");
-}
-
-/// The output of `git args` in `root`, if git runs there.
-fn git(root: &Path, args: &[&str]) -> Option<String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .output()
-        .ok()
-        .filter(|output| output.status.success())?;
-    String::from_utf8(output.stdout).ok()
 }

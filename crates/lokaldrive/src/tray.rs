@@ -16,6 +16,15 @@ use lokaldrive_gdrive::DriveClient;
 use crate::dbus::SyncState;
 use crate::notify::{french, pick};
 
+/// What the tray reads, every few seconds.
+pub struct Sources {
+    pub keeper: Arc<PinKeeper<DriveClient>>,
+    pub mount_point: PathBuf,
+    pub store: Arc<Mutex<Store>>,
+    pub sync: Arc<Mutex<SyncState>>,
+    pub uploader: Option<Arc<Uploader<DriveClient>>>,
+}
+
 /// What the icon shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct State {
@@ -33,8 +42,8 @@ impl State {
     pub fn summary(&self, fr: bool) -> String {
         if self.login_expired {
             return pick(
-                fr,
                 "Google login expired: open Lokal Drive to sign in again",
+                fr,
                 "Connexion Google expirée : ouvrez Lokal Drive pour vous reconnecter",
             )
             .to_owned();
@@ -59,26 +68,17 @@ impl State {
     /// The state of the link to Google, the login aside.
     fn link(&self, fr: bool) -> &'static str {
         if self.waiting_for_keyring {
-            return pick(fr, "Waiting for the keyring", "En attente du trousseau");
+            return pick("Waiting for the keyring", fr, "En attente du trousseau");
         }
         if self.online {
-            return pick(fr, "Online", "En ligne");
+            return pick("Online", fr, "En ligne");
         }
-        pick(fr, "Offline", "Hors ligne")
+        pick("Offline", fr, "Hors ligne")
     }
 
     fn needs_attention(&self) -> bool {
         self.login_expired || self.attention > 0
     }
-}
-
-/// What the tray reads, every few seconds.
-pub struct Sources {
-    pub keeper: Arc<PinKeeper<DriveClient>>,
-    pub mount_point: PathBuf,
-    pub store: Arc<Mutex<Store>>,
-    pub sync: Arc<Mutex<SyncState>>,
-    pub uploader: Option<Arc<Uploader<DriveClient>>>,
 }
 
 struct Tray {
@@ -88,6 +88,12 @@ struct Tray {
 }
 
 impl Tray {
+    fn open_folder(&self) {
+        let mut command = Command::new("xdg-open");
+        command.arg(&self.mount_point);
+        spawn(command);
+    }
+
     fn open_window() {
         let program = std::env::current_exe()
             .ok()
@@ -97,24 +103,18 @@ impl Tray {
         spawn(Command::new(program));
     }
 
-    fn open_folder(&self) {
-        let mut command = Command::new("xdg-open");
-        command.arg(&self.mount_point);
-        spawn(command);
-    }
-
     fn t(&self, en: &str, fr: &str) -> String {
-        pick(self.fr, en, fr).to_owned()
+        pick(en, self.fr, fr).to_owned()
     }
 }
 
 impl ksni::Tray for Tray {
-    fn id(&self) -> String {
-        "lokaldrive".to_owned()
+    fn activate(&mut self, _x: i32, _y: i32) {
+        Self::open_window();
     }
 
-    fn title(&self) -> String {
-        "Lokal Drive".to_owned()
+    fn attention_icon_name(&self) -> String {
+        "dialog-warning-symbolic".to_owned()
     }
 
     fn category(&self) -> ksni::Category {
@@ -125,8 +125,35 @@ impl ksni::Tray for Tray {
         "folder-remote-symbolic".to_owned()
     }
 
-    fn attention_icon_name(&self) -> String {
-        "dialog-warning-symbolic".to_owned()
+    fn id(&self) -> String {
+        "lokaldrive".to_owned()
+    }
+
+    fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+        use ksni::menu::StandardItem;
+        vec![
+            StandardItem {
+                enabled: false,
+                label: self.state.summary(self.fr),
+                ..StandardItem::default()
+            }
+            .into(),
+            ksni::MenuItem::Separator,
+            StandardItem {
+                activate: Box::new(|_: &mut Self| Self::open_window()),
+                icon_name: "folder-remote-symbolic".to_owned(),
+                label: self.t("Open Lokal Drive", "Ouvrir Lokal Drive"),
+                ..StandardItem::default()
+            }
+            .into(),
+            StandardItem {
+                activate: Box::new(|tray: &mut Self| tray.open_folder()),
+                icon_name: "folder-open-symbolic".to_owned(),
+                label: self.t("Open the Drive folder", "Ouvrir le dossier Drive"),
+                ..StandardItem::default()
+            }
+            .into(),
+        ]
     }
 
     fn status(&self) -> ksni::Status {
@@ -136,43 +163,16 @@ impl ksni::Tray for Tray {
         ksni::Status::Active
     }
 
+    fn title(&self) -> String {
+        "Lokal Drive".to_owned()
+    }
+
     fn tool_tip(&self) -> ksni::ToolTip {
         ksni::ToolTip {
-            title: "Lokal Drive".to_owned(),
             description: self.state.summary(self.fr),
+            title: "Lokal Drive".to_owned(),
             ..ksni::ToolTip::default()
         }
-    }
-
-    fn activate(&mut self, _x: i32, _y: i32) {
-        Self::open_window();
-    }
-
-    fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-        use ksni::menu::StandardItem;
-        vec![
-            StandardItem {
-                label: self.state.summary(self.fr),
-                enabled: false,
-                ..StandardItem::default()
-            }
-            .into(),
-            ksni::MenuItem::Separator,
-            StandardItem {
-                label: self.t("Open Lokal Drive", "Ouvrir Lokal Drive"),
-                icon_name: "folder-remote-symbolic".to_owned(),
-                activate: Box::new(|_: &mut Self| Self::open_window()),
-                ..StandardItem::default()
-            }
-            .into(),
-            StandardItem {
-                label: self.t("Open the Drive folder", "Ouvrir le dossier Drive"),
-                icon_name: "folder-open-symbolic".to_owned(),
-                activate: Box::new(|tray: &mut Self| tray.open_folder()),
-                ..StandardItem::default()
-            }
-            .into(),
-        ]
     }
 }
 
@@ -184,11 +184,11 @@ pub async fn run(sources: Sources) {
         state: State::default(),
     };
     let handle = match tray.spawn().await {
-        Ok(handle) => handle,
         Err(e) => {
             tracing::info!("no system tray: {e}");
             return;
         }
+        Ok(handle) => handle,
     };
     let mut ticker = tokio::time::interval(Duration::from_secs(5));
     let mut shown = None;
@@ -200,16 +200,6 @@ pub async fn run(sources: Sources) {
             handle.update(move |tray| tray.state = next).await;
             shown = Some(state);
         }
-    }
-}
-
-/// Starts `command` and reaps it in the background.
-fn spawn(mut command: Command) {
-    match command.spawn() {
-        Ok(mut child) => {
-            std::thread::spawn(move || child.wait());
-        }
-        Err(e) => tracing::warn!("cannot start {command:?}: {e}"),
     }
 }
 
@@ -232,6 +222,16 @@ fn read(sources: &Sources) -> State {
         online: sync.online,
         pending,
         waiting_for_keyring: error.contains(crate::keyring::WAITING),
+    }
+}
+
+/// Starts `command` and reaps it in the background.
+fn spawn(mut command: Command) {
+    match command.spawn() {
+        Err(e) => tracing::warn!("cannot start {command:?}: {e}"),
+        Ok(mut child) => {
+            std::thread::spawn(move || child.wait());
+        }
     }
 }
 

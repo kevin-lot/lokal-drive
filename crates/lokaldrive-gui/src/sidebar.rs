@@ -12,6 +12,33 @@ pub struct Sidebar {
 }
 
 impl Sidebar {
+    /// Adds a row for the page `name`; the first one added is selected.
+    pub fn add(&self, icon: &str, name: &str, title: &str) {
+        let badge = gtk::Label::builder()
+            .css_classes(["dim-label", "numeric"])
+            .visible(false)
+            .build();
+        let content = gtk::Box::builder().spacing(12).build();
+        content.append(&gtk::Image::from_icon_name(icon));
+        content.append(
+            &gtk::Label::builder()
+                .label(title)
+                .xalign(0.0)
+                .hexpand(true)
+                .build(),
+        );
+        content.append(&badge);
+        let row = gtk::ListBoxRow::builder().child(&content).build();
+        self.list.append(&row);
+        let first = self.pages.borrow().is_empty();
+        self.pages
+            .borrow_mut()
+            .push((name.to_owned(), badge, title.to_owned()));
+        if first {
+            self.list.select_row(Some(&row));
+        }
+    }
+
     /// A list that shows `stack`'s page when its row is selected, and its title in `title`.
     pub fn new(stack: &adw::ViewStack, title: &adw::WindowTitle) -> Rc<Self> {
         let list = gtk::ListBox::builder()
@@ -38,42 +65,15 @@ impl Sidebar {
         this
     }
 
-    pub fn widget(&self) -> &gtk::ListBox {
-        &self.list
-    }
-
-    /// Adds a row for the page `name`; the first one added is selected.
-    pub fn add(&self, name: &str, title: &str, icon: &str) {
-        let badge = gtk::Label::builder()
-            .css_classes(["dim-label", "numeric"])
-            .visible(false)
-            .build();
-        let content = gtk::Box::builder().spacing(12).build();
-        content.append(&gtk::Image::from_icon_name(icon));
-        content.append(
-            &gtk::Label::builder()
-                .label(title)
-                .xalign(0.0)
-                .hexpand(true)
-                .build(),
-        );
-        content.append(&badge);
-        let row = gtk::ListBoxRow::builder().child(&content).build();
-        self.list.append(&row);
-        let first = self.pages.borrow().is_empty();
-        self.pages
-            .borrow_mut()
-            .push((name.to_owned(), badge, title.to_owned()));
-        if first {
-            self.list.select_row(Some(&row));
-        }
-    }
-
     /// Shows `count` next to the page `name`, or nothing for zero.
-    pub fn set_badge(&self, name: &str, count: usize) {
+    pub fn set_badge(&self, count: usize, name: &str) {
         if let Some((_, badge, _)) = self.pages.borrow().iter().find(|(n, ..)| n == name) {
             badge.set_label(&count.to_string());
             badge.set_visible(count > 0);
         }
+    }
+
+    pub fn widget(&self) -> &gtk::ListBox {
+        &self.list
     }
 }

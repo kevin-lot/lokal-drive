@@ -33,42 +33,6 @@ impl Drop for Unmount {
     }
 }
 
-/// Runs `command` to the end, failing after `limit`: a stuck D-Bus call must fail the test,
-/// not hang it.
-fn run(command: &mut Command, limit: Duration) -> Output {
-    let child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let pid = child.id();
-    let (sender, receiver) = std::sync::mpsc::channel();
-    std::thread::spawn(move || sender.send(child.wait_with_output()));
-    let Ok(output) = receiver.recv_timeout(limit) else {
-        let _ = Command::new("kill")
-            .arg("-KILL")
-            .arg(pid.to_string())
-            .status();
-        panic!("{command:?} did not answer within {limit:?}");
-    };
-    output.unwrap()
-}
-
-/// A private session bus (`dbus-daemon`), so the test never meets a running Lokal Drive.
-fn session_bus(dir: &Path) -> (Process, String) {
-    let mut bus = Command::new("dbus-daemon")
-        .args(["--session", "--nofork", "--print-address=1"])
-        .arg(format!("--address=unix:path={}", dir.join("bus").display()))
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("dbus-daemon (package dbus)");
-    let mut address = String::new();
-    BufReader::new(bus.stdout.take().unwrap())
-        .read_line(&mut address)
-        .unwrap();
-    (Process(bus), address.trim().to_owned())
-}
-
 /// Google, as far as the daemon goes at start: a token, the root, one file in it, no change.
 async fn fake_google() -> MockServer {
     let google = MockServer::start().await;
@@ -110,7 +74,7 @@ async fn fake_google() -> MockServer {
 }
 
 /// `lokaldrive` with the test's home, bus and Google.
-fn lokaldrive(home: &Path, bus: &str, google: &str) -> Command {
+fn lokaldrive(bus: &str, google: &str, home: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_lokaldrive"));
     command
         .env("DBUS_SESSION_BUS_ADDRESS", bus)
@@ -132,19 +96,43 @@ fn mounted(mount_point: &Path) -> bool {
     })
 }
 
-/// Waits for `done`, failing with the daemon's output if it exits or takes too long.
-fn wait_for(daemon: &mut Process, what: &str, done: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !done() {
-        if let Some(status) = daemon.0.try_wait().unwrap() {
-            panic!("the daemon exited ({status}) before {what}");
-        }
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+/// Runs `command` to the end, failing after `limit`: a stuck D-Bus call must fail the test,
+/// not hang it.
+fn run(command: &mut Command, limit: Duration) -> Output {
+    let child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send(child.wait_with_output()));
+    let Ok(output) = receiver.recv_timeout(limit) else {
+        let _ = Command::new("kill")
+            .arg("-KILL")
+            .arg(pid.to_string())
+            .status();
+        panic!("{command:?} did not answer within {limit:?}");
+    };
+    output.unwrap()
 }
 
-fn signal(process: &Process, name: &str) {
+/// A private session bus (`dbus-daemon`), so the test never meets a running Lokal Drive.
+fn session_bus(dir: &Path) -> (Process, String) {
+    let mut bus = Command::new("dbus-daemon")
+        .args(["--session", "--nofork", "--print-address=1"])
+        .arg(format!("--address=unix:path={}", dir.join("bus").display()))
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("dbus-daemon (package dbus)");
+    let mut address = String::new();
+    BufReader::new(bus.stdout.take().unwrap())
+        .read_line(&mut address)
+        .unwrap();
+    (Process(bus), address.trim().to_owned())
+}
+
+fn signal(name: &str, process: &Process) {
     let sent = Command::new("kill")
         .arg(format!("-{name}"))
         .arg(process.0.id().to_string())
@@ -180,7 +168,7 @@ async fn the_daemon_mounts_answers_and_stops_cleanly() {
     let google_url = google.uri();
 
     let _unmount = Unmount(mount_point.clone());
-    let daemon = lokaldrive(&home, &address, &google_url)
+    let daemon = lokaldrive(&address, &google_url, &home)
         .arg("mount")
         .arg(&mount_point)
         .stdout(Stdio::null())
@@ -189,7 +177,7 @@ async fn the_daemon_mounts_answers_and_stops_cleanly() {
         .unwrap();
     let mut daemon = Process(daemon);
     tokio::task::block_in_place(|| {
-        wait_for(&mut daemon, "the mount", || mounted(&mount_point));
+        wait_for(&mut daemon, || mounted(&mount_point), "the mount");
 
         // The folder serves Drive's content.
         let content = std::fs::read_to_string(mount_point.join("hello.txt")).unwrap();
@@ -197,7 +185,7 @@ async fn the_daemon_mounts_answers_and_stops_cleanly() {
 
         // The D-Bus interface answers.
         let status = run(
-            lokaldrive(&home, &address, &google_url).arg("status"),
+            lokaldrive(&address, &google_url, &home).arg("status"),
             Duration::from_secs(20),
         );
         assert!(status.status.success(), "{}", text(&status));
@@ -205,14 +193,14 @@ async fn the_daemon_mounts_answers_and_stops_cleanly() {
         assert!(shown.contains(&*mount_point.to_string_lossy()), "{shown}");
 
         // A daemon that does not answer (here: frozen) gives a clear error, not a hang.
-        signal(&daemon, "STOP");
+        signal("STOP", &daemon);
         let frozen = run(
-            lokaldrive(&home, &address, &google_url)
+            lokaldrive(&address, &google_url, &home)
                 .arg("status")
                 .env("LOKALDRIVE_TEST_CALL_TIMEOUT_MS", "500"),
             Duration::from_secs(20),
         );
-        signal(&daemon, "CONT");
+        signal("CONT", &daemon);
         assert!(!frozen.status.success());
         assert!(
             text(&frozen).contains("not responding"),
@@ -221,7 +209,7 @@ async fn the_daemon_mounts_answers_and_stops_cleanly() {
         );
 
         // SIGTERM, as systemd stops it: a normal exit, the folder released.
-        signal(&daemon, "TERM");
+        signal("TERM", &daemon);
         let deadline = Instant::now() + Duration::from_secs(30);
         let exit = loop {
             if let Some(status) = daemon.0.try_wait().unwrap() {
@@ -233,4 +221,16 @@ async fn the_daemon_mounts_answers_and_stops_cleanly() {
         assert!(exit.success(), "stopped with {exit}");
         assert!(!mounted(&mount_point), "still mounted after the stop");
     });
+}
+
+/// Waits for `done`, failing with the daemon's output if it exits or takes too long.
+fn wait_for(daemon: &mut Process, done: impl Fn() -> bool, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !done() {
+        if let Some(status) = daemon.0.try_wait().unwrap() {
+            panic!("the daemon exited ({status}) before {what}");
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }

@@ -74,33 +74,58 @@ struct Parts {
 }
 
 impl Parts {
-    fn new(remote: Arc<DriveClient>, store: Arc<Mutex<Store>>, config: &Config) -> Result<Self> {
+    /// The filesystem to mount at `mount_point`, owned by the folder's owner.
+    fn filesystem(
+        &self,
+        mount_point: &Path,
+        thumbnail_max_bytes: Arc<AtomicU64>,
+        writable: bool,
+    ) -> Result<LokalFs<DriveClient>> {
+        let owner = std::fs::metadata(mount_point)?;
+        Ok(LokalFs::new(
+            Arc::clone(&self.downloads),
+            Arc::new(DaemonHooks {
+                keeper: Arc::clone(&self.keeper),
+                uploader: self.uploader.clone(),
+            }),
+            FsOptions {
+                gid: std::os::unix::fs::MetadataExt::gid(&owner),
+                thumbnail_max_bytes,
+                ttl: KERNEL_TTL,
+                uid: std::os::unix::fs::MetadataExt::uid(&owner),
+                writable,
+            },
+            Arc::clone(&self.store),
+        ))
+    }
+
+    fn new(config: &Config, remote: Arc<DriveClient>, store: Arc<Mutex<Store>>) -> Result<Self> {
         let downloads = Arc::new(Downloads::new(
+            config::cache_dir()?.join("blobs"),
+            tokio::runtime::Handle::current(),
+            config.cache_max_bytes()?,
             Arc::clone(&remote),
             Arc::clone(&store),
-            config::cache_dir()?.join("blobs"),
-            config.cache_max_bytes()?,
-            tokio::runtime::Handle::current(),
         )?);
         // The budget may have shrunk since the last run.
         if let Err(e) = downloads.evict(0) {
             tracing::warn!("cannot trim the cache: {e}");
         }
         let keeper = Arc::new(PinKeeper::new(
-            Arc::clone(&store),
-            Arc::clone(&downloads),
             PINNED_DOWNLOADS,
+            Arc::clone(&downloads),
+            Arc::clone(&store),
         ));
         let uploader = (!config.read_only).then(|| {
             Arc::new(Uploader::new(
-                Arc::clone(&remote),
-                Arc::clone(&store),
-                Arc::clone(&downloads),
                 UploaderConfig {
+                    device: device_name(),
                     idle: UPLOAD_IDLE,
                     max_delete: config.safety.max_delete,
-                    device: device_name(),
                 },
+                Arc::clone(&downloads),
+                Arc::clone(&remote),
+                Arc::clone(&store),
             ))
         });
         Ok(Self {
@@ -126,63 +151,38 @@ impl Parts {
     ) -> Result<()> {
         let api = Api {
             keeper: Arc::clone(&self.keeper),
-            uploader: self.uploader.clone(),
-            quota: Arc::clone(&self.quota),
-            store: Arc::clone(&self.store),
-            sync: Arc::clone(&self.sync),
             mount_point: mount_point.to_owned(),
+            quota: Arc::clone(&self.quota),
             remote: Arc::clone(&self.remote),
             settings,
+            store: Arc::clone(&self.store),
+            sync: Arc::clone(&self.sync),
+            uploader: self.uploader.clone(),
         };
         bus.object_server().at(dbus::OBJECT_PATH, api).await?;
         Ok(())
     }
-
-    /// The filesystem to mount at `mount_point`, owned by the folder's owner.
-    fn filesystem(
-        &self,
-        mount_point: &Path,
-        thumbnail_max_bytes: Arc<AtomicU64>,
-        writable: bool,
-    ) -> Result<LokalFs<DriveClient>> {
-        let owner = std::fs::metadata(mount_point)?;
-        Ok(LokalFs::new(
-            Arc::clone(&self.store),
-            Arc::clone(&self.downloads),
-            FsOptions {
-                ttl: KERNEL_TTL,
-                uid: std::os::unix::fs::MetadataExt::uid(&owner),
-                gid: std::os::unix::fs::MetadataExt::gid(&owner),
-                writable,
-                thumbnail_max_bytes,
-            },
-            Arc::new(DaemonHooks {
-                keeper: Arc::clone(&self.keeper),
-                uploader: self.uploader.clone(),
-            }),
-        ))
-    }
 }
 
 struct SyncLoop {
-    remote: Arc<DriveClient>,
-    store: Arc<Mutex<Store>>,
-    quota: Arc<Mutex<Option<Quota>>>,
-    state: Arc<Mutex<SyncState>>,
+    full_resync_interval: Duration,
     invalidator: Invalidator<DriveClient>,
-    notifier: fuser::Notifier,
     keeper: Arc<PinKeeper<DriveClient>>,
+    notifier: fuser::Notifier,
     /// Read before every wait: the preferences may change it.
     poll_interval_secs: Arc<AtomicU64>,
-    full_resync_interval: Duration,
+    quota: Arc<Mutex<Option<Quota>>>,
+    remote: Arc<DriveClient>,
+    state: Arc<Mutex<SyncState>>,
+    store: Arc<Mutex<Store>>,
 }
 
 pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()> {
     let config_path = config::config_dir()?.join("config.toml");
     let config = Config::load(&config_path)?;
     let mount_point = match mount_point {
-        Some(path) => path,
         None => config.mount_point()?,
+        Some(path) => path,
     };
     let full_resync_interval = config.full_resync_interval()?;
     let writable = !config.read_only;
@@ -191,7 +191,7 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
     prepare_mount_point(&mount_point)?;
     let remote = Arc::new(client);
     let store = open_state(&remote).await?;
-    let parts = Parts::new(remote, store, &config)?;
+    let parts = Parts::new(&config, remote, store)?;
     // Changed live by the preferences.
     let poll_interval_secs = Arc::new(AtomicU64::new(config.poll_interval()?.as_secs()));
     let thumbnail_max_bytes = Arc::new(AtomicU64::new(config.thumbnail_max_bytes()?));
@@ -219,10 +219,10 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
     // are sent at the next start.
     let mut tasks = vec![
         tokio::spawn(notify_loop(
-            Notifier::new(&bus).await,
             Arc::clone(&parts.keeper),
-            parts.uploader.clone(),
+            Notifier::new(&bus).await,
             Arc::clone(&parts.sync),
+            parts.uploader.clone(),
         ))
         .abort_handle(),
         tokio::spawn(tray::run(tray::Sources {
@@ -236,26 +236,23 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
         tokio::spawn(Arc::clone(&parts.keeper).run(PIN_RETRY)).abort_handle(),
     ];
     tasks.extend(spawn_watchdog().map(|task| task.abort_handle()));
-    tasks.extend(parts.uploader.as_ref().map(|uploader| {
-        let invalidator = invalidator.clone();
-        let notifier = notifier.clone();
-        tokio::spawn(Arc::clone(uploader).run(UPLOAD_RETRY, move |outcome| {
-            // Conflict copies renamed local files: the kernel must forget the old names.
-            invalidator.apply(&notifier, &outcome);
-        }))
-        .abort_handle()
-    }));
+    tasks.extend(
+        parts
+            .uploader
+            .as_ref()
+            .map(|uploader| spawn_uploader(invalidator.clone(), notifier.clone(), uploader)),
+    );
     // In its own task so that a long full resync never delays shutdown.
     let sync_task = tokio::spawn(sync_loop(SyncLoop {
-        remote: parts.remote,
-        store: parts.store,
-        quota: parts.quota,
-        state: parts.sync,
-        invalidator,
-        notifier,
-        keeper: parts.keeper,
-        poll_interval_secs,
         full_resync_interval,
+        invalidator,
+        keeper: parts.keeper,
+        notifier,
+        poll_interval_secs,
+        quota: parts.quota,
+        remote: parts.remote,
+        state: parts.sync,
+        store: parts.store,
     }));
     let mut terminate = signal(SignalKind::terminate())?;
     let ejected = tokio::select! {
@@ -286,7 +283,37 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
         return Ok(());
     }
     drop(bus);
-    unmount(session, &mount_point).await
+    unmount(&mount_point, session).await
+}
+
+/// The mount option and the word for writing or not.
+fn access(writable: bool) -> (fuser::MountOption, &'static str) {
+    if writable {
+        return (fuser::MountOption::RW, "read-write");
+    }
+    (fuser::MountOption::RO, "read-only")
+}
+
+async fn apply(
+    invalidator: &Invalidator<DriveClient>,
+    keeper: &PinKeeper<DriveClient>,
+    notifier: &fuser::Notifier,
+    outcome: ApplyOutcome,
+) -> Result<()> {
+    if outcome == ApplyOutcome::default() {
+        return Ok(());
+    }
+    tracing::info!(
+        count = outcome.invalidations.len(),
+        "remote changes applied"
+    );
+    let invalidator = invalidator.clone();
+    let notifier = notifier.clone();
+    // Kernel notifications are blocking writes to /dev/fuse.
+    tokio::task::spawn_blocking(move || invalidator.apply(&notifier, &outcome)).await?;
+    // New or edited files may be in pinned folders.
+    keeper.wake();
+    Ok(())
 }
 
 /// Claims the daemon's bus name, first: a second daemon must fail before touching anything.
@@ -307,19 +334,26 @@ async fn claim_bus_name() -> Result<zbus::Connection> {
     }
 }
 
-/// The local state of the Drive, listed in full at the first start.
-async fn open_state(remote: &DriveClient) -> Result<Arc<Mutex<Store>>> {
-    let data_dir = config::data_dir()?;
-    std::fs::create_dir_all(&data_dir)?;
-    let store = Store::open(&data_dir.join("state.db")).context("cannot open the local state")?;
-    let store = Arc::new(Mutex::new(store));
-    let initialised = store.lock().expect("store").is_initialised()?;
-    if !initialised {
-        first_listing(remote, &store).await?;
+fn clear_stale_mount(path: &Path) -> Result<()> {
+    tracing::warn!("clearing a stale mount at {}", path.display());
+    let status = std::process::Command::new("fusermount3")
+        .arg("-uz")
+        .arg(path)
+        .status()
+        .context("cannot run fusermount3 (is the fuse3 package installed?)")?;
+    if !status.success() {
+        bail!("cannot clear the stale mount at {}", path.display());
     }
-    let count = store.lock().expect("store").attached_count()?;
-    println!("{count} items known.");
-    Ok(store)
+    Ok(())
+}
+
+/// A complete listing when one is `due`, otherwise the change log.
+async fn fetch_changes(ctx: &SyncLoop, due: bool) -> Result<ApplyOutcome, SyncError> {
+    if due {
+        tracing::info!("full resync");
+        return full_resync(&*ctx.remote, &ctx.store).await;
+    }
+    poll_changes(&*ctx.remote, &ctx.store).await
 }
 
 /// Lists the whole Drive: minutes on a large one, so systemd's start timeout is pushed back
@@ -344,6 +378,24 @@ async fn first_listing(remote: &DriveClient, store: &Mutex<Store>) -> Result<()>
     let listed = initial_sync(remote, store).await;
     keepalive.abort();
     Ok(listed?)
+}
+
+/// Whether `mountinfo` lists `path` as a FUSE mount point.
+fn is_mounted(mountinfo: &str, path: &Path) -> bool {
+    mount_type(mountinfo, path).is_some_and(|t| t.starts_with("fuse"))
+}
+
+/// Whether `path` is still a Lokal Drive mount. The caller holds the D-Bus name, so no other
+/// daemon serves it: it was left by one that died (killed, crashed, stopped by the watchdog).
+/// Its root may still answer `stat` from the kernel's attribute cache (up to `KERNEL_TTL`),
+/// while listing it fails: the mount table decides, not the folder.
+fn left_by_dead_daemon(mountinfo: &str, path: &Path) -> bool {
+    mount_type(mountinfo, path) == Some(LOKALDRIVE_FS_TYPE)
+}
+
+/// Whether a sync error means Google revoked the login (expired in Testing mode, or removed).
+fn login_expired(error: &str) -> bool {
+    error.contains("invalid_grant")
 }
 
 /// Mounts `fs` at `mount_point`, served by its own threads.
@@ -373,52 +425,6 @@ fn mount(
     Ok(session)
 }
 
-/// Pings systemd's watchdog from the async runtime, when enabled: a stuck runtime gets the
-/// daemon restarted.
-fn spawn_watchdog() -> Option<tokio::task::JoinHandle<()>> {
-    sd_notify::watchdog_enabled().map(|period| {
-        tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(period / 2);
-            loop {
-                ticker.tick().await;
-                systemd(&[sd_notify::NotifyState::Watchdog]);
-            }
-        })
-    })
-}
-
-/// Unmounts at the end of a normal stop; files still open are detached.
-async fn unmount(session: fuser::BackgroundSession, mount_point: &Path) -> Result<()> {
-    println!("Unmounting…");
-    let unmounted = tokio::task::spawn_blocking(move || lokaldrive_fs::unmount(session))
-        .await?
-        .with_context(|| format!("cannot unmount {}", mount_point.display()))?;
-    if unmounted == lokaldrive_fs::Unmounted::Detached {
-        tracing::warn!(
-            "files were still open in {}: detached, they stop working now",
-            mount_point.display()
-        );
-    }
-    Ok(())
-}
-
-/// Returns once `mount_point` is no longer mounted (checked every 2 seconds).
-async fn wait_for_unmount(mount_point: PathBuf) {
-    let mut ticker = tokio::time::interval(Duration::from_secs(2));
-    loop {
-        ticker.tick().await;
-        match std::fs::read_to_string("/proc/self/mountinfo") {
-            Ok(table) if !is_mounted(&table, &mount_point) => return,
-            _ => {}
-        }
-    }
-}
-
-/// Whether `mountinfo` lists `path` as a FUSE mount point.
-fn is_mounted(mountinfo: &str, path: &Path) -> bool {
-    mount_type(mountinfo, path).is_some_and(|t| t.starts_with("fuse"))
-}
-
 /// The filesystem type mounted at `path`, per `mountinfo` (the last mount wins).
 fn mount_type<'a>(mountinfo: &'a str, path: &Path) -> Option<&'a str> {
     mountinfo
@@ -432,100 +438,12 @@ fn mount_type<'a>(mountinfo: &'a str, path: &Path) -> Option<&'a str> {
         .find_map(|line| line.split(" - ").nth(1)?.split(' ').next())
 }
 
-/// Undoes the octal escapes of `/proc/self/mountinfo` (`\040` for a space…).
-fn unescape_mountinfo(field: &str) -> String {
-    let bytes = field.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if let Some(code) = octal_escape(field, i) {
-            out.push(code);
-            i += 4;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-/// The byte of a `\ooo` escape starting at `i`, if there is one.
-fn octal_escape(field: &str, i: usize) -> Option<u8> {
-    let bytes = field.as_bytes();
-    if bytes[i] != b'\\' || i + 3 >= bytes.len() {
-        return None;
-    }
-    u8::from_str_radix(field.get(i + 1..i + 4)?, 8).ok()
-}
-
-/// The mount option and the word for writing or not.
-fn access(writable: bool) -> (fuser::MountOption, &'static str) {
-    if writable {
-        return (fuser::MountOption::RW, "read-write");
-    }
-    (fuser::MountOption::RO, "read-only")
-}
-
-/// A complete listing when one is `due`, otherwise the change log.
-async fn fetch_changes(ctx: &SyncLoop, due: bool) -> Result<ApplyOutcome, SyncError> {
-    if due {
-        tracing::info!("full resync");
-        return full_resync(&*ctx.remote, &ctx.store).await;
-    }
-    poll_changes(&*ctx.remote, &ctx.store).await
-}
-
-/// Polls the change log, with a complete listing when one is due.
-async fn sync_loop(ctx: SyncLoop) -> Result<()> {
-    let mut polls = 0u32;
-    loop {
-        if polls > 0 {
-            let secs = ctx.poll_interval_secs.load(Ordering::Relaxed);
-            tokio::time::sleep(Duration::from_secs(secs)).await;
-        }
-        if polls.is_multiple_of(QUOTA_EVERY) {
-            match ctx.remote.quota().await {
-                Ok(quota) => {
-                    *ctx.quota.lock().expect("quota mutex poisoned") = Some(quota);
-                    ctx.invalidator.set_quota(quota);
-                }
-                Err(e) => tracing::debug!("cannot read the quota: {e}"),
-            }
-        }
-        polls = polls.wrapping_add(1);
-        let last = ctx.store.lock().expect("store").last_full_sync()?;
-        let due = last.is_none_or(|last| {
-            SystemTime::now()
-                .duration_since(last)
-                .is_ok_and(|age| age >= ctx.full_resync_interval)
-        });
-        let result = fetch_changes(&ctx, due).await;
-        record(&ctx.state, &result);
-        let pending = ctx.store.lock().expect("store").pending_stats()?;
-        let waiting = pending.folders + pending.uploads + pending.renames + pending.deletions;
-        let link = result.as_ref().map_or("offline", |_| "online");
-        systemd(&[sd_notify::NotifyState::Status(&format!(
-            "{link}, {waiting} local changes to send"
-        ))]);
-        if let Ok(outcome) = result {
-            apply(&ctx.invalidator, &ctx.notifier, outcome, &ctx.keeper).await?;
-        }
-    }
-}
-
-/// Tells systemd about the daemon's state; a no-op outside systemd.
-fn systemd(states: &[sd_notify::NotifyState<'_>]) {
-    if let Err(e) = sd_notify::notify(states) {
-        tracing::debug!("cannot notify systemd: {e}");
-    }
-}
-
 /// Shows desktop notifications when something needs the user's attention.
 async fn notify_loop(
-    notifier: Notifier,
     keeper: Arc<PinKeeper<DriveClient>>,
-    uploader: Option<Arc<Uploader<DriveClient>>>,
+    notifier: Notifier,
     sync: Arc<Mutex<SyncState>>,
+    uploader: Option<Arc<Uploader<DriveClient>>>,
 ) {
     let watch = async {
         let mut before = Snapshot::default();
@@ -552,65 +470,28 @@ async fn notify_loop(
     tokio::join!(notifier.handle_actions(), watch);
 }
 
-/// Whether a sync error means Google revoked the login (expired in Testing mode, or removed).
-fn login_expired(error: &str) -> bool {
-    error.contains("invalid_grant")
+/// The byte of a `\ooo` escape starting at `i`, if there is one.
+fn octal_escape(field: &str, i: usize) -> Option<u8> {
+    let bytes = field.as_bytes();
+    if bytes[i] != b'\\' || i + 3 >= bytes.len() {
+        return None;
+    }
+    u8::from_str_radix(field.get(i + 1..i + 4)?, 8).ok()
 }
 
-/// Tracks connectivity, logging only transitions so an offline laptop does not flood the log.
-fn record(state: &Mutex<SyncState>, result: &Result<ApplyOutcome, SyncError>) {
-    let mut state = state.lock().expect("sync mutex poisoned");
-    match result {
-        Ok(_) => {
-            if !state.online {
-                tracing::info!("back online");
-            }
-            state.online = true;
-            state.last_sync = Some(SystemTime::now());
-            state.last_error = None;
-        }
-        Err(e) => record_failure(&mut state, e),
+/// The local state of the Drive, listed in full at the first start.
+async fn open_state(remote: &DriveClient) -> Result<Arc<Mutex<Store>>> {
+    let data_dir = config::data_dir()?;
+    std::fs::create_dir_all(&data_dir)?;
+    let store = Store::open(&data_dir.join("state.db")).context("cannot open the local state")?;
+    let store = Arc::new(Mutex::new(store));
+    let initialised = store.lock().expect("store").is_initialised()?;
+    if !initialised {
+        first_listing(remote, &store).await?;
     }
-}
-
-/// Offline (transient) or another failure, each logged once until it changes.
-fn record_failure(state: &mut SyncState, error: &SyncError) {
-    let message = error.to_string();
-    if error.is_transient() {
-        if state.online {
-            tracing::warn!("offline, will retry: {message}");
-        }
-        state.online = false;
-        state.last_error = Some(message);
-        return;
-    }
-    // Logged once: a revoked login fails every poll until `lokaldrive login`.
-    if state.last_error.as_deref() != Some(message.as_str()) {
-        tracing::error!("sync failed: {message}");
-    }
-    state.last_error = Some(message);
-}
-
-async fn apply(
-    invalidator: &Invalidator<DriveClient>,
-    notifier: &fuser::Notifier,
-    outcome: ApplyOutcome,
-    keeper: &PinKeeper<DriveClient>,
-) -> Result<()> {
-    if outcome == ApplyOutcome::default() {
-        return Ok(());
-    }
-    tracing::info!(
-        count = outcome.invalidations.len(),
-        "remote changes applied"
-    );
-    let invalidator = invalidator.clone();
-    let notifier = notifier.clone();
-    // Kernel notifications are blocking writes to /dev/fuse.
-    tokio::task::spawn_blocking(move || invalidator.apply(&notifier, &outcome)).await?;
-    // New or edited files may be in pinned folders.
-    keeper.wake();
-    Ok(())
+    let count = store.lock().expect("store").attached_count()?;
+    println!("{count} items known.");
+    Ok(store)
 }
 
 /// Creates the mount point, clears a stale mount left by a crash, and refuses to hide files.
@@ -641,44 +522,159 @@ fn prepare_mount_point(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Whether `path` is still a Lokal Drive mount. The caller holds the D-Bus name, so no other
-/// daemon serves it: it was left by one that died (killed, crashed, stopped by the watchdog).
-/// Its root may still answer `stat` from the kernel's attribute cache (up to `KERNEL_TTL`),
-/// while listing it fails: the mount table decides, not the folder.
-fn left_by_dead_daemon(mountinfo: &str, path: &Path) -> bool {
-    mount_type(mountinfo, path) == Some(LOKALDRIVE_FS_TYPE)
+/// Tracks connectivity, logging only transitions so an offline laptop does not flood the log.
+fn record(result: &Result<ApplyOutcome, SyncError>, state: &Mutex<SyncState>) {
+    let mut state = state.lock().expect("sync mutex poisoned");
+    if let Err(e) = result {
+        record_failure(e, &mut state);
+        return;
+    }
+    if !state.online {
+        tracing::info!("back online");
+    }
+    state.online = true;
+    state.last_sync = Some(SystemTime::now());
+    state.last_error = None;
 }
 
-fn clear_stale_mount(path: &Path) -> Result<()> {
-    tracing::warn!("clearing a stale mount at {}", path.display());
-    let status = std::process::Command::new("fusermount3")
-        .arg("-uz")
-        .arg(path)
-        .status()
-        .context("cannot run fusermount3 (is the fuse3 package installed?)")?;
-    if !status.success() {
-        bail!("cannot clear the stale mount at {}", path.display());
+/// Offline (transient) or another failure, each logged once until it changes.
+fn record_failure(error: &SyncError, state: &mut SyncState) {
+    let message = error.to_string();
+    if error.is_transient() {
+        if state.online {
+            tracing::warn!("offline, will retry: {message}");
+        }
+        state.online = false;
+        state.last_error = Some(message);
+        return;
+    }
+    // Logged once: a revoked login fails every poll until `lokaldrive login`.
+    if state.last_error.as_deref() != Some(message.as_str()) {
+        tracing::error!("sync failed: {message}");
+    }
+    state.last_error = Some(message);
+}
+
+/// Sends the local changes to Drive until the daemon stops.
+fn spawn_uploader(
+    invalidator: Invalidator<DriveClient>,
+    notifier: fuser::Notifier,
+    uploader: &Arc<Uploader<DriveClient>>,
+) -> tokio::task::AbortHandle {
+    tokio::spawn(Arc::clone(uploader).run(
+        // Conflict copies renamed local files: the kernel must forget the old names.
+        move |outcome| invalidator.apply(&notifier, &outcome),
+        UPLOAD_RETRY,
+    ))
+    .abort_handle()
+}
+
+/// Pings systemd's watchdog from the async runtime, when enabled: a stuck runtime gets the
+/// daemon restarted.
+fn spawn_watchdog() -> Option<tokio::task::JoinHandle<()>> {
+    sd_notify::watchdog_enabled().map(|period| {
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(period / 2);
+            loop {
+                ticker.tick().await;
+                systemd(&[sd_notify::NotifyState::Watchdog]);
+            }
+        })
+    })
+}
+
+/// Polls the change log, with a complete listing when one is due.
+async fn sync_loop(ctx: SyncLoop) -> Result<()> {
+    let mut polls = 0u32;
+    loop {
+        if polls > 0 {
+            let secs = ctx.poll_interval_secs.load(Ordering::Relaxed);
+            tokio::time::sleep(Duration::from_secs(secs)).await;
+        }
+        if polls.is_multiple_of(QUOTA_EVERY) {
+            match ctx.remote.quota().await {
+                Err(e) => tracing::debug!("cannot read the quota: {e}"),
+                Ok(quota) => {
+                    *ctx.quota.lock().expect("quota mutex poisoned") = Some(quota);
+                    ctx.invalidator.set_quota(quota);
+                }
+            }
+        }
+        polls = polls.wrapping_add(1);
+        let last = ctx.store.lock().expect("store").last_full_sync()?;
+        let due = last.is_none_or(|last| {
+            SystemTime::now()
+                .duration_since(last)
+                .is_ok_and(|age| age >= ctx.full_resync_interval)
+        });
+        let result = fetch_changes(&ctx, due).await;
+        record(&result, &ctx.state);
+        let pending = ctx.store.lock().expect("store").pending_stats()?;
+        let waiting = pending.folders + pending.uploads + pending.renames + pending.deletions;
+        let link = result.as_ref().map_or("offline", |_| "online");
+        systemd(&[sd_notify::NotifyState::Status(&format!(
+            "{link}, {waiting} local changes to send"
+        ))]);
+        if let Ok(outcome) = result {
+            apply(&ctx.invalidator, &ctx.keeper, &ctx.notifier, outcome).await?;
+        }
+    }
+}
+
+/// Tells systemd about the daemon's state; a no-op outside systemd.
+fn systemd(states: &[sd_notify::NotifyState<'_>]) {
+    if let Err(e) = sd_notify::notify(states) {
+        tracing::debug!("cannot notify systemd: {e}");
+    }
+}
+
+/// Undoes the octal escapes of `/proc/self/mountinfo` (`\040` for a space…).
+fn unescape_mountinfo(field: &str) -> String {
+    let bytes = field.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if let Some(code) = octal_escape(field, i) {
+            out.push(code);
+            i += 4;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Unmounts at the end of a normal stop; files still open are detached.
+async fn unmount(mount_point: &Path, session: fuser::BackgroundSession) -> Result<()> {
+    println!("Unmounting…");
+    let unmounted = tokio::task::spawn_blocking(move || lokaldrive_fs::unmount(session))
+        .await?
+        .with_context(|| format!("cannot unmount {}", mount_point.display()))?;
+    if unmounted == lokaldrive_fs::Unmounted::Detached {
+        tracing::warn!(
+            "files were still open in {}: detached, they stop working now",
+            mount_point.display()
+        );
     }
     Ok(())
+}
+
+/// Returns once `mount_point` is no longer mounted (checked every 2 seconds).
+async fn wait_for_unmount(mount_point: PathBuf) {
+    let mut ticker = tokio::time::interval(Duration::from_secs(2));
+    loop {
+        ticker.tick().await;
+        match std::fs::read_to_string("/proc/self/mountinfo") {
+            Ok(table) if !is_mounted(&table, &mount_point) => return,
+            _ => {}
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn mountinfo_is_parsed() {
-        let table = "36 25 0:32 / /home/u/Google\\040Drive rw,nosuid shared:1 - fuse.lokaldrive \
-                     lokaldrive rw,user_id=1000\n\
-                     37 25 0:33 / /home/u/other rw shared:2 - ext4 /dev/sda1 rw\n";
-        assert!(is_mounted(table, Path::new("/home/u/Google Drive")));
-        assert!(
-            !is_mounted(table, Path::new("/home/u/other")),
-            "not a FUSE mount"
-        );
-        assert!(!is_mounted(table, Path::new("/home/u/GoogleDrive")));
-        assert_eq!(unescape_mountinfo("a\\040b\\134c"), "a b\\c");
-    }
 
     #[test]
     fn a_lokaldrive_mount_left_behind_is_recognised_whatever_its_root_says() {
@@ -715,5 +711,19 @@ mod tests {
         let file = dir.path().join("plain");
         std::fs::write(&file, b"x").unwrap();
         assert!(prepare_mount_point(&file).is_err());
+    }
+
+    #[test]
+    fn mountinfo_is_parsed() {
+        let table = "36 25 0:32 / /home/u/Google\\040Drive rw,nosuid shared:1 - fuse.lokaldrive \
+                     lokaldrive rw,user_id=1000\n\
+                     37 25 0:33 / /home/u/other rw shared:2 - ext4 /dev/sda1 rw\n";
+        assert!(is_mounted(table, Path::new("/home/u/Google Drive")));
+        assert!(
+            !is_mounted(table, Path::new("/home/u/other")),
+            "not a FUSE mount"
+        );
+        assert!(!is_mounted(table, Path::new("/home/u/GoogleDrive")));
+        assert_eq!(unescape_mountinfo("a\\040b\\134c"), "a b\\c");
     }
 }

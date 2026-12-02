@@ -8,6 +8,184 @@ const BUS_NAME: &str = "org.lokaldrive.Daemon";
 const INTERFACE: &str = "org.lokaldrive.Daemon1";
 const OBJECT_PATH: &str = "/org/lokaldrive/Daemon";
 
+/// What needs the user: shown on top of the status page, and counted on its tab.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Attention {
+    pub conflicts: Vec<String>,
+    pub deletions_paused: Option<usize>,
+    pub pin_failures: Vec<(String, String)>,
+    pub upload_failures: Vec<(String, String)>,
+}
+
+impl Attention {
+    /// Number of things to look at.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.conflicts.len()
+            + usize::from(self.deletions_paused.is_some())
+            + self.pin_failures.len()
+            + self.upload_failures.len()
+    }
+}
+
+#[derive(Clone)]
+pub struct Daemon {
+    bus: gio::DBusConnection,
+}
+
+impl Daemon {
+    /// Sends the deletions held back by the safety limit to the Drive trash.
+    pub async fn confirm_deletions(&self) -> Result<(), String> {
+        self.call("ConfirmDeletions", None, None, 10_000)
+            .await
+            .map(drop)
+    }
+
+    pub async fn connect() -> Result<Self, glib::Error> {
+        Ok(Self {
+            bus: gio::bus_get_future(gio::BusType::Session).await?,
+        })
+    }
+
+    /// Irreversible: confirmed by the user first.
+    pub async fn delete_forever(&self, ids: Vec<String>) -> Result<(), String> {
+        self.call("DeleteForever", Some(&(ids,).to_variant()), None, 60_000)
+            .await
+            .map(drop)
+    }
+
+    /// Irreversible: confirmed by the user first.
+    pub async fn empty_trash(&self) -> Result<(), String> {
+        self.call("EmptyTrash", None, None, 120_000).await.map(drop)
+    }
+
+    pub async fn restore(&self, ids: Vec<String>) -> Result<(), String> {
+        self.call("Restore", Some(&(ids,).to_variant()), None, 60_000)
+            .await
+            .map(drop)
+    }
+
+    /// Checks or unchecks "Always keep on this device".
+    pub async fn set_kept(&self, kept: bool, paths: Vec<String>) -> Result<(), String> {
+        let parameters = (paths, kept).to_variant();
+        self.call("SetKept", Some(&parameters), None, 60_000)
+            .await
+            .map(drop)
+    }
+
+    /// Saves and applies `prefs`; tells whether a restart is needed for the rest.
+    pub async fn set_settings(&self, prefs: &Prefs) -> Result<bool, String> {
+        let json = serde_json::to_string(prefs).map_err(|e| e.to_string())?;
+        let reply = self
+            .call(
+                "SetSettings",
+                Some(&(json,).to_variant()),
+                Some(glib::VariantTy::new("(b)").expect("valid")),
+                60_000,
+            )
+            .await?;
+        let (restart,) = reply
+            .get::<(bool,)>()
+            .ok_or_else(|| "unexpected reply from the daemon".to_owned())?;
+        Ok(restart)
+    }
+
+    pub async fn settings(&self) -> Result<Prefs, String> {
+        let reply = self
+            .call(
+                "Settings",
+                None,
+                Some(glib::VariantTy::new("(s)").expect("valid")),
+                10_000,
+            )
+            .await?;
+        let (json,) = reply
+            .get::<(String,)>()
+            .ok_or_else(|| "unexpected reply from the daemon".to_owned())?;
+        serde_json::from_str(&json).map_err(|e| e.to_string())
+    }
+
+    /// Fails when the daemon is not running, or does not answer within 10 s.
+    pub async fn status(&self) -> Result<Status, StatusError> {
+        let reply = self
+            .call_raw(
+                "Status",
+                None,
+                Some(glib::VariantTy::new("(s)").expect("valid")),
+                10_000,
+            )
+            .await
+            .map_err(|e| StatusError::from_call(&e))?;
+        let (json,) = reply
+            .get::<(String,)>()
+            .ok_or_else(|| StatusError::Stopped("unexpected reply from the daemon".to_owned()))?;
+        serde_json::from_str(&json).map_err(|e| StatusError::Stopped(e.to_string()))
+    }
+
+    pub async fn trash(&self) -> Result<Vec<TrashItem>, String> {
+        let reply = self
+            .call(
+                "Trash",
+                None,
+                Some(glib::VariantTy::new("(s)").expect("valid")),
+                60_000,
+            )
+            .await?;
+        let (json,) = reply
+            .get::<(String,)>()
+            .ok_or_else(|| "unexpected reply from the daemon".to_owned())?;
+        serde_json::from_str(&json).map_err(|e| e.to_string())
+    }
+
+    async fn call(
+        &self,
+        method: &str,
+        parameters: Option<&glib::Variant>,
+        reply_type: Option<&glib::VariantTy>,
+        timeout_ms: i32,
+    ) -> Result<glib::Variant, String> {
+        self.call_raw(method, parameters, reply_type, timeout_ms)
+            .await
+            .map_err(|e| readable(e.message()).to_owned())
+    }
+
+    async fn call_raw(
+        &self,
+        method: &str,
+        parameters: Option<&glib::Variant>,
+        reply_type: Option<&glib::VariantTy>,
+        timeout_ms: i32,
+    ) -> Result<glib::Variant, glib::Error> {
+        self.bus
+            .call_future(
+                Some(BUS_NAME),
+                OBJECT_PATH,
+                INTERFACE,
+                method,
+                parameters,
+                reply_type,
+                gio::DBusCallFlags::NONE,
+                timeout_ms,
+            )
+            .await
+    }
+}
+
+/// The preferences, as the daemon's `Settings` gives them. Sizes in bytes (decimal units in
+/// `config.toml`), the interval in seconds.
+#[derive(Debug, Default, Clone, Deserialize, PartialEq, Eq, Serialize)]
+pub struct Prefs {
+    pub cache_max_bytes: u64,
+    pub max_delete: u64,
+    pub mount_point: String,
+    pub poll_interval_secs: u64,
+    pub read_only: bool,
+    /// The saved folder or writing setting waits for a restart (answer only).
+    #[serde(default, skip_serializing)]
+    pub restart_needed: bool,
+    pub thumbnail_max_bytes: u64,
+}
+
 /// The part of the daemon's `Status` the window shows. Unknown fields are ignored.
 #[derive(Debug, Default, Clone, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -61,68 +239,17 @@ impl Status {
             .is_some_and(|e| e.contains("invalid_grant"))
     }
 
+    #[must_use]
+    pub fn pending(&self) -> u64 {
+        self.pending_uploads + self.pending_renames + self.pending_deletions + self.pending_folders
+    }
+
     /// The daemon is mounted but waits for the session's keyring to read the login.
     #[must_use]
     pub fn waiting_for_keyring(&self) -> bool {
         self.last_error
             .as_deref()
             .is_some_and(|e| e.contains("waiting for the session's keyring"))
-    }
-
-    #[must_use]
-    pub fn pending(&self) -> u64 {
-        self.pending_uploads + self.pending_renames + self.pending_deletions + self.pending_folders
-    }
-}
-
-/// The preferences, as the daemon's `Settings` gives them. Sizes in bytes (decimal units in
-/// `config.toml`), the interval in seconds.
-#[derive(Debug, Default, Clone, Deserialize, PartialEq, Eq, Serialize)]
-pub struct Prefs {
-    pub cache_max_bytes: u64,
-    pub max_delete: u64,
-    pub mount_point: String,
-    pub poll_interval_secs: u64,
-    pub read_only: bool,
-    /// The saved folder or writing setting waits for a restart (answer only).
-    #[serde(default, skip_serializing)]
-    pub restart_needed: bool,
-    pub thumbnail_max_bytes: u64,
-}
-
-/// An item of the Drive trash, as the daemon's `Trash` gives it.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-pub struct TrashItem {
-    pub folder: bool,
-    pub id: String,
-    /// RFC 3339.
-    #[serde(default)]
-    pub modified_time: Option<String>,
-    pub name: String,
-    /// Only the owner can delete an item for good.
-    pub owned: bool,
-    pub size: Option<u64>,
-    /// RFC 3339; only known in shared drives.
-    pub trashed_time: Option<String>,
-}
-
-/// What needs the user: shown on top of the status page, and counted on its tab.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Attention {
-    pub conflicts: Vec<String>,
-    pub deletions_paused: Option<usize>,
-    pub pin_failures: Vec<(String, String)>,
-    pub upload_failures: Vec<(String, String)>,
-}
-
-impl Attention {
-    /// Number of things to look at.
-    #[must_use]
-    pub fn count(&self) -> usize {
-        self.conflicts.len()
-            + usize::from(self.deletions_paused.is_some())
-            + self.pin_failures.len()
-            + self.upload_failures.len()
     }
 }
 
@@ -144,147 +271,20 @@ impl StatusError {
     }
 }
 
-#[derive(Clone)]
-pub struct Daemon {
-    bus: gio::DBusConnection,
-}
-
-impl Daemon {
-    pub async fn connect() -> Result<Self, glib::Error> {
-        Ok(Self {
-            bus: gio::bus_get_future(gio::BusType::Session).await?,
-        })
-    }
-
-    /// Fails when the daemon is not running, or does not answer within 10 s.
-    pub async fn status(&self) -> Result<Status, StatusError> {
-        let reply = self
-            .call_raw(
-                "Status",
-                None,
-                Some(glib::VariantTy::new("(s)").expect("valid")),
-                10_000,
-            )
-            .await
-            .map_err(|e| StatusError::from_call(&e))?;
-        let (json,) = reply
-            .get::<(String,)>()
-            .ok_or_else(|| StatusError::Stopped("unexpected reply from the daemon".to_owned()))?;
-        serde_json::from_str(&json).map_err(|e| StatusError::Stopped(e.to_string()))
-    }
-
-    pub async fn settings(&self) -> Result<Prefs, String> {
-        let reply = self
-            .call(
-                "Settings",
-                None,
-                Some(glib::VariantTy::new("(s)").expect("valid")),
-                10_000,
-            )
-            .await?;
-        let (json,) = reply
-            .get::<(String,)>()
-            .ok_or_else(|| "unexpected reply from the daemon".to_owned())?;
-        serde_json::from_str(&json).map_err(|e| e.to_string())
-    }
-
-    /// Saves and applies `prefs`; tells whether a restart is needed for the rest.
-    pub async fn set_settings(&self, prefs: &Prefs) -> Result<bool, String> {
-        let json = serde_json::to_string(prefs).map_err(|e| e.to_string())?;
-        let reply = self
-            .call(
-                "SetSettings",
-                Some(&(json,).to_variant()),
-                Some(glib::VariantTy::new("(b)").expect("valid")),
-                60_000,
-            )
-            .await?;
-        let (restart,) = reply
-            .get::<(bool,)>()
-            .ok_or_else(|| "unexpected reply from the daemon".to_owned())?;
-        Ok(restart)
-    }
-
-    pub async fn trash(&self) -> Result<Vec<TrashItem>, String> {
-        let reply = self
-            .call(
-                "Trash",
-                None,
-                Some(glib::VariantTy::new("(s)").expect("valid")),
-                60_000,
-            )
-            .await?;
-        let (json,) = reply
-            .get::<(String,)>()
-            .ok_or_else(|| "unexpected reply from the daemon".to_owned())?;
-        serde_json::from_str(&json).map_err(|e| e.to_string())
-    }
-
-    pub async fn restore(&self, ids: Vec<String>) -> Result<(), String> {
-        self.call("Restore", Some(&(ids,).to_variant()), None, 60_000)
-            .await
-            .map(drop)
-    }
-
-    /// Irreversible: confirmed by the user first.
-    pub async fn delete_forever(&self, ids: Vec<String>) -> Result<(), String> {
-        self.call("DeleteForever", Some(&(ids,).to_variant()), None, 60_000)
-            .await
-            .map(drop)
-    }
-
-    /// Irreversible: confirmed by the user first.
-    pub async fn empty_trash(&self) -> Result<(), String> {
-        self.call("EmptyTrash", None, None, 120_000).await.map(drop)
-    }
-
-    /// Sends the deletions held back by the safety limit to the Drive trash.
-    pub async fn confirm_deletions(&self) -> Result<(), String> {
-        self.call("ConfirmDeletions", None, None, 10_000)
-            .await
-            .map(drop)
-    }
-
-    /// Checks or unchecks "Always keep on this device".
-    pub async fn set_kept(&self, paths: Vec<String>, kept: bool) -> Result<(), String> {
-        let parameters = (paths, kept).to_variant();
-        self.call("SetKept", Some(&parameters), None, 60_000)
-            .await
-            .map(drop)
-    }
-
-    async fn call(
-        &self,
-        method: &str,
-        parameters: Option<&glib::Variant>,
-        reply_type: Option<&glib::VariantTy>,
-        timeout_ms: i32,
-    ) -> Result<glib::Variant, String> {
-        self.call_raw(method, parameters, reply_type, timeout_ms)
-            .await
-            .map_err(|e| readable(e.message()).to_owned())
-    }
-
-    async fn call_raw(
-        &self,
-        method: &str,
-        parameters: Option<&glib::Variant>,
-        reply_type: Option<&glib::VariantTy>,
-        timeout_ms: i32,
-    ) -> Result<glib::Variant, glib::Error> {
-        self.bus
-            .call_future(
-                Some(BUS_NAME),
-                OBJECT_PATH,
-                INTERFACE,
-                method,
-                parameters,
-                reply_type,
-                gio::DBusCallFlags::NONE,
-                timeout_ms,
-            )
-            .await
-    }
+/// An item of the Drive trash, as the daemon's `Trash` gives it.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct TrashItem {
+    pub folder: bool,
+    pub id: String,
+    /// RFC 3339.
+    #[serde(default)]
+    pub modified_time: Option<String>,
+    pub name: String,
+    /// Only the owner can delete an item for good.
+    pub owned: bool,
+    pub size: Option<u64>,
+    /// RFC 3339; only known in shared drives.
+    pub trashed_time: Option<String>,
 }
 
 /// Drops the `GDBus.Error:org.freedesktop.DBus.Error.Failed: ` prefix of remote errors.
@@ -298,27 +298,6 @@ fn readable(message: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn status_reads_the_daemon_json_and_ignores_new_fields() {
-        let status: Status = serde_json::from_str(
-            r#"{"mount_point": "/home/u/GoogleDrive", "online": true, "pinned_bytes": 5,
-                "pending_uploads": 2, "pending_deletions": 1, "future_field": [1, 2]}"#,
-        )
-        .unwrap();
-        assert_eq!(status.mount_point, "/home/u/GoogleDrive");
-        assert_eq!(status.pending(), 3);
-        assert!(!status.login_expired());
-    }
-
-    #[test]
-    fn remote_errors_lose_their_d_bus_prefix() {
-        assert_eq!(
-            readable("GDBus.Error:org.freedesktop.DBus.Error.InvalidArgs: /x: no such item"),
-            "/x: no such item"
-        );
-        assert_eq!(readable("Timeout was reached"), "Timeout was reached");
-    }
 
     #[test]
     fn a_timeout_means_not_responding_anything_else_stopped() {
@@ -342,6 +321,27 @@ mod tests {
         };
         assert!(status.login_expired());
         assert!(!status.waiting_for_keyring());
+    }
+
+    #[test]
+    fn remote_errors_lose_their_d_bus_prefix() {
+        assert_eq!(
+            readable("GDBus.Error:org.freedesktop.DBus.Error.InvalidArgs: /x: no such item"),
+            "/x: no such item"
+        );
+        assert_eq!(readable("Timeout was reached"), "Timeout was reached");
+    }
+
+    #[test]
+    fn status_reads_the_daemon_json_and_ignores_new_fields() {
+        let status: Status = serde_json::from_str(
+            r#"{"mount_point": "/home/u/GoogleDrive", "online": true, "pinned_bytes": 5,
+                "pending_uploads": 2, "pending_deletions": 1, "future_field": [1, 2]}"#,
+        )
+        .unwrap();
+        assert_eq!(status.mount_point, "/home/u/GoogleDrive");
+        assert_eq!(status.pending(), 3);
+        assert!(!status.login_expired());
     }
 
     #[test]
