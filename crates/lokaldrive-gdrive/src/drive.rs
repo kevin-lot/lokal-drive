@@ -144,7 +144,9 @@ impl DriveClient {
         )
     }
 
-    fn from_source_with_endpoints(
+    /// [`Self::from_source`] with other URLs than Google's, for tests.
+    #[must_use]
+    pub fn from_source_with_endpoints(
         http: reqwest::Client,
         source: CredentialSource,
         api_base: Url,

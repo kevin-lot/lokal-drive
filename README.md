@@ -122,7 +122,7 @@ desktop (`10G` = 10 GB); add `iB` for binary ones (`10GiB`).
 ```bash
 mise install                # the Rust of mise.toml, with clippy and rustfmt
 mise run check              # format, clippy, tests (the file manager extension too)
-mise run fuse               # real FUSE mounts (needs fuse3)
+mise run fuse               # real FUSE mounts, the whole daemon (needs fuse3, dbus)
 mise run package rpm        # or deb: packages in a container (packaging/out)
 mise run install            # installs the packages built last, restarts the service
 mise run install-test       # in a container: installs them as root and checks them

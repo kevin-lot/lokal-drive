@@ -25,6 +25,9 @@ the window's title).
 - `mise run package` builds the packages only: the tests are a step of their own
   (`mise run check`, which `mise run release` runs before building), and there are no debug packages
   any more (`FULL=1` is gone).
+- A test runs the whole daemon (`lokaldrive mount`) against a fake Google on a private D-Bus
+  bus: mount, reading, `lokaldrive status`, stop. Debug builds read the fake Google's
+  address from `LOKALDRIVE_TEST_GOOGLE`; release builds ignore it.
 - `mise run release` publishes a tagged version on GitHub, with its packages and its part
   of this changelog.
 - The Nautilus/Nemo extension has tests (emblems, column, menu, D-Bus calls), run by

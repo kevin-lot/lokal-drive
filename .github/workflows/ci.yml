@@ -68,7 +68,7 @@ jobs:
             image: registry.fedoraproject.org/fedora:latest
             setup: dnf -y -q install curl
 
-  # Real FUSE mounts: needs /dev/fuse, available on the GitHub runner itself.
+  # Real FUSE mounts and the whole daemon: needs /dev/fuse, available on the GitHub runner itself.
   fuse:
     runs-on: ubuntu-latest
     steps:
@@ -76,7 +76,7 @@ jobs:
       - name: FUSE
         run: |
           sudo apt-get -qq update
-          sudo apt-get -qq install -y fuse3
+          sudo apt-get -qq install -y dbus fuse3
           sudo chmod 666 /dev/fuse
       - uses: jdx/mise-action@v5
       - uses: Swatinem/rust-cache@v2

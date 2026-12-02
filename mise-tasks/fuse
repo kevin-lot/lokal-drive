@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-#MISE description="Mount tests: real FUSE mounts (needs fuse3 and access to /dev/fuse)"
+#MISE description="Mount tests: real FUSE mounts and the whole daemon (needs fuse3, dbus and /dev/fuse)"
 set -euo pipefail
 
 cargo test --locked -p lokaldrive-fs -- --include-ignored
+# The real `lokaldrive mount` against a fake Google, on a private D-Bus bus.
+cargo test --locked -p lokaldrive --test daemon -- --include-ignored

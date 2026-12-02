@@ -249,10 +249,37 @@ async fn authenticated_client() -> Result<DriveClient> {
 async fn daemon_client() -> Result<DriveClient> {
     let file = config::config_dir()?.join("credentials.json");
     let present = keyring::watch().await;
-    Ok(DriveClient::from_source(
-        lokaldrive_gdrive::http_client()?,
-        keyring::source(file, present),
-    ))
+    let http = lokaldrive_gdrive::http_client()?;
+    let source = keyring::source(file, present);
+    #[cfg(debug_assertions)]
+    if let Some(fake) = fake_google()? {
+        let (api_base, endpoints) = fake;
+        return Ok(DriveClient::from_source_with_endpoints(
+            http, source, api_base, endpoints,
+        ));
+    }
+    Ok(DriveClient::from_source(http, source))
+}
+
+/// A fake Google for the daemon's tests (`tests/daemon.rs`): its address in
+/// `LOKALDRIVE_TEST_GOOGLE`, the Drive API under `/drive/v3/`, tokens under `/token`. Debug
+/// builds only: in a release, this would send the login elsewhere.
+#[cfg(debug_assertions)]
+fn fake_google() -> Result<Option<(url::Url, OAuthEndpoints)>> {
+    let Some(base) = std::env::var_os("LOKALDRIVE_TEST_GOOGLE") else {
+        return Ok(None);
+    };
+    let base = url::Url::parse(&base.to_string_lossy()).context("LOKALDRIVE_TEST_GOOGLE")?;
+    tracing::warn!("using the fake Google at {base}");
+    let at = |path: &str| base.join(path).context("LOKALDRIVE_TEST_GOOGLE");
+    Ok(Some((
+        at("drive/v3/")?,
+        OAuthEndpoints {
+            authorize: at("authorize")?,
+            revoke: at("revoke")?,
+            token: at("token")?,
+        },
+    )))
 }
 
 /// Whether a login is stored, and where; never the secrets themselves.
