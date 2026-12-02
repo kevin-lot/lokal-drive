@@ -31,7 +31,7 @@ title).
   address from `LOKALDRIVE_TEST_GOOGLE`; release builds ignore it.
 - The version is the last git tag, as in the packages' names: `Cargo.toml` no longer holds
   it, and deb packages built between releases are numbered like the RPMs, so `apt install`
-  upgrades too.
+  upgrades too. Builds from source (`cargo build`) carry it as well.
 - The deb build image installs cargo-deb's own package (pinned, checked against its
   SHA-256) instead of compiling it.
 - `mise run release` publishes a tagged version on GitHub, with its packages and its part

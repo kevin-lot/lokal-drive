@@ -26,8 +26,8 @@ use crate::availability::tr;
 use crate::daemon::{Daemon, Status, StatusError};
 
 const APP_ID: &str = "org.lokaldrive.LokalDrive";
-/// Shown under the sidebar's title: the package version, from the last git tag
-/// (`LOKALDRIVE_BUILD`, set by `mise run package`).
+/// Shown under the sidebar's title: the version, from the last git tag (`LOKALDRIVE_BUILD`,
+/// from `mise run package` or `build.rs`).
 const VERSION: &str = match option_env!("LOKALDRIVE_BUILD") {
     Some(build) => build,
     None => env!("CARGO_PKG_VERSION"),

@@ -4,8 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Window of Lokal Drive: choose what stays on this device"
-# gtk4-rs 0.11 needs 1.92; the daemon and CLI keep the workspace minimum.
-rust-version = "1.92"
+rust-version.workspace = true
+# The version of this build, from the last git tag: the same as `lokaldrive`'s.
+build = "../lokaldrive/build.rs"
 
 [lints]
 workspace = true

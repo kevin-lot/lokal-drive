@@ -311,10 +311,10 @@ async fn lokaldrive(args: &[&str], env: &[(&str, &str)]) -> Result<String, Strin
         .await
         .map_err(|e| e.to_string())?;
     if !process.is_successful() {
-        let err = err.map(|s| s.to_string()).unwrap_or_default();
+        let err = err.map_or_default(|s| s.to_string());
         return Err(last_error_line(&err));
     }
-    Ok(out.map(|s| s.to_string()).unwrap_or_default())
+    Ok(out.map_or_default(|s| s.to_string()))
 }
 
 /// The meaningful line of a failed command's error output.

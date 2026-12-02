@@ -21,8 +21,8 @@ use lokaldrive_gdrive::{
 };
 use tokio::net::TcpListener;
 
-/// The package version from the last git tag: `0.1.0-1` on it, `0.1.0-1.3.gabc1234` three
-/// commits later (`LOKALDRIVE_BUILD`, set by `mise run package`); `0.0.0` otherwise.
+/// The version from the last git tag: `0.1.0-1` on it, `0.1.0-1.3.gabc1234` three commits
+/// later (`LOKALDRIVE_BUILD`, from `mise run package` or `build.rs`); `0.0.0` without git.
 const VERSION: &str = match option_env!("LOKALDRIVE_BUILD") {
     Some(build) => build,
     None => env!("CARGO_PKG_VERSION"),
@@ -241,7 +241,10 @@ async fn load_credentials(
 async fn authenticated_client() -> Result<DriveClient> {
     let (_, creds) = load_credentials(credential_store().await?).await?;
     let creds = creds.ok_or(lokaldrive_gdrive::Error::NotLoggedIn)?;
-    Ok(DriveClient::new(lokaldrive_gdrive::http_client()?, creds))
+    Ok(DriveClient::new(
+        lokaldrive_gdrive::http_client(VERSION)?,
+        creds,
+    ))
 }
 
 /// The daemon's client: it mounts at once, and reads the login when the session's keyring is
@@ -249,7 +252,7 @@ async fn authenticated_client() -> Result<DriveClient> {
 async fn daemon_client() -> Result<DriveClient> {
     let file = config::config_dir()?.join("credentials.json");
     let present = keyring::watch().await;
-    let http = lokaldrive_gdrive::http_client()?;
+    let http = lokaldrive_gdrive::http_client(VERSION)?;
     let source = keyring::source(file, present);
     #[cfg(debug_assertions)]
     if let Some(fake) = fake_google()? {
@@ -314,7 +317,7 @@ async fn login(client_id: Option<String>, client_secret: Option<String>) -> Resu
         (client_id, client_secret, _) => prompt_client(client_id, client_secret)?,
     };
 
-    let http = lokaldrive_gdrive::http_client()?;
+    let http = lokaldrive_gdrive::http_client(VERSION)?;
     let endpoints = OAuthEndpoints::default();
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let redirect_uri = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
@@ -410,7 +413,7 @@ async fn logout() -> Result<()> {
         println!("Not logged in.");
         return Ok(());
     };
-    let http = lokaldrive_gdrive::http_client()?;
+    let http = lokaldrive_gdrive::http_client(VERSION)?;
     if let Err(e) = auth::revoke(&http, &OAuthEndpoints::default(), &creds.refresh_token).await {
         eprintln!(
             "warning: could not revoke the token at Google ({e}); forgetting it locally anyway"
