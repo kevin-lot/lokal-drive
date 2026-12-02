@@ -13,15 +13,22 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use crate::naming;
 use crate::remote::{NodeKind, RemoteChange, RemoteItem, google_doc_content, google_doc_extension};
 
-pub type Inode = u64;
-pub const ROOT_INODE: Inode = 1;
-
 const SCHEMA_VERSION: i64 = 5;
 const META_CHANGE_TOKEN: &str = "changes_page_token";
 const META_LAST_FULL_SYNC: &str = "last_full_sync";
 const META_LOCAL_SEQ: &str = "local_seq";
 /// Prefix of placeholder IDs for items not on Drive yet.
 pub const LOCAL_ID_PREFIX: &str = "local-";
+
+const NODE_COLUMNS: &str = "inode, file_id, parent_inode, name, local_name, kind, mime_type, \
+     size, modified_ns, created_ns, md5, version, shortcut_target, cached_key, pin, pinned, \
+     local_only, dirty_content, dirty_meta, base_key, ignored";
+
+/// SQL condition: the cached copy is missing or stale (mirrors [`Node::is_cached`]).
+const NOT_CURRENT: &str = "(cached_key IS NULL OR cached_key IS NOT COALESCE(md5, 'v' || version))";
+
+pub type Inode = u64;
+pub const ROOT_INODE: Inode = 1;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -107,11 +114,6 @@ impl Node {
     pub fn base_name(&self) -> String {
         base_name_for(&self.name, self.kind, &self.mime_type)
     }
-}
-
-fn base_name_for(name: &str, kind: NodeKind, mime_type: &str) -> String {
-    let extension = (kind == NodeKind::GoogleDoc).then(|| google_doc_extension(mime_type));
-    naming::base_name(name, extension)
 }
 
 /// What the kernel must forget after a change.
@@ -1109,10 +1111,6 @@ impl Store {
     }
 }
 
-const NODE_COLUMNS: &str = "inode, file_id, parent_inode, name, local_name, kind, mime_type, \
-     size, modified_ns, created_ns, md5, version, shortcut_target, cached_key, pin, pinned, \
-     local_only, dirty_content, dirty_meta, base_key, ignored";
-
 /// Whether an item's content is kept on this device. Folders pass their
 /// setting down to everything inside, unless a descendant has its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1175,6 +1173,72 @@ pub struct PinStats {
     /// Pinned files whose current content is not on this device yet.
     pub missing_files: u64,
     pub missing_bytes: u64,
+}
+
+/// What the store knows about an item, to detect differences with a listing.
+struct KnownItem {
+    parent_file_id: Option<String>,
+    attached: bool,
+    name: String,
+    mime_type: String,
+    md5: Option<String>,
+    version: Option<i64>,
+    modified_ns: i64,
+    shortcut_target: Option<String>,
+    local_only: bool,
+}
+
+impl KnownItem {
+    fn matches(&self, item: &RemoteItem) -> bool {
+        self.attached
+            && self.parent_file_id.as_ref() == item.parents.first()
+            && self.name == item.name
+            && self.mime_type == item.mime_type
+            && self.md5 == item.md5
+            && self.version == item.version
+            && self.modified_ns == to_ns(item.modified)
+            && self.shortcut_target == item.shortcut_target
+    }
+}
+
+/// A Drive item as the store records it.
+struct Incoming<'a> {
+    base: String,
+    item: &'a RemoteItem,
+    kind: NodeKind,
+    parent_file_id: Option<&'a String>,
+    /// `None` while the parent folder is unknown: detached until it arrives.
+    parent_inode: Option<Inode>,
+    size: u64,
+}
+
+impl<'a> Incoming<'a> {
+    fn new(tx: &Transaction<'_>, item: &'a RemoteItem) -> Result<Self> {
+        let parent_file_id = item.parents.first();
+        let parent_inode = match parent_file_id {
+            Some(p) => inode_of_directory(tx, p)?,
+            None => None,
+        };
+        let kind = item.kind();
+        let size = match kind {
+            NodeKind::GoogleDoc => google_doc_content(&item.id).len() as u64,
+            NodeKind::Directory | NodeKind::Shortcut => 0,
+            NodeKind::File => item.size.unwrap_or(0),
+        };
+        Ok(Self {
+            base: base_name_for(&item.name, kind, &item.mime_type),
+            item,
+            kind,
+            parent_file_id,
+            parent_inode,
+            size,
+        })
+    }
+}
+
+fn base_name_for(name: &str, kind: NodeKind, mime_type: &str) -> String {
+    let extension = (kind == NodeKind::GoogleDoc).then(|| google_doc_extension(mime_type));
+    naming::base_name(name, extension)
 }
 
 /// File ID of a visible directory, for local creations and moves into it.
@@ -1358,9 +1422,6 @@ fn make_local_only(conn: &Connection, inode: Inode) -> Result<()> {
     Ok(())
 }
 
-/// SQL condition: the cached copy is missing or stale (mirrors [`Node::is_cached`]).
-const NOT_CURRENT: &str = "(cached_key IS NULL OR cached_key IS NOT COALESCE(md5, 'v' || version))";
-
 fn cached_entry(r: &Row<'_>) -> rusqlite::Result<CachedEntry> {
     Ok(CachedEntry {
         inode: r.get(0)?,
@@ -1377,32 +1438,6 @@ fn root_file_id(conn: &Connection) -> Result<Option<String>> {
             |r| r.get(0),
         )
         .optional()?)
-}
-
-/// What the store knows about an item, to detect differences with a listing.
-struct KnownItem {
-    parent_file_id: Option<String>,
-    attached: bool,
-    name: String,
-    mime_type: String,
-    md5: Option<String>,
-    version: Option<i64>,
-    modified_ns: i64,
-    shortcut_target: Option<String>,
-    local_only: bool,
-}
-
-impl KnownItem {
-    fn matches(&self, item: &RemoteItem) -> bool {
-        self.attached
-            && self.parent_file_id.as_ref() == item.parents.first()
-            && self.name == item.name
-            && self.mime_type == item.mime_type
-            && self.md5 == item.md5
-            && self.version == item.version
-            && self.modified_ns == to_ns(item.modified)
-            && self.shortcut_target == item.shortcut_target
-    }
 }
 
 /// Non-trashed items reachable from the root, parents before children, siblings by creation
@@ -1474,41 +1509,6 @@ fn upsert(tx: &Transaction<'_>, item: &RemoteItem, outcome: &mut ApplyOutcome) -
         adopt_orphans(tx, inode, &item.id, outcome)?;
     }
     Ok(())
-}
-
-/// A Drive item as the store records it.
-struct Incoming<'a> {
-    base: String,
-    item: &'a RemoteItem,
-    kind: NodeKind,
-    parent_file_id: Option<&'a String>,
-    /// `None` while the parent folder is unknown: detached until it arrives.
-    parent_inode: Option<Inode>,
-    size: u64,
-}
-
-impl<'a> Incoming<'a> {
-    fn new(tx: &Transaction<'_>, item: &'a RemoteItem) -> Result<Self> {
-        let parent_file_id = item.parents.first();
-        let parent_inode = match parent_file_id {
-            Some(p) => inode_of_directory(tx, p)?,
-            None => None,
-        };
-        let kind = item.kind();
-        let size = match kind {
-            NodeKind::GoogleDoc => google_doc_content(&item.id).len() as u64,
-            NodeKind::Directory | NodeKind::Shortcut => 0,
-            NodeKind::File => item.size.unwrap_or(0),
-        };
-        Ok(Self {
-            base: base_name_for(&item.name, kind, &item.mime_type),
-            item,
-            kind,
-            parent_file_id,
-            parent_inode,
-            size,
-        })
-    }
 }
 
 /// An item seen for the first time.

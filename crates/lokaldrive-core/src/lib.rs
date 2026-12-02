@@ -12,6 +12,12 @@ pub mod upload;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
+pub use remote::{NodeKind, RemoteChange, RemoteDrive, RemoteError, RemoteItem};
+pub use store::{
+    ApplyOutcome, Inode, Invalidation, Node, PendingStats, Pin, PinStats, ROOT_INODE, Store,
+    StoreError, Tombstone,
+};
+
 /// Lowercase hexadecimal encoding (md5 checksums as Drive reports them).
 pub(crate) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
@@ -22,9 +28,3 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
             out
         })
 }
-
-pub use remote::{NodeKind, RemoteChange, RemoteDrive, RemoteError, RemoteItem};
-pub use store::{
-    ApplyOutcome, Inode, Invalidation, Node, PendingStats, Pin, PinStats, ROOT_INODE, Store,
-    StoreError, Tombstone,
-};

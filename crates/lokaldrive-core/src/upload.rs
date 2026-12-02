@@ -394,6 +394,16 @@ enum SendError {
     ParentPending,
 }
 
+/// Name of this machine, for conflict copies.
+#[must_use]
+pub fn device_name() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .ok()
+        .map(|h| h.trim().to_owned())
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "this device".to_owned())
+}
+
 fn record(report: &mut UploadReport, node: &Node, error: &SendError) {
     let name = node.local_name.clone().unwrap_or_else(|| node.name.clone());
     tracing::debug!(name, "not sent: {error}");
@@ -407,16 +417,6 @@ fn merge(into: &mut ApplyOutcome, from: ApplyOutcome) {
         }
     }
     into.dropped_blobs.extend(from.dropped_blobs);
-}
-
-/// Name of this machine, for conflict copies.
-#[must_use]
-pub fn device_name() -> String {
-    std::fs::read_to_string("/proc/sys/kernel/hostname")
-        .ok()
-        .map(|h| h.trim().to_owned())
-        .filter(|h| !h.is_empty())
-        .unwrap_or_else(|| "this device".to_owned())
 }
 
 #[cfg(test)]

@@ -43,6 +43,40 @@ const EMBLEMS: [(&str, &str); 4] = [
     ),
 ];
 
+const FILE_MANAGERS: &[FileManager] = &[
+    FileManager {
+        program: "nautilus",
+        host: "nautilus",
+        label: "Nautilus (GNOME Files)",
+        install_hint: "`sudo dnf install nautilus-python` (Fedora) or \
+                       `sudo apt install python3-nautilus` (Debian, Ubuntu), then `nautilus -q`",
+        bindings: &[
+            "/usr/lib64/nautilus/extensions-4/libnautilus-python.so",
+            "/usr/lib/nautilus/extensions-4/libnautilus-python.so",
+            "/usr/lib/x86_64-linux-gnu/nautilus/extensions-4/libnautilus-python.so",
+            "/usr/lib/aarch64-linux-gnu/nautilus/extensions-4/libnautilus-python.so",
+        ],
+    },
+    FileManager {
+        program: "nemo",
+        host: "nemo",
+        label: "Nemo (Cinnamon Files)",
+        install_hint: "`sudo dnf install nemo-python` (Fedora) or \
+                       `sudo apt install nemo-python` (Debian, Ubuntu, Mint), then `nemo -q`",
+        bindings: &[
+            "/usr/lib64/nemo/extensions-3.0/libnemo-python.so",
+            "/usr/lib/nemo/extensions-3.0/libnemo-python.so",
+            "/usr/lib/x86_64-linux-gnu/nemo/extensions-3.0/libnemo-python.so",
+            "/usr/lib/aarch64-linux-gnu/nemo/extensions-3.0/libnemo-python.so",
+        ],
+    },
+];
+
+/// Unit installed by the RPM and deb packages.
+const SYSTEM_UNIT: &str = "/usr/lib/systemd/user/lokaldrive.service";
+/// Program path in the packages.
+pub const SYSTEM_BIN: &str = "/usr/bin/lokaldrive";
+
 /// Where each installed file goes.
 #[derive(Debug, Clone)]
 pub struct Layout {
@@ -90,40 +124,39 @@ impl Layout {
     }
 }
 
-const FILE_MANAGERS: &[FileManager] = &[
-    FileManager {
-        program: "nautilus",
-        host: "nautilus",
-        label: "Nautilus (GNOME Files)",
-        install_hint: "`sudo dnf install nautilus-python` (Fedora) or \
-                       `sudo apt install python3-nautilus` (Debian, Ubuntu), then `nautilus -q`",
-        bindings: &[
-            "/usr/lib64/nautilus/extensions-4/libnautilus-python.so",
-            "/usr/lib/nautilus/extensions-4/libnautilus-python.so",
-            "/usr/lib/x86_64-linux-gnu/nautilus/extensions-4/libnautilus-python.so",
-            "/usr/lib/aarch64-linux-gnu/nautilus/extensions-4/libnautilus-python.so",
-        ],
-    },
-    FileManager {
-        program: "nemo",
-        host: "nemo",
-        label: "Nemo (Cinnamon Files)",
-        install_hint: "`sudo dnf install nemo-python` (Fedora) or \
-                       `sudo apt install nemo-python` (Debian, Ubuntu, Mint), then `nemo -q`",
-        bindings: &[
-            "/usr/lib64/nemo/extensions-3.0/libnemo-python.so",
-            "/usr/lib/nemo/extensions-3.0/libnemo-python.so",
-            "/usr/lib/x86_64-linux-gnu/nemo/extensions-3.0/libnemo-python.so",
-            "/usr/lib/aarch64-linux-gnu/nemo/extensions-3.0/libnemo-python.so",
-        ],
-    },
-];
-
 /// What `install` did, step by step.
 #[derive(Debug, Default)]
 pub struct Report {
     pub done: Vec<String>,
     pub hints: Vec<String>,
+}
+
+pub struct Options {
+    /// Run `systemctl --user` (enable and start the service).
+    pub systemctl: bool,
+    /// Copy this binary to `layout.bin`, and `gui_source` to `layout.gui` (when they run
+    /// from elsewhere).
+    pub copy_binary: bool,
+    /// The window built with this program: `lokaldrive-gui` next to it.
+    pub gui_source: PathBuf,
+}
+
+impl Options {
+    /// The window next to the running program.
+    pub fn gui_beside_this_program() -> Result<PathBuf> {
+        let exe = std::env::current_exe().context("cannot locate this program")?;
+        Ok(exe.with_file_name(GUI_PROGRAM))
+    }
+}
+
+/// File managers with an integration: program, Python bindings package hints, and where the
+/// bindings library lives (to tell whether they are installed).
+struct FileManager {
+    program: &'static str,
+    host: &'static str,
+    label: &'static str,
+    install_hint: &'static str,
+    bindings: &'static [&'static str],
 }
 
 /// The systemd user unit: one service replaces the mount, bisync and timer units of rclone.
@@ -209,71 +242,6 @@ pub fn launcher_entry(gui: &Path) -> String {
          Terminal=false\n",
         gui.display()
     )
-}
-
-pub struct Options {
-    /// Run `systemctl --user` (enable and start the service).
-    pub systemctl: bool,
-    /// Copy this binary to `layout.bin`, and `gui_source` to `layout.gui` (when they run
-    /// from elsewhere).
-    pub copy_binary: bool,
-    /// The window built with this program: `lokaldrive-gui` next to it.
-    pub gui_source: PathBuf,
-}
-
-impl Options {
-    /// The window next to the running program.
-    pub fn gui_beside_this_program() -> Result<PathBuf> {
-        let exe = std::env::current_exe().context("cannot locate this program")?;
-        Ok(exe.with_file_name(GUI_PROGRAM))
-    }
-}
-
-/// File managers with an integration: program, Python bindings package hints, and where the
-/// bindings library lives (to tell whether they are installed).
-struct FileManager {
-    program: &'static str,
-    host: &'static str,
-    label: &'static str,
-    install_hint: &'static str,
-    bindings: &'static [&'static str],
-}
-
-/// Unit installed by the RPM and deb packages.
-const SYSTEM_UNIT: &str = "/usr/lib/systemd/user/lokaldrive.service";
-/// Program path in the packages.
-pub const SYSTEM_BIN: &str = "/usr/bin/lokaldrive";
-
-/// Whether this program comes from a package: files are then system-wide and only the
-/// per-user step (enabling the service) is left.
-fn packaged() -> bool {
-    Path::new(SYSTEM_UNIT).exists()
-        && std::env::current_exe().is_ok_and(|exe| exe == Path::new(SYSTEM_BIN))
-}
-
-/// Package installation: the files are system-wide, only the per-user service is left.
-fn install_packaged(layout: &Layout, options: &Options) -> Result<Report> {
-    let mut report = Report::default();
-    if layout.unit.exists() {
-        // An earlier installation in the home directory overrides the package's unit.
-        report.hints.push(format!(
-            "{} comes from an installation in your home directory and hides the \
-             package's service: run `{} uninstall` from that installation first",
-            layout.unit.display(),
-            layout.bin.display()
-        ));
-    }
-    if !options.systemctl {
-        report.done.push(
-            "installed by a package: files are in place, `lokaldrive install` starts it".to_owned(),
-        );
-        return Ok(report);
-    }
-    systemctl(&["enable", "--now", UNIT_NAME])?;
-    report
-        .done
-        .push("installed by a package: service enabled and started for this user".to_owned());
-    Ok(report)
 }
 
 pub fn install(layout: &Layout, options: &Options) -> Result<Report> {
@@ -435,15 +403,6 @@ pub fn uninstall(layout: &Layout, options: &Options) -> Result<Report> {
     Ok(report)
 }
 
-/// Whether `path` was there.
-fn remove_if_present(path: &Path) -> Result<bool> {
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(true),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e).with_context(|| format!("cannot remove {}", path.display())),
-    }
-}
-
 /// Writes through a temporary file so a crash never leaves a half-written file.
 pub(crate) fn write_atomic(path: &Path, data: &[u8], mode: u32) -> Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
@@ -468,6 +427,60 @@ pub fn systemctl(args: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// `lokaldrive open FILE`: opens a Google Docs link file in the browser.
+pub fn open_link(path: &Path) -> Result<()> {
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let url =
+        link_url(&text).with_context(|| format!("{} is not a Lokal Drive link", path.display()))?;
+    Command::new("xdg-open")
+        .arg(&url)
+        .spawn()
+        .context("cannot run xdg-open")?;
+    Ok(())
+}
+
+/// Whether this program comes from a package: files are then system-wide and only the
+/// per-user step (enabling the service) is left.
+fn packaged() -> bool {
+    Path::new(SYSTEM_UNIT).exists()
+        && std::env::current_exe().is_ok_and(|exe| exe == Path::new(SYSTEM_BIN))
+}
+
+/// Package installation: the files are system-wide, only the per-user service is left.
+fn install_packaged(layout: &Layout, options: &Options) -> Result<Report> {
+    let mut report = Report::default();
+    if layout.unit.exists() {
+        // An earlier installation in the home directory overrides the package's unit.
+        report.hints.push(format!(
+            "{} comes from an installation in your home directory and hides the \
+             package's service: run `{} uninstall` from that installation first",
+            layout.unit.display(),
+            layout.bin.display()
+        ));
+    }
+    if !options.systemctl {
+        report.done.push(
+            "installed by a package: files are in place, `lokaldrive install` starts it".to_owned(),
+        );
+        return Ok(report);
+    }
+    systemctl(&["enable", "--now", UNIT_NAME])?;
+    report
+        .done
+        .push("installed by a package: service enabled and started for this user".to_owned());
+    Ok(report)
+}
+
+/// Whether `path` was there.
+fn remove_if_present(path: &Path) -> Result<bool> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e).with_context(|| format!("cannot remove {}", path.display())),
+    }
+}
+
 /// Runs a desktop integration helper if present; its absence or failure is not fatal.
 fn run_optional(program: &str, args: &[&std::ffi::OsStr]) {
     match Command::new(program).args(args).status() {
@@ -484,19 +497,6 @@ fn command_exists(name: &str) -> bool {
 
 fn path_contains(dir: &Path) -> bool {
     std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|p| p == dir))
-}
-
-/// `lokaldrive open FILE`: opens a Google Docs link file in the browser.
-pub fn open_link(path: &Path) -> Result<()> {
-    let text =
-        std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
-    let url =
-        link_url(&text).with_context(|| format!("{} is not a Lokal Drive link", path.display()))?;
-    Command::new("xdg-open")
-        .arg(&url)
-        .spawn()
-        .context("cannot run xdg-open")?;
-    Ok(())
 }
 
 /// The Drive URL inside a link file, only if it really points to Google.

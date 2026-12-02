@@ -38,6 +38,11 @@ const O_TRUNC: i32 = 0o1000;
 /// Reported capacity when the account has no quota.
 const UNLIMITED_BYTES: u64 = 1 << 50;
 
+/// Explicit pin setting: `inherit`, `pinned` or `online-only`.
+pub const XATTR_PIN: &str = "user.lokaldrive.pin";
+/// Where the content is: `pinned`, `pinned-pending`, `cached` or `online`.
+pub const XATTR_STATE: &str = "user.lokaldrive.state";
+
 /// What the filesystem asks of the daemon.
 pub trait Hooks: Send + Sync + 'static {
     /// Something changed locally: the uploader should run soon.
@@ -56,11 +61,6 @@ impl Hooks for NoHooks {
         Err("pinning is not available".to_owned())
     }
 }
-
-/// Explicit pin setting: `inherit`, `pinned` or `online-only`.
-pub const XATTR_PIN: &str = "user.lokaldrive.pin";
-/// Where the content is: `pinned`, `pinned-pending`, `cached` or `online`.
-pub const XATTR_STATE: &str = "user.lokaldrive.state";
 
 #[derive(Debug, Clone)]
 pub struct FsOptions {
@@ -1092,14 +1092,6 @@ pub struct Invalidator<R> {
     shared: Arc<Shared<R>>,
 }
 
-impl<R> Clone for Invalidator<R> {
-    fn clone(&self) -> Self {
-        Self {
-            shared: Arc::clone(&self.shared),
-        }
-    }
-}
-
 impl<R: RemoteDrive> Invalidator<R> {
     /// Applies the effects of remote changes: kernel invalidations and cache cleanup.
     ///
@@ -1128,6 +1120,14 @@ impl<R: RemoteDrive> Invalidator<R> {
     /// Storage quota reported by `statfs` (`df`).
     pub fn set_quota(&self, quota: Quota) {
         *self.shared.quota.lock().expect("quota mutex poisoned") = Some(quota);
+    }
+}
+
+impl<R> Clone for Invalidator<R> {
+    fn clone(&self) -> Self {
+        Self {
+            shared: Arc::clone(&self.shared),
+        }
     }
 }
 
@@ -1166,6 +1166,15 @@ enum OpenFile {
     },
 }
 
+/// Programs that read files on their own, without the user asking for a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BackgroundReader {
+    /// Thumbnail generators: allowed to download small files only.
+    Thumbnailer,
+    /// Desktop search indexers: never trigger a download (they would fetch the whole Drive).
+    Indexer,
+}
+
 /// `to` relative to the directory `from` (both as components from the root).
 fn relative_path(from: &[String], to: &[String]) -> String {
     let common = from.iter().zip(to).take_while(|(a, b)| a == b).count();
@@ -1175,15 +1184,6 @@ fn relative_path(from: &[String], to: &[String]) -> String {
         return ".".to_owned();
     }
     parts.join("/")
-}
-
-/// Programs that read files on their own, without the user asking for a file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BackgroundReader {
-    /// Thumbnail generators: allowed to download small files only.
-    Thumbnailer,
-    /// Desktop search indexers: never trigger a download (they would fetch the whole Drive).
-    Indexer,
 }
 
 /// Classifies the process behind a request. Reads the program name from the command line:

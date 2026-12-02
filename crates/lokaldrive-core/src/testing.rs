@@ -15,29 +15,6 @@ use crate::remote::{
 
 pub const ROOT_ID: &str = "root-id";
 
-/// Builds a remote item with deterministic timestamps derived from `seq`.
-#[must_use]
-pub fn item(id: &str, parent: &str, name: &str, mime_type: &str, seq: u64) -> RemoteItem {
-    RemoteItem {
-        id: id.to_owned(),
-        name: name.to_owned(),
-        mime_type: mime_type.to_owned(),
-        parents: vec![parent.to_owned()],
-        size: None,
-        modified: UNIX_EPOCH + Duration::from_secs(seq),
-        created: UNIX_EPOCH + Duration::from_secs(seq),
-        md5: None,
-        version: Some(1),
-        trashed: false,
-        shortcut_target: None,
-    }
-}
-
-#[must_use]
-pub fn md5_hex(data: &[u8]) -> String {
-    crate::hex(&Md5::digest(data))
-}
-
 /// A scriptable Drive. Every mutation is appended to its change log.
 pub struct FakeDrive {
     state: Mutex<State>,
@@ -47,17 +24,6 @@ pub struct FakeDrive {
     pub chunk_size: usize,
     /// When set, each download chunk waits for one permit.
     pub chunk_gate: Option<Arc<tokio::sync::Semaphore>>,
-}
-
-impl Default for FakeDrive {
-    fn default() -> Self {
-        Self {
-            state: Mutex::default(),
-            page_size: 2,
-            chunk_size: 4,
-            chunk_gate: None,
-        }
-    }
 }
 
 impl FakeDrive {
@@ -187,6 +153,17 @@ impl FakeDrive {
         entry.modified = UNIX_EPOCH + Duration::from_secs(seq);
         entry.version = Some(entry.version.unwrap_or(0) + 1);
         s.record(id);
+    }
+}
+
+impl Default for FakeDrive {
+    fn default() -> Self {
+        Self {
+            state: Mutex::default(),
+            page_size: 2,
+            chunk_size: 4,
+            chunk_gate: None,
+        }
     }
 }
 
@@ -370,4 +347,27 @@ impl State {
         self.seq += 1;
         self.seq
     }
+}
+
+/// Builds a remote item with deterministic timestamps derived from `seq`.
+#[must_use]
+pub fn item(id: &str, parent: &str, name: &str, mime_type: &str, seq: u64) -> RemoteItem {
+    RemoteItem {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        mime_type: mime_type.to_owned(),
+        parents: vec![parent.to_owned()],
+        size: None,
+        modified: UNIX_EPOCH + Duration::from_secs(seq),
+        created: UNIX_EPOCH + Duration::from_secs(seq),
+        md5: None,
+        version: Some(1),
+        trashed: false,
+        shortcut_target: None,
+    }
+}
+
+#[must_use]
+pub fn md5_hex(data: &[u8]) -> String {
+    crate::hex(&Md5::digest(data))
 }

@@ -21,19 +21,6 @@ pub struct Config {
     pub safety: SafetyConfig,
 }
 
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            cache: CacheConfig::default(),
-            full_resync_interval: "24h".to_owned(),
-            mount_point: "~/LokalDrive".to_owned(),
-            poll_interval: "15s".to_owned(),
-            read_only: true,
-            safety: SafetyConfig::default(),
-        }
-    }
-}
-
 impl Config {
     /// Reads the configuration file; a missing file means defaults.
     pub fn load(path: &Path) -> Result<Self> {
@@ -95,6 +82,19 @@ impl Config {
     }
 }
 
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            cache: CacheConfig::default(),
+            full_resync_interval: "24h".to_owned(),
+            mount_point: "~/LokalDrive".to_owned(),
+            poll_interval: "15s".to_owned(),
+            read_only: true,
+            safety: SafetyConfig::default(),
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SafetyConfig {
@@ -124,14 +124,6 @@ impl Default for CacheConfig {
             thumbnail_max_size: "10M".to_owned(),
         }
     }
-}
-
-/// 1024 for `KiB`, `MiB`…; 1000 for `K`, `M`…
-fn unit_base(binary: bool) -> u64 {
-    if binary {
-        return 1024;
-    }
-    1000
 }
 
 /// Parses `10G`, `500M`, `1.5T`, `4096`…: decimal units like the desktop shows sizes
@@ -180,6 +172,26 @@ pub(crate) fn home() -> Result<PathBuf> {
     ))
 }
 
+pub fn config_dir() -> Result<PathBuf> {
+    xdg("XDG_CONFIG_HOME", ".config")
+}
+
+pub fn data_dir() -> Result<PathBuf> {
+    xdg("XDG_DATA_HOME", ".local/share")
+}
+
+pub fn cache_dir() -> Result<PathBuf> {
+    xdg("XDG_CACHE_HOME", ".cache")
+}
+
+/// 1024 for `KiB`, `MiB`…; 1000 for `K`, `M`…
+fn unit_base(binary: bool) -> u64 {
+    if binary {
+        return 1024;
+    }
+    1000
+}
+
 fn expand_home(path: &str) -> Result<PathBuf> {
     Ok(match path.strip_prefix("~/") {
         Some(rest) => home()?.join(rest),
@@ -194,18 +206,6 @@ fn xdg(var: &str, fallback: &str) -> Result<PathBuf> {
         None => home()?.join(fallback),
     };
     Ok(base.join("lokaldrive"))
-}
-
-pub fn config_dir() -> Result<PathBuf> {
-    xdg("XDG_CONFIG_HOME", ".config")
-}
-
-pub fn data_dir() -> Result<PathBuf> {
-    xdg("XDG_DATA_HOME", ".local/share")
-}
-
-pub fn cache_dir() -> Result<PathBuf> {
-    xdg("XDG_CACHE_HOME", ".cache")
 }
 
 #[cfg(test)]

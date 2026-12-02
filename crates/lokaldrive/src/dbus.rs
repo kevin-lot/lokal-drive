@@ -18,6 +18,10 @@ use zbus::{fdo, interface, proxy};
 pub const BUS_NAME: &str = "org.lokaldrive.Daemon";
 pub const OBJECT_PATH: &str = "/org/lokaldrive/Daemon";
 
+/// Connects to the running daemon, with a clear error when there is none.
+/// How long the command line waits for the daemon: a stuck daemon must not hang it.
+const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Connectivity as seen by the sync loop.
 #[derive(Debug, Default)]
 pub struct SyncState {
@@ -255,14 +259,6 @@ impl Api {
     }
 }
 
-fn failed(error: impl std::fmt::Display) -> fdo::Error {
-    fdo::Error::Failed(error.to_string())
-}
-
-fn unix_secs(time: SystemTime) -> u64 {
-    time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
-
 #[proxy(
     interface = "org.lokaldrive.Daemon1",
     default_service = "org.lokaldrive.Daemon",
@@ -272,23 +268,6 @@ pub trait Daemon {
     async fn set_pin(&self, paths: Vec<String>, state: &str) -> zbus::Result<()>;
     async fn status(&self) -> zbus::Result<String>;
     async fn confirm_deletions(&self) -> zbus::Result<()>;
-}
-
-/// Connects to the running daemon, with a clear error when there is none.
-/// How long the command line waits for the daemon: a stuck daemon must not hang it.
-const CALL_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// [`CALL_TIMEOUT`], shortened in debug builds by `LOKALDRIVE_TEST_CALL_TIMEOUT_MS` (the
-/// daemon's tests).
-fn call_timeout() -> Duration {
-    #[cfg(debug_assertions)]
-    if let Some(ms) = std::env::var("LOKALDRIVE_TEST_CALL_TIMEOUT_MS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-    {
-        return Duration::from_millis(ms);
-    }
-    CALL_TIMEOUT
 }
 
 pub async fn connect() -> Result<DaemonProxy<'static>> {
@@ -342,6 +321,27 @@ pub fn normalise(path: &Path) -> Result<String> {
     out.into_os_string()
         .into_string()
         .map_err(|p| anyhow::anyhow!("{}: not valid UTF-8", p.display()))
+}
+
+fn failed(error: impl std::fmt::Display) -> fdo::Error {
+    fdo::Error::Failed(error.to_string())
+}
+
+fn unix_secs(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// [`CALL_TIMEOUT`], shortened in debug builds by `LOKALDRIVE_TEST_CALL_TIMEOUT_MS` (the
+/// daemon's tests).
+fn call_timeout() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var("LOKALDRIVE_TEST_CALL_TIMEOUT_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        return Duration::from_millis(ms);
+    }
+    CALL_TIMEOUT
 }
 
 #[cfg(test)]

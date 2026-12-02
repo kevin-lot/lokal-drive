@@ -80,6 +80,32 @@ impl Pkce {
     }
 }
 
+#[derive(Deserialize)]
+pub struct TokenResponse {
+    pub access_token: String,
+    pub expires_in: u64,
+    pub refresh_token: Option<String>,
+}
+
+impl std::fmt::Debug for TokenResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenResponse")
+            .field("access_token", &"<redacted>")
+            .field("expires_in", &self.expires_in)
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct OAuthErrorBody {
+    error: String,
+    error_description: Option<String>,
+}
+
 /// 32 random bytes, base64url-encoded (43 characters, valid as PKCE verifier and as `state`).
 pub fn random_token() -> Result<String> {
     let mut bytes = [0u8; 32];
@@ -111,6 +137,75 @@ pub fn authorize_url(
     url
 }
 
+/// Waits for the browser to hit the loopback redirect and returns the authorization code.
+///
+/// Anything else on the port is answered and ignored, so it cannot end the login: requests
+/// for other paths (e.g. `/favicon.ico`), a wrong `state` (another local program), and
+/// connections that stay silent.
+pub async fn receive_code(listener: &TcpListener, expected_state: &str) -> Result<String> {
+    receive_code_within(listener, expected_state, REQUEST_TIMEOUT).await
+}
+
+/// Exchanges the authorization code for tokens.
+pub async fn exchange_code(
+    http: &reqwest::Client,
+    endpoints: &OAuthEndpoints,
+    client: &ClientCredentials,
+    code: &str,
+    redirect_uri: &str,
+    pkce: &Pkce,
+) -> Result<TokenResponse> {
+    token_request(
+        http,
+        endpoints,
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("redirect_uri", redirect_uri),
+            ("code_verifier", &pkce.verifier),
+            ("client_id", &client.client_id),
+            ("client_secret", &client.client_secret),
+        ],
+    )
+    .await
+}
+
+/// Obtains a fresh access token from a refresh token.
+pub async fn refresh_access_token(
+    http: &reqwest::Client,
+    endpoints: &OAuthEndpoints,
+    client: &ClientCredentials,
+    refresh_token: &str,
+) -> Result<TokenResponse> {
+    token_request(
+        http,
+        endpoints,
+        &[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token),
+            ("client_id", &client.client_id),
+            ("client_secret", &client.client_secret),
+        ],
+    )
+    .await
+}
+
+/// Revokes a token at Google. Used by `logout`.
+pub async fn revoke(http: &reqwest::Client, endpoints: &OAuthEndpoints, token: &str) -> Result<()> {
+    let response = http
+        .post(endpoints.revoke.clone())
+        .form(&[("token", token)])
+        .send()
+        .await?;
+    if !response.status().is_success() {
+        return Err(Error::OAuth(format!(
+            "revocation failed: {}",
+            response.status()
+        )));
+    }
+    Ok(())
+}
+
 /// The authorization code in Google's redirect, once its state matches the one sent.
 fn redirect_code(url: &Url, expected_state: &str) -> Result<String> {
     let param = |key: &str| {
@@ -125,15 +220,6 @@ fn redirect_code(url: &Url, expected_state: &str) -> Result<String> {
         return Err(Error::OAuth(format!("authorization refused: {error}")));
     }
     param("code").ok_or_else(|| Error::OAuth("redirect without code".to_owned()))
-}
-
-/// Waits for the browser to hit the loopback redirect and returns the authorization code.
-///
-/// Anything else on the port is answered and ignored, so it cannot end the login: requests
-/// for other paths (e.g. `/favicon.ico`), a wrong `state` (another local program), and
-/// connections that stay silent.
-pub async fn receive_code(listener: &TcpListener, expected_state: &str) -> Result<String> {
-    receive_code_within(listener, expected_state, REQUEST_TIMEOUT).await
 }
 
 async fn receive_code_within(
@@ -211,76 +297,6 @@ async fn respond(stream: &mut tokio::net::TcpStream, status: &str, body: &str) {
     let _ = stream.shutdown().await;
 }
 
-#[derive(Deserialize)]
-pub struct TokenResponse {
-    pub access_token: String,
-    pub expires_in: u64,
-    pub refresh_token: Option<String>,
-}
-
-impl std::fmt::Debug for TokenResponse {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TokenResponse")
-            .field("access_token", &"<redacted>")
-            .field("expires_in", &self.expires_in)
-            .field(
-                "refresh_token",
-                &self.refresh_token.as_ref().map(|_| "<redacted>"),
-            )
-            .finish()
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct OAuthErrorBody {
-    error: String,
-    error_description: Option<String>,
-}
-
-/// Exchanges the authorization code for tokens.
-pub async fn exchange_code(
-    http: &reqwest::Client,
-    endpoints: &OAuthEndpoints,
-    client: &ClientCredentials,
-    code: &str,
-    redirect_uri: &str,
-    pkce: &Pkce,
-) -> Result<TokenResponse> {
-    token_request(
-        http,
-        endpoints,
-        &[
-            ("grant_type", "authorization_code"),
-            ("code", code),
-            ("redirect_uri", redirect_uri),
-            ("code_verifier", &pkce.verifier),
-            ("client_id", &client.client_id),
-            ("client_secret", &client.client_secret),
-        ],
-    )
-    .await
-}
-
-/// Obtains a fresh access token from a refresh token.
-pub async fn refresh_access_token(
-    http: &reqwest::Client,
-    endpoints: &OAuthEndpoints,
-    client: &ClientCredentials,
-    refresh_token: &str,
-) -> Result<TokenResponse> {
-    token_request(
-        http,
-        endpoints,
-        &[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", refresh_token),
-            ("client_id", &client.client_id),
-            ("client_secret", &client.client_secret),
-        ],
-    )
-    .await
-}
-
 async fn token_request(
     http: &reqwest::Client,
     endpoints: &OAuthEndpoints,
@@ -299,22 +315,6 @@ async fn token_request(
         Err(_) => status.to_string(),
     };
     Err(Error::OAuth(message))
-}
-
-/// Revokes a token at Google. Used by `logout`.
-pub async fn revoke(http: &reqwest::Client, endpoints: &OAuthEndpoints, token: &str) -> Result<()> {
-    let response = http
-        .post(endpoints.revoke.clone())
-        .form(&[("token", token)])
-        .send()
-        .await?;
-    if !response.status().is_success() {
-        return Err(Error::OAuth(format!(
-            "revocation failed: {}",
-            response.status()
-        )));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -149,6 +149,14 @@ impl<R: RemoteDrive> PinKeeper<R> {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum PinError {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Cache(#[from] CacheError),
+}
+
 /// The setting that stops keeping an item: removing its own pin, unless its folder is kept
 /// too, in which case only freeing the item stops it from being kept.
 #[must_use]
@@ -157,14 +165,6 @@ pub fn released(own: Pin, parent_kept: bool) -> Pin {
         return Pin::Inherit;
     }
     Pin::OnlineOnly
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum PinError {
-    #[error(transparent)]
-    Store(#[from] StoreError),
-    #[error(transparent)]
-    Cache(#[from] CacheError),
 }
 
 #[cfg(test)]

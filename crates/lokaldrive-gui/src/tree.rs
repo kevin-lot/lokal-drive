@@ -107,129 +107,6 @@ impl Refresher {
 
 type Rows = Rc<Refresher>;
 
-/// Builds the tree of the folder mounted at `mount`.
-pub fn view(mount: &Path, daemon: &Daemon, toasts: &adw::ToastOverlay) -> gtk::Widget {
-    let tree = gtk::TreeListModel::new(
-        directory(&gio::File::for_path(mount)),
-        false,
-        false,
-        |item| {
-            let info = item.downcast_ref::<gio::FileInfo>()?;
-            (info.file_type() == gio::FileType::Directory)
-                .then(|| file_of(info))
-                .flatten()
-                .map(|file| directory(&file))
-        },
-    );
-
-    let rows: Rows = Rc::default();
-    let factory = gtk::SignalListItemFactory::new();
-    factory.connect_setup(glib::clone!(
-        #[strong]
-        rows,
-        #[strong]
-        daemon,
-        #[weak]
-        toasts,
-        move |_, object| {
-            let list_item = object.downcast_ref::<gtk::ListItem>().expect("a list item");
-            let row = Row::new(list_item, &daemon, &toasts, &rows);
-            rows.add(&row);
-        }
-    ));
-
-    glib::timeout_add_local(
-        REFRESH,
-        glib::clone!(
-            #[weak]
-            toasts,
-            #[upgrade_or]
-            glib::ControlFlow::Break,
-            move || {
-                let _ = &toasts; // stops with the window
-                rows.request();
-                glib::ControlFlow::Continue
-            }
-        ),
-    );
-
-    let list = gtk::ListView::builder()
-        .model(&gtk::NoSelection::new(Some(tree)))
-        .factory(&factory)
-        .css_classes(["navigation-sidebar"])
-        .build();
-    gtk::ScrolledWindow::builder()
-        .child(&list)
-        .vexpand(true)
-        .build()
-        .upcast()
-}
-
-/// A folder's content, folders first, then by name.
-fn directory(file: &gio::File) -> gio::ListModel {
-    let list = gtk::DirectoryList::new(Some(ATTRIBUTES), Some(file));
-    list.set_monitored(false);
-    let sorter = gtk::CustomSorter::new(|a, b| {
-        let (Some(a), Some(b)) = (
-            a.downcast_ref::<gio::FileInfo>(),
-            b.downcast_ref::<gio::FileInfo>(),
-        ) else {
-            return gtk::Ordering::Equal;
-        };
-        compare(
-            (a.file_type() == gio::FileType::Directory, &a.display_name()),
-            (b.file_type() == gio::FileType::Directory, &b.display_name()),
-        )
-        .into()
-    });
-    // Like the file manager: no hidden items (such as the desktop trash, `.Trash-1000`).
-    let visible = gtk::CustomFilter::new(|item| {
-        item.downcast_ref::<gio::FileInfo>()
-            .is_some_and(|info| !info.is_hidden())
-    });
-    let shown = gtk::FilterListModel::new(Some(list), Some(visible));
-    gtk::SortListModel::new(Some(shown), Some(sorter)).upcast()
-}
-
-/// "12 MB · On this device", or only the state for a folder; nothing while unknown.
-fn detail(availability: Option<Availability>, folder: bool, size: u64) -> String {
-    let Some(availability) = availability else {
-        return String::new();
-    };
-    if folder {
-        return availability.label().to_owned();
-    }
-    format!("{} · {}", glib::format_size(size), availability.label())
-}
-
-/// Folders first, then names in a case-insensitive order.
-fn compare(a: (bool, &str), b: (bool, &str)) -> Ordering {
-    b.0.cmp(&a.0)
-        .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
-        .then_with(|| a.1.cmp(b.1))
-}
-
-/// The listing behind an expanded folder (see `directory`).
-fn listing(tree_row: &gtk::TreeListRow) -> Option<gtk::DirectoryList> {
-    tree_row
-        .children()?
-        .downcast::<gtk::SortListModel>()
-        .ok()?
-        .model()?
-        .downcast::<gtk::FilterListModel>()
-        .ok()?
-        .model()?
-        .downcast::<gtk::DirectoryList>()
-        .ok()
-}
-
-/// The file behind a `DirectoryList` entry.
-fn file_of(info: &gio::FileInfo) -> Option<gio::File> {
-    info.attribute_object("standard::file")?
-        .downcast::<gio::File>()
-        .ok()
-}
-
 /// The widgets of one row, reused by GTK for whichever item scrolls into view.
 struct Row {
     detail: gtk::Label,
@@ -482,6 +359,129 @@ struct Watch {
     expanded: glib::SignalHandlerId,
     loading: Option<glib::Binding>,
     tree_row: gtk::TreeListRow,
+}
+
+/// Builds the tree of the folder mounted at `mount`.
+pub fn view(mount: &Path, daemon: &Daemon, toasts: &adw::ToastOverlay) -> gtk::Widget {
+    let tree = gtk::TreeListModel::new(
+        directory(&gio::File::for_path(mount)),
+        false,
+        false,
+        |item| {
+            let info = item.downcast_ref::<gio::FileInfo>()?;
+            (info.file_type() == gio::FileType::Directory)
+                .then(|| file_of(info))
+                .flatten()
+                .map(|file| directory(&file))
+        },
+    );
+
+    let rows: Rows = Rc::default();
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(glib::clone!(
+        #[strong]
+        rows,
+        #[strong]
+        daemon,
+        #[weak]
+        toasts,
+        move |_, object| {
+            let list_item = object.downcast_ref::<gtk::ListItem>().expect("a list item");
+            let row = Row::new(list_item, &daemon, &toasts, &rows);
+            rows.add(&row);
+        }
+    ));
+
+    glib::timeout_add_local(
+        REFRESH,
+        glib::clone!(
+            #[weak]
+            toasts,
+            #[upgrade_or]
+            glib::ControlFlow::Break,
+            move || {
+                let _ = &toasts; // stops with the window
+                rows.request();
+                glib::ControlFlow::Continue
+            }
+        ),
+    );
+
+    let list = gtk::ListView::builder()
+        .model(&gtk::NoSelection::new(Some(tree)))
+        .factory(&factory)
+        .css_classes(["navigation-sidebar"])
+        .build();
+    gtk::ScrolledWindow::builder()
+        .child(&list)
+        .vexpand(true)
+        .build()
+        .upcast()
+}
+
+/// A folder's content, folders first, then by name.
+fn directory(file: &gio::File) -> gio::ListModel {
+    let list = gtk::DirectoryList::new(Some(ATTRIBUTES), Some(file));
+    list.set_monitored(false);
+    let sorter = gtk::CustomSorter::new(|a, b| {
+        let (Some(a), Some(b)) = (
+            a.downcast_ref::<gio::FileInfo>(),
+            b.downcast_ref::<gio::FileInfo>(),
+        ) else {
+            return gtk::Ordering::Equal;
+        };
+        compare(
+            (a.file_type() == gio::FileType::Directory, &a.display_name()),
+            (b.file_type() == gio::FileType::Directory, &b.display_name()),
+        )
+        .into()
+    });
+    // Like the file manager: no hidden items (such as the desktop trash, `.Trash-1000`).
+    let visible = gtk::CustomFilter::new(|item| {
+        item.downcast_ref::<gio::FileInfo>()
+            .is_some_and(|info| !info.is_hidden())
+    });
+    let shown = gtk::FilterListModel::new(Some(list), Some(visible));
+    gtk::SortListModel::new(Some(shown), Some(sorter)).upcast()
+}
+
+/// "12 MB · On this device", or only the state for a folder; nothing while unknown.
+fn detail(availability: Option<Availability>, folder: bool, size: u64) -> String {
+    let Some(availability) = availability else {
+        return String::new();
+    };
+    if folder {
+        return availability.label().to_owned();
+    }
+    format!("{} · {}", glib::format_size(size), availability.label())
+}
+
+/// Folders first, then names in a case-insensitive order.
+fn compare(a: (bool, &str), b: (bool, &str)) -> Ordering {
+    b.0.cmp(&a.0)
+        .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
+        .then_with(|| a.1.cmp(b.1))
+}
+
+/// The listing behind an expanded folder (see `directory`).
+fn listing(tree_row: &gtk::TreeListRow) -> Option<gtk::DirectoryList> {
+    tree_row
+        .children()?
+        .downcast::<gtk::SortListModel>()
+        .ok()?
+        .model()?
+        .downcast::<gtk::FilterListModel>()
+        .ok()?
+        .model()?
+        .downcast::<gtk::DirectoryList>()
+        .ok()
+}
+
+/// The file behind a `DirectoryList` entry.
+fn file_of(info: &gio::FileInfo) -> Option<gio::File> {
+    info.attribute_object("standard::file")?
+        .downcast::<gio::File>()
+        .ok()
 }
 
 #[cfg(test)]

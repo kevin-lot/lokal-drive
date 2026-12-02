@@ -18,6 +18,13 @@ use crate::drive::{DriveClient, de_opt_u64};
 const ITEM_FIELDS: &str = "id,name,mimeType,parents,size,modifiedTime,createdTime,md5Checksum,\
                            version,trashed,shortcutDetails(targetId)";
 
+/// Listing requests in flight when listing the whole Drive.
+const LISTING_PARALLEL: usize = 8;
+
+/// Files up to this size are sent in one multipart request; larger ones use a resumable
+/// session that streams them from disk.
+const MULTIPART_MAX: u64 = 5 << 20;
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ApiItem {
@@ -43,31 +50,6 @@ struct ApiItem {
 #[serde(rename_all = "camelCase")]
 struct ShortcutDetails {
     target_id: Option<String>,
-}
-
-impl From<ApiItem> for RemoteItem {
-    fn from(api: ApiItem) -> Self {
-        Self {
-            id: api.id,
-            name: api.name,
-            mime_type: api.mime_type,
-            parents: api.parents,
-            size: api.size,
-            modified: parse_time(api.modified_time.as_deref()),
-            created: parse_time(api.created_time.as_deref()),
-            md5: api.md5_checksum,
-            version: api.version.and_then(|v| i64::try_from(v).ok()),
-            trashed: api.trashed,
-            shortcut_target: api.shortcut_details.and_then(|s| s.target_id),
-        }
-    }
-}
-
-/// Parses Drive's RFC 3339 timestamps (`2026-11-30T14:05:09.123Z`).
-fn parse_time(value: Option<&str>) -> SystemTime {
-    value
-        .and_then(|v| humantime::parse_rfc3339(v).ok())
-        .unwrap_or(UNIX_EPOCH)
 }
 
 #[derive(Debug, Deserialize)]
@@ -97,6 +79,24 @@ struct ApiChange {
     file: Option<ApiItem>,
 }
 
+impl From<ApiItem> for RemoteItem {
+    fn from(api: ApiItem) -> Self {
+        Self {
+            id: api.id,
+            name: api.name,
+            mime_type: api.mime_type,
+            parents: api.parents,
+            size: api.size,
+            modified: parse_time(api.modified_time.as_deref()),
+            created: parse_time(api.created_time.as_deref()),
+            md5: api.md5_checksum,
+            version: api.version.and_then(|v| i64::try_from(v).ok()),
+            trashed: api.trashed,
+            shortcut_target: api.shortcut_details.and_then(|s| s.target_id),
+        }
+    }
+}
+
 impl From<Error> for RemoteError {
     fn from(error: Error) -> Self {
         let transient = match &error {
@@ -111,30 +111,6 @@ impl From<Error> for RemoteError {
         }
     }
 }
-
-fn check_file_id(file_id: &str) -> Result<(), RemoteError> {
-    if !is_drive_id(file_id) {
-        return Err(RemoteError::permanent(format!(
-            "unexpected Drive file ID {file_id:?}"
-        )));
-    }
-    Ok(())
-}
-
-/// Drive IDs are letters, digits, `-` and `_`: safe in a URL path.
-pub(crate) fn is_drive_id(file_id: &str) -> bool {
-    !file_id.is_empty()
-        && file_id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
-/// Listing requests in flight when listing the whole Drive.
-const LISTING_PARALLEL: usize = 8;
-
-/// Files up to this size are sent in one multipart request; larger ones use a resumable
-/// session that streams them from disk.
-const MULTIPART_MAX: u64 = 5 << 20;
 
 impl DriveClient {
     /// Picks the cheapest upload: one multipart request for small files, a resumable session
@@ -470,6 +446,30 @@ impl RemoteDrive for DriveClient {
         }
         Ok(())
     }
+}
+
+/// Drive IDs are letters, digits, `-` and `_`: safe in a URL path.
+pub(crate) fn is_drive_id(file_id: &str) -> bool {
+    !file_id.is_empty()
+        && file_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Parses Drive's RFC 3339 timestamps (`2026-11-30T14:05:09.123Z`).
+fn parse_time(value: Option<&str>) -> SystemTime {
+    value
+        .and_then(|v| humantime::parse_rfc3339(v).ok())
+        .unwrap_or(UNIX_EPOCH)
+}
+
+fn check_file_id(file_id: &str) -> Result<(), RemoteError> {
+    if !is_drive_id(file_id) {
+        return Err(RemoteError::permanent(format!(
+            "unexpected Drive file ID {file_id:?}"
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

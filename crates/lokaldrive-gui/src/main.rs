@@ -36,17 +36,6 @@ const STATUS_INTERVAL: Duration = Duration::from_secs(5);
 /// A status slower than this shows "not responding" while the call goes on.
 const STATUS_SLOW: Duration = Duration::from_secs(3);
 
-fn main() -> glib::ExitCode {
-    let app = adw::Application::builder().application_id(APP_ID).build();
-    app.connect_activate(|app| {
-        if let Some(window) = app.active_window() {
-            return window.present();
-        }
-        build_window(app);
-    });
-    app.run()
-}
-
 /// The window's parts that change after start.
 #[derive(Clone)]
 struct Ui {
@@ -59,6 +48,38 @@ struct Ui {
     toasts: adw::ToastOverlay,
     toolbar: adw::ToolbarView,
     window: adw::ApplicationWindow,
+}
+
+/// `lokaldrive` next to this program, or from `PATH`.
+#[must_use]
+pub fn lokaldrive_program() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("lokaldrive")))
+        .filter(|path| path.exists())
+        .unwrap_or_else(|| PathBuf::from("lokaldrive"))
+}
+
+/// Runs `lokaldrive <command>` in the background.
+pub fn run_lokaldrive(command: &str) {
+    match Command::new(lokaldrive_program()).arg(command).spawn() {
+        // Reaped in the background: `start` returns once the folder is mounted.
+        Ok(mut child) => {
+            std::thread::spawn(move || child.wait());
+        }
+        Err(e) => eprintln!("cannot run lokaldrive {command}: {e}"),
+    }
+}
+
+fn main() -> glib::ExitCode {
+    let app = adw::Application::builder().application_id(APP_ID).build();
+    app.connect_activate(|app| {
+        if let Some(window) = app.active_window() {
+            return window.present();
+        }
+        build_window(app);
+    });
+    app.run()
 }
 
 fn build_window(app: &adw::Application) {
@@ -403,27 +424,6 @@ fn error_page(message: &str) -> adw::StatusPage {
         ))
         .description(message)
         .build()
-}
-
-/// `lokaldrive` next to this program, or from `PATH`.
-#[must_use]
-pub fn lokaldrive_program() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("lokaldrive")))
-        .filter(|path| path.exists())
-        .unwrap_or_else(|| PathBuf::from("lokaldrive"))
-}
-
-/// Runs `lokaldrive <command>` in the background.
-pub fn run_lokaldrive(command: &str) {
-    match Command::new(lokaldrive_program()).arg(command).spawn() {
-        // Reaped in the background: `start` returns once the folder is mounted.
-        Ok(mut child) => {
-            std::thread::spawn(move || child.wait());
-        }
-        Err(e) => eprintln!("cannot run lokaldrive {command}: {e}"),
-    }
 }
 
 #[cfg(test)]

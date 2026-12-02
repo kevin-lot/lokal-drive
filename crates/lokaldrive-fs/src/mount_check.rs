@@ -96,14 +96,6 @@ impl Filesystem for CheckFs {
     }
 }
 
-/// Kind, size, permissions and link count: a read-only root holding one read-only file.
-fn shape(ino: INodeNo) -> (FileType, u64, u16, u32) {
-    if ino == INodeNo::ROOT {
-        return (FileType::Directory, 0, 0o500, 2);
-    }
-    (FileType::RegularFile, PAYLOAD.len() as u64, 0o400, 1)
-}
-
 /// Mounts a throwaway filesystem in a temporary directory and reads a file through it.
 pub fn check() -> Result<(), MountCheckError> {
     let dir = tempfile::Builder::new()
@@ -135,6 +127,14 @@ pub fn check() -> Result<(), MountCheckError> {
         return Err(MountCheckError::DataMismatch);
     }
     Ok(())
+}
+
+/// Kind, size, permissions and link count: a read-only root holding one read-only file.
+fn shape(ino: INodeNo) -> (FileType, u64, u16, u32) {
+    if ino == INodeNo::ROOT {
+        return (FileType::Directory, 0, 0o500, 2);
+    }
+    (FileType::RegularFile, PAYLOAD.len() as u64, 0o400, 1)
 }
 
 #[cfg(test)]

@@ -9,6 +9,43 @@ use crate::testing::{ROOT_ID, item};
 
 const PDF: &str = "application/pdf";
 
+// Names and folders of the property tests of the naming rules.
+const NAMES: &[&str] = &[
+    "a.txt",
+    "a (2).txt",
+    "a (3).txt",
+    "a.TXT",
+    "b",
+    "b (2)",
+    ".x",
+    "a/b",
+];
+const FOLDERS: usize = 3; // root + 2 fixed folders
+
+#[derive(Debug, Clone)]
+enum Op {
+    Create { parent: usize, name: usize },
+    Rename { target: usize, name: usize },
+    Move { target: usize, parent: usize },
+    Delete { target: usize },
+}
+
+struct ModelItem {
+    id: String,
+    parent: usize,
+    name: usize,
+    created: u64,
+}
+
+#[derive(Debug, Clone)]
+enum PinOp {
+    Folder { parent: usize },
+    File { parent: usize },
+    Move { target: usize, parent: usize },
+    Pin { target: usize, pin: u8 },
+    Delete { target: usize },
+}
+
 fn file(id: &str, parent: &str, name: &str, seq: u64) -> RemoteItem {
     item(id, parent, name, PDF, seq)
 }
@@ -355,26 +392,6 @@ fn cache_accounting() {
 // ---------------------------------------------------------------------------------------------
 // Property tests of the naming rules.
 
-const NAMES: &[&str] = &[
-    "a.txt",
-    "a (2).txt",
-    "a (3).txt",
-    "a.TXT",
-    "b",
-    "b (2)",
-    ".x",
-    "a/b",
-];
-const FOLDERS: usize = 3; // root + 2 fixed folders
-
-#[derive(Debug, Clone)]
-enum Op {
-    Create { parent: usize, name: usize },
-    Rename { target: usize, name: usize },
-    Move { target: usize, parent: usize },
-    Delete { target: usize },
-}
-
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         3 => (0..FOLDERS, 0..NAMES.len()).prop_map(|(parent, name)| Op::Create { parent, name }),
@@ -382,13 +399,6 @@ fn op() -> impl Strategy<Value = Op> {
         1 => (any::<usize>(), 0..FOLDERS).prop_map(|(target, parent)| Op::Move { target, parent }),
         1 => any::<usize>().prop_map(|target| Op::Delete { target }),
     ]
-}
-
-struct ModelItem {
-    id: String,
-    parent: usize,
-    name: usize,
-    created: u64,
 }
 
 fn folder_id(index: usize) -> String {
@@ -769,15 +779,6 @@ fn resolve_and_unknown_nodes() {
         node(&store, "outside").pinned,
         "the whole drive can be pinned"
     );
-}
-
-#[derive(Debug, Clone)]
-enum PinOp {
-    Folder { parent: usize },
-    File { parent: usize },
-    Move { target: usize, parent: usize },
-    Pin { target: usize, pin: u8 },
-    Delete { target: usize },
 }
 
 fn pin_op() -> impl Strategy<Value = PinOp> {

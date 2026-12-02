@@ -29,15 +29,6 @@ pub const DEFAULT_CANCEL_GRACE: Duration = Duration::from_secs(10);
 
 const CANCELLED: &str = "download cancelled: no more readers";
 
-/// A cancelled download is expected (nobody reads it any more): only failures are warnings.
-fn log_failure(name: &str, error: &str) {
-    if error == CANCELLED {
-        tracing::debug!(file = %name, "{error}");
-        return;
-    }
-    tracing::warn!(file = %name, "download failed: {error}");
-}
-
 /// State of a running download.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Progress {
@@ -46,8 +37,6 @@ pub enum Progress {
     Done,
     Failed(String),
 }
-
-type Inflight = Mutex<HashMap<Inode, Arc<Transfer>>>;
 
 /// A download that readers can wait on.
 #[derive(Debug)]
@@ -517,6 +506,17 @@ impl<R: RemoteDrive> Downloads<R> {
             }
         }
     }
+}
+
+type Inflight = Mutex<HashMap<Inode, Arc<Transfer>>>;
+
+/// A cancelled download is expected (nobody reads it any more): only failures are warnings.
+fn log_failure(name: &str, error: &str) {
+    if error == CANCELLED {
+        tracing::debug!(file = %name, "{error}");
+        return;
+    }
+    tracing::warn!(file = %name, "download failed: {error}");
 }
 
 fn remove_if_exists(path: &Path) -> io::Result<()> {

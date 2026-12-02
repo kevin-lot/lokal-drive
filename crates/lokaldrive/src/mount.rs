@@ -39,6 +39,9 @@ const UPLOAD_RETRY: Duration = Duration::from_secs(60);
 /// The quota is refreshed every this many polls.
 const QUOTA_EVERY: u32 = 20;
 
+/// The type of Lokal Drive's mounts in `/proc/self/mountinfo` (FUSE, subtype `lokaldrive`).
+const LOKALDRIVE_FS_TYPE: &str = "fuse.lokaldrive";
+
 /// The daemon side of the filesystem's requests.
 struct DaemonHooks {
     keeper: Arc<PinKeeper<DriveClient>>,
@@ -55,6 +58,123 @@ impl Hooks for DaemonHooks {
     fn set_pin(&self, inode: Inode, pin: Pin) -> Result<(), String> {
         self.keeper.set_pin(inode, pin).map_err(|e| e.to_string())
     }
+}
+
+/// What runs inside the daemon, shared by the filesystem, the D-Bus interface, the tray icon
+/// and the loops.
+struct Parts {
+    downloads: Arc<Downloads<DriveClient>>,
+    keeper: Arc<PinKeeper<DriveClient>>,
+    quota: Arc<Mutex<Option<Quota>>>,
+    remote: Arc<DriveClient>,
+    store: Arc<Mutex<Store>>,
+    sync: Arc<Mutex<SyncState>>,
+    /// `None` when mounted read-only.
+    uploader: Option<Arc<Uploader<DriveClient>>>,
+}
+
+impl Parts {
+    fn new(remote: Arc<DriveClient>, store: Arc<Mutex<Store>>, config: &Config) -> Result<Self> {
+        let downloads = Arc::new(Downloads::new(
+            Arc::clone(&remote),
+            Arc::clone(&store),
+            config::cache_dir()?.join("blobs"),
+            config.cache_max_bytes()?,
+            tokio::runtime::Handle::current(),
+        )?);
+        // The budget may have shrunk since the last run.
+        if let Err(e) = downloads.evict(0) {
+            tracing::warn!("cannot trim the cache: {e}");
+        }
+        let keeper = Arc::new(PinKeeper::new(
+            Arc::clone(&store),
+            Arc::clone(&downloads),
+            PINNED_DOWNLOADS,
+        ));
+        let uploader = (!config.read_only).then(|| {
+            Arc::new(Uploader::new(
+                Arc::clone(&remote),
+                Arc::clone(&store),
+                Arc::clone(&downloads),
+                UploaderConfig {
+                    idle: UPLOAD_IDLE,
+                    max_delete: config.safety.max_delete,
+                    device: device_name(),
+                },
+            ))
+        });
+        Ok(Self {
+            downloads,
+            keeper,
+            quota: Arc::default(),
+            remote,
+            store,
+            sync: Arc::new(Mutex::new(SyncState {
+                online: true,
+                ..SyncState::default()
+            })),
+            uploader,
+        })
+    }
+
+    /// Publishes the D-Bus interface (`org.lokaldrive.Daemon1`).
+    async fn serve(
+        &self,
+        bus: &zbus::Connection,
+        mount_point: &Path,
+        settings: Arc<settings::Live>,
+    ) -> Result<()> {
+        let api = Api {
+            keeper: Arc::clone(&self.keeper),
+            uploader: self.uploader.clone(),
+            quota: Arc::clone(&self.quota),
+            store: Arc::clone(&self.store),
+            sync: Arc::clone(&self.sync),
+            mount_point: mount_point.to_owned(),
+            remote: Arc::clone(&self.remote),
+            settings,
+        };
+        bus.object_server().at(dbus::OBJECT_PATH, api).await?;
+        Ok(())
+    }
+
+    /// The filesystem to mount at `mount_point`, owned by the folder's owner.
+    fn filesystem(
+        &self,
+        mount_point: &Path,
+        thumbnail_max_bytes: Arc<AtomicU64>,
+        writable: bool,
+    ) -> Result<LokalFs<DriveClient>> {
+        let owner = std::fs::metadata(mount_point)?;
+        Ok(LokalFs::new(
+            Arc::clone(&self.store),
+            Arc::clone(&self.downloads),
+            FsOptions {
+                ttl: KERNEL_TTL,
+                uid: std::os::unix::fs::MetadataExt::uid(&owner),
+                gid: std::os::unix::fs::MetadataExt::gid(&owner),
+                writable,
+                thumbnail_max_bytes,
+            },
+            Arc::new(DaemonHooks {
+                keeper: Arc::clone(&self.keeper),
+                uploader: self.uploader.clone(),
+            }),
+        ))
+    }
+}
+
+struct SyncLoop {
+    remote: Arc<DriveClient>,
+    store: Arc<Mutex<Store>>,
+    quota: Arc<Mutex<Option<Quota>>>,
+    state: Arc<Mutex<SyncState>>,
+    invalidator: Invalidator<DriveClient>,
+    notifier: fuser::Notifier,
+    keeper: Arc<PinKeeper<DriveClient>>,
+    /// Read before every wait: the preferences may change it.
+    poll_interval_secs: Arc<AtomicU64>,
+    full_resync_interval: Duration,
 }
 
 pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()> {
@@ -167,110 +287,6 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
     }
     drop(bus);
     unmount(session, &mount_point).await
-}
-
-/// What runs inside the daemon, shared by the filesystem, the D-Bus interface, the tray icon
-/// and the loops.
-struct Parts {
-    downloads: Arc<Downloads<DriveClient>>,
-    keeper: Arc<PinKeeper<DriveClient>>,
-    quota: Arc<Mutex<Option<Quota>>>,
-    remote: Arc<DriveClient>,
-    store: Arc<Mutex<Store>>,
-    sync: Arc<Mutex<SyncState>>,
-    /// `None` when mounted read-only.
-    uploader: Option<Arc<Uploader<DriveClient>>>,
-}
-
-impl Parts {
-    fn new(remote: Arc<DriveClient>, store: Arc<Mutex<Store>>, config: &Config) -> Result<Self> {
-        let downloads = Arc::new(Downloads::new(
-            Arc::clone(&remote),
-            Arc::clone(&store),
-            config::cache_dir()?.join("blobs"),
-            config.cache_max_bytes()?,
-            tokio::runtime::Handle::current(),
-        )?);
-        // The budget may have shrunk since the last run.
-        if let Err(e) = downloads.evict(0) {
-            tracing::warn!("cannot trim the cache: {e}");
-        }
-        let keeper = Arc::new(PinKeeper::new(
-            Arc::clone(&store),
-            Arc::clone(&downloads),
-            PINNED_DOWNLOADS,
-        ));
-        let uploader = (!config.read_only).then(|| {
-            Arc::new(Uploader::new(
-                Arc::clone(&remote),
-                Arc::clone(&store),
-                Arc::clone(&downloads),
-                UploaderConfig {
-                    idle: UPLOAD_IDLE,
-                    max_delete: config.safety.max_delete,
-                    device: device_name(),
-                },
-            ))
-        });
-        Ok(Self {
-            downloads,
-            keeper,
-            quota: Arc::default(),
-            remote,
-            store,
-            sync: Arc::new(Mutex::new(SyncState {
-                online: true,
-                ..SyncState::default()
-            })),
-            uploader,
-        })
-    }
-
-    /// Publishes the D-Bus interface (`org.lokaldrive.Daemon1`).
-    async fn serve(
-        &self,
-        bus: &zbus::Connection,
-        mount_point: &Path,
-        settings: Arc<settings::Live>,
-    ) -> Result<()> {
-        let api = Api {
-            keeper: Arc::clone(&self.keeper),
-            uploader: self.uploader.clone(),
-            quota: Arc::clone(&self.quota),
-            store: Arc::clone(&self.store),
-            sync: Arc::clone(&self.sync),
-            mount_point: mount_point.to_owned(),
-            remote: Arc::clone(&self.remote),
-            settings,
-        };
-        bus.object_server().at(dbus::OBJECT_PATH, api).await?;
-        Ok(())
-    }
-
-    /// The filesystem to mount at `mount_point`, owned by the folder's owner.
-    fn filesystem(
-        &self,
-        mount_point: &Path,
-        thumbnail_max_bytes: Arc<AtomicU64>,
-        writable: bool,
-    ) -> Result<LokalFs<DriveClient>> {
-        let owner = std::fs::metadata(mount_point)?;
-        Ok(LokalFs::new(
-            Arc::clone(&self.store),
-            Arc::clone(&self.downloads),
-            FsOptions {
-                ttl: KERNEL_TTL,
-                uid: std::os::unix::fs::MetadataExt::uid(&owner),
-                gid: std::os::unix::fs::MetadataExt::gid(&owner),
-                writable,
-                thumbnail_max_bytes,
-            },
-            Arc::new(DaemonHooks {
-                keeper: Arc::clone(&self.keeper),
-                uploader: self.uploader.clone(),
-            }),
-        ))
-    }
 }
 
 /// Claims the daemon's bus name, first: a second daemon must fail before touching anything.
@@ -398,9 +414,6 @@ async fn wait_for_unmount(mount_point: PathBuf) {
     }
 }
 
-/// The type of Lokal Drive's mounts in `/proc/self/mountinfo` (FUSE, subtype `lokaldrive`).
-const LOKALDRIVE_FS_TYPE: &str = "fuse.lokaldrive";
-
 /// Whether `mountinfo` lists `path` as a FUSE mount point.
 fn is_mounted(mountinfo: &str, path: &Path) -> bool {
     mount_type(mountinfo, path).is_some_and(|t| t.starts_with("fuse"))
@@ -451,19 +464,6 @@ fn access(writable: bool) -> (fuser::MountOption, &'static str) {
         return (fuser::MountOption::RW, "read-write");
     }
     (fuser::MountOption::RO, "read-only")
-}
-
-struct SyncLoop {
-    remote: Arc<DriveClient>,
-    store: Arc<Mutex<Store>>,
-    quota: Arc<Mutex<Option<Quota>>>,
-    state: Arc<Mutex<SyncState>>,
-    invalidator: Invalidator<DriveClient>,
-    notifier: fuser::Notifier,
-    keeper: Arc<PinKeeper<DriveClient>>,
-    /// Read before every wait: the preferences may change it.
-    poll_interval_secs: Arc<AtomicU64>,
-    full_resync_interval: Duration,
 }
 
 /// A complete listing when one is `due`, otherwise the change log.

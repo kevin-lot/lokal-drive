@@ -81,16 +81,6 @@ pub struct Sources {
     pub uploader: Option<Arc<Uploader<DriveClient>>>,
 }
 
-/// Starts `command` and reaps it in the background.
-fn spawn(mut command: Command) {
-    match command.spawn() {
-        Ok(mut child) => {
-            std::thread::spawn(move || child.wait());
-        }
-        Err(e) => tracing::warn!("cannot start {command:?}: {e}"),
-    }
-}
-
 struct Tray {
     fr: bool,
     mount_point: PathBuf,
@@ -210,6 +200,16 @@ pub async fn run(sources: Sources) {
             handle.update(move |tray| tray.state = next).await;
             shown = Some(state);
         }
+    }
+}
+
+/// Starts `command` and reaps it in the background.
+fn spawn(mut command: Command) {
+    match command.spawn() {
+        Ok(mut child) => {
+            std::thread::spawn(move || child.wait());
+        }
+        Err(e) => tracing::warn!("cannot start {command:?}: {e}"),
     }
 }
 

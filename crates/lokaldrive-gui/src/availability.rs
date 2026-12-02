@@ -7,31 +7,6 @@ use std::sync::OnceLock;
 /// `user.lokaldrive.state`: where the content of an item is.
 pub const XATTR_STATE: &str = "user.lokaldrive.state";
 
-/// Whether to speak French, from the usual locale variables.
-pub fn french() -> bool {
-    static FRENCH: OnceLock<bool> = OnceLock::new();
-    *FRENCH.get_or_init(|| {
-        ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"]
-            .iter()
-            .filter_map(|v| std::env::var(v).ok())
-            .find(|v| !v.is_empty())
-            .is_some_and(|v| v.starts_with("fr"))
-    })
-}
-
-/// `yes` when `condition` holds, `no` otherwise.
-pub fn either<T>(condition: bool, yes: T, no: T) -> T {
-    if condition {
-        return yes;
-    }
-    no
-}
-
-/// The English or French text, by locale.
-pub fn tr(en: &'static str, fr: &'static str) -> &'static str {
-    either(french(), fr, en)
-}
-
 /// Where the content of an item is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Availability {
@@ -80,6 +55,31 @@ impl Availability {
             Self::Pinned => tr("On this device", "Sur cet appareil"),
         }
     }
+}
+
+/// Whether to speak French, from the usual locale variables.
+pub fn french() -> bool {
+    static FRENCH: OnceLock<bool> = OnceLock::new();
+    *FRENCH.get_or_init(|| {
+        ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"]
+            .iter()
+            .filter_map(|v| std::env::var(v).ok())
+            .find(|v| !v.is_empty())
+            .is_some_and(|v| v.starts_with("fr"))
+    })
+}
+
+/// `yes` when `condition` holds, `no` otherwise.
+pub fn either<T>(condition: bool, yes: T, no: T) -> T {
+    if condition {
+        return yes;
+    }
+    no
+}
+
+/// The English or French text, by locale.
+pub fn tr(en: &'static str, fr: &'static str) -> &'static str {
+    either(french(), fr, en)
 }
 
 #[cfg(test)]

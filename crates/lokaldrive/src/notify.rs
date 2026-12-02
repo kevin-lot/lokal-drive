@@ -12,29 +12,6 @@ use zbus::proxy;
 /// Action key of the "Sign in again" button; "default" is a click on the notification itself.
 const LOGIN_ACTIONS: [&str; 2] = ["default", "login"];
 
-#[proxy(
-    interface = "org.freedesktop.Notifications",
-    default_service = "org.freedesktop.Notifications",
-    default_path = "/org/freedesktop/Notifications"
-)]
-trait Notifications {
-    #[allow(clippy::too_many_arguments)] // the freedesktop specification
-    fn notify(
-        &self,
-        app_name: &str,
-        replaces_id: u32,
-        app_icon: &str,
-        summary: &str,
-        body: &str,
-        actions: &[&str],
-        hints: &HashMap<&str, Value<'_>>,
-        expire_timeout: i32,
-    ) -> zbus::Result<u32>;
-
-    #[zbus(signal)]
-    fn action_invoked(&self, id: u32, action_key: &str) -> zbus::Result<()>;
-}
-
 /// What the notifier compares between two checks.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Snapshot {
@@ -44,14 +21,6 @@ pub struct Snapshot {
     pub login_expired: bool,
     pub pin_failures: usize,
     pub upload_failures: usize,
-}
-
-pub(crate) fn french() -> bool {
-    ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"]
-        .iter()
-        .filter_map(|v| std::env::var(v).ok())
-        .find(|v| !v.is_empty())
-        .is_some_and(|v| v.starts_with("fr"))
 }
 
 /// A notification to show.
@@ -71,85 +40,6 @@ impl Event {
             login: false,
         }
     }
-}
-
-/// The French value when `fr`, the English one otherwise.
-pub(crate) fn pick<T>(fr: bool, en: T, fr_value: T) -> T {
-    if fr {
-        return fr_value;
-    }
-    en
-}
-
-/// Notifications warranted by the change from `before` to `now`.
-#[must_use]
-pub fn events(before: &Snapshot, now: &Snapshot, fr: bool) -> Vec<Event> {
-    let t = |en: &str, fr_text: &str| pick(fr, en, fr_text).to_owned();
-    let mut out = Vec::new();
-    for copy in now
-        .conflicts
-        .iter()
-        .filter(|c| !before.conflicts.contains(c))
-    {
-        out.push(Event::new(
-            t("Edited on both sides", "Modifié des deux côtés"),
-            pick(
-                fr,
-                format!("Both versions are kept. Yours is in “{copy}”."),
-                format!("Les deux versions sont gardées. La vôtre est dans « {copy} »."),
-            ),
-        ));
-    }
-    if let (None, Some(count)) = (before.deletions_paused, now.deletions_paused) {
-        out.push(Event::new(
-            pick(
-                fr,
-                format!("{count} deletions on hold"),
-                format!("{count} suppressions en attente"),
-            ),
-            t(
-                "Run `lokaldrive resume --confirm` to send them to the Drive trash.",
-                "Lancez `lokaldrive resume --confirm` pour les envoyer à la corbeille Drive.",
-            ),
-        ));
-    }
-    if !before.login_expired && now.login_expired {
-        out.push(Event {
-            login: true,
-            ..Event::new(
-                t("Google login expired", "Connexion Google expirée"),
-                t(
-                    "Sign in again to resume syncing. Nothing is lost meanwhile.",
-                    "Reconnectez-vous pour reprendre la synchronisation. Rien n'est perdu en attendant.",
-                ),
-            )
-        });
-    }
-    if before.upload_failures == 0 && now.upload_failures > 0 {
-        out.push(Event::new(
-            t(
-                "Changes not on Drive yet",
-                "Modifications pas encore sur Drive",
-            ),
-            t(
-                "They will be retried. Details: `lokaldrive status`.",
-                "Elles seront renvoyées. Détails : `lokaldrive status`.",
-            ),
-        ));
-    }
-    if before.pin_failures == 0 && now.pin_failures > 0 {
-        out.push(Event::new(
-            t(
-                "Pinned files not downloaded",
-                "Fichiers épinglés non téléchargés",
-            ),
-            t(
-                "They will be retried. Details: `lokaldrive status`.",
-                "Nouvel essai bientôt. Détails : `lokaldrive status`.",
-            ),
-        ));
-    }
-    out
 }
 
 /// Sends notifications; failures (no notification server) are only logged.
@@ -251,6 +141,116 @@ impl Notifier {
             }
         }
     }
+}
+
+#[proxy(
+    interface = "org.freedesktop.Notifications",
+    default_service = "org.freedesktop.Notifications",
+    default_path = "/org/freedesktop/Notifications"
+)]
+trait Notifications {
+    #[allow(clippy::too_many_arguments)] // the freedesktop specification
+    fn notify(
+        &self,
+        app_name: &str,
+        replaces_id: u32,
+        app_icon: &str,
+        summary: &str,
+        body: &str,
+        actions: &[&str],
+        hints: &HashMap<&str, Value<'_>>,
+        expire_timeout: i32,
+    ) -> zbus::Result<u32>;
+
+    #[zbus(signal)]
+    fn action_invoked(&self, id: u32, action_key: &str) -> zbus::Result<()>;
+}
+
+pub(crate) fn french() -> bool {
+    ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"]
+        .iter()
+        .filter_map(|v| std::env::var(v).ok())
+        .find(|v| !v.is_empty())
+        .is_some_and(|v| v.starts_with("fr"))
+}
+
+/// The French value when `fr`, the English one otherwise.
+pub(crate) fn pick<T>(fr: bool, en: T, fr_value: T) -> T {
+    if fr {
+        return fr_value;
+    }
+    en
+}
+
+/// Notifications warranted by the change from `before` to `now`.
+#[must_use]
+pub fn events(before: &Snapshot, now: &Snapshot, fr: bool) -> Vec<Event> {
+    let t = |en: &str, fr_text: &str| pick(fr, en, fr_text).to_owned();
+    let mut out = Vec::new();
+    for copy in now
+        .conflicts
+        .iter()
+        .filter(|c| !before.conflicts.contains(c))
+    {
+        out.push(Event::new(
+            t("Edited on both sides", "Modifié des deux côtés"),
+            pick(
+                fr,
+                format!("Both versions are kept. Yours is in “{copy}”."),
+                format!("Les deux versions sont gardées. La vôtre est dans « {copy} »."),
+            ),
+        ));
+    }
+    if let (None, Some(count)) = (before.deletions_paused, now.deletions_paused) {
+        out.push(Event::new(
+            pick(
+                fr,
+                format!("{count} deletions on hold"),
+                format!("{count} suppressions en attente"),
+            ),
+            t(
+                "Run `lokaldrive resume --confirm` to send them to the Drive trash.",
+                "Lancez `lokaldrive resume --confirm` pour les envoyer à la corbeille Drive.",
+            ),
+        ));
+    }
+    if !before.login_expired && now.login_expired {
+        out.push(Event {
+            login: true,
+            ..Event::new(
+                t("Google login expired", "Connexion Google expirée"),
+                t(
+                    "Sign in again to resume syncing. Nothing is lost meanwhile.",
+                    "Reconnectez-vous pour reprendre la synchronisation. Rien n'est perdu en attendant.",
+                ),
+            )
+        });
+    }
+    if before.upload_failures == 0 && now.upload_failures > 0 {
+        out.push(Event::new(
+            t(
+                "Changes not on Drive yet",
+                "Modifications pas encore sur Drive",
+            ),
+            t(
+                "They will be retried. Details: `lokaldrive status`.",
+                "Elles seront renvoyées. Détails : `lokaldrive status`.",
+            ),
+        ));
+    }
+    if before.pin_failures == 0 && now.pin_failures > 0 {
+        out.push(Event::new(
+            t(
+                "Pinned files not downloaded",
+                "Fichiers épinglés non téléchargés",
+            ),
+            t(
+                "They will be retried. Details: `lokaldrive status`.",
+                "Nouvel essai bientôt. Détails : `lokaldrive status`.",
+            ),
+        ));
+    }
+    out
 }
 
 /// Runs `lokaldrive login`, which opens the browser; at most one at a time. The daemon picks

@@ -14,6 +14,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use lokaldrive_core::RemoteItem;
 
+/// Narrower windows are paginated instead of split (all their items share about the same
+/// timestamp).
+const MIN_SPLIT: Duration = Duration::from_secs(2);
+
 /// A window `[from, to)` of modification times, possibly continued by a page token.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Window {
@@ -26,19 +30,6 @@ pub struct Window {
 pub struct Page {
     pub items: Vec<RemoteItem>,
     pub next_page_token: Option<String>,
-}
-
-/// Narrower windows are paginated instead of split (all their items share about the same
-/// timestamp).
-const MIN_SPLIT: Duration = Duration::from_secs(2);
-
-/// End of the `i`th of `slices` equal windows over `span`: the last one ends exactly at `end`,
-/// whatever the rounding.
-fn window_end(i: u32, slices: u32, span: Duration, end: SystemTime) -> SystemTime {
-    if i + 1 == slices {
-        return end;
-    }
-    UNIX_EPOCH + span / slices * (i + 1)
 }
 
 /// Lists everything with up to `parallel` requests in flight.
@@ -111,6 +102,15 @@ where
         }
     }
     Ok(items.into_values().collect())
+}
+
+/// End of the `i`th of `slices` equal windows over `span`: the last one ends exactly at `end`,
+/// whatever the rounding.
+fn window_end(i: u32, slices: u32, span: Duration, end: SystemTime) -> SystemTime {
+    if i + 1 == slices {
+        return end;
+    }
+    UNIX_EPOCH + span / slices * (i + 1)
 }
 
 #[cfg(test)]

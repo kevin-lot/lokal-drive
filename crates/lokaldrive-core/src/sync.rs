@@ -21,10 +21,6 @@ impl SyncError {
     }
 }
 
-fn lock(store: &Mutex<Store>) -> std::sync::MutexGuard<'_, Store> {
-    store.lock().expect("store mutex poisoned")
-}
-
 /// Loads the whole of My Drive into an empty store.
 ///
 /// The change-log position is taken *before* listing, so changes made during the listing are
@@ -92,6 +88,10 @@ pub async fn full_resync<R: RemoteDrive>(
         "full resync done"
     );
     Ok(outcome)
+}
+
+fn lock(store: &Mutex<Store>) -> std::sync::MutexGuard<'_, Store> {
+    store.lock().expect("store mutex poisoned")
 }
 
 #[cfg(test)]

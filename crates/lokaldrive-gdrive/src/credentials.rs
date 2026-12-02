@@ -40,15 +40,6 @@ pub enum CredentialStore {
     File(PathBuf),
 }
 
-impl std::fmt::Debug for CredentialStore {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Keyring(_) => f.write_str("Keyring"),
-            Self::File(path) => f.debug_tuple("File").field(path).finish(),
-        }
-    }
-}
-
 impl CredentialStore {
     /// Uses the Secret Service when reachable, otherwise the given file.
     ///
@@ -132,6 +123,15 @@ impl CredentialStore {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
                 _ => Ok(()),
             },
+        }
+    }
+}
+
+impl std::fmt::Debug for CredentialStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Keyring(_) => f.write_str("Keyring"),
+            Self::File(path) => f.debug_tuple("File").field(path).finish(),
         }
     }
 }

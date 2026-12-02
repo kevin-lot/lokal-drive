@@ -48,31 +48,6 @@ impl NodeKind {
     }
 }
 
-/// Extension of the link file exposing a Google Docs item.
-#[must_use]
-pub fn google_doc_extension(mime_type: &str) -> &'static str {
-    match mime_type.strip_prefix(GOOGLE_APPS_PREFIX) {
-        Some("document") => ".gdoc",
-        Some("spreadsheet") => ".gsheet",
-        Some("presentation") => ".gslides",
-        Some("drawing") => ".gdraw",
-        Some("form") => ".gform",
-        Some("jam") => ".gjam",
-        Some("map") => ".gmap",
-        Some("site") => ".gsite",
-        _ => ".glink",
-    }
-}
-
-/// Content of the link file exposing a Google Docs item.
-#[must_use]
-pub fn google_doc_content(file_id: &str) -> Vec<u8> {
-    format!(
-        "{{\"url\": \"https://drive.google.com/open?id={file_id}\", \"doc_id\": \"{file_id}\"}}\n"
-    )
-    .into_bytes()
-}
-
 /// Metadata of a Drive item.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteItem {
@@ -221,4 +196,29 @@ pub trait RemoteDrive: Send + Sync + 'static {
     fn trash(&self, file_id: &str) -> impl Future<Output = Result<(), RemoteError>> + Send;
 
     fn quota(&self) -> impl Future<Output = Result<Quota, RemoteError>> + Send;
+}
+
+/// Extension of the link file exposing a Google Docs item.
+#[must_use]
+pub fn google_doc_extension(mime_type: &str) -> &'static str {
+    match mime_type.strip_prefix(GOOGLE_APPS_PREFIX) {
+        Some("document") => ".gdoc",
+        Some("spreadsheet") => ".gsheet",
+        Some("presentation") => ".gslides",
+        Some("drawing") => ".gdraw",
+        Some("form") => ".gform",
+        Some("jam") => ".gjam",
+        Some("map") => ".gmap",
+        Some("site") => ".gsite",
+        _ => ".glink",
+    }
+}
+
+/// Content of the link file exposing a Google Docs item.
+#[must_use]
+pub fn google_doc_content(file_id: &str) -> Vec<u8> {
+    format!(
+        "{{\"url\": \"https://drive.google.com/open?id={file_id}\", \"doc_id\": \"{file_id}\"}}\n"
+    )
+    .into_bytes()
 }
