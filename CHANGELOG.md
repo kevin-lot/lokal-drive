@@ -13,6 +13,9 @@ title).
 
 ### Added
 
+- dnf and apt repositories on GitHub Pages, signed: once added, `dnf upgrade` and
+  `apt upgrade` install new versions (manual: "Install"). The CI installs the
+  packages through them.
 - The window says when Lokal Drive does not respond, and shows "Loading…" under a folder
   whose content waits for it.
 

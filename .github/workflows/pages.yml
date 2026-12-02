@@ -1,0 +1,47 @@
+# Publishes the dnf and apt repositories on GitHub Pages for each release, so that
+# `dnf upgrade` and `apt upgrade` find it (docs/manual.md). One-time setup: CONTRIBUTING.md,
+# "Release".
+# Keys and lists are in alphabetical order; steps keep their execution order.
+
+concurrency:
+  cancel-in-progress: false
+  group: pages
+
+jobs:
+  publish:
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Packages of the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download --dir packaging/out --pattern '*.deb' --pattern '*.rpm'
+      # Tasks only: the repositories are built in a container.
+      - uses: jdx/mise-action@v5
+        with:
+          install: false
+      - name: Repositories
+        env:
+          MISE_TASK_RUN_AUTO_INSTALL: false
+          REPO_SIGNING_KEY: ${{ secrets.REPO_SIGNING_KEY }}
+        run: mise run repo
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: packaging/repo
+      - id: deploy
+        uses: actions/deploy-pages@v4
+
+name: Pages
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+  pages: write

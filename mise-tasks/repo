@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+#MISE description="Build the signed dnf and apt repositories from the packages built last (packaging/repo)"
+# The website the Pages workflow (.github/workflows/pages.yml) publishes on each release, so
+# that `dnf upgrade` and `apt upgrade` find new versions:
+#
+#   rpm/                    the RPMs, signed, and their index (repodata/, signed)
+#   deb/                    the deb packages and their flat index (Packages, signed InRelease)
+#   lokaldrive.asc          the public signing key
+#   lokaldrive.repo         the file to put in /etc/yum.repos.d/
+#   lokaldrive.sources      the file to put in /etc/apt/sources.list.d/ (the key inside)
+#
+# Built in a container (podman or docker), from packaging/out/*.rpm and *.deb. Only these
+# packages are published: the repositories hold the latest release, all an upgrade needs.
+#
+#   REPO_SIGNING_KEY  the armored secret GPG key, without passphrase (a GitHub secret);
+#   TEST_KEY=1        signs with a throwaway key instead (the CI's install test);
+#   REPO_URL          where the website is served (default: the project's GitHub Pages).
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+engine=$(command -v podman || command -v docker)
+url=${REPO_URL:-https://kevin-lot.github.io/lokal-drive}
+if [[ -z "${REPO_SIGNING_KEY:-}" && -z "${TEST_KEY:-}" ]]; then
+  echo "No signing key: set REPO_SIGNING_KEY (or TEST_KEY=1 for a throwaway one)" >&2
+  exit 1
+fi
+for format in rpm deb; do
+  if ! compgen -G "packaging/out/*.$format" >/dev/null; then
+    echo "No $format package in packaging/out: mise run package $format" >&2
+    exit 1
+  fi
+done
+
+recipe='FROM docker.io/library/debian:stable
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get -qq update && apt-get -qq install -y apt-utils createrepo-c gnupg rpm >/dev/null \
+    && rm -rf /var/lib/apt/lists/*'
+image="lokaldrive-repo:$(printf '%s' "$recipe" | sha256sum | cut -c1-12)"
+if ! "$engine" image inspect "$image" >/dev/null 2>&1; then
+  echo "Preparing the repository image (once)…" >&2
+  printf '%s\n' "$recipe" | "$engine" build -q -t "$image" - >/dev/null
+fi
+
+# The key goes in through the environment, never on a command line.
+# shellcheck disable=SC2016 # expanded in the container
+"$engine" run --rm -v "$PWD/packaging:/packaging:Z" -e REPO_SIGNING_KEY -e TEST_KEY \
+  -e URL="$url" "$image" bash -euo pipefail -c '
+  export GNUPGHOME=$(mktemp -d)
+  if [[ -n "${TEST_KEY:-}" ]]; then
+    gpg --batch --passphrase "" --quick-gen-key "Lokal Drive test key" rsa3072 sign never 2>/dev/null
+  else
+    printf "%s\n" "$REPO_SIGNING_KEY" | gpg --batch --import 2>/dev/null
+  fi
+  key=$(gpg --list-secret-keys --with-colons 2>/dev/null | awk -F: "\$1 == \"fpr\" { print \$10; exit }")
+  sign() { gpg --batch --yes --quiet --local-user "$key" "$@"; }
+
+  site=/packaging/repo
+  rm -rf "$site"
+  mkdir -p "$site/deb" "$site/rpm"
+  cp /packaging/out/*.deb "$site/deb/"
+  cp /packaging/out/*.rpm "$site/rpm/"
+
+  # rpmsign warns that there is no terminal: only that is left out.
+  rpmsign --define "_gpg_name $key" --addsign "$site"/rpm/*.rpm 2> >(grep -v GPG_TTY >&2) >/dev/null
+  createrepo_c -q "$site/rpm"
+  sign --armor --detach-sign "$site/rpm/repodata/repomd.xml"
+
+  cd "$site/deb"
+  apt-ftparchive packages . >Packages
+  gzip -9kn Packages
+  apt-ftparchive -o APT::FTPArchive::Release::Origin="Lokal Drive" \
+    -o APT::FTPArchive::Release::Label="Lokal Drive" release . >Release
+  sign --clearsign -o InRelease Release
+  sign --armor --detach-sign -o Release.gpg Release
+
+  cd "$site"
+  gpg --armor --export "$key" >lokaldrive.asc
+  cat >lokaldrive.repo <<EOF
+[lokaldrive]
+name=Lokal Drive
+baseurl=$URL/rpm
+enabled=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=$URL/lokaldrive.asc
+EOF
+  # The key inside the source (deb822): one file to add, nothing else to download.
+  {
+    printf "Types: deb\nURIs: %s/deb/\nSuites: ./\nSigned-By:\n" "$URL"
+    sed "s/^\$/./; s/^/ /" lokaldrive.asc
+  } >lokaldrive.sources
+  printf "<!doctype html><title>Lokal Drive</title><p>dnf and apt repositories of " >index.html
+  printf "<a href=\"https://github.com/kevin-lot/lokal-drive\">Lokal Drive</a>.\n" >>index.html'
+find packaging/repo -maxdepth 2 -type f | sort

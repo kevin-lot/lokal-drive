@@ -11,16 +11,31 @@ if [[ ! -e /run/.containerenv && ! -e /.dockerenv && -z "${CI:-}" ]]; then
   exit 1
 fi
 out=$(realpath packaging/out)
+# FROM_REPO=1: from the repositories of mise run repo instead (packaging/repo), through their
+# own .repo and .sources files, read from that folder: signatures checked, as `dnf upgrade` does.
+repo=$(realpath -m packaging/repo)
+from_repo() {
+  sed -E "s#^(baseurl|gpgkey|URIs)(=|: )https?://[^ ]*/(rpm|deb/|lokaldrive.asc)\$#\\1\\2file://$repo/\\3#" "$repo/$1"
+}
 # The checking tools, then the packages with their dependencies (the file manager bindings
 # included), as a user would get them.
 if command -v dnf >/dev/null; then
   mapfile -t packages < <(find "$out" -maxdepth 1 -name '*.rpm' | sort)
   install=(dnf -y -q install desktop-file-utils python3 systemd)
+  if [[ -n "${FROM_REPO:-}" ]]; then
+    from_repo lokaldrive.repo >/etc/yum.repos.d/lokaldrive.repo
+  fi
 else
   mapfile -t packages < <(find "$out" -maxdepth 1 -name '*.deb' | sort)
+  if [[ -n "${FROM_REPO:-}" ]]; then
+    from_repo lokaldrive.sources >/etc/apt/sources.list.d/lokaldrive.sources
+  fi
   apt-get -qq update
   install=(env DEBIAN_FRONTEND=noninteractive apt-get -qq install -y
     desktop-file-utils python3 systemd)
+fi
+if [[ -n "${FROM_REPO:-}" ]]; then
+  packages=(lokaldrive lokaldrive-nautilus lokaldrive-nemo)
 fi
 if ((${#packages[@]} != 3)); then
   echo "Expected 3 packages in $out, found ${#packages[@]}: mise run package rpm (or deb)" >&2

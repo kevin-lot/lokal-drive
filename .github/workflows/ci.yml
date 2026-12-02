@@ -35,11 +35,12 @@ jobs:
             image: docker.io/library/ubuntu:24.04
             setup: apt-get -qq update && apt-get -qq install -y build-essential ca-certificates curl git libadwaita-1-dev libgtk-4-dev python3
 
-  # The packages installed in a clean official image of their distribution, as a user gets them.
+  # The packages installed in a clean official image of their distribution, as a user gets them:
+  # from the signed repositories, with dnf or apt checking the signatures.
   install:
     container: ${{ matrix.image }}
     name: install (${{ matrix.format }})
-    needs: [package]
+    needs: [repo]
     runs-on: ubuntu-latest
     steps:
       - name: System packages
@@ -47,14 +48,15 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: package-${{ matrix.format }}
-          path: packaging/out
+          name: repo
+          path: packaging/repo
       # Tasks only: nothing is compiled here.
       - uses: jdx/mise-action@v5
         with:
           install: false
       - name: Install and check
         env:
+          FROM_REPO: 1
           MISE_TASK_RUN_AUTO_INSTALL: false
         run: mise run install-test
     strategy:
@@ -115,6 +117,32 @@ jobs:
     strategy:
       matrix:
         format: [deb, rpm]
+
+
+  # The dnf and apt repositories of the packages, signed with a throwaway key: the Pages
+  # workflow builds the same with the real one, on each release.
+  repo:
+    needs: [package]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: packaging/out
+          pattern: package-*
+      - uses: jdx/mise-action@v5
+        with:
+          install: false
+      - name: Repositories
+        env:
+          MISE_TASK_RUN_AUTO_INSTALL: false
+          TEST_KEY: 1
+        run: mise run repo
+      - uses: actions/upload-artifact@v4
+        with:
+          name: repo
+          path: packaging/repo
 
 name: CI
 

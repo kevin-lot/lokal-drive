@@ -5,6 +5,7 @@ set -euo pipefail
 # Runs on a commit tagged v<version> (the version: no file holds it), with nothing
 # uncommitted, once the tag is pushed. The tests are a step of their own, before the packages,
 # which are built without them. The release notes are the version's section of CHANGELOG.md.
+# Publishing the release starts the Pages workflow, which updates the dnf and apt repositories.
 cd "$(dirname "$0")/.."
 tag=$(git describe --tags --exact-match --match 'v*' HEAD 2>/dev/null || true)
 if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
