@@ -7,17 +7,19 @@ This manual tells how to install, start, use and configure Lokal Drive.
 Fedora:
 
 ```bash
-sudo curl -fsSLo /etc/yum.repos.d/lokaldrive.repo https://kevin-lot.github.io/lokal-drive/lokaldrive.repo
+sudo curl --fail --location --output /etc/yum.repos.d/lokaldrive.repo --show-error --silent https://kevin-lot.github.io/lokal-drive/lokaldrive.repo
 sudo dnf install lokaldrive
 ```
 
 Debian 13, Ubuntu 24.04 and later:
 
 ```bash
-sudo curl -fsSLo /etc/apt/sources.list.d/lokaldrive.sources https://kevin-lot.github.io/lokal-drive/lokaldrive.sources
+sudo curl --fail --location --output /etc/apt/sources.list.d/lokaldrive.sources --show-error --silent https://kevin-lot.github.io/lokal-drive/lokaldrive.sources
 sudo apt update
-sudo apt install lokaldrive lokaldrive-nautilus    # or lokaldrive-nemo
+sudo apt install lokaldrive lokaldrive-nautilus
 ```
+
+With Nemo, install `lokaldrive-nemo` instead of `lokaldrive-nautilus`.
 
 `dnf upgrade` and `apt upgrade` install the new versions. The packages are signed. On
 Fedora, dnf also installs the Nautilus or Nemo integration if that file manager is installed.

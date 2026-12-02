@@ -1,27 +1,38 @@
 # Lokal Drive: notes for Claude
 
-Commands live in two places only: docs/manual.md (install, start, use, configuration) and
-CONTRIBUTING.md (the mise tasks, from source, release). Don't copy them here. Both, like
-README.md, are in Simplified Technical English (ASD-STE100): short sentences, active voice,
-one instruction per step. The design is in PLAN.md (in French): a local file only, not in
-git. Don't link to it from tracked files.
+Commands live in docs/manual.md (install, use) and CONTRIBUTING.md (tasks, release): do not
+copy them here. The design is in PLAN.md (in French): a local file only, not in git. Do not
+link to it from tracked files.
 
 ## Rules
 
-- Tool versions come from `mise.toml` only (local and CI): to upgrade Rust, change it there.
-- Lokal Drive's own version is the last git tag `v<version>`: no file holds it (`Cargo.toml`
-  says `0.0.0`). `mise-tasks/version` alone computes it (`git describe`), for the packages and
-  for builds from source (`crates/lokaldrive/build.rs`).
-- `mise run check` must pass before a commit; `mise run fuse` too when the FUSE layer or the
-  mount changes. The CI runs the same tasks.
-- Packages with `mise run package rpm` (or `deb`). `mise run install` needs sudo: the user
-  runs it.
-- Never print or commit the Google login (`credentials.json`, the keyring entry) nor the
-  OAuth client secret, nor the repository signing key (`REPO_SIGNING_KEY`).
-- Each user-visible change gets a line in CHANGELOG.md, under Unreleased. Tag (`v<version>`),
-  push and release (`mise run release`) only when the user asks.
+- Tool versions come from `mise.toml` only (local and CI). Python is not in it: the Nautilus/Nemo
+  extension runs in the Python of the file manager, so the CI tests it with the python3 of each
+  distribution.
+- Lokal Drive's version is the last git tag `v<version>`: no file holds it (`Cargo.toml` says
+  `0.0.0`). Only `mise-tasks/version` computes it, for the packages and for builds from source
+  (`crates/lokaldrive/build.rs`, shared by `lokaldrive-gui`).
+- `mise run check` must pass before a commit. `mise run test-fuse` too when the FUSE layer or
+  the mount changes. `mise run test-install` runs only in a container or the CI.
+- `mise run install` needs sudo: the user runs it.
+- Never print or commit the Google login (`credentials.json`, the keyring entry), the OAuth
+  client secret, or the repository signing key (`REPO_SIGNING_KEY`, a GitHub secret). The
+  repository is public: the CI logs are public too.
+- Each user-visible change gets a line in CHANGELOG.md, under Unreleased. Tag, push and
+  release only when the user asks.
+- Release: `mise run release` on the pushed tag publishes the GitHub release. The release
+  starts the Pages workflow, which signs and publishes the dnf and apt repositories on
+  https://kevin-lot.github.io/lokal-drive/ (environment `github-pages`: `main` and `v*` tags).
+- Debug-only test hooks (`LOKALDRIVE_TEST_GOOGLE`, `LOKALDRIVE_TEST_CALL_TIMEOUT_MS`) must
+  stay out of release builds.
+- GitHub Actions: use the official `actions/*` actions, not third-party ones.
 
 ## Conventions
 
-- Tests next to each change; clippy (pedantic) stays clean.
+- clippy (pedantic) stays clean.
 - Window and notification text in English and French (`tr(en, fr)`).
+- Order exceptions (reason 2, a format reads by position): the D-Bus methods (`#[interface]`,
+  `#[proxy]`) keep their argument order, because the extension and other clients call them
+  by position.
+- `FakeDrive` (tests) has an inherent `create_folder` and `RemoteDrive::create_folder`: the
+  calls without `.await` are the inherent one.

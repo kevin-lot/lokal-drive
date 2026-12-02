@@ -336,8 +336,9 @@ async fn claim_bus_name() -> Result<zbus::Connection> {
 
 fn clear_stale_mount(path: &Path) -> Result<()> {
     tracing::warn!("clearing a stale mount at {}", path.display());
+    // Unmount, lazily (fusermount3 has no long options).
     let status = std::process::Command::new("fusermount3")
-        .arg("-uz")
+        .args(["-u", "-z"])
         .arg(path)
         .status()
         .context("cannot run fusermount3 (is the fuse3 package installed?)")?;

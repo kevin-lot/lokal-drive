@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 #MISE description="Install the packages built last (packaging/out) and restart the service"
-set -euo pipefail
+set -o errexit -o nounset -o pipefail
 
 # The package task empties packaging/out of older packages of the same format.
 out=packaging/out
-if command -v dnf >/dev/null; then
-  mapfile -t packages < <(find "$out" -maxdepth 1 -name '*.rpm' | sort)
-  install=(sudo dnf install -y)
-else
-  mapfile -t packages < <(find "$out" -maxdepth 1 -name '*.deb' | sort)
-  install=(sudo apt-get install -y)
+format=deb
+install=(sudo apt-get install --yes)
+if [[ -x /usr/bin/dnf ]]; then
+  format=rpm
+  install=(sudo dnf install --assumeyes)
 fi
+mapfile -t packages < <(find "$out" -maxdepth 1 -name "*.$format" | sort)
 if ((${#packages[@]} == 0)); then
-  echo "No package in $out: mise run package rpm (or deb)" >&2
+  echo "No package in $out: mise run package $format" >&2
   exit 1
 fi
 "${install[@]}" "${packages[@]}"

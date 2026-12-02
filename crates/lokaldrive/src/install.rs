@@ -701,14 +701,14 @@ mod tests {
                 .then(|| String::from_utf8(output.stdout).unwrap().trim().to_owned())
         };
         let commit = |message: &str| {
-            git(&["add", "-A"]);
-            git(&["commit", "-q", "--allow-empty", "-m", message]);
+            git(&["add", "--all"]);
+            git(&["commit", "--allow-empty", "--message", message, "--quiet"]);
         };
-        git(&["init", "-q"]);
+        git(&["init", "--quiet"]);
         commit("first");
         assert!(version(false).unwrap().starts_with("0.0.0-1.1.g"));
 
-        git(&["tag", "-a", "v1.2.3", "-m", "1.2.3"]);
+        git(&["tag", "--annotate", "--message", "1.2.3", "v1.2.3"]);
         assert_eq!(version(true).unwrap(), "1.2.3-1");
         commit("second");
         assert!(version(true).unwrap().starts_with("1.2.3-1.1.g"));

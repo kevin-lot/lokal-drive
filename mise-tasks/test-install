@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+#MISE description="Install the packages built last as root and check them: in a container or the CI only"
+set -o errexit -o nounset -o pipefail
+
+# Catches what only shows once installed: missing dependencies, files out of place, invalid
+# desktop files or service. Runs as root in a throwaway system (the CI uses the official
+# Fedora and Debian images), never on a workstation.
+cd "$(dirname "$0")/.."
+if [[ ! -e /run/.containerenv && ! -e /.dockerenv && -z "${CI:-}" ]]; then
+  echo "This installs packages as root: run it in a container or the CI" >&2
+  exit 1
+fi
+out=$(realpath packaging/out)
+# FROM_REPO=1: from the repositories of mise run repo instead (packaging/repo), through their
+# own .repo and .sources files, read from that folder: signatures checked, as `dnf upgrade` does.
+repo=$(realpath --canonicalize-missing packaging/repo)
+from_repo() {
+  sed --regexp-extended \
+    "s#^(baseurl|gpgkey|URIs)(=|: )https?://[^ ]*/(rpm|deb/|lokaldrive.asc)\$#\\1\\2file://$repo/\\3#" \
+    "$repo/$1"
+}
+
+# Debian and Ubuntu by default, Fedora when dnf is there.
+format=deb
+install=(env DEBIAN_FRONTEND=noninteractive apt-get --quiet=2 install --yes)
+if [[ -x /usr/bin/dnf ]]; then
+  format=rpm
+  install=(dnf --assumeyes --quiet install)
+fi
+# The repository files, then the package lists (FROM_REPO=1).
+if [[ -n "${FROM_REPO:-}" && $format == rpm ]]; then
+  from_repo lokaldrive.repo >/etc/yum.repos.d/lokaldrive.repo
+fi
+if [[ -n "${FROM_REPO:-}" && $format == deb ]]; then
+  from_repo lokaldrive.sources >/etc/apt/sources.list.d/lokaldrive.sources
+fi
+if [[ $format == deb ]]; then
+  apt-get --quiet=2 update
+fi
+# The checking tools, then the packages with their dependencies (the file manager bindings
+# included), as a user would get them.
+mapfile -t packages < <(find "$out" -maxdepth 1 -name "*.$format" | sort)
+if [[ -n "${FROM_REPO:-}" ]]; then
+  packages=(lokaldrive lokaldrive-nautilus lokaldrive-nemo)
+fi
+if ((${#packages[@]} != 3)); then
+  echo "Expected 3 packages in $out, found ${#packages[@]}: mise run package $format" >&2
+  exit 1
+fi
+"${install[@]}" desktop-file-utils python3 systemd "${packages[@]}" >/dev/null
+
+failed=0
+check() {
+  local what=$1
+  shift
+  if "$@"; then
+    echo "ok: $what"
+    return
+  fi
+  echo "FAILED: $what" >&2
+  failed=1
+}
+# shellcheck disable=SC2329 # called through check
+libraries_found() {
+  ! ldd "$1" | grep --quiet "not found"
+}
+# shellcheck disable=SC2329 # called through check
+same_version() {
+  [[ $program != 0.0.0 && ${package#"$program"} != "$package" ]]
+}
+
+# The program tells the version of its package (the RPM's adds the distribution, `.fc45`).
+program=$(lokaldrive --version | cut --delimiter=' ' --fields=2)
+package_version() {
+  if [[ $format == rpm ]]; then
+    rpm --query --queryformat='%{VERSION}-%{RELEASE}' lokaldrive
+    return
+  fi
+  dpkg-query --show --showformat='${Version}' lokaldrive
+}
+package=$(package_version)
+check "lokaldrive $program, from the package $package" same_version
+check "libraries of lokaldrive" libraries_found /usr/bin/lokaldrive
+check "libraries of lokaldrive-gui" libraries_found /usr/bin/lokaldrive-gui
+check "desktop files" desktop-file-validate /usr/share/applications/lokaldrive-open.desktop \
+  /usr/share/applications/org.lokaldrive.LokalDrive.desktop
+check "systemd user service" systemd-analyze verify /usr/lib/systemd/user/lokaldrive.service
+check "file manager extensions" python3 -m py_compile \
+  /usr/share/nautilus-python/extensions/lokaldrive.py \
+  /usr/share/nemo-python/extensions/lokaldrive.py
+emblems=$(find /usr/share/icons/hicolor/scalable/emblems \
+  -name 'emblem-lokaldrive-*.svg' | wc --lines)
+check "emblems" test "$emblems" -eq 4
+exit "$failed"

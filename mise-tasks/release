@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 #MISE description="Publish the tagged commit: build its packages and create its GitHub release"
-set -euo pipefail
+set -o errexit -o nounset -o pipefail
 
 # Runs on a commit tagged v<version> (the version: no file holds it), with nothing
 # uncommitted, once the tag is pushed. The tests are a step of their own, before the packages,
 # which are built without them. The release notes are the version's section of CHANGELOG.md.
 # Publishing the release starts the Pages workflow, which updates the dnf and apt repositories.
 cd "$(dirname "$0")/.."
-tag=$(git describe --tags --exact-match --match 'v*' HEAD 2>/dev/null || true)
+tag=$(git describe --exact-match --match 'v*' --tags HEAD 2>/dev/null || true)
 if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "No tag v<major>.<minor>.<patch> on this commit: git tag -a v1.2.3 -m 'Lokal Drive 1.2.3'" >&2
+  echo "No tag v<major>.<minor>.<patch> on this commit: git tag --annotate v1.2.3 --message 'Lokal Drive 1.2.3'" >&2
   exit 1
 fi
 version=${tag#v}
@@ -25,8 +25,9 @@ if ! git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
   exit 1
 fi
 
-mkdir -p "$out"
-# The section of this version, without its title, up to the next version.
+mkdir --parents "$out"
+# The section of this version, without its title, up to the next version. `awk -v`: mawk has
+# no long form.
 awk -v title="## [$version]" '
   index($0, title) == 1 { found = 1; next }
   found && /^## \[/ { exit }
@@ -42,5 +43,5 @@ mise run package rpm
 mise run package deb
 mapfile -t packages < <(find "$out" -maxdepth 1 \( -name '*.rpm' -o -name '*.deb' \) | sort)
 
-gh release create "$tag" "${packages[@]}" --verify-tag \
-  --title "Lokal Drive $version" --notes-file "$notes" --latest
+gh release create --latest --notes-file "$notes" --title "Lokal Drive $version" --verify-tag \
+  "$tag" "${packages[@]}"

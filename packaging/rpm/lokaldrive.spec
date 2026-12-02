@@ -53,18 +53,29 @@ for items of the Lokal Drive folder in Nemo.
 %autosetup
 
 %build
-cargo build --release --locked -p lokaldrive -p lokaldrive-gui
+cargo build --locked --package lokaldrive --package lokaldrive-gui --release
 
 %install
-install -Dpm 0755 ${CARGO_TARGET_DIR:-target}/release/lokaldrive %{buildroot}%{_bindir}/lokaldrive
-install -Dpm 0755 ${CARGO_TARGET_DIR:-target}/release/lokaldrive-gui %{buildroot}%{_bindir}/lokaldrive-gui
-install -Dpm 0644 packaging/files/lokaldrive.service %{buildroot}%{_userunitdir}/lokaldrive.service
-install -Dpm 0644 packaging/files/lokaldrive.xml %{buildroot}%{_datadir}/mime/packages/lokaldrive.xml
-install -Dpm 0644 packaging/files/lokaldrive-open.desktop %{buildroot}%{_datadir}/applications/lokaldrive-open.desktop
-install -Dpm 0644 packaging/files/org.lokaldrive.LokalDrive.desktop %{buildroot}%{_datadir}/applications/org.lokaldrive.LokalDrive.desktop
-install -Dpm 0644 -t %{buildroot}%{_datadir}/icons/hicolor/scalable/emblems crates/lokaldrive/integrations/emblems/*.svg
-install -Dpm 0644 crates/lokaldrive/integrations/filemanager.py %{buildroot}%{_datadir}/nautilus-python/extensions/lokaldrive.py
-install -Dpm 0644 crates/lokaldrive/integrations/filemanager.py %{buildroot}%{_datadir}/nemo-python/extensions/lokaldrive.py
+# `install -D` (create the parent folders) has no long form.
+install -D --mode=0755 --preserve-timestamps ${CARGO_TARGET_DIR:-target}/release/lokaldrive \
+  %{buildroot}%{_bindir}/lokaldrive
+install -D --mode=0755 --preserve-timestamps ${CARGO_TARGET_DIR:-target}/release/lokaldrive-gui \
+  %{buildroot}%{_bindir}/lokaldrive-gui
+install -D --mode=0644 --preserve-timestamps packaging/files/lokaldrive.service \
+  %{buildroot}%{_userunitdir}/lokaldrive.service
+install -D --mode=0644 --preserve-timestamps packaging/files/lokaldrive.xml \
+  %{buildroot}%{_datadir}/mime/packages/lokaldrive.xml
+install -D --mode=0644 --preserve-timestamps packaging/files/lokaldrive-open.desktop \
+  %{buildroot}%{_datadir}/applications/lokaldrive-open.desktop
+install -D --mode=0644 --preserve-timestamps packaging/files/org.lokaldrive.LokalDrive.desktop \
+  %{buildroot}%{_datadir}/applications/org.lokaldrive.LokalDrive.desktop
+install -D --mode=0644 --preserve-timestamps \
+  --target-directory=%{buildroot}%{_datadir}/icons/hicolor/scalable/emblems \
+  crates/lokaldrive/integrations/emblems/*.svg
+install -D --mode=0644 --preserve-timestamps crates/lokaldrive/integrations/filemanager.py \
+  %{buildroot}%{_datadir}/nautilus-python/extensions/lokaldrive.py
+install -D --mode=0644 --preserve-timestamps crates/lokaldrive/integrations/filemanager.py \
+  %{buildroot}%{_datadir}/nemo-python/extensions/lokaldrive.py
 
 %files
 %license LICENSE TRADEMARKS.md

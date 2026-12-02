@@ -8,10 +8,10 @@
 ```bash
 mise install                # Rust, with clippy and rustfmt
 mise run check              # format, clippy, tests (also the file manager extension)
-mise run fuse               # real FUSE mounts and the full daemon (needs fuse3, dbus)
+mise run test-fuse          # real FUSE mounts and the full daemon (needs fuse3, dbus)
 mise run package rpm        # or deb: packages, built in a container (packaging/out)
 mise run install            # install the last packages and restart the service (sudo)
-mise run install-test       # in a container: install the packages as root and check them
+mise run test-install       # in a container: install the packages as root and check them
 TEST_KEY=1 mise run repo    # signed dnf and apt repositories of the packages (packaging/repo)
 mise run release            # publish the tagged commit on GitHub, with its packages
 ```
@@ -65,7 +65,7 @@ CI does not accept uncommitted changes: there, the version task stops with an er
 3. Tag, push and publish:
 
    ```bash
-   git tag -a v0.2.0 -m "Lokal Drive 0.2.0"
+   git tag --annotate --message "Lokal Drive 0.2.0" v0.2.0
    git push origin main v0.2.0
    mise run release
    ```

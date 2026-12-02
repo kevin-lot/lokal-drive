@@ -11,6 +11,12 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 
 ## [Unreleased]
 
+### Changed
+
+- The test tasks start with `test-`, as their CI jobs: `mise run test-fuse` (was `fuse`) and
+  `mise run test-install` (was `install-test`).
+- Scripts, CI steps and commands in the docs use long options (`--force`, not `-f`).
+
 ### Fixed
 
 - `mise run package deb` failed when `packaging/out` held the tarball of another version.

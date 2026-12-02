@@ -12,17 +12,19 @@
 #   PACKAGE_CACHE=dir: keeps the Cargo cache in dir/rpm or dir/deb instead of a volume (the CI
 #               saves that folder between runs);
 #   FEDORA=45, DEBIAN=13: distribution versions (defaults: latest Fedora, Debian stable).
-set -euo pipefail
+# Short forms that have no long form: `command -v`, `sh -s`, rustup's `-y`, `rpmbuild -bb`.
+set -o errexit -o nounset -o pipefail
 
 cd "$(dirname "$0")/.."
-engine=$(command -v podman || command -v docker)
+# podman, else docker.
+engine=$(command -v podman docker | head --lines=1)
 # The Rust of mise.toml, as everywhere else: a new version makes new build images.
-rust=$(mise config get -f mise.toml tools.rust.version)
+rust=$(mise config get --file mise.toml tools.rust.version)
 # The cargo-deb release used for the deb packages, and the SHA-256 of its package.
 cargo_deb=3.8.0
 cargo_deb_sha256=c6bd0a4affaa232814cc615b2597457f1d44fdfe1c8ebd643f3a491a1f244040
 out=packaging/out
-mkdir -p "$out"
+mkdir --parents "$out"
 
 # This build's version, from the last git tag (mise-tasks/version): <version>-<release>.
 build=$(mise-tasks/version)
@@ -32,98 +34,104 @@ echo "Building $build" >&2
 
 # The working tree (committed or not), without build outputs. Only this one: a tarball of
 # another version left in packaging/out would be unpacked too.
-rm -f "$out"/lokaldrive-*.tar.gz
+rm --force "$out"/lokaldrive-*.tar.gz
 tarball="$out/lokaldrive-$version.tar.gz"
-tar --exclude=./.package-cache --exclude=./target --exclude=./packaging/out --exclude=./packaging/repo \
-    --exclude=.git \
-    --transform "s,^\.,lokaldrive-$version," -czf "$tarball" .
+tar --create --exclude=./.package-cache --exclude=./packaging/out --exclude=./packaging/repo \
+  --exclude=./target --exclude=.git --file "$tarball" --gzip \
+  --transform "s,^\.,lokaldrive-$version," .
 
 # Builds the image described on stdin once, named after its content: a change makes a new one.
 builder() {
-    local name=$1 recipe tag
-    recipe=$(cat)
-    tag="lokaldrive-builder-$name:$(printf '%s' "$recipe" | sha256sum | cut -c1-12)"
-    if ! "$engine" image inspect "$tag" >/dev/null 2>&1; then
-        echo "Preparing the $name build image (once)…" >&2
-        printf '%s\n' "$recipe" | "$engine" build -q -t "$tag" - >/dev/null
-    fi
-    echo "$tag"
+  local name=$1 recipe tag
+  recipe=$(cat)
+  tag="lokaldrive-builder-$name:$(printf '%s' "$recipe" | sha256sum | cut --characters=1-12)"
+  if ! "$engine" image inspect "$tag" >/dev/null 2>&1; then
+    echo "Preparing the $name build image (once)…" >&2
+    printf '%s\n' "$recipe" | "$engine" build --quiet --tag "$tag" - >/dev/null
+  fi
+  echo "$tag"
 }
 
 # The Cargo cache of a format, emptied first with CLEAN=1.
 cache() {
-    if [ -n "${PACKAGE_CACHE:-}" ]; then
-        local dir="$PACKAGE_CACHE/$1"
-        if [ -n "${CLEAN:-}" ]; then
-            rm -rf "$dir"
-        fi
-        mkdir -p "$dir"
-        realpath "$dir"
-        return
+  if [[ -n "${PACKAGE_CACHE:-}" ]]; then
+    local dir="$PACKAGE_CACHE/$1"
+    if [[ -n "${CLEAN:-}" ]]; then
+      rm --force --recursive "$dir"
     fi
-    local volume="lokaldrive-build-$1"
-    if [ -n "${CLEAN:-}" ]; then
-        "$engine" volume rm -f "$volume" >/dev/null 2>&1 || true
-    fi
-    echo "$volume"
+    mkdir --parents "$dir"
+    realpath "$dir"
+    return
+  fi
+  local volume="lokaldrive-build-$1"
+  if [[ -n "${CLEAN:-}" ]]; then
+    "$engine" volume rm --force "$volume" >/dev/null 2>&1 || true
+  fi
+  echo "$volume"
 }
 
 case "${usage_format:?}" in
 rpm)
-    image=$(builder rpm <<EOF
+  image=$(builder rpm <<EOF
 FROM registry.fedoraproject.org/fedora:${FEDORA:-latest}
-RUN dnf -y -q install rpm-build gcc systemd-rpm-macros gtk4-devel libadwaita-devel \
-    && dnf clean all
-RUN curl -sSf https://sh.rustup.rs | sh -s -- -y -q --profile minimal --default-toolchain $rust
+RUN dnf --assumeyes --quiet install gcc gtk4-devel libadwaita-devel rpm-build systemd-rpm-macros \
+  && dnf clean all
+RUN curl --fail --show-error --silent https://sh.rustup.rs | sh -s -- --default-toolchain $rust \
+  --profile minimal --quiet -y
 ENV PATH=/root/.cargo/bin:\$PATH
 EOF
-)
-    options="--define 'lokaldrive_version $version' --define 'lokaldrive_release $release'"
-    rm -f "$out"/*.rpm
-    "$engine" run --rm -v "$PWD/packaging:/packaging:Z" -v "$(cache rpm):/cache:Z" \
-        -e CARGO_HOME=/cache/cargo -e CARGO_TARGET_DIR=/cache/target \
-        -e LOKALDRIVE_BUILD="$build" "$image" bash -euc "
-        mkdir -p ~/rpmbuild/SOURCES
-        cp /packaging/out/lokaldrive-$version.tar.gz ~/rpmbuild/SOURCES/
-        rpmbuild -bb $options /packaging/rpm/lokaldrive.spec
-        cp ~/rpmbuild/RPMS/*/*.rpm /packaging/out/"
-    ;;
+  )
+  rm --force "$out"/*.rpm
+  "$engine" run --env CARGO_HOME=/cache/cargo --env CARGO_TARGET_DIR=/cache/target \
+    --env LOKALDRIVE_BUILD="$build" --rm --volume "$(cache rpm):/cache:Z" \
+    --volume "$PWD/packaging:/packaging:Z" "$image" bash -o errexit -o nounset -o pipefail -c "
+    mkdir --parents ~/rpmbuild/SOURCES
+    cp /packaging/out/lokaldrive-$version.tar.gz ~/rpmbuild/SOURCES/
+    rpmbuild -bb --define 'lokaldrive_release $release' --define 'lokaldrive_version $version' \
+      /packaging/rpm/lokaldrive.spec
+    cp ~/rpmbuild/RPMS/*/*.rpm /packaging/out/"
+  ;;
 deb)
-    image=$(builder deb <<EOF
+  image=$(builder deb <<EOF
 FROM docker.io/library/debian:${DEBIAN:-stable}
-RUN apt-get -qq update && apt-get -qq install -y curl build-essential pkg-config \
-    ca-certificates libadwaita-1-dev libgtk-4-dev >/dev/null && rm -rf /var/lib/apt/lists/*
-RUN curl -sSf https://sh.rustup.rs | sh -s -- -y -q --profile minimal --default-toolchain $rust
+RUN apt-get --quiet=2 update && apt-get --quiet=2 install --yes build-essential ca-certificates \
+  curl libadwaita-1-dev libgtk-4-dev pkg-config >/dev/null && rm --force --recursive \
+  /var/lib/apt/lists/*
+RUN curl --fail --show-error --silent https://sh.rustup.rs | sh -s -- --default-toolchain $rust \
+  --profile minimal --quiet -y
 # cargo-deb's own package, rather than compiled: pinned, and checked against its checksum.
-RUN curl -sSfL -o /tmp/cargo-deb.deb \
-    https://github.com/kornelski/cargo-deb/releases/download/v$cargo_deb/cargo-deb_$cargo_deb-1_amd64.deb \
-    && echo "$cargo_deb_sha256  /tmp/cargo-deb.deb" | sha256sum -c --quiet \
-    && apt-get -qq install -y /tmp/cargo-deb.deb >/dev/null && rm /tmp/cargo-deb.deb
+RUN curl --fail --location --output /tmp/cargo-deb.deb --show-error --silent \
+  https://github.com/kornelski/cargo-deb/releases/download/v$cargo_deb/cargo-deb_$cargo_deb-1_amd64.deb \
+  && echo "$cargo_deb_sha256  /tmp/cargo-deb.deb" | sha256sum --check --quiet && apt-get --quiet=2 \
+  install --yes /tmp/cargo-deb.deb >/dev/null && rm /tmp/cargo-deb.deb
 ENV PATH=/root/.cargo/bin:\$PATH
 EOF
-)
-    # The registry only: the toolchain stays in the image's ~/.cargo. The deb version is this
-    # build's, as for the RPM.
-    # cargo-deb cannot put the version in a dependency: the integrations' `@VERSION@` is
-    # replaced in the copy of the sources by this build's.
-    rm -f "$out"/*.deb
-    # shellcheck disable=SC2016 # $LOKALDRIVE_BUILD is expanded in the container
-    "$engine" run --rm -v "$PWD/packaging:/packaging:Z" -v "$(cache deb):/cache:Z" \
-        -e CARGO_TARGET_DIR=/cache/target -e LOKALDRIVE_BUILD="$build" \
-        -e TARBALL="${tarball#"$out"/}" "$image" bash -euc '
-        mkdir -p /cache/registry && ln -sfn /cache/registry ~/.cargo/registry
-        mkdir /build && tar -xzf "/packaging/out/$TARBALL" -C /build --strip-components=1
-        cd /build
-        sed -i "s/@VERSION@/$LOKALDRIVE_BUILD/" crates/lokaldrive/Cargo.toml
-        cargo build --release --locked -p lokaldrive-gui
-        deb="cargo deb -p lokaldrive --deb-version $LOKALDRIVE_BUILD -o /packaging/out/"
-        $deb --locked
-        $deb --variant nautilus --no-build
-        $deb --variant nemo --no-build'
-    ;;
+  )
+  # The registry only: the toolchain stays in the image's ~/.cargo. The deb version is this
+  # build's, as for the RPM.
+  # cargo-deb cannot put the version in a dependency: the integrations' `@VERSION@` is
+  # replaced in the copy of the sources by this build's.
+  rm --force "$out"/*.deb
+  # shellcheck disable=SC2016 # $LOKALDRIVE_BUILD is expanded in the container
+  "$engine" run --env CARGO_TARGET_DIR=/cache/target --env LOKALDRIVE_BUILD="$build" \
+    --env TARBALL="${tarball#"$out"/}" --rm --volume "$(cache deb):/cache:Z" \
+    --volume "$PWD/packaging:/packaging:Z" "$image" bash -o errexit -o nounset -o pipefail -c '
+    mkdir --parents /build /cache/registry
+    ln --force --no-dereference --symbolic /cache/registry ~/.cargo/registry
+    tar --directory /build --extract --file "/packaging/out/$TARBALL" --gzip --strip-components=1
+    cd /build
+    sed --in-place "s/@VERSION@/$LOKALDRIVE_BUILD/" crates/lokaldrive/Cargo.toml
+    cargo build --locked --package lokaldrive-gui --release
+    cargo deb --deb-version "$LOKALDRIVE_BUILD" --locked --output /packaging/out/ \
+      --package lokaldrive
+    for variant in nautilus nemo; do
+      cargo deb --deb-version "$LOKALDRIVE_BUILD" --no-build --output /packaging/out/ \
+        --package lokaldrive --variant "$variant"
+    done'
+  ;;
 *)
-    echo "unknown format: $usage_format (rpm or deb)" >&2
-    exit 2
-    ;;
+  echo "unknown format: $usage_format (rpm or deb)" >&2
+  exit 2
+  ;;
 esac
-ls -1 "$out"
+ls --format=single-column "$out"

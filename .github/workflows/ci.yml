@@ -43,40 +43,47 @@ jobs:
         include:
           - distro: debian-stable
             image: docker.io/library/debian:stable
-            setup: apt-get -qq update && apt-get -qq install -y build-essential ca-certificates curl git libadwaita-1-dev libgtk-4-dev python3
+            setup: |
+              apt-get --quiet=2 update
+              apt-get --quiet=2 install --yes build-essential ca-certificates curl git \
+                libadwaita-1-dev libgtk-4-dev python3
           - distro: fedora
             image: registry.fedoraproject.org/fedora:latest
-            setup: dnf -y -q install curl gcc git gtk4-devel libadwaita-devel python3
+            setup: |
+              dnf --assumeyes --quiet install curl gcc git gtk4-devel libadwaita-devel python3
           - distro: ubuntu-24.04
             image: docker.io/library/ubuntu:24.04
-            setup: apt-get -qq update && apt-get -qq install -y build-essential ca-certificates curl git libadwaita-1-dev libgtk-4-dev python3
+            setup: |
+              apt-get --quiet=2 update
+              apt-get --quiet=2 install --yes build-essential ca-certificates curl git \
+                libadwaita-1-dev libgtk-4-dev python3
 
   # Real FUSE mounts and the whole daemon: needs /dev/fuse, available on the GitHub runner itself.
-  fuse:
+  test-fuse:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - name: FUSE
         run: |
-          sudo apt-get -qq update
-          sudo apt-get -qq install -y dbus fuse3
+          sudo apt-get --quiet=2 update
+          sudo apt-get --quiet=2 install --yes dbus fuse3
           sudo chmod 666 /dev/fuse
       - uses: jdx/mise-action@v5
       - uses: actions/cache@v6
         with:
-          key: cargo-fuse-${{ hashFiles('Cargo.lock', 'mise.toml') }}
+          key: cargo-test-fuse-${{ hashFiles('Cargo.lock', 'mise.toml') }}
           path: |
             ~/.cargo/git/db
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
             target
-          restore-keys: cargo-fuse-
+          restore-keys: cargo-test-fuse-
       - name: Mount tests
-        run: mise run fuse
+        run: mise run test-fuse
 
   # The installable packages, built only once every check above passed.
   package:
-    needs: [check, fuse]
+    needs: [check, test-fuse]
     runs-on: ubuntu-latest
     steps:
       # The whole history, tags included: the version is the last tag (git describe).
@@ -134,9 +141,9 @@ jobs:
 
   # The packages installed in a clean official image of their distribution, as a user gets them:
   # from the signed repositories, with dnf or apt checking the signatures.
-  install:
+  test-install:
     container: ${{ matrix.image }}
-    name: install (${{ matrix.format }})
+    name: test-install (${{ matrix.format }})
     needs: [repo]
     runs-on: ubuntu-latest
     steps:
@@ -155,14 +162,17 @@ jobs:
         env:
           FROM_REPO: 1
           MISE_TASK_RUN_AUTO_INSTALL: false
-        run: mise run install-test
+        run: mise run test-install
     strategy:
       fail-fast: false
       matrix:
         include:
           - format: deb
             image: docker.io/library/debian:stable
-            setup: apt-get -qq update && apt-get -qq install -y ca-certificates curl
+            setup: |
+              apt-get --quiet=2 update
+              apt-get --quiet=2 install --yes ca-certificates curl
           - format: rpm
             image: registry.fedoraproject.org/fedora:latest
-            setup: dnf -y -q install curl
+            setup: |
+              dnf --assumeyes --quiet install curl

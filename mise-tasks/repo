@@ -15,16 +15,17 @@
 #   REPO_SIGNING_KEY  the armored secret GPG key, without passphrase (a GitHub secret);
 #   TEST_KEY=1        signs with a throwaway key instead (the CI's install test);
 #   REPO_URL          where the website is served (default: the project's GitHub Pages).
-set -euo pipefail
+set -o errexit -o nounset -o pipefail
 
 cd "$(dirname "$0")/.."
-engine=$(command -v podman || command -v docker)
+# podman, else docker (`command -v` has no long form).
+engine=$(command -v podman docker | head --lines=1)
 url=${REPO_URL:-https://kevin-lot.github.io/lokal-drive}
 if [[ -z "${REPO_SIGNING_KEY:-}" && -z "${TEST_KEY:-}" ]]; then
   echo "No signing key: set REPO_SIGNING_KEY (or TEST_KEY=1 for a throwaway one)" >&2
   exit 1
 fi
-for format in rpm deb; do
+for format in deb rpm; do
   if ! compgen -G "packaging/out/*.$format" >/dev/null; then
     echo "No $format package in packaging/out: mise run package $format" >&2
     exit 1
@@ -33,45 +34,53 @@ done
 
 recipe='FROM docker.io/library/debian:stable
 ENV DEBIAN_FRONTEND=noninteractive
-RUN apt-get -qq update && apt-get -qq install -y apt-utils createrepo-c gnupg rpm >/dev/null \
-    && rm -rf /var/lib/apt/lists/*'
-image="lokaldrive-repo:$(printf '%s' "$recipe" | sha256sum | cut -c1-12)"
+RUN apt-get --quiet=2 update && apt-get --quiet=2 install --yes apt-utils createrepo-c gnupg \
+  rpm >/dev/null && rm --force --recursive /var/lib/apt/lists/*'
+image="lokaldrive-repo:$(printf '%s' "$recipe" | sha256sum | cut --characters=1-12)"
 if ! "$engine" image inspect "$image" >/dev/null 2>&1; then
   echo "Preparing the repository image (once)…" >&2
-  printf '%s\n' "$recipe" | "$engine" build -q -t "$image" - >/dev/null
+  printf '%s\n' "$recipe" | "$engine" build --quiet --tag "$image" - >/dev/null
 fi
 
-# The key goes in through the environment, never on a command line.
+# The key goes in through the environment, never on a command line. `awk -F`: mawk has no
+# long form.
 # shellcheck disable=SC2016 # expanded in the container
-"$engine" run --rm -v "$PWD/packaging:/packaging:Z" -e REPO_SIGNING_KEY -e TEST_KEY \
-  -e URL="$url" "$image" bash -euo pipefail -c '
-  export GNUPGHOME=$(mktemp -d)
-  if [[ -n "${TEST_KEY:-}" ]]; then
-    gpg --batch --passphrase "" --quick-gen-key "Lokal Drive test key" rsa3072 sign never 2>/dev/null
-  else
+"$engine" run --env REPO_SIGNING_KEY --env TEST_KEY --env URL="$url" --rm \
+  --volume "$PWD/packaging:/packaging:Z" "$image" bash -o errexit -o nounset -o pipefail -c '
+  GNUPGHOME=$(mktemp --directory)
+  export GNUPGHOME
+  if [[ -z "${TEST_KEY:-}" ]]; then
     printf "%s\n" "$REPO_SIGNING_KEY" | gpg --batch --import 2>/dev/null
   fi
-  key=$(gpg --list-secret-keys --with-colons 2>/dev/null | awk -F: "\$1 == \"fpr\" { print \$10; exit }")
-  sign() { gpg --batch --yes --quiet --local-user "$key" "$@"; }
+  if [[ -n "${TEST_KEY:-}" ]]; then
+    gpg --batch --passphrase "" --quick-gen-key "Lokal Drive test key" rsa3072 sign \
+      never 2>/dev/null
+  fi
+  key=$(gpg --list-secret-keys --with-colons 2>/dev/null | awk -F : \
+    "\$1 == \"fpr\" { print \$10; exit }")
+  sign() {
+    gpg --batch --local-user "$key" --quiet --yes "$@"
+  }
 
   site=/packaging/repo
-  rm -rf "$site"
-  mkdir -p "$site/deb" "$site/rpm"
+  rm --force --recursive "$site"
+  mkdir --parents "$site/deb" "$site/rpm"
   cp /packaging/out/*.deb "$site/deb/"
   cp /packaging/out/*.rpm "$site/rpm/"
 
   # rpmsign warns that there is no terminal: only that is left out.
-  rpmsign --define "_gpg_name $key" --addsign "$site"/rpm/*.rpm 2> >(grep -v GPG_TTY >&2) >/dev/null
-  createrepo_c -q "$site/rpm"
+  rpmsign --addsign --define "_gpg_name $key" \
+    "$site"/rpm/*.rpm 2> >(grep --invert-match GPG_TTY >&2) >/dev/null
+  createrepo_c --quiet "$site/rpm"
   sign --armor --detach-sign "$site/rpm/repodata/repomd.xml"
 
   cd "$site/deb"
   apt-ftparchive packages . >Packages
-  gzip -9kn Packages
-  apt-ftparchive -o APT::FTPArchive::Release::Origin="Lokal Drive" \
-    -o APT::FTPArchive::Release::Label="Lokal Drive" release . >Release
-  sign --clearsign -o InRelease Release
-  sign --armor --detach-sign -o Release.gpg Release
+  gzip --best --keep --no-name Packages
+  apt-ftparchive --option APT::FTPArchive::Release::Label="Lokal Drive" \
+    --option APT::FTPArchive::Release::Origin="Lokal Drive" release . >Release
+  sign --clearsign --output InRelease Release
+  sign --armor --detach-sign --output Release.gpg Release
 
   cd "$site"
   gpg --armor --export "$key" >lokaldrive.asc

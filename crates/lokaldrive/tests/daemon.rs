@@ -1,6 +1,6 @@
 //! The whole daemon, as systemd runs it: the real `lokaldrive mount` against a fake Google
 //! (a local HTTP server, through `LOKALDRIVE_TEST_GOOGLE`, debug builds only), on a private
-//! D-Bus session bus, with its configuration in a temporary home. Run by `mise run fuse`.
+//! D-Bus session bus, with its configuration in a temporary home. Run by `mise run test-fuse`.
 
 use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
@@ -28,7 +28,10 @@ struct Unmount(PathBuf);
 impl Drop for Unmount {
     fn drop(&mut self) {
         if mounted(&self.0) {
-            let _ = Command::new("fusermount3").arg("-uz").arg(&self.0).status();
+            let _ = Command::new("fusermount3")
+                .args(["-u", "-z"])
+                .arg(&self.0)
+                .status();
         }
     }
 }
@@ -109,7 +112,7 @@ fn run(command: &mut Command, limit: Duration) -> Output {
     std::thread::spawn(move || sender.send(child.wait_with_output()));
     let Ok(output) = receiver.recv_timeout(limit) else {
         let _ = Command::new("kill")
-            .arg("-KILL")
+            .args(["--signal", "KILL"])
             .arg(pid.to_string())
             .status();
         panic!("{command:?} did not answer within {limit:?}");
