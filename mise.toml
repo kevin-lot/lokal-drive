@@ -1,5 +1,7 @@
 # Tool versions for this project: `mise install` sets them up, here and in the CI
 # (.github/workflows/ci.yml). Tasks: `mise tasks` (scripts in mise-tasks/).
-# The packages are built with the Rust of each distribution, in a container (mise run package).
+# The packages are built in a container with this same Rust (mise run package).
+# No Python here: the Nautilus/Nemo extension runs in the Python of the file manager, so the
+# CI tests it with the python3 of each distribution (mise run check).
 [tools]
 rust = { version = "1.100.1", components = "clippy,rustfmt", profile = "minimal" }

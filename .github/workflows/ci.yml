@@ -13,7 +13,7 @@ jobs:
     steps:
       - name: System packages
         run: ${{ matrix.setup }}
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
       # Downloaded and compiled crates, kept between runs; after mise, whose Rust it keys on.
       - uses: Swatinem/rust-cache@v2
@@ -45,8 +45,8 @@ jobs:
     steps:
       - name: System packages
         run: ${{ matrix.setup }}
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: repo
           path: packaging/repo
@@ -74,7 +74,7 @@ jobs:
   fuse:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: FUSE
         run: |
           sudo apt-get -qq update
@@ -91,7 +91,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # The whole history, tags included: the version is the last tag (git describe).
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       # Tasks only: the packages are built in a container, with the Rust of mise.toml.
@@ -99,7 +99,7 @@ jobs:
         with:
           install: false
       # The Cargo cache of the build container (downloads, compiled crates), kept between runs.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           key: package-${{ matrix.format }}-${{ hashFiles('Cargo.lock', 'mise.toml') }}
           path: .package-cache
@@ -110,7 +110,7 @@ jobs:
           MISE_TASK_RUN_AUTO_INSTALL: false
           PACKAGE_CACHE: .package-cache
         run: mise run package ${{ matrix.format }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: package-${{ matrix.format }}
           path: packaging/out/*.${{ matrix.format }}
@@ -125,8 +125,8 @@ jobs:
     needs: [package]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
           path: packaging/out
@@ -139,7 +139,7 @@ jobs:
           MISE_TASK_RUN_AUTO_INSTALL: false
           TEST_KEY: 1
         run: mise run repo
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: repo
           path: packaging/repo

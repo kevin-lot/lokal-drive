@@ -14,7 +14,7 @@ jobs:
       url: ${{ steps.deploy.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Packages of the latest release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -28,11 +28,11 @@ jobs:
           MISE_TASK_RUN_AUTO_INSTALL: false
           REPO_SIGNING_KEY: ${{ secrets.REPO_SIGNING_KEY }}
         run: mise run repo
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: packaging/repo
       - id: deploy
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
 
 name: Pages
 
