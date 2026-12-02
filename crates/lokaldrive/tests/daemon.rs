@@ -144,6 +144,15 @@ fn wait_for(daemon: &mut Process, what: &str, done: impl Fn() -> bool) {
     }
 }
 
+fn signal(process: &Process, name: &str) {
+    let sent = Command::new("kill")
+        .arg(format!("-{name}"))
+        .arg(process.0.id().to_string())
+        .status()
+        .unwrap();
+    assert!(sent.success(), "kill -{name}");
+}
+
 fn text(output: &Output) -> String {
     format!(
         "{}{}",
@@ -195,13 +204,24 @@ async fn the_daemon_mounts_answers_and_stops_cleanly() {
         let shown = text(&status);
         assert!(shown.contains(&*mount_point.to_string_lossy()), "{shown}");
 
+        // A daemon that does not answer (here: frozen) gives a clear error, not a hang.
+        signal(&daemon, "STOP");
+        let frozen = run(
+            lokaldrive(&home, &address, &google_url)
+                .arg("status")
+                .env("LOKALDRIVE_TEST_CALL_TIMEOUT_MS", "500"),
+            Duration::from_secs(20),
+        );
+        signal(&daemon, "CONT");
+        assert!(!frozen.status.success());
+        assert!(
+            text(&frozen).contains("not responding"),
+            "{}",
+            text(&frozen)
+        );
+
         // SIGTERM, as systemd stops it: a normal exit, the folder released.
-        let killed = Command::new("kill")
-            .arg("-TERM")
-            .arg(daemon.0.id().to_string())
-            .status()
-            .unwrap();
-        assert!(killed.success());
+        signal(&daemon, "TERM");
         let deadline = Instant::now() + Duration::from_secs(30);
         let exit = loop {
             if let Some(status) = daemon.0.try_wait().unwrap() {

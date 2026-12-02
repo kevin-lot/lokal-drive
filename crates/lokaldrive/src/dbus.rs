@@ -5,7 +5,7 @@
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
 use lokaldrive_core::pins::PinKeeper;
@@ -275,8 +275,26 @@ pub trait Daemon {
 }
 
 /// Connects to the running daemon, with a clear error when there is none.
+/// How long the command line waits for the daemon: a stuck daemon must not hang it.
+const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// [`CALL_TIMEOUT`], shortened in debug builds by `LOKALDRIVE_TEST_CALL_TIMEOUT_MS` (the
+/// daemon's tests).
+fn call_timeout() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var("LOKALDRIVE_TEST_CALL_TIMEOUT_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        return Duration::from_millis(ms);
+    }
+    CALL_TIMEOUT
+}
+
 pub async fn connect() -> Result<DaemonProxy<'static>> {
-    let connection = zbus::Connection::session()
+    let connection = zbus::connection::Builder::session()
+        .method_timeout(call_timeout())
+        .build()
         .await
         .context("cannot reach the D-Bus session bus")?;
     let running = fdo::DBusProxy::new(&connection)
@@ -287,6 +305,24 @@ pub async fn connect() -> Result<DaemonProxy<'static>> {
         bail!("the Lokal Drive daemon is not running: start it with `lokaldrive mount`");
     }
     Ok(DaemonProxy::new(&connection).await?)
+}
+
+/// Says that the daemon does not answer, rather than the I/O error of a call that timed out.
+pub fn explained(error: anyhow::Error) -> anyhow::Error {
+    let timed_out = error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<zbus::Error>(),
+            Some(zbus::Error::InputOutput(io)) if io.kind() == std::io::ErrorKind::TimedOut
+        )
+    });
+    if !timed_out {
+        return error;
+    }
+    anyhow::anyhow!(
+        "Lokal Drive is not responding (no answer within {} s): it may be busy or stuck; \
+         see `journalctl --user -u lokaldrive`",
+        call_timeout().as_secs()
+    )
 }
 
 /// Makes a path absolute and removes `.`/`..` without following symlinks (inside the mount,
@@ -311,6 +347,19 @@ pub fn normalise(path: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_call_that_timed_out_says_the_daemon_does_not_answer() {
+        let timed_out =
+            zbus::Error::InputOutput(Arc::new(std::io::Error::from(std::io::ErrorKind::TimedOut)));
+        let error = anyhow::Error::new(timed_out).context("status");
+        assert!(explained(error).to_string().contains("not responding"));
+        let other = anyhow::anyhow!("the Lokal Drive daemon is not running");
+        assert_eq!(
+            explained(other).to_string(),
+            "the Lokal Drive daemon is not running"
+        );
+    }
 
     #[test]
     fn normalises_without_touching_the_filesystem() {
