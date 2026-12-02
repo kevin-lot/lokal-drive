@@ -20,11 +20,12 @@ Not affiliated with Google.
 
 ### Packages
 
-Build them in a container (podman or docker; nothing else needed on the host):
+Build them in a container with [mise](https://mise.jdx.dev) and podman or docker (no other
+build tools needed on the host):
 
 ```bash
-packaging/package.sh rpm    # Fedora: packaging/out/*.rpm
-packaging/package.sh deb    # Debian, Ubuntu: packaging/out/*.deb
+mise run package rpm    # Fedora: packaging/out/*.rpm
+mise run package deb    # Debian, Ubuntu: packaging/out/*.deb
 ```
 
 Then install the main package and the integration of your file manager:
@@ -37,7 +38,7 @@ Then install the main package and the integration of your file manager:
 
 ### From source
 
-Requirements: Rust 1.92 or later, `fuse3`, GTK 4.14 and libadwaita 1.5 or later with their
+Requirements: the Rust of `mise.toml` (`mise install`), `fuse3`, GTK 4.14 and libadwaita 1.5 or later with their
 development files (`gtk4-devel libadwaita-devel` on Fedora, `libgtk-4-dev libadwaita-1-dev` on
 Debian and Ubuntu).
 

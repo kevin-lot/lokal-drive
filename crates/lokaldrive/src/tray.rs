@@ -214,11 +214,7 @@ pub async fn run(sources: Sources) {
 }
 
 fn read(sources: &Sources) -> State {
-    let uploads = sources
-        .uploader
-        .as_ref()
-        .map(|u| u.report())
-        .unwrap_or_default();
+    let uploads = sources.uploader.as_ref().map_or_default(|u| u.report());
     let pending = sources
         .store
         .lock()

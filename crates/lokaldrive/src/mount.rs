@@ -461,7 +461,7 @@ async fn notify_loop(
         let mut ticker = tokio::time::interval(Duration::from_secs(5));
         loop {
             ticker.tick().await;
-            let uploads = uploader.as_ref().map(|u| u.report()).unwrap_or_default();
+            let uploads = uploader.as_ref().map_or_default(|u| u.report());
             let now = Snapshot {
                 conflicts: uploads.conflicts,
                 deletions_paused: uploads.deletions_paused,

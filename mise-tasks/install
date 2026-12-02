@@ -2,7 +2,7 @@
 #MISE description="Install the packages built last (packaging/out) and restart the service"
 set -euo pipefail
 
-# package.sh empties packaging/out of older packages of the same format; the debug packages
+# The package task empties packaging/out of older packages of the same format; the debug packages
 # (FULL=1) are left out.
 out=packaging/out
 if command -v dnf >/dev/null; then

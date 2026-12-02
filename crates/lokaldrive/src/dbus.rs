@@ -123,11 +123,7 @@ impl Api {
         let store = self.store.lock().expect("store mutex poisoned");
         let pins = store.pin_stats()?;
         let pending = store.pending_stats()?;
-        let uploads = self
-            .uploader
-            .as_ref()
-            .map(|u| u.report())
-            .unwrap_or_default();
+        let uploads = self.uploader.as_ref().map_or_default(|u| u.report());
         let quota = *self.quota.lock().expect("quota mutex poisoned");
         Ok(Status {
             cache_bytes: store.cache_usage()?,

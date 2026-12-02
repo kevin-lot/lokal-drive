@@ -22,7 +22,7 @@ use lokaldrive_gdrive::{
 use tokio::net::TcpListener;
 
 /// The package version, `0.1.0-1` or `0.1.0-1.20261202.0015.git1cd9849` for a local build
-/// (`LOKALDRIVE_BUILD`, set by `packaging/package.sh`); the crate version otherwise.
+/// (`LOKALDRIVE_BUILD`, set by `mise run package`); the crate version otherwise.
 const VERSION: &str = match option_env!("LOKALDRIVE_BUILD") {
     Some(build) => build,
     None => env!("CARGO_PKG_VERSION"),
