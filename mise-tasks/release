@@ -2,19 +2,19 @@
 #MISE description="Publish the tagged commit: build its packages and create its GitHub release"
 set -euo pipefail
 
-# Runs on a commit tagged v<version> (the version of Cargo.toml), with nothing uncommitted,
-# once the tag is pushed. The tests are a step of their own, before the packages, which are
-# built without them. The release notes are the version's section of CHANGELOG.md.
+# Runs on a commit tagged v<version> (the version: no file holds it), with nothing
+# uncommitted, once the tag is pushed. The tests are a step of their own, before the packages,
+# which are built without them. The release notes are the version's section of CHANGELOG.md.
 cd "$(dirname "$0")/.."
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-tag="v$version"
+tag=$(git describe --tags --exact-match --match 'v*' HEAD 2>/dev/null || true)
+if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "No tag v<major>.<minor>.<patch> on this commit: git tag -a v1.2.3 -m 'Lokal Drive 1.2.3'" >&2
+  exit 1
+fi
+version=${tag#v}
 out=packaging/out
 notes="$out/release-notes.md"
 
-if [[ "$(git describe --tags --exact-match --match 'v*' HEAD 2>/dev/null)" != "$tag" ]]; then
-  echo "No tag $tag on this commit (version of Cargo.toml): git tag -a $tag" >&2
-  exit 1
-fi
 if [[ -n "$(git status --porcelain)" ]]; then
   echo "Uncommitted changes: commit them first" >&2
   exit 1

@@ -16,9 +16,9 @@ fuser = "0.19"
 futures-util = { version = "0.3", default-features = false }
 humantime = "2"
 ksni = { version = "0.3", default-features = false, features = ["tokio"] }
-lokaldrive-core = { version = "0.1.0", path = "../lokaldrive-core" }
-lokaldrive-fs = { version = "0.1.0", path = "../lokaldrive-fs" }
-lokaldrive-gdrive = { version = "0.1.0", path = "../lokaldrive-gdrive" }
+lokaldrive-core = { path = "../lokaldrive-core" }
+lokaldrive-fs = { path = "../lokaldrive-fs" }
+lokaldrive-gdrive = { path = "../lokaldrive-gdrive" }
 rpassword = "7"
 sd-notify = "0.5"
 serde = { version = "1", features = ["derive"] }
@@ -69,10 +69,10 @@ assets = [
     ["../../docs/google-cloud-setup.md", "usr/share/doc/lokaldrive/", "644"],
 ]
 
-# `@VERSION@`: the crate version, put in by `mise run package deb` (cargo-deb cannot).
+# `@VERSION@`: this build's version, put in by `mise run package deb` (cargo-deb cannot).
 [package.metadata.deb.variants.nautilus]
 name = "lokaldrive-nautilus"
-depends = "lokaldrive (= @VERSION@-1), python3-nautilus"
+depends = "lokaldrive (= @VERSION@), python3-nautilus"
 enhances = "nautilus"
 recommends = ""
 suggests = ""
@@ -81,7 +81,7 @@ assets = [["integrations/filemanager.py", "usr/share/nautilus-python/extensions/
 
 [package.metadata.deb.variants.nemo]
 name = "lokaldrive-nemo"
-depends = "lokaldrive (= @VERSION@-1), nemo-python"
+depends = "lokaldrive (= @VERSION@), nemo-python"
 enhances = "nemo"
 recommends = ""
 suggests = ""

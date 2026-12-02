@@ -129,7 +129,8 @@ mise run install-test       # in a container: installs them as root and checks t
 mise run release            # publishes the tagged commit on GitHub, with its packages
 ```
 
-To release a version: set it in `Cargo.toml`, move the
+The version is the last git tag `v<version>`: no file holds it. Packages built after it are
+numbered from it, `0.1.0-1.3.gabc1234` three commits later. To release a version, move the
 *Unreleased* part of [CHANGELOG.md](CHANGELOG.md) under its number, commit, then:
 
 ```bash

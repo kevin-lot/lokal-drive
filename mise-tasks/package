@@ -18,30 +18,36 @@ cd "$(dirname "$0")/.."
 engine=$(command -v podman || command -v docker)
 # The Rust of mise.toml, as everywhere else: a new version makes new build images.
 rust=$(mise config get -f mise.toml tools.rust.version)
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 # The cargo-deb release used for the deb packages, and the SHA-256 of its package.
 cargo_deb=3.8.0
 cargo_deb_sha256=c6bd0a4affaa232814cc615b2597457f1d44fdfe1c8ebd643f3a491a1f244040
 out=packaging/out
 mkdir -p "$out"
 
-# Release 1 for the commit tagged v$version, with nothing changed since. Otherwise the date,
-# time and commit of this build: installed packages tell which build they are, and a later
-# build sorts after an earlier one (`dnf install` upgrades).
-release_of() {
-    if git describe --exact-match --tags --match "v$version" HEAD >/dev/null 2>&1 \
-        && [ -z "$(git status --porcelain)" ]; then
-        echo 1
-        return
+# The version is the last tag v<version> (git describe), as in lite-lsp and Podkast: no file
+# holds it. On the tag, release 1; after it, 1.<commits since>.g<commit>; with uncommitted
+# changes, also .dirty.<date>.<time>, so each try installs over the last. Before the first tag,
+# 0.0.0. Installed packages tell which build they are, and a later one sorts after (upgrades).
+described=$(git describe --tags --long --match 'v*' 2>/dev/null || true)
+version=0.0.0
+commits=$(git rev-list --count HEAD)
+commit=$(git rev-parse --short HEAD)
+if [[ -n "$described" ]]; then
+    if [[ ! "$described" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-([0-9]+)-g([0-9a-f]+)$ ]]; then
+        echo "Tag not v<major>.<minor>.<patch>: $described" >&2
+        exit 1
     fi
-    local release
-    release="1.$(date +%Y%m%d.%H%M).git$(git rev-parse --short HEAD 2>/dev/null || echo none)"
-    if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
-        release="$release.dirty"
-    fi
-    echo "$release"
-}
-release=$(release_of)
+    version=${BASH_REMATCH[1]}
+    commits=${BASH_REMATCH[2]}
+    commit=${BASH_REMATCH[3]}
+fi
+release=1
+if [[ -z "$described" ]] || ((commits > 0)); then
+    release="1.$commits.g$commit"
+fi
+if [[ -n "$(git status --porcelain)" ]]; then
+    release="$release.dirty.$(date +%Y%m%d.%H%M)"
+fi
 build="$version-$release"
 echo "Building $build" >&2
 
@@ -114,23 +120,24 @@ RUN curl -sSfL -o /tmp/cargo-deb.deb \
 ENV PATH=/root/.cargo/bin:\$PATH
 EOF
 )
-    # The registry only: the toolchain stays in the image's ~/.cargo. The deb
-    # revision stays 1 (the integrations depend on it); the programs carry the build.
+    # The registry only: the toolchain stays in the image's ~/.cargo. The deb version is this
+    # build's, as for the RPM.
     # cargo-deb cannot put the version in a dependency: the integrations' `@VERSION@` is
-    # replaced in the copy of the sources.
+    # replaced in the copy of the sources by this build's.
     rm -f "$out"/*.deb
-    # shellcheck disable=SC2016 # $VERSION is expanded in the container
+    # shellcheck disable=SC2016 # $LOKALDRIVE_BUILD is expanded in the container
     "$engine" run --rm -v "$PWD/packaging:/packaging:Z" -v "$(cache deb):/cache:Z" \
-        -e CARGO_TARGET_DIR=/cache/target -e LOKALDRIVE_BUILD="$build" -e VERSION="$version" \
+        -e CARGO_TARGET_DIR=/cache/target -e LOKALDRIVE_BUILD="$build" \
         "$image" bash -euc '
         mkdir -p /cache/registry && ln -sfn /cache/registry ~/.cargo/registry
         mkdir /build && tar -xzf /packaging/out/*.tar.gz -C /build --strip-components=1
         cd /build
-        sed -i "s/@VERSION@/$VERSION/" crates/lokaldrive/Cargo.toml
+        sed -i "s/@VERSION@/$LOKALDRIVE_BUILD/" crates/lokaldrive/Cargo.toml
         cargo build --release --locked -p lokaldrive-gui
-        cargo deb -p lokaldrive --locked -o /packaging/out/
-        cargo deb -p lokaldrive --variant nautilus --no-build -o /packaging/out/
-        cargo deb -p lokaldrive --variant nemo --no-build -o /packaging/out/'
+        deb="cargo deb -p lokaldrive --deb-version $LOKALDRIVE_BUILD -o /packaging/out/"
+        $deb --locked
+        $deb --variant nautilus --no-build
+        $deb --variant nemo --no-build'
     ;;
 *)
     echo "unknown format: $usage_format (rpm or deb)" >&2

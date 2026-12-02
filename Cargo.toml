@@ -3,7 +3,8 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+# Not the version: it is the last git tag v<version>, given to the builds by `mise run package`.
+version = "0.0.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 rust-version = "1.100"

@@ -1703,7 +1703,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lokaldrive"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1731,7 +1731,7 @@ dependencies = [
 
 [[package]]
 name = "lokaldrive-core"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "futures-util",
  "jiff",
@@ -1746,7 +1746,7 @@ dependencies = [
 
 [[package]]
 name = "lokaldrive-fs"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "fuser",
  "lokaldrive-core",
@@ -1759,7 +1759,7 @@ dependencies = [
 
 [[package]]
 name = "lokaldrive-gdrive"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -1783,7 +1783,7 @@ dependencies = [
 
 [[package]]
 name = "lokaldrive-gui"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "futures-channel",
  "gtk4",

@@ -10,7 +10,7 @@ workspace = true
 
 [dependencies]
 fuser = "0.19"
-lokaldrive-core = { version = "0.1.0", path = "../lokaldrive-core" }
+lokaldrive-core = { path = "../lokaldrive-core" }
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["rt"] }

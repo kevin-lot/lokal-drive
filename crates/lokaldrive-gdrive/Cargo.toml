@@ -14,7 +14,7 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.3"
 humantime = "2"
 keyring-core = "1"
-lokaldrive-core = { version = "0.1.0", path = "../lokaldrive-core" }
+lokaldrive-core = { path = "../lokaldrive-core" }
 reqwest = { version = "0.13", default-features = false, features = ["form", "http2", "json", "query", "rustls", "stream"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -4,9 +4,10 @@ What changed in each release of Lokal Drive. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
-Packages built between two releases carry the date and the commit:
-`0.1.0-1.20261202.0015.git1cd9849` (`lokaldrive --version`, `rpm -q lokaldrive`, and under
-the window's title).
+The version is the last git tag `v<version>`; no file holds it. Packages built after it tell
+how far: `0.1.0-1.3.gabc1234` three commits later, with `.dirty.<date>.<time>` for
+uncommitted changes (`lokaldrive --version`, `rpm -q lokaldrive`, and under the window's
+title).
 
 ## [Unreleased]
 
@@ -28,6 +29,9 @@ the window's title).
 - A test runs the whole daemon (`lokaldrive mount`) against a fake Google on a private D-Bus
   bus: mount, reading, `lokaldrive status`, stop. Debug builds read the fake Google's
   address from `LOKALDRIVE_TEST_GOOGLE`; release builds ignore it.
+- The version is the last git tag, as in the packages' names: `Cargo.toml` no longer holds
+  it, and deb packages built between releases are numbered like the RPMs, so `apt install`
+  upgrades too.
 - The deb build image installs cargo-deb's own package (pinned, checked against its
   SHA-256) instead of compiling it.
 - `mise run release` publishes a tagged version on GitHub, with its packages and its part

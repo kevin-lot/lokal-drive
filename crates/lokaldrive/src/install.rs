@@ -630,33 +630,28 @@ mod tests {
         }
     }
 
-    /// The packages follow the crate version, given by `mise run package` (the spec's
-    /// Version, the deb integrations' dependency); a release adds an entry to the changelogs.
+    /// No file holds the version: it is the last git tag, which `mise run package` gives to
+    /// the spec's Version and to the deb integrations' dependency.
     #[test]
-    fn package_versions_follow_the_crate() {
+    fn package_versions_come_from_the_git_tag() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let version = env!("CARGO_PKG_VERSION");
+        assert_eq!(
+            env!("CARGO_PKG_VERSION"),
+            "0.0.0",
+            "a version in Cargo.toml"
+        );
         let spec = std::fs::read_to_string(root.join("packaging/rpm/lokaldrive.spec")).unwrap();
         assert!(
             spec.lines().any(|l| l
                 .split_whitespace()
                 .eq(["Version:", "%{lokaldrive_version}"])),
-            "the spec's Version does not come from Cargo.toml"
-        );
-        assert!(
-            spec.contains(&format!("- {version}-1\n")),
-            "no %changelog entry for {version}"
+            "the spec's Version does not come from the build"
         );
         let deb = std::fs::read_to_string(root.join("crates/lokaldrive/Cargo.toml")).unwrap();
         assert_eq!(
-            deb.matches("lokaldrive (= @VERSION@-1)").count(),
+            deb.matches("lokaldrive (= @VERSION@)").count(),
             2,
-            "the deb integrations' dependency does not come from Cargo.toml"
-        );
-        let changelog = std::fs::read_to_string(root.join("CHANGELOG.md")).unwrap();
-        assert!(
-            changelog.contains(&format!("## [{version}]")),
-            "no CHANGELOG.md entry for {version}"
+            "the deb integrations' dependency does not come from the build"
         );
     }
 

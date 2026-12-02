@@ -42,7 +42,11 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// HTTP client shared by OAuth and Drive calls. The user agent carries no personal data.
 pub fn http_client() -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
-        .user_agent(concat!("lokaldrive/", env!("CARGO_PKG_VERSION")))
+        // The package version (`mise run package`), from the last git tag.
+        .user_agent(format!(
+            "lokaldrive/{}",
+            option_env!("LOKALDRIVE_BUILD").unwrap_or("0.0.0")
+        ))
         .connect_timeout(std::time::Duration::from_secs(8))
         .timeout(std::time::Duration::from_secs(120))
         .build()?)

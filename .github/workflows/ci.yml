@@ -88,7 +88,10 @@ jobs:
     needs: [check, fuse]
     runs-on: ubuntu-latest
     steps:
+      # The whole history, tags included: the version is the last tag (git describe).
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       # Tasks only: the packages are built in a container, with the Rust of mise.toml.
       - uses: jdx/mise-action@v5
         with:
