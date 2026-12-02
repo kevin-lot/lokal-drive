@@ -46,6 +46,8 @@ the window's title).
 - The window froze while the daemon was busy: the state of each row is now read in the
   background, one batch at a time.
 - The window said "Lokal Drive is stopped" for a few seconds only, then hid it again.
+- While the service started, the window asked systemd for its state without waiting
+  asynchronously: a slow systemd froze it.
 - `lokaldrive status`, `pin`, `free` and `resume` waited forever when the daemon did not
   answer: they now give up after 30 seconds and say so.
 - An item moved to the file manager's trash, then restored from the Drive trash (the window

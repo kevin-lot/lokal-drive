@@ -20,7 +20,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use adw::prelude::*;
-use gtk::glib;
+use gtk::{gio, glib};
 
 use crate::availability::tr;
 use crate::daemon::{Daemon, Status, StatusError};
@@ -310,7 +310,7 @@ async fn start_daemon(ui: &Ui, daemon: &Daemon) -> Status {
             if let Ok(status) = daemon.status().await {
                 return status;
             }
-            if service_failed() {
+            if service_failed().await {
                 break;
             }
         }
@@ -322,17 +322,25 @@ async fn start_daemon(ui: &Ui, daemon: &Daemon) -> Status {
     }
 }
 
-/// Whether systemd gave up on the service, or waits to restart it after a failure.
-fn service_failed() -> bool {
-    Command::new("systemctl")
-        .args([
-            "--user",
-            "show",
-            "--property=ActiveState,SubState",
-            "lokaldrive",
-        ])
-        .output()
-        .is_ok_and(|out| failed_state(&String::from_utf8_lossy(&out.stdout)))
+/// Whether systemd gave up on the service, or waits to restart it after a failure. Asked
+/// without blocking the window: systemd can be slow to answer (a busy machine, a resume).
+async fn service_failed() -> bool {
+    let Ok(process) = gio::Subprocess::newv(
+        &[
+            "systemctl".as_ref(),
+            "--user".as_ref(),
+            "show".as_ref(),
+            "--property=ActiveState,SubState".as_ref(),
+            "lokaldrive".as_ref(),
+        ],
+        gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE,
+    ) else {
+        return false;
+    };
+    let Ok((Some(out), _)) = process.communicate_utf8_future(None).await else {
+        return false;
+    };
+    failed_state(&out)
 }
 
 /// Parses `systemctl show --property=ActiveState,SubState`.
