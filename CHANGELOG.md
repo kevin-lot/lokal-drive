@@ -18,6 +18,8 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 - Each supported Fedora release (44 and 45) gets its own RPMs and dnf repository
   (`rpm/<release>`): an RPM links to the libraries of its release. The `.repo` file changes:
   download it again.
+- `mise run check` also checks the order of the Rust code (`crates/order-check`): the items,
+  the struct fields, the enum variants and the match arms.
 - The test tasks start with `test-`, as their CI jobs: `mise run test-fuse` (was `fuse`) and
   `mise run test-install` (was `install-test`).
 - Scripts, CI steps and commands in the docs use long options (`--force`, not `-f`).

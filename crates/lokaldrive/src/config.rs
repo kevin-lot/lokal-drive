@@ -157,8 +157,8 @@ pub fn parse_size(text: &str) -> Result<u64> {
         .char_indices()
         .find(|(_, c)| c.is_ascii_alphabetic())
     {
-        Some((i, _)) => without_b.split_at(i),
         None => (without_b, ""),
+        Some((i, _)) => without_b.split_at(i),
     };
     let power = match unit {
         "" => 0,

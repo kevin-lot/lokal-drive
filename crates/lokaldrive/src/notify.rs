@@ -123,11 +123,11 @@ impl Notifier {
             )
             .await
         {
-            Ok(id) => Some(id),
             Err(e) => {
                 tracing::debug!("cannot show a notification: {e}");
                 None
             }
+            Ok(id) => Some(id),
         }
     }
 }
@@ -268,8 +268,8 @@ fn start_login(running: &mut Option<Child>) {
         .stdin(Stdio::null())
         .spawn()
     {
-        Ok(child) => *running = Some(child),
         Err(e) => tracing::warn!("cannot start `lokaldrive login`: {e}"),
+        Ok(child) => *running = Some(child),
     }
 }
 

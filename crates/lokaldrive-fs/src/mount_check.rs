@@ -12,8 +12,8 @@ use fuser::{
     OpenFlags, ReplyAttr, ReplyData, ReplyEntry, Request,
 };
 
-const FILE_NAME: &str = "check";
 const FILE_INO: INodeNo = INodeNo(2);
+const FILE_NAME: &str = "check";
 const PAYLOAD: &[u8] = b"lokaldrive FUSE mount check\n";
 const TTL: Duration = Duration::ZERO;
 

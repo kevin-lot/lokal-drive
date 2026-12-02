@@ -482,35 +482,9 @@ fn prompt_line(prompt: &str) -> Result<String> {
 
 async fn run(command: Command) -> Result<()> {
     match command {
-        Command::Login { client_id } => {
-            let client_secret = std::env::var(CLIENT_SECRET_VARIABLE).ok();
-            login(client_id, client_secret).await
-        }
-        Command::Logout => logout().await,
         Command::Account { json } => account(json).await,
-        Command::Setup {
-            mount_point,
-            read_only,
-        } => settings::setup(
-            &config::config_dir()?.join("config.toml"),
-            &std::path::absolute(&mount_point)?,
-            read_only,
-        ),
-        Command::Ls { long, path } => ls(long, &path).await,
-        Command::Mount { mount_point } => mount::run(daemon_client().await?, mount_point).await,
-        Command::Pin { paths } => set_pin(&paths, "pinned").await,
-        Command::Unpin { paths } => set_pin(&paths, "inherit").await,
+        Command::Doctor => doctor().await,
         Command::Free { paths } => set_pin(&paths, "online-only").await,
-        Command::Status => status().await,
-        Command::Resume { .. } => {
-            dbus::connect()
-                .await?
-                .confirm_deletions()
-                .await
-                .map_err(daemon_error)?;
-            println!("Pending deletions will be sent to the Drive trash.");
-            Ok(())
-        }
         Command::Install { no_start } => {
             let report = install::install(
                 &install::Layout::from_env()?,
@@ -523,19 +497,32 @@ async fn run(command: Command) -> Result<()> {
             print_report(&report);
             Ok(())
         }
-        Command::Uninstall => {
-            let report = install::uninstall(
-                &install::Layout::from_env()?,
-                &install::Options {
-                    copy_binary: false,
-                    gui_source: PathBuf::new(),
-                    systemctl: true,
-                },
-            )?;
-            print_report(&report);
+        Command::Login { client_id } => {
+            let client_secret = std::env::var(CLIENT_SECRET_VARIABLE).ok();
+            login(client_id, client_secret).await
+        }
+        Command::Logout => logout().await,
+        Command::Ls { long, path } => ls(long, &path).await,
+        Command::Mount { mount_point } => mount::run(daemon_client().await?, mount_point).await,
+        Command::Open { file } => install::open_link(&file),
+        Command::Pin { paths } => set_pin(&paths, "pinned").await,
+        Command::Resume { .. } => {
+            dbus::connect()
+                .await?
+                .confirm_deletions()
+                .await
+                .map_err(daemon_error)?;
+            println!("Pending deletions will be sent to the Drive trash.");
             Ok(())
         }
-        Command::Open { file } => install::open_link(&file),
+        Command::Setup {
+            mount_point,
+            read_only,
+        } => settings::setup(
+            &config::config_dir()?.join("config.toml"),
+            &std::path::absolute(&mount_point)?,
+            read_only,
+        ),
         Command::Start { open } => {
             // `Type=notify`: returns once the folder is mounted.
             install::systemctl(&["start", install::UNIT_NAME])?;
@@ -548,8 +535,21 @@ async fn run(command: Command) -> Result<()> {
             }
             Ok(())
         }
+        Command::Status => status().await,
         Command::Stop => install::systemctl(&["stop", install::UNIT_NAME]),
-        Command::Doctor => doctor().await,
+        Command::Uninstall => {
+            let report = install::uninstall(
+                &install::Layout::from_env()?,
+                &install::Options {
+                    copy_binary: false,
+                    gui_source: PathBuf::new(),
+                    systemctl: true,
+                },
+            )?;
+            print_report(&report);
+            Ok(())
+        }
+        Command::Unpin { paths } => set_pin(&paths, "inherit").await,
     }
 }
 

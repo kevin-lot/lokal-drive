@@ -25,22 +25,22 @@ use crate::notify::{Notifier, Snapshot};
 use crate::settings;
 use crate::tray;
 
+const ENOTCONN: i32 = 107;
+const FUSE_THREADS: usize = 8;
 /// Long kernel cache lifetime: remote changes are invalidated explicitly.
 const KERNEL_TTL: Duration = Duration::from_secs(3600);
-const FUSE_THREADS: usize = 8;
+/// The type of Lokal Drive's mounts in `/proc/self/mountinfo` (FUSE, subtype `lokaldrive`).
+const LOKALDRIVE_FS_TYPE: &str = "fuse.lokaldrive";
 const PINNED_DOWNLOADS: usize = 4;
 /// How often the pin keeper retries failed downloads (offline, quota…).
 const PIN_RETRY: Duration = Duration::from_secs(60);
-const ENOTCONN: i32 = 107;
-/// A file is uploaded once it has not been written for this long.
-const UPLOAD_IDLE: Duration = Duration::from_secs(2);
-/// How often the uploader retries changes that failed (offline, quota…).
-const UPLOAD_RETRY: Duration = Duration::from_secs(60);
 /// The quota is refreshed every this many polls.
 const QUOTA_EVERY: u32 = 20;
+/// A file is uploaded once it has not been written for this long.
+const UPLOAD_IDLE: Duration = Duration::from_secs(2);
 
-/// The type of Lokal Drive's mounts in `/proc/self/mountinfo` (FUSE, subtype `lokaldrive`).
-const LOKALDRIVE_FS_TYPE: &str = "fuse.lokaldrive";
+/// How often the uploader retries changes that failed (offline, quota…).
+const UPLOAD_RETRY: Duration = Duration::from_secs(60);
 
 /// The daemon side of the filesystem's requests.
 struct DaemonHooks {

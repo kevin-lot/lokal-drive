@@ -12,13 +12,13 @@ use crate::credentials::StoredCredentials;
 use crate::{Error, Result};
 
 pub const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
-const GOOGLE_APPS_PREFIX: &str = "application/vnd.google-apps.";
+/// Renew access tokens slightly before Google expires them.
+const EXPIRY_MARGIN: Duration = Duration::from_secs(60);
 const FILE_FIELDS: &str = "id,name,mimeType,size,modifiedTime,md5Checksum";
+const GOOGLE_APPS_PREFIX: &str = "application/vnd.google-apps.";
 const MAX_ATTEMPTS: u32 = 6;
 /// Attempts when the server cannot be reached at all.
 const MAX_CONNECT_ATTEMPTS: u32 = 2;
-/// Renew access tokens slightly before Google expires them.
-const EXPIRY_MARGIN: Duration = Duration::from_secs(60);
 
 /// Reads the stored credentials again (blocking), so a new `lokaldrive login` is picked up
 /// without restarting the daemon.

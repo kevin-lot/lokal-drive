@@ -9,20 +9,12 @@ use std::process::Command;
 
 use anyhow::{Context as _, Result, bail};
 
-pub const UNIT_NAME: &str = "lokaldrive.service";
-const DESKTOP_FILE: &str = "lokaldrive-open.desktop";
-/// Named after the window's application id, so the desktop shows the window under this entry.
-const LAUNCHER_FILE: &str = "org.lokaldrive.LokalDrive.desktop";
-/// The launcher's name before the window existed, removed on install.
-const OLD_LAUNCHER_FILE: &str = "lokaldrive.desktop";
 /// The window, installed next to `lokaldrive`.
 pub const GUI_PROGRAM: &str = "lokaldrive-gui";
-const MIME_TYPE: &str = "application/x-lokaldrive-link";
-const LINK_EXTENSIONS: &[&str] = &[
-    "gdoc", "gsheet", "gslides", "gdraw", "gform", "gjam", "gmap", "gsite", "glink",
-];
-/// One extension for Nautilus and Nemo: they share the API, not the module name.
-const FILE_MANAGER_EXTENSION: &str = include_str!("../integrations/filemanager.py");
+/// Program path in the packages.
+pub const SYSTEM_BIN: &str = "/usr/bin/lokaldrive";
+pub const UNIT_NAME: &str = "lokaldrive.service";
+const DESKTOP_FILE: &str = "lokaldrive-open.desktop";
 /// The extension's emblems, installed in the hicolor theme so every icon theme finds them.
 const EMBLEMS: [(&str, &str); 4] = [
     (
@@ -42,7 +34,6 @@ const EMBLEMS: [(&str, &str); 4] = [
         include_str!("../integrations/emblems/emblem-lokaldrive-online.svg"),
     ),
 ];
-
 const FILE_MANAGERS: &[FileManager] = &[
     FileManager {
         bindings: &[
@@ -71,11 +62,20 @@ const FILE_MANAGERS: &[FileManager] = &[
         program: "nemo",
     },
 ];
+/// One extension for Nautilus and Nemo: they share the API, not the module name.
+const FILE_MANAGER_EXTENSION: &str = include_str!("../integrations/filemanager.py");
+/// Named after the window's application id, so the desktop shows the window under this entry.
+const LAUNCHER_FILE: &str = "org.lokaldrive.LokalDrive.desktop";
+const LINK_EXTENSIONS: &[&str] = &[
+    "gdoc", "gsheet", "gslides", "gdraw", "gform", "gjam", "gmap", "gsite", "glink",
+];
 
+const MIME_TYPE: &str = "application/x-lokaldrive-link";
+
+/// The launcher's name before the window existed, removed on install.
+const OLD_LAUNCHER_FILE: &str = "lokaldrive.desktop";
 /// Unit installed by the RPM and deb packages.
 const SYSTEM_UNIT: &str = "/usr/lib/systemd/user/lokaldrive.service";
-/// Program path in the packages.
-pub const SYSTEM_BIN: &str = "/usr/bin/lokaldrive";
 
 /// Where each installed file goes.
 #[derive(Debug, Clone)]

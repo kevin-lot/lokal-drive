@@ -13,22 +13,22 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use crate::naming;
 use crate::remote::{NodeKind, RemoteChange, RemoteItem, google_doc_content, google_doc_extension};
 
-const NODE_COLUMNS: &str = "inode, file_id, parent_inode, name, local_name, kind, mime_type, \
-     size, modified_ns, created_ns, md5, version, shortcut_target, cached_key, pin, pinned, \
-     local_only, dirty_content, dirty_meta, base_key, ignored";
-
-/// SQL condition: the cached copy is missing or stale (mirrors [`Node::is_cached`]).
-const NOT_CURRENT: &str = "(cached_key IS NULL OR cached_key IS NOT COALESCE(md5, 'v' || version))";
-
-const SCHEMA_VERSION: i64 = 5;
-const META_CHANGE_TOKEN: &str = "changes_page_token";
-const META_LAST_FULL_SYNC: &str = "last_full_sync";
-const META_LOCAL_SEQ: &str = "local_seq";
 /// Prefix of placeholder IDs for items not on Drive yet.
 pub const LOCAL_ID_PREFIX: &str = "local-";
 
-pub type Inode = u64;
 pub const ROOT_INODE: Inode = 1;
+
+const META_CHANGE_TOKEN: &str = "changes_page_token";
+const META_LAST_FULL_SYNC: &str = "last_full_sync";
+const META_LOCAL_SEQ: &str = "local_seq";
+const NODE_COLUMNS: &str = "inode, file_id, parent_inode, name, local_name, kind, mime_type, \
+     size, modified_ns, created_ns, md5, version, shortcut_target, cached_key, pin, pinned, \
+     local_only, dirty_content, dirty_meta, base_key, ignored";
+/// SQL condition: the cached copy is missing or stale (mirrors [`Node::is_cached`]).
+const NOT_CURRENT: &str = "(cached_key IS NULL OR cached_key IS NOT COALESCE(md5, 'v' || version))";
+const SCHEMA_VERSION: i64 = 5;
+
+pub type Inode = u64;
 
 pub type Result<T> = std::result::Result<T, StoreError>;
 

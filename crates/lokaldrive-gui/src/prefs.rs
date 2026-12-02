@@ -12,9 +12,9 @@ use crate::availability::tr;
 use crate::daemon::{Daemon, Prefs};
 
 const GB: f64 = 1e9;
-const MB: f64 = 1e6;
 /// Choices for checking Drive for changes, in seconds.
 const INTERVALS: [u64; 5] = [15, 30, 60, 300, 900];
+const MB: f64 = 1e6;
 
 pub struct PrefsPage {
     apply: gtk::Button,
@@ -311,10 +311,10 @@ fn restart_service() {
         .args(["--user", "restart", "lokaldrive"])
         .spawn()
     {
+        Err(e) => eprintln!("cannot restart lokaldrive: {e}"),
         Ok(mut child) => {
             std::thread::spawn(move || child.wait());
         }
-        Err(e) => eprintln!("cannot restart lokaldrive: {e}"),
     }
 }
 

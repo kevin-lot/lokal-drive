@@ -31,15 +31,15 @@ pub const XATTR_PIN: &str = "user.lokaldrive.pin";
 /// Where the content is: `pinned`, `pinned-pending`, `cached` or `online`.
 pub const XATTR_STATE: &str = "user.lokaldrive.state";
 
-/// Readahead and maximum request size: large requests mean fewer round trips.
-const MAX_IO_BYTES: u32 = 1024 * 1024;
-const BLOCK_SIZE: u32 = 4096;
-const SHORTCUT_TTL: Duration = Duration::from_secs(1);
-/// Reads further than this ahead of a running download are fetched directly from Drive.
-const AHEAD_THRESHOLD: u64 = 8 << 20;
 /// Size of the blocks fetched directly from Drive.
 const AHEAD_BLOCK: u64 = 4 << 20;
+/// Reads further than this ahead of a running download are fetched directly from Drive.
+const AHEAD_THRESHOLD: u64 = 8 << 20;
+const BLOCK_SIZE: u32 = 4096;
+/// Readahead and maximum request size: large requests mean fewer round trips.
+const MAX_IO_BYTES: u32 = 1024 * 1024;
 const O_TRUNC: i32 = 0o1000;
+const SHORTCUT_TTL: Duration = Duration::from_secs(1);
 /// Reported capacity when the account has no quota.
 const UNLIMITED_BYTES: u64 = 1 << 50;
 
@@ -813,12 +813,6 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
             return reply.error(Errno::EBADF);
         };
         let data = match &*handle {
-            OpenFile::Memory(bytes) => {
-                let start = usize::try_from(offset).map_or(bytes.len(), |o| o.min(bytes.len()));
-                let end = start.saturating_add(size as usize).min(bytes.len());
-                Ok(bytes[start..end].to_vec())
-            }
-            OpenFile::Local(file) | OpenFile::Writable { file, .. } => read_at(file, offset, size),
             OpenFile::Downloading {
                 ahead,
                 file,
@@ -838,6 +832,12 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
                         .wait_until(end)
                         .and_then(|()| read_at(file, offset, size)),
                 }
+            }
+            OpenFile::Local(file) | OpenFile::Writable { file, .. } => read_at(file, offset, size),
+            OpenFile::Memory(bytes) => {
+                let start = usize::try_from(offset).map_or(bytes.len(), |o| o.min(bytes.len()));
+                let end = start.saturating_add(size as usize).min(bytes.len());
+                Ok(bytes[start..end].to_vec())
             }
         };
         match data {

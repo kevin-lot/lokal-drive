@@ -12,7 +12,8 @@ link to it from tracked files.
 - Lokal Drive's version is the last git tag `v<version>`: no file holds it (`Cargo.toml` says
   `0.0.0`). Only `mise-tasks/version` computes it, for the packages and for builds from source
   (`crates/lokaldrive/build.rs`, shared by `lokaldrive-gui`).
-- `mise run check` must pass before a commit. `mise run test-fuse` too when the FUSE layer or
+- `mise run check` must pass before a commit. It runs `crates/order-check`, which checks the
+  order of the items, fields, variants and match arms (not the arguments: check them by hand). `mise run test-fuse` too when the FUSE layer or
   the mount changes. `mise run test-install` runs only in a container or the CI.
 - `mise run install` needs sudo: the user runs it.
 - Never print or commit the Google login (`credentials.json`, the keyring entry), the OAuth

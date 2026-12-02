@@ -7,7 +7,7 @@
 
 ```bash
 mise install                # Rust, with clippy and rustfmt
-mise run check              # format, clippy, tests (also the file manager extension)
+mise run check              # format, order, clippy, tests (also the file manager extension)
 mise run test-fuse          # real FUSE mounts and the full daemon (needs fuse3, dbus)
 mise run package rpm        # or deb: packages, built in a container (packaging/out)
 mise run install            # install the last packages and restart the service (sudo)

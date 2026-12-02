@@ -19,10 +19,10 @@ use crate::store::{ApplyOutcome, Node, Store, StoreError};
 
 /// Failures and conflicts kept for `status`.
 const MAX_REPORTED: usize = 20;
-/// Uploads and deletions in flight at once: each is mostly network latency.
-const PARALLEL: usize = 8;
 /// Longest wait for a burst of writes to settle before uploading what is already idle.
 const MAX_SETTLE: Duration = Duration::from_secs(10);
+/// Uploads and deletions in flight at once: each is mostly network latency.
+const PARALLEL: usize = 8;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UploadReport {

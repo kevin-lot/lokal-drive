@@ -8,6 +8,7 @@ use crate::remote::FOLDER_MIME;
 use crate::testing::{ROOT_ID, item};
 
 // Names and folders of the property tests of the naming rules.
+const FOLDERS: usize = 3; // root + 2 fixed folders
 const NAMES: &[&str] = &[
     "a.txt",
     "a (2).txt",
@@ -18,7 +19,6 @@ const NAMES: &[&str] = &[
     ".x",
     "a/b",
 ];
-const FOLDERS: usize = 3; // root + 2 fixed folders
 
 const PDF: &str = "application/pdf";
 

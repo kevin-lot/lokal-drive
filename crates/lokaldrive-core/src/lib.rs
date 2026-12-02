@@ -7,10 +7,9 @@ pub mod pins;
 pub mod remote;
 pub mod store;
 pub mod sync;
-pub mod upload;
-
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod upload;
 
 pub use remote::{NodeKind, RemoteChange, RemoteDrive, RemoteError, RemoteItem};
 pub use store::{

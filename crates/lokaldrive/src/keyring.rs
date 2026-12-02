@@ -14,10 +14,10 @@ use std::sync::{Arc, Mutex};
 use futures_util::StreamExt as _;
 use lokaldrive_gdrive::{CredentialSource, CredentialStore, Error};
 
-/// The desktop's secret service.
-const SECRET_SERVICE: &str = "org.freedesktop.secrets";
 /// Shown by `status` and the window while the session's keyring has not appeared yet.
 pub const WAITING: &str = "waiting for the session's keyring";
+/// The desktop's secret service.
+const SECRET_SERVICE: &str = "org.freedesktop.secrets";
 
 /// The login for the Drive client: from `file` when it exists (no desktop), else from the
 /// keyring once `present`; an error meanwhile, so the client simply tries again later.
