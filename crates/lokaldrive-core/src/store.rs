@@ -648,6 +648,20 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// `inode` and everything below it.
+    pub fn subtree(&self, inode: Inode) -> Result<Vec<Inode>> {
+        let mut stmt = self.conn.prepare_cached(
+            "WITH RECURSIVE sub(inode) AS (
+                 SELECT ?1
+                 UNION ALL
+                 SELECT n.inode FROM nodes n JOIN sub ON n.parent_inode = sub.inode
+             )
+             SELECT inode FROM sub",
+        )?;
+        let rows = stmt.query_map([inode], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Sets the explicit pin of `inode`. Settings inside it are reset, as on Windows: pinning
     /// or freeing a folder applies to everything it contains.
     pub fn set_pin(&mut self, inode: Inode, pin: Pin) -> Result<()> {

@@ -522,6 +522,35 @@ fn the_file_manager_trash_is_the_drive_trash() {
     assert_eq!(m.ls(""), ["Documents"]);
 }
 
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_download_still_running_lands_in_the_desktop_trash() {
+    // The download is held after its first chunk while the file goes to the trash.
+    let gate = Arc::new(tokio::sync::Semaphore::new(1));
+    let mut drive = FakeDrive::default();
+    drive.chunk_gate = Some(Arc::clone(&gate));
+    drive.create_file(ROOT_ID, "notes.txt", b"first, then the rest");
+    let m = Mounted::writable(drive);
+    let open = fs::File::open(m.path("notes.txt")).unwrap();
+
+    fs::create_dir_all(m.path(".Trash-1000/files")).unwrap();
+    let release = {
+        let gate = Arc::clone(&gate);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            gate.add_permits(64);
+        })
+    };
+    fs::rename(m.path("notes.txt"), m.path(".Trash-1000/files/notes.txt")).unwrap();
+    // The move waited for the download: the trash copy is whole at once.
+    assert_eq!(
+        read(&m.path(".Trash-1000/files/notes.txt")),
+        b"first, then the rest"
+    );
+    release.join().unwrap();
+    drop(open);
+}
+
 /// `EXDEV` on Linux.
 const fn libc_exdev() -> i32 {
     18

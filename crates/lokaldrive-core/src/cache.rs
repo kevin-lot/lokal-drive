@@ -357,6 +357,26 @@ impl<R: RemoteDrive> Downloads<R> {
         }
     }
 
+    /// Lets the running downloads of `inodes` finish, even without readers (FUSE worker
+    /// threads only). A reader can have all its bytes before its download is renamed into
+    /// place: content about to become local must wait for that. A failed download leaves
+    /// the content absent, as if it was never downloaded.
+    pub fn settle_blocking(&self, inodes: &[Inode]) {
+        let running: Vec<Arc<Transfer>> = {
+            let inflight = self.inflight();
+            inodes
+                .iter()
+                .filter_map(|inode| inflight.get(inode).cloned())
+                .collect()
+        };
+        for transfer in running {
+            transfer.keep.store(true, Ordering::SeqCst);
+            if let Err(e) = self.handle.block_on(transfer.finished()) {
+                tracing::warn!(inode = transfer.inode, "download not finished: {e}");
+            }
+        }
+    }
+
     /// [`Self::ensure_cached`] for FUSE worker threads (outside the async runtime).
     pub fn ensure_cached_blocking(self: &Arc<Self>, node: &Node) -> Result<(), CacheError> {
         self.handle.block_on(self.ensure_cached(node))
@@ -649,6 +669,32 @@ mod tests {
         file.read_exact_at(&mut tail, 12).unwrap();
         assert_eq!(&tail, b"cdef");
         f.wait_done("big");
+    }
+
+    #[test]
+    fn settling_lets_a_download_without_readers_finish() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(1));
+        let mut drive = FakeDrive::default();
+        drive.chunk_gate = Some(Arc::clone(&gate));
+        let f = fixture(drive, &[("a", b"0123456789")], 1 << 20);
+        let node = f.node("a");
+        // The reader goes away: without settling, the download is cancelled after 50 ms.
+        drop(f.downloads.open(&node).unwrap());
+        let release = {
+            let gate = Arc::clone(&gate);
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                gate.add_permits(8);
+            })
+        };
+        f.downloads.settle_blocking(&[node.inode, 999]);
+        release.join().unwrap();
+        assert_eq!(
+            fs::read(f.downloads.blob_path(node.inode)).unwrap(),
+            b"0123456789"
+        );
+        // Nothing to wait for: returns at once.
+        f.downloads.settle_blocking(&[node.inode]);
     }
 
     #[test]

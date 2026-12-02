@@ -736,6 +736,18 @@ fn pinned_content_tracking_and_eviction_exclusion() {
 }
 
 #[test]
+fn a_subtree_holds_a_folder_and_all_its_content() {
+    let store = pinned_tree();
+    let inode = |id| node(&store, id).inode;
+    let mut subtree = store.subtree(inode("docs")).unwrap();
+    subtree.sort_unstable();
+    let mut expected = vec![inode("docs"), inode("sub"), inode("deep"), inode("top")];
+    expected.sort_unstable();
+    assert_eq!(subtree, expected);
+    assert_eq!(store.subtree(inode("top")).unwrap(), [inode("top")]);
+}
+
+#[test]
 fn resolve_and_unknown_nodes() {
     let mut store = pinned_tree();
     assert_eq!(store.resolve(&[]).unwrap().unwrap().inode, ROOT_INODE);

@@ -522,6 +522,7 @@ impl<R: RemoteDrive> LokalFs<R> {
                 return Err(Errno::EINVAL);
             }
         }
+        self.settle_before_trash(&src, newparent)?;
         let dst = self.child(newparent, OsStr::new(newname)).ok();
         match dst {
             None => self
@@ -566,6 +567,24 @@ impl<R: RemoteDrive> LokalFs<R> {
             },
         }
         self.local_changed(src.inode);
+        Ok(())
+    }
+
+    /// A move to the desktop trash makes the contents local: downloads still running under
+    /// `src` must land first, or the trash copies would have no content.
+    fn settle_before_trash(&self, src: &Node, newparent: INodeNo) -> Result<(), Errno> {
+        let inodes = {
+            let store = self.store();
+            let into_trash = store
+                .get(newparent.0)
+                .map_err(|e| internal(&e))?
+                .is_some_and(|parent| parent.ignored);
+            if src.ignored || !into_trash {
+                return Ok(());
+            }
+            store.subtree(src.inode).map_err(|e| internal(&e))?
+        };
+        self.shared.downloads.settle_blocking(&inodes);
         Ok(())
     }
 

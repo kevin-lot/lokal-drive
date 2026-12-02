@@ -49,6 +49,8 @@ title).
 
 ### Fixed
 
+- A file moved to the desktop trash while its download was ending could not be opened
+  there (input/output error). The move now waits for the download to end.
 - After the daemon was killed (crash, watchdog), the next start could fail with "Transport
   endpoint is not connected" instead of clearing the dead mount, and systemd kept retrying.
 - Stopping while files were open in the folder (a video player, a shell) ended in an error
