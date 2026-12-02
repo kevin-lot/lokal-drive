@@ -16,6 +16,8 @@ on:
   workflow_dispatch:
 
 permissions:
+  # deploy-pages v5 reads the artifact of this run through the Actions API.
+  actions: read
   contents: read
   id-token: write
   pages: write
