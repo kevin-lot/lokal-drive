@@ -34,91 +34,14 @@ pub struct PrefsPage {
 }
 
 impl PrefsPage {
-    #[allow(clippy::too_many_lines)] // the linear layout of the page, mostly texts
     pub fn new(
         daemon: &Daemon,
         toasts: &adw::ToastOverlay,
         window: &adw::ApplicationWindow,
     ) -> Rc<Self> {
-        let cache = spin_row(
-            tr("Temporary copies (GB)", "Copies temporaires (Go)"),
-            tr(
-                "Files opened recently; the oldest go first. Kept files do not count.",
-                "Fichiers ouverts récemment ; les plus anciens partent en premier. Les fichiers gardés ne comptent pas.",
-            ),
-            1.0..=10_000.0,
-        );
-        let thumbnails = spin_row(
-            tr(
-                "Previews of online files (MB)",
-                "Aperçus des fichiers en ligne (Mo)",
-            ),
-            tr(
-                "Largest file a preview may download; 0: never",
-                "Plus gros fichier qu'un aperçu peut télécharger ; 0 : jamais",
-            ),
-            0.0..=10_000.0,
-        );
-        let device = adw::PreferencesGroup::builder()
-            .title(tr("On this device", "Sur cet appareil"))
-            .build();
-        device.add(&cache);
-        device.add(&thumbnails);
-
-        let labels: Vec<String> = INTERVALS.iter().map(|s| interval_label(*s)).collect();
-        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
-        let interval = adw::ComboRow::builder()
-            .title(tr(
-                "Check Drive for changes every",
-                "Vérifier les changements sur Drive toutes les",
-            ))
-            .model(&gtk::StringList::new(&labels))
-            .build();
-        let max_delete = spin_row(
-            tr(
-                "Deletions sent without asking",
-                "Suppressions envoyées sans demander",
-            ),
-            tr(
-                "More at once wait for your confirmation in the Status tab",
-                "Au-delà, elles attendent votre confirmation dans l'onglet État",
-            ),
-            1.0..=100_000.0,
-        );
-        let sync = adw::PreferencesGroup::builder()
-            .title(tr("Sync", "Synchronisation"))
-            .build();
-        sync.add(&interval);
-        sync.add(&max_delete);
-
-        let folder = adw::ActionRow::builder()
-            .title(tr("Drive folder", "Dossier Drive"))
-            .build();
-        let choose = gtk::Button::builder()
-            .label(tr("Change…", "Changer…"))
-            .valign(gtk::Align::Center)
-            .build();
-        folder.add_suffix(&choose);
-        let writing = adw::SwitchRow::builder()
-            .title(tr(
-                "Send local changes to Drive",
-                "Envoyer les modifications locales sur Drive",
-            ))
-            .subtitle(tr(
-                "Off: the folder is read-only",
-                "Désactivé : le dossier est en lecture seule",
-            ))
-            .build();
-        let mount = adw::PreferencesGroup::builder()
-            .title(tr("Folder", "Dossier"))
-            .description(tr(
-                "Changing these restarts Lokal Drive: the folder is mounted again. Nothing is downloaded again.",
-                "Les changer redémarre Lokal Drive : le dossier est monté à nouveau. Rien n'est téléchargé à nouveau.",
-            ))
-            .build();
-        mount.add(&folder);
-        mount.add(&writing);
-
+        let (device, cache, thumbnails) = device_group();
+        let (sync, interval, max_delete) = sync_group();
+        let (mount, folder, choose, writing) = folder_group();
         let page = adw::PreferencesPage::builder().vexpand(true).build();
         page.add(&device);
         page.add(&sync);
@@ -294,6 +217,102 @@ impl PrefsPage {
 }
 
 /// A number entry with steps of 1 (10 with Page Up/Down).
+/// "On this device": the size of the temporary copies and of the previews.
+fn device_group() -> (adw::PreferencesGroup, adw::SpinRow, adw::SpinRow) {
+    let cache = spin_row(
+        tr("Temporary copies (GB)", "Copies temporaires (Go)"),
+        tr(
+            "Files opened recently; the oldest go first. Kept files do not count.",
+            "Fichiers ouverts récemment ; les plus anciens partent en premier. Les fichiers gardés ne comptent pas.",
+        ),
+        1.0..=10_000.0,
+    );
+    let thumbnails = spin_row(
+        tr(
+            "Previews of online files (MB)",
+            "Aperçus des fichiers en ligne (Mo)",
+        ),
+        tr(
+            "Largest file a preview may download; 0: never",
+            "Plus gros fichier qu'un aperçu peut télécharger ; 0 : jamais",
+        ),
+        0.0..=10_000.0,
+    );
+    let group = adw::PreferencesGroup::builder()
+        .title(tr("On this device", "Sur cet appareil"))
+        .build();
+    group.add(&cache);
+    group.add(&thumbnails);
+    (group, cache, thumbnails)
+}
+
+/// "Sync": how often Drive is checked, and the safety limit on deletions.
+fn sync_group() -> (adw::PreferencesGroup, adw::ComboRow, adw::SpinRow) {
+    let labels: Vec<String> = INTERVALS.iter().map(|s| interval_label(*s)).collect();
+    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let interval = adw::ComboRow::builder()
+        .title(tr(
+            "Check Drive for changes every",
+            "Vérifier les changements sur Drive toutes les",
+        ))
+        .model(&gtk::StringList::new(&labels))
+        .build();
+    let max_delete = spin_row(
+        tr(
+            "Deletions sent without asking",
+            "Suppressions envoyées sans demander",
+        ),
+        tr(
+            "More at once wait for your confirmation in the Status tab",
+            "Au-delà, elles attendent votre confirmation dans l'onglet État",
+        ),
+        1.0..=100_000.0,
+    );
+    let group = adw::PreferencesGroup::builder()
+        .title(tr("Sync", "Synchronisation"))
+        .build();
+    group.add(&interval);
+    group.add(&max_delete);
+    (group, interval, max_delete)
+}
+
+/// "Folder": where the Drive is mounted and whether it is writable (both need a restart).
+fn folder_group() -> (
+    adw::PreferencesGroup,
+    adw::ActionRow,
+    gtk::Button,
+    adw::SwitchRow,
+) {
+    let folder = adw::ActionRow::builder()
+        .title(tr("Drive folder", "Dossier Drive"))
+        .build();
+    let choose = gtk::Button::builder()
+        .label(tr("Change…", "Changer…"))
+        .valign(gtk::Align::Center)
+        .build();
+    folder.add_suffix(&choose);
+    let writing = adw::SwitchRow::builder()
+        .title(tr(
+            "Send local changes to Drive",
+            "Envoyer les modifications locales sur Drive",
+        ))
+        .subtitle(tr(
+            "Off: the folder is read-only",
+            "Désactivé : le dossier est en lecture seule",
+        ))
+        .build();
+    let group = adw::PreferencesGroup::builder()
+        .title(tr("Folder", "Dossier"))
+        .description(tr(
+            "Changing these restarts Lokal Drive: the folder is mounted again. Nothing is downloaded again.",
+            "Les changer redémarre Lokal Drive : le dossier est monté à nouveau. Rien n'est téléchargé à nouveau.",
+        ))
+        .build();
+    group.add(&folder);
+    group.add(&writing);
+    (group, folder, choose, writing)
+}
+
 fn spin_row(title: &str, subtitle: &str, range: std::ops::RangeInclusive<f64>) -> adw::SpinRow {
     adw::SpinRow::builder()
         .title(title)

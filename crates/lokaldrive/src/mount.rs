@@ -57,7 +57,6 @@ impl Hooks for DaemonHooks {
     }
 }
 
-#[allow(clippy::too_many_lines)] // the linear start-up and main loop of the daemon
 pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()> {
     let config_path = config::config_dir()?.join("config.toml");
     let config = Config::load(&config_path)?;
@@ -65,204 +64,76 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
         Some(path) => path,
         None => config.mount_point()?,
     };
-    let poll_interval = config.poll_interval()?;
     let full_resync_interval = config.full_resync_interval()?;
-    let cache_max_bytes = config.cache_max_bytes()?;
     let writable = !config.read_only;
 
-    // Claim the bus name first: a second daemon must fail before touching anything.
-    let bus = zbus::Connection::session()
-        .await
-        .context("cannot reach the D-Bus session bus")?;
-    // Exclusive ownership, without stealing it from a running daemon.
-    let already_running = "Lokal Drive is already running (see `lokaldrive status`)";
-    match bus
-        .request_name_with_flags(dbus::BUS_NAME, RequestNameFlags::DO_NOT_QUEUE)
-        .await
-    {
-        Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => {}
-        Ok(_) | Err(zbus::Error::NameTaken) => bail!(already_running),
-        Err(e) => return Err(e).context("cannot register on the D-Bus session bus"),
-    }
-
+    let bus = claim_bus_name().await?;
     prepare_mount_point(&mount_point)?;
-    let data_dir = config::data_dir()?;
-    std::fs::create_dir_all(&data_dir)?;
-    let store = Store::open(&data_dir.join("state.db")).context("cannot open the local state")?;
-    let store = Arc::new(Mutex::new(store));
     let remote = Arc::new(client);
-
-    let initialised = store.lock().expect("store").is_initialised()?;
-    if !initialised {
-        println!("First start: listing My Drive (this can take a while)…");
-        // Minutes on a large Drive: keep systemd's start timeout from expiring meanwhile.
-        let started = std::time::Instant::now();
-        let keepalive = tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(Duration::from_secs(30));
-            loop {
-                ticker.tick().await;
-                let status = format!(
-                    "first start: listing My Drive ({}s)",
-                    started.elapsed().as_secs()
-                );
-                systemd(&[
-                    sd_notify::NotifyState::ExtendTimeoutUsec(90_000_000),
-                    sd_notify::NotifyState::Status(&status),
-                ]);
-            }
-        });
-        let listed = initial_sync(&*remote, &store).await;
-        keepalive.abort();
-        listed?;
-    }
-    let count = store.lock().expect("store").attached_count()?;
-    println!("{count} items known.");
-
-    let downloads = Arc::new(Downloads::new(
-        Arc::clone(&remote),
-        Arc::clone(&store),
-        config::cache_dir()?.join("blobs"),
-        cache_max_bytes,
-        tokio::runtime::Handle::current(),
-    )?);
-    // The budget may have shrunk since the last run.
-    if let Err(e) = downloads.evict(0) {
-        tracing::warn!("cannot trim the cache: {e}");
-    }
-    let keeper = Arc::new(PinKeeper::new(
-        Arc::clone(&store),
-        Arc::clone(&downloads),
-        PINNED_DOWNLOADS,
-    ));
-    let uploader = writable.then(|| {
-        Arc::new(Uploader::new(
-            Arc::clone(&remote),
-            Arc::clone(&store),
-            Arc::clone(&downloads),
-            UploaderConfig {
-                idle: UPLOAD_IDLE,
-                max_delete: config.safety.max_delete,
-                device: device_name(),
-            },
-        ))
-    });
-    let quota = Arc::new(Mutex::new(None));
-    let sync_state = Arc::new(Mutex::new(SyncState {
-        online: true,
-        ..SyncState::default()
-    }));
+    let store = open_state(&remote).await?;
+    let parts = Parts::new(remote, store, &config)?;
     // Changed live by the preferences.
-    let poll_interval_secs = Arc::new(AtomicU64::new(poll_interval.as_secs()));
+    let poll_interval_secs = Arc::new(AtomicU64::new(config.poll_interval()?.as_secs()));
     let thumbnail_max_bytes = Arc::new(AtomicU64::new(config.thumbnail_max_bytes()?));
     let settings = Arc::new(settings::Live {
         config_path,
-        downloads: Arc::clone(&downloads),
+        downloads: Arc::clone(&parts.downloads),
         mount_point: mount_point.clone(),
         poll_interval_secs: Arc::clone(&poll_interval_secs),
         thumbnail_max_bytes: Arc::clone(&thumbnail_max_bytes),
-        uploader: uploader.clone(),
+        uploader: parts.uploader.clone(),
         writable,
     });
-    bus.object_server()
-        .at(
-            dbus::OBJECT_PATH,
-            Api {
-                keeper: Arc::clone(&keeper),
-                uploader: uploader.clone(),
-                quota: Arc::clone(&quota),
-                store: Arc::clone(&store),
-                sync: Arc::clone(&sync_state),
-                mount_point: mount_point.clone(),
-                remote: Arc::clone(&remote),
-                settings,
-            },
-        )
-        .await?;
+    parts.serve(&bus, &mount_point, settings).await?;
 
-    let owner = std::fs::metadata(&mount_point)?;
-    let fs = LokalFs::new(
-        Arc::clone(&store),
-        downloads,
-        FsOptions {
-            ttl: KERNEL_TTL,
-            uid: std::os::unix::fs::MetadataExt::uid(&owner),
-            gid: std::os::unix::fs::MetadataExt::gid(&owner),
-            writable,
-            thumbnail_max_bytes,
-        },
-        Arc::new(DaemonHooks {
-            keeper: Arc::clone(&keeper),
-            uploader: uploader.clone(),
-        }),
-    );
+    let fs = parts.filesystem(&mount_point, thumbnail_max_bytes, writable)?;
     let invalidator = fs.invalidator();
-    let mut fuse_config = fuser::Config::default();
-    fuse_config.mount_options.extend([
-        fuser::MountOption::FSName("lokaldrive".to_owned()),
-        fuser::MountOption::Subtype("lokaldrive".to_owned()),
-        access(writable).0,
-        fuser::MountOption::NoAtime,
-        fuser::MountOption::NoDev,
-        fuser::MountOption::NoSuid,
-        fuser::MountOption::DefaultPermissions,
-    ]);
-    fuse_config.n_threads = Some(FUSE_THREADS);
-    let session = fuser::spawn_mount(fs, &mount_point, &fuse_config)
-        .with_context(|| format!("cannot mount {}", mount_point.display()))?;
+    let session = mount(fs, &mount_point, writable)?;
     let notifier = session.notifier();
-    println!(
-        "My Drive is mounted {} at {} (Ctrl+C to unmount).",
-        access(writable).1,
-        mount_point.display()
-    );
-
     systemd(&[
         sd_notify::NotifyState::Ready,
         sd_notify::NotifyState::Status(&format!("mounted at {}", mount_point.display())),
     ]);
-    let watchdog_task = sd_notify::watchdog_enabled().map(|period| {
-        // Pinged from the async runtime: a stuck runtime gets the daemon restarted.
-        tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(period / 2);
-            loop {
-                ticker.tick().await;
-                systemd(&[sd_notify::NotifyState::Watchdog]);
-            }
-        })
-    });
     let notifier_for_eject = Notifier::new(&bus).await;
-    let notify_task = tokio::spawn(notify_loop(
-        Notifier::new(&bus).await,
-        Arc::clone(&keeper),
-        uploader.clone(),
-        Arc::clone(&sync_state),
-    ));
-    let tray_task = tokio::spawn(tray::run(tray::Sources {
-        keeper: Arc::clone(&keeper),
-        mount_point: mount_point.clone(),
-        store: Arc::clone(&store),
-        sync: Arc::clone(&sync_state),
-        uploader: uploader.clone(),
-    }));
-
-    let keeper_task = tokio::spawn(Arc::clone(&keeper).run(PIN_RETRY));
-    let uploader_task = uploader.as_ref().map(|uploader| {
+    // Stopped with the daemon. The uploader's pending changes are in the local state: they
+    // are sent at the next start.
+    let mut tasks = vec![
+        tokio::spawn(notify_loop(
+            Notifier::new(&bus).await,
+            Arc::clone(&parts.keeper),
+            parts.uploader.clone(),
+            Arc::clone(&parts.sync),
+        ))
+        .abort_handle(),
+        tokio::spawn(tray::run(tray::Sources {
+            keeper: Arc::clone(&parts.keeper),
+            mount_point: mount_point.clone(),
+            store: Arc::clone(&parts.store),
+            sync: Arc::clone(&parts.sync),
+            uploader: parts.uploader.clone(),
+        }))
+        .abort_handle(),
+        tokio::spawn(Arc::clone(&parts.keeper).run(PIN_RETRY)).abort_handle(),
+    ];
+    tasks.extend(spawn_watchdog().map(|task| task.abort_handle()));
+    tasks.extend(parts.uploader.as_ref().map(|uploader| {
         let invalidator = invalidator.clone();
         let notifier = notifier.clone();
         tokio::spawn(Arc::clone(uploader).run(UPLOAD_RETRY, move |outcome| {
             // Conflict copies renamed local files: the kernel must forget the old names.
             invalidator.apply(&notifier, &outcome);
         }))
-    });
+        .abort_handle()
+    }));
     // In its own task so that a long full resync never delays shutdown.
     let sync_task = tokio::spawn(sync_loop(SyncLoop {
-        remote,
-        store,
-        quota,
-        state: sync_state,
+        remote: parts.remote,
+        store: parts.store,
+        quota: parts.quota,
+        state: parts.sync,
         invalidator,
         notifier,
-        keeper,
+        keeper: parts.keeper,
         poll_interval_secs,
         full_resync_interval,
     }));
@@ -279,14 +150,7 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
     };
 
     systemd(&[sd_notify::NotifyState::Stopping]);
-    keeper_task.abort();
-    notify_task.abort();
-    tray_task.abort();
-    if let Some(task) = watchdog_task {
-        task.abort();
-    }
-    if let Some(task) = uploader_task {
-        // Pending changes are in the local state: they are sent at the next start.
+    for task in &tasks {
         task.abort();
     }
     if ejected {
@@ -302,6 +166,213 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
         return Ok(());
     }
     drop(bus);
+    unmount(session, &mount_point).await
+}
+
+/// What runs inside the daemon, shared by the filesystem, the D-Bus interface, the tray icon
+/// and the loops.
+struct Parts {
+    downloads: Arc<Downloads<DriveClient>>,
+    keeper: Arc<PinKeeper<DriveClient>>,
+    quota: Arc<Mutex<Option<Quota>>>,
+    remote: Arc<DriveClient>,
+    store: Arc<Mutex<Store>>,
+    sync: Arc<Mutex<SyncState>>,
+    /// `None` when mounted read-only.
+    uploader: Option<Arc<Uploader<DriveClient>>>,
+}
+
+impl Parts {
+    fn new(remote: Arc<DriveClient>, store: Arc<Mutex<Store>>, config: &Config) -> Result<Self> {
+        let downloads = Arc::new(Downloads::new(
+            Arc::clone(&remote),
+            Arc::clone(&store),
+            config::cache_dir()?.join("blobs"),
+            config.cache_max_bytes()?,
+            tokio::runtime::Handle::current(),
+        )?);
+        // The budget may have shrunk since the last run.
+        if let Err(e) = downloads.evict(0) {
+            tracing::warn!("cannot trim the cache: {e}");
+        }
+        let keeper = Arc::new(PinKeeper::new(
+            Arc::clone(&store),
+            Arc::clone(&downloads),
+            PINNED_DOWNLOADS,
+        ));
+        let uploader = (!config.read_only).then(|| {
+            Arc::new(Uploader::new(
+                Arc::clone(&remote),
+                Arc::clone(&store),
+                Arc::clone(&downloads),
+                UploaderConfig {
+                    idle: UPLOAD_IDLE,
+                    max_delete: config.safety.max_delete,
+                    device: device_name(),
+                },
+            ))
+        });
+        Ok(Self {
+            downloads,
+            keeper,
+            quota: Arc::default(),
+            remote,
+            store,
+            sync: Arc::new(Mutex::new(SyncState {
+                online: true,
+                ..SyncState::default()
+            })),
+            uploader,
+        })
+    }
+
+    /// Publishes the D-Bus interface (`org.lokaldrive.Daemon1`).
+    async fn serve(
+        &self,
+        bus: &zbus::Connection,
+        mount_point: &Path,
+        settings: Arc<settings::Live>,
+    ) -> Result<()> {
+        let api = Api {
+            keeper: Arc::clone(&self.keeper),
+            uploader: self.uploader.clone(),
+            quota: Arc::clone(&self.quota),
+            store: Arc::clone(&self.store),
+            sync: Arc::clone(&self.sync),
+            mount_point: mount_point.to_owned(),
+            remote: Arc::clone(&self.remote),
+            settings,
+        };
+        bus.object_server().at(dbus::OBJECT_PATH, api).await?;
+        Ok(())
+    }
+
+    /// The filesystem to mount at `mount_point`, owned by the folder's owner.
+    fn filesystem(
+        &self,
+        mount_point: &Path,
+        thumbnail_max_bytes: Arc<AtomicU64>,
+        writable: bool,
+    ) -> Result<LokalFs<DriveClient>> {
+        let owner = std::fs::metadata(mount_point)?;
+        Ok(LokalFs::new(
+            Arc::clone(&self.store),
+            Arc::clone(&self.downloads),
+            FsOptions {
+                ttl: KERNEL_TTL,
+                uid: std::os::unix::fs::MetadataExt::uid(&owner),
+                gid: std::os::unix::fs::MetadataExt::gid(&owner),
+                writable,
+                thumbnail_max_bytes,
+            },
+            Arc::new(DaemonHooks {
+                keeper: Arc::clone(&self.keeper),
+                uploader: self.uploader.clone(),
+            }),
+        ))
+    }
+}
+
+/// Claims the daemon's bus name, first: a second daemon must fail before touching anything.
+/// Exclusive ownership, without stealing it from a running daemon.
+async fn claim_bus_name() -> Result<zbus::Connection> {
+    let bus = zbus::Connection::session()
+        .await
+        .context("cannot reach the D-Bus session bus")?;
+    match bus
+        .request_name_with_flags(dbus::BUS_NAME, RequestNameFlags::DO_NOT_QUEUE)
+        .await
+    {
+        Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => Ok(bus),
+        Ok(_) | Err(zbus::Error::NameTaken) => {
+            bail!("Lokal Drive is already running (see `lokaldrive status`)")
+        }
+        Err(e) => Err(e).context("cannot register on the D-Bus session bus"),
+    }
+}
+
+/// The local state of the Drive, listed in full at the first start.
+async fn open_state(remote: &DriveClient) -> Result<Arc<Mutex<Store>>> {
+    let data_dir = config::data_dir()?;
+    std::fs::create_dir_all(&data_dir)?;
+    let store = Store::open(&data_dir.join("state.db")).context("cannot open the local state")?;
+    let store = Arc::new(Mutex::new(store));
+    let initialised = store.lock().expect("store").is_initialised()?;
+    if !initialised {
+        first_listing(remote, &store).await?;
+    }
+    let count = store.lock().expect("store").attached_count()?;
+    println!("{count} items known.");
+    Ok(store)
+}
+
+/// Lists the whole Drive: minutes on a large one, so systemd's start timeout is pushed back
+/// meanwhile.
+async fn first_listing(remote: &DriveClient, store: &Mutex<Store>) -> Result<()> {
+    println!("First start: listing My Drive (this can take a while)…");
+    let started = std::time::Instant::now();
+    let keepalive = tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(30));
+        loop {
+            ticker.tick().await;
+            let status = format!(
+                "first start: listing My Drive ({}s)",
+                started.elapsed().as_secs()
+            );
+            systemd(&[
+                sd_notify::NotifyState::ExtendTimeoutUsec(90_000_000),
+                sd_notify::NotifyState::Status(&status),
+            ]);
+        }
+    });
+    let listed = initial_sync(remote, store).await;
+    keepalive.abort();
+    Ok(listed?)
+}
+
+/// Mounts `fs` at `mount_point`, served by its own threads.
+fn mount(
+    fs: impl fuser::Filesystem + 'static,
+    mount_point: &Path,
+    writable: bool,
+) -> Result<fuser::BackgroundSession> {
+    let mut fuse_config = fuser::Config::default();
+    fuse_config.mount_options.extend([
+        fuser::MountOption::FSName("lokaldrive".to_owned()),
+        fuser::MountOption::Subtype("lokaldrive".to_owned()),
+        access(writable).0,
+        fuser::MountOption::NoAtime,
+        fuser::MountOption::NoDev,
+        fuser::MountOption::NoSuid,
+        fuser::MountOption::DefaultPermissions,
+    ]);
+    fuse_config.n_threads = Some(FUSE_THREADS);
+    let session = fuser::spawn_mount(fs, mount_point, &fuse_config)
+        .with_context(|| format!("cannot mount {}", mount_point.display()))?;
+    println!(
+        "My Drive is mounted {} at {} (Ctrl+C to unmount).",
+        access(writable).1,
+        mount_point.display()
+    );
+    Ok(session)
+}
+
+/// Pings systemd's watchdog from the async runtime, when enabled: a stuck runtime gets the
+/// daemon restarted.
+fn spawn_watchdog() -> Option<tokio::task::JoinHandle<()>> {
+    sd_notify::watchdog_enabled().map(|period| {
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(period / 2);
+            loop {
+                ticker.tick().await;
+                systemd(&[sd_notify::NotifyState::Watchdog]);
+            }
+        })
+    })
+}
+
+/// Unmounts at the end of a normal stop; files still open are detached.
+async fn unmount(session: fuser::BackgroundSession, mount_point: &Path) -> Result<()> {
     println!("Unmounting…");
     let unmounted = tokio::task::spawn_blocking(move || lokaldrive_fs::unmount(session))
         .await?

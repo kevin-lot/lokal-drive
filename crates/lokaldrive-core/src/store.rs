@@ -1441,7 +1441,6 @@ fn ensure_root(tx: &Transaction<'_>, root_id: &str) -> Result<()> {
 }
 
 /// Inserts or updates an item, assigning or keeping its local name per `PLAN.md` §5.1.
-#[allow(clippy::too_many_lines)] // one linear sequence of SQL statements
 fn upsert(tx: &Transaction<'_>, item: &RemoteItem, outcome: &mut ApplyOutcome) -> Result<()> {
     if is_tombstoned(tx, &item.id)? {
         // Deleted locally, trash pending: do not bring it back.
@@ -1452,117 +1451,156 @@ fn upsert(tx: &Transaction<'_>, item: &RemoteItem, outcome: &mut ApplyOutcome) -
     if existing.as_ref().is_some_and(|n| n.inode == ROOT_INODE) {
         return Ok(());
     }
-    let parent_file_id = item.parents.first();
-    let parent_inode = match parent_file_id {
-        Some(p) => inode_of_directory(tx, p)?,
-        None => None,
-    };
-    let kind = item.kind();
-    let size = match kind {
-        NodeKind::GoogleDoc => google_doc_content(&item.id).len() as u64,
-        NodeKind::Directory | NodeKind::Shortcut => 0,
-        NodeKind::File => item.size.unwrap_or(0),
-    };
-    let base = base_name_for(&item.name, kind, &item.mime_type);
-
+    let incoming = Incoming::new(tx, item)?;
     let inode = match &existing {
-        None => {
-            tx.execute(
-                "INSERT INTO nodes (file_id, parent_file_id, parent_inode, name, base_name, kind, \
-                 mime_type, size, modified_ns, created_ns, md5, version, shortcut_target) \
-                 VALUES (?1, ?2, ?3, ?4, ?13, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                params![
-                    item.id,
-                    parent_file_id,
-                    parent_inode,
-                    item.name,
-                    kind.to_db(),
-                    item.mime_type,
-                    size,
-                    to_ns(item.modified),
-                    to_ns(item.created),
-                    item.md5,
-                    item.version,
-                    item.shortcut_target,
-                    base,
-                ],
-            )?;
-            let inode: Inode = tx.last_insert_rowid().try_into().expect("positive rowid");
-            if let Some(parent) = parent_inode {
-                assign_name(tx, inode, parent, &base, outcome)?;
-                outcome.invalidate(Invalidation::Inode(parent));
-            }
-            refresh_pinned(tx, inode)?;
-            inode
-        }
-        Some(old) => {
-            // Pending local renames and moves win over remote ones.
-            let keep_local_meta = old.dirty_meta;
-            // Pending local content wins: keep its size and time, only track the remote state.
-            let keep_local_content = old.has_local_content();
-            let relocated =
-                !keep_local_meta && (old.parent_inode != parent_inode || old.base_name() != base);
-            if relocated {
-                if let (Some(parent), Some(name)) = (old.parent_inode, &old.local_name) {
-                    outcome.invalidate(Invalidation::Entry {
-                        parent,
-                        name: name.clone(),
-                    });
-                    outcome.invalidate(Invalidation::Inode(parent));
-                }
-                tx.execute(
-                    "UPDATE nodes SET local_name = NULL, parent_inode = ?2 WHERE inode = ?1",
-                    params![old.inode, parent_inode],
-                )?;
-            }
-            tx.execute(
-                "UPDATE nodes SET kind = ?2, mime_type = ?3, created_ns = ?4, md5 = ?5, \
-                 version = ?6, shortcut_target = ?7 WHERE inode = ?1",
-                params![
-                    old.inode,
-                    kind.to_db(),
-                    item.mime_type,
-                    to_ns(item.created),
-                    item.md5,
-                    item.version,
-                    item.shortcut_target,
-                ],
-            )?;
-            if !keep_local_meta {
-                tx.execute(
-                    "UPDATE nodes SET parent_file_id = ?2, name = ?3, base_name = ?4 \
-                     WHERE inode = ?1",
-                    params![old.inode, parent_file_id, item.name, base],
-                )?;
-            }
-            if !keep_local_content {
-                tx.execute(
-                    "UPDATE nodes SET size = ?2, modified_ns = ?3 WHERE inode = ?1",
-                    params![old.inode, size, to_ns(item.modified)],
-                )?;
-            }
-            if relocated {
-                if let Some(parent) = parent_inode {
-                    assign_name(tx, old.inode, parent, &base, outcome)?;
-                    outcome.invalidate(Invalidation::Inode(parent));
-                }
-                refresh_pinned(tx, old.inode)?;
-            }
-            let content_changed = !keep_local_content
-                && (old.md5 != item.md5
-                    || old.version != item.version
-                    || old.size != size
-                    || old.modified != from_ns(to_ns(item.modified)));
-            if content_changed {
-                outcome.invalidate(Invalidation::Inode(old.inode));
-            }
-            old.inode
-        }
+        None => insert_new(tx, &incoming, outcome)?,
+        Some(old) => update_known(tx, old, &incoming, outcome)?,
     };
-    if kind == NodeKind::Directory {
+    if incoming.kind == NodeKind::Directory {
         adopt_orphans(tx, inode, &item.id, outcome)?;
     }
     Ok(())
+}
+
+/// A Drive item as the store records it.
+struct Incoming<'a> {
+    base: String,
+    item: &'a RemoteItem,
+    kind: NodeKind,
+    parent_file_id: Option<&'a String>,
+    /// `None` while the parent folder is unknown: detached until it arrives.
+    parent_inode: Option<Inode>,
+    size: u64,
+}
+
+impl<'a> Incoming<'a> {
+    fn new(tx: &Transaction<'_>, item: &'a RemoteItem) -> Result<Self> {
+        let parent_file_id = item.parents.first();
+        let parent_inode = match parent_file_id {
+            Some(p) => inode_of_directory(tx, p)?,
+            None => None,
+        };
+        let kind = item.kind();
+        let size = match kind {
+            NodeKind::GoogleDoc => google_doc_content(&item.id).len() as u64,
+            NodeKind::Directory | NodeKind::Shortcut => 0,
+            NodeKind::File => item.size.unwrap_or(0),
+        };
+        Ok(Self {
+            base: base_name_for(&item.name, kind, &item.mime_type),
+            item,
+            kind,
+            parent_file_id,
+            parent_inode,
+            size,
+        })
+    }
+}
+
+/// An item seen for the first time.
+fn insert_new(
+    tx: &Transaction<'_>,
+    incoming: &Incoming<'_>,
+    outcome: &mut ApplyOutcome,
+) -> Result<Inode> {
+    let item = incoming.item;
+    tx.execute(
+        "INSERT INTO nodes (file_id, parent_file_id, parent_inode, name, base_name, kind, \
+         mime_type, size, modified_ns, created_ns, md5, version, shortcut_target) \
+         VALUES (?1, ?2, ?3, ?4, ?13, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![
+            item.id,
+            incoming.parent_file_id,
+            incoming.parent_inode,
+            item.name,
+            incoming.kind.to_db(),
+            item.mime_type,
+            incoming.size,
+            to_ns(item.modified),
+            to_ns(item.created),
+            item.md5,
+            item.version,
+            item.shortcut_target,
+            incoming.base,
+        ],
+    )?;
+    let inode: Inode = tx.last_insert_rowid().try_into().expect("positive rowid");
+    if let Some(parent) = incoming.parent_inode {
+        assign_name(tx, inode, parent, &incoming.base, outcome)?;
+        outcome.invalidate(Invalidation::Inode(parent));
+    }
+    refresh_pinned(tx, inode)?;
+    Ok(inode)
+}
+
+/// An item already known: renamed, moved or edited on Drive, unless local changes wait.
+fn update_known(
+    tx: &Transaction<'_>,
+    old: &Node,
+    incoming: &Incoming<'_>,
+    outcome: &mut ApplyOutcome,
+) -> Result<Inode> {
+    let item = incoming.item;
+    // Pending local renames and moves win over remote ones.
+    let keep_local_meta = old.dirty_meta;
+    // Pending local content wins: keep its size and time, only track the remote state.
+    let keep_local_content = old.has_local_content();
+    let relocated = !keep_local_meta
+        && (old.parent_inode != incoming.parent_inode || old.base_name() != incoming.base);
+    if relocated {
+        if let (Some(parent), Some(name)) = (old.parent_inode, &old.local_name) {
+            outcome.invalidate(Invalidation::Entry {
+                parent,
+                name: name.clone(),
+            });
+            outcome.invalidate(Invalidation::Inode(parent));
+        }
+        tx.execute(
+            "UPDATE nodes SET local_name = NULL, parent_inode = ?2 WHERE inode = ?1",
+            params![old.inode, incoming.parent_inode],
+        )?;
+    }
+    tx.execute(
+        "UPDATE nodes SET kind = ?2, mime_type = ?3, created_ns = ?4, md5 = ?5, \
+         version = ?6, shortcut_target = ?7 WHERE inode = ?1",
+        params![
+            old.inode,
+            incoming.kind.to_db(),
+            item.mime_type,
+            to_ns(item.created),
+            item.md5,
+            item.version,
+            item.shortcut_target,
+        ],
+    )?;
+    if !keep_local_meta {
+        tx.execute(
+            "UPDATE nodes SET parent_file_id = ?2, name = ?3, base_name = ?4 WHERE inode = ?1",
+            params![old.inode, incoming.parent_file_id, item.name, incoming.base],
+        )?;
+    }
+    if !keep_local_content {
+        tx.execute(
+            "UPDATE nodes SET size = ?2, modified_ns = ?3 WHERE inode = ?1",
+            params![old.inode, incoming.size, to_ns(item.modified)],
+        )?;
+    }
+    if relocated {
+        if let Some(parent) = incoming.parent_inode {
+            assign_name(tx, old.inode, parent, &incoming.base, outcome)?;
+            outcome.invalidate(Invalidation::Inode(parent));
+        }
+        refresh_pinned(tx, old.inode)?;
+    }
+    let content_changed = !keep_local_content
+        && (old.md5 != item.md5
+            || old.version != item.version
+            || old.size != incoming.size
+            || old.modified != from_ns(to_ns(item.modified)));
+    if content_changed {
+        outcome.invalidate(Invalidation::Inode(old.inode));
+    }
+    Ok(old.inode)
 }
 
 /// Removes an item; the children of a removed folder become detached, ready to be adopted
