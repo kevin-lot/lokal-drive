@@ -72,6 +72,25 @@ impl State {
     }
 }
 
+/// What the tray reads, every few seconds.
+pub struct Sources {
+    pub keeper: Arc<PinKeeper<DriveClient>>,
+    pub mount_point: PathBuf,
+    pub store: Arc<Mutex<Store>>,
+    pub sync: Arc<Mutex<SyncState>>,
+    pub uploader: Option<Arc<Uploader<DriveClient>>>,
+}
+
+/// Starts `command` and reaps it in the background.
+fn spawn(mut command: Command) {
+    match command.spawn() {
+        Ok(mut child) => {
+            std::thread::spawn(move || child.wait());
+        }
+        Err(e) => tracing::warn!("cannot start {command:?}: {e}"),
+    }
+}
+
 struct Tray {
     fr: bool,
     mount_point: PathBuf,
@@ -96,16 +115,6 @@ impl Tray {
 
     fn t(&self, en: &str, fr: &str) -> String {
         pick(self.fr, en, fr).to_owned()
-    }
-}
-
-/// Starts `command` and reaps it in the background.
-fn spawn(mut command: Command) {
-    match command.spawn() {
-        Ok(mut child) => {
-            std::thread::spawn(move || child.wait());
-        }
-        Err(e) => tracing::warn!("cannot start {command:?}: {e}"),
     }
 }
 
@@ -175,15 +184,6 @@ impl ksni::Tray for Tray {
             .into(),
         ]
     }
-}
-
-/// What the tray reads, every few seconds.
-pub struct Sources {
-    pub keeper: Arc<PinKeeper<DriveClient>>,
-    pub mount_point: PathBuf,
-    pub store: Arc<Mutex<Store>>,
-    pub sync: Arc<Mutex<SyncState>>,
-    pub uploader: Option<Arc<Uploader<DriveClient>>>,
 }
 
 /// Shows the icon and keeps it up to date; without a tray host, it just logs it once.

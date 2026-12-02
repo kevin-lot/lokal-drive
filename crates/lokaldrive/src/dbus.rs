@@ -73,14 +73,6 @@ pub struct Api {
     pub settings: Arc<crate::settings::Live>,
 }
 
-fn failed(error: impl std::fmt::Display) -> fdo::Error {
-    fdo::Error::Failed(error.to_string())
-}
-
-fn unix_secs(time: SystemTime) -> u64 {
-    time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
-
 impl Api {
     /// Maps an absolute path inside the mount to its inode.
     fn resolve(&self, path: &str) -> fdo::Result<Inode> {
@@ -261,6 +253,14 @@ impl Api {
             .map_err(|e| fdo::Error::Failed(e.to_string()))?;
         serde_json::to_string(&status).map_err(|e| fdo::Error::Failed(e.to_string()))
     }
+}
+
+fn failed(error: impl std::fmt::Display) -> fdo::Error {
+    fdo::Error::Failed(error.to_string())
+}
+
+fn unix_secs(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 #[proxy(

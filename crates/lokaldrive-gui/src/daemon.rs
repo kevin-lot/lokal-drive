@@ -42,6 +42,39 @@ pub struct Status {
     pub upload_failures: Vec<(String, String)>,
 }
 
+impl Status {
+    #[must_use]
+    pub fn attention(&self) -> Attention {
+        Attention {
+            conflicts: self.conflicts.clone(),
+            deletions_paused: self.deletions_paused,
+            pin_failures: self.pin_failures.clone(),
+            upload_failures: self.upload_failures.clone(),
+        }
+    }
+
+    /// Google revoked the login (7 days in Testing mode).
+    #[must_use]
+    pub fn login_expired(&self) -> bool {
+        self.last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("invalid_grant"))
+    }
+
+    /// The daemon is mounted but waits for the session's keyring to read the login.
+    #[must_use]
+    pub fn waiting_for_keyring(&self) -> bool {
+        self.last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("waiting for the session's keyring"))
+    }
+
+    #[must_use]
+    pub fn pending(&self) -> u64 {
+        self.pending_uploads + self.pending_renames + self.pending_deletions + self.pending_folders
+    }
+}
+
 /// The preferences, as the daemon's `Settings` gives them. Sizes in bytes (decimal units in
 /// `config.toml`), the interval in seconds.
 #[derive(Debug, Default, Clone, Deserialize, PartialEq, Eq, Serialize)]
@@ -90,39 +123,6 @@ impl Attention {
             + usize::from(self.deletions_paused.is_some())
             + self.pin_failures.len()
             + self.upload_failures.len()
-    }
-}
-
-impl Status {
-    #[must_use]
-    pub fn attention(&self) -> Attention {
-        Attention {
-            conflicts: self.conflicts.clone(),
-            deletions_paused: self.deletions_paused,
-            pin_failures: self.pin_failures.clone(),
-            upload_failures: self.upload_failures.clone(),
-        }
-    }
-
-    /// Google revoked the login (7 days in Testing mode).
-    #[must_use]
-    pub fn login_expired(&self) -> bool {
-        self.last_error
-            .as_deref()
-            .is_some_and(|e| e.contains("invalid_grant"))
-    }
-
-    /// The daemon is mounted but waits for the session's keyring to read the login.
-    #[must_use]
-    pub fn waiting_for_keyring(&self) -> bool {
-        self.last_error
-            .as_deref()
-            .is_some_and(|e| e.contains("waiting for the session's keyring"))
-    }
-
-    #[must_use]
-    pub fn pending(&self) -> u64 {
-        self.pending_uploads + self.pending_renames + self.pending_deletions + self.pending_folders
     }
 }
 

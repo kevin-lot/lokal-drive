@@ -43,45 +43,6 @@ const EMBLEMS: [(&str, &str); 4] = [
     ),
 ];
 
-/// File managers with an integration: program, Python bindings package hints, and where the
-/// bindings library lives (to tell whether they are installed).
-struct FileManager {
-    program: &'static str,
-    host: &'static str,
-    label: &'static str,
-    install_hint: &'static str,
-    bindings: &'static [&'static str],
-}
-
-const FILE_MANAGERS: &[FileManager] = &[
-    FileManager {
-        program: "nautilus",
-        host: "nautilus",
-        label: "Nautilus (GNOME Files)",
-        install_hint: "`sudo dnf install nautilus-python` (Fedora) or \
-                       `sudo apt install python3-nautilus` (Debian, Ubuntu), then `nautilus -q`",
-        bindings: &[
-            "/usr/lib64/nautilus/extensions-4/libnautilus-python.so",
-            "/usr/lib/nautilus/extensions-4/libnautilus-python.so",
-            "/usr/lib/x86_64-linux-gnu/nautilus/extensions-4/libnautilus-python.so",
-            "/usr/lib/aarch64-linux-gnu/nautilus/extensions-4/libnautilus-python.so",
-        ],
-    },
-    FileManager {
-        program: "nemo",
-        host: "nemo",
-        label: "Nemo (Cinnamon Files)",
-        install_hint: "`sudo dnf install nemo-python` (Fedora) or \
-                       `sudo apt install nemo-python` (Debian, Ubuntu, Mint), then `nemo -q`",
-        bindings: &[
-            "/usr/lib64/nemo/extensions-3.0/libnemo-python.so",
-            "/usr/lib/nemo/extensions-3.0/libnemo-python.so",
-            "/usr/lib/x86_64-linux-gnu/nemo/extensions-3.0/libnemo-python.so",
-            "/usr/lib/aarch64-linux-gnu/nemo/extensions-3.0/libnemo-python.so",
-        ],
-    },
-];
-
 /// Where each installed file goes.
 #[derive(Debug, Clone)]
 pub struct Layout {
@@ -127,6 +88,42 @@ impl Layout {
             data,
         })
     }
+}
+
+const FILE_MANAGERS: &[FileManager] = &[
+    FileManager {
+        program: "nautilus",
+        host: "nautilus",
+        label: "Nautilus (GNOME Files)",
+        install_hint: "`sudo dnf install nautilus-python` (Fedora) or \
+                       `sudo apt install python3-nautilus` (Debian, Ubuntu), then `nautilus -q`",
+        bindings: &[
+            "/usr/lib64/nautilus/extensions-4/libnautilus-python.so",
+            "/usr/lib/nautilus/extensions-4/libnautilus-python.so",
+            "/usr/lib/x86_64-linux-gnu/nautilus/extensions-4/libnautilus-python.so",
+            "/usr/lib/aarch64-linux-gnu/nautilus/extensions-4/libnautilus-python.so",
+        ],
+    },
+    FileManager {
+        program: "nemo",
+        host: "nemo",
+        label: "Nemo (Cinnamon Files)",
+        install_hint: "`sudo dnf install nemo-python` (Fedora) or \
+                       `sudo apt install nemo-python` (Debian, Ubuntu, Mint), then `nemo -q`",
+        bindings: &[
+            "/usr/lib64/nemo/extensions-3.0/libnemo-python.so",
+            "/usr/lib/nemo/extensions-3.0/libnemo-python.so",
+            "/usr/lib/x86_64-linux-gnu/nemo/extensions-3.0/libnemo-python.so",
+            "/usr/lib/aarch64-linux-gnu/nemo/extensions-3.0/libnemo-python.so",
+        ],
+    },
+];
+
+/// What `install` did, step by step.
+#[derive(Debug, Default)]
+pub struct Report {
+    pub done: Vec<String>,
+    pub hints: Vec<String>,
 }
 
 /// The systemd user unit: one service replaces the mount, bisync and timer units of rclone.
@@ -214,13 +211,6 @@ pub fn launcher_entry(gui: &Path) -> String {
     )
 }
 
-/// What `install` did, step by step.
-#[derive(Debug, Default)]
-pub struct Report {
-    pub done: Vec<String>,
-    pub hints: Vec<String>,
-}
-
 pub struct Options {
     /// Run `systemctl --user` (enable and start the service).
     pub systemctl: bool,
@@ -237,6 +227,16 @@ impl Options {
         let exe = std::env::current_exe().context("cannot locate this program")?;
         Ok(exe.with_file_name(GUI_PROGRAM))
     }
+}
+
+/// File managers with an integration: program, Python bindings package hints, and where the
+/// bindings library lives (to tell whether they are installed).
+struct FileManager {
+    program: &'static str,
+    host: &'static str,
+    label: &'static str,
+    install_hint: &'static str,
+    bindings: &'static [&'static str],
 }
 
 /// Unit installed by the RPM and deb packages.

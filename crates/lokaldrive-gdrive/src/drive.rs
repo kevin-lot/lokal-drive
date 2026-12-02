@@ -55,41 +55,6 @@ pub(crate) fn de_opt_u64<'de, D: serde::Deserializer<'de>>(
         .transpose()
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct FileList {
-    #[serde(default)]
-    files: Vec<DriveFile>,
-    next_page_token: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ApiErrorBody {
-    error: ApiError,
-}
-
-#[derive(Debug, Deserialize)]
-struct ApiError {
-    message: String,
-    #[serde(default)]
-    errors: Vec<ApiErrorDetail>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ApiErrorDetail {
-    reason: String,
-}
-
-struct AccessToken {
-    value: String,
-    expires_at: Instant,
-}
-
-/// Reads the stored credentials again (blocking), so a new `lokaldrive login` is picked up
-/// without restarting the daemon.
-pub type CredentialSource =
-    Arc<dyn Fn() -> Result<Option<StoredCredentials>> + Send + Sync + 'static>;
-
 /// Authenticated Drive client. Cheap to share behind an `Arc`.
 pub struct DriveClient {
     http: reqwest::Client,
@@ -460,6 +425,41 @@ impl DriveClient {
         }
         Ok(current)
     }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FileList {
+    #[serde(default)]
+    files: Vec<DriveFile>,
+    next_page_token: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ApiErrorBody {
+    error: ApiError,
+}
+
+#[derive(Debug, Deserialize)]
+struct ApiError {
+    message: String,
+    #[serde(default)]
+    errors: Vec<ApiErrorDetail>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ApiErrorDetail {
+    reason: String,
+}
+
+/// Reads the stored credentials again (blocking), so a new `lokaldrive login` is picked up
+/// without restarting the daemon.
+pub type CredentialSource =
+    Arc<dyn Fn() -> Result<Option<StoredCredentials>> + Send + Sync + 'static>;
+
+struct AccessToken {
+    value: String,
+    expires_at: Instant,
 }
 
 fn is_retryable(status: u16, body: Option<&ApiErrorBody>) -> bool {

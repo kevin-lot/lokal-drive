@@ -77,41 +77,6 @@ pub struct FsOptions {
     pub thumbnail_max_bytes: Arc<AtomicU64>,
 }
 
-/// State shared between the filesystem and the change poller.
-struct Shared<R> {
-    store: Arc<Mutex<Store>>,
-    downloads: Arc<Downloads<R>>,
-    /// Content key last served for each inode: reopening identical content keeps the kernel
-    /// page cache.
-    served: Mutex<HashMap<Inode, String>>,
-    quota: Mutex<Option<Quota>>,
-}
-
-impl<R> Shared<R> {
-    fn served(&self) -> MutexGuard<'_, HashMap<Inode, String>> {
-        self.served.lock().expect("served mutex poisoned")
-    }
-}
-
-#[allow(clippy::large_enum_variant)] // handles live behind an Arc, one per open file
-enum OpenFile {
-    Local(File),
-    Downloading {
-        file: File,
-        transfer: Reader,
-        size: u64,
-        node: Node,
-        /// Last block fetched directly from Drive, for reads far ahead of the download.
-        ahead: Mutex<Option<(u64, Vec<u8>)>>,
-    },
-    Memory(Vec<u8>),
-    /// Opened for writing: the local copy itself.
-    Writable {
-        file: File,
-        inode: Inode,
-    },
-}
-
 pub struct LokalFs<R> {
     shared: Arc<Shared<R>>,
     options: FsOptions,
@@ -120,50 +85,6 @@ pub struct LokalFs<R> {
     mounted_at: SystemTime,
     handles: Mutex<HashMap<u64, Arc<OpenFile>>>,
     next_fh: AtomicU64,
-}
-
-/// Lets the change poller invalidate kernel caches after the filesystem is mounted.
-pub struct Invalidator<R> {
-    shared: Arc<Shared<R>>,
-}
-
-impl<R> Clone for Invalidator<R> {
-    fn clone(&self) -> Self {
-        Self {
-            shared: Arc::clone(&self.shared),
-        }
-    }
-}
-
-impl<R: RemoteDrive> Invalidator<R> {
-    /// Applies the effects of remote changes: kernel invalidations and cache cleanup.
-    ///
-    /// Must not be called from a FUSE request handler (the kernel may wait on this daemon).
-    pub fn apply(&self, notifier: &Notifier, outcome: &ApplyOutcome) {
-        for invalidation in &outcome.invalidations {
-            let result = match invalidation {
-                Invalidation::Entry { parent, name } => {
-                    notifier.inval_entry(INodeNo(*parent), OsStr::new(name))
-                }
-                Invalidation::Inode(inode) => {
-                    self.shared.served().remove(inode);
-                    notifier.inval_inode(INodeNo(*inode), 0, 0)
-                }
-            };
-            // ENOENT only means the kernel had nothing cached.
-            if let Err(e) = result
-                && e.kind() != io::ErrorKind::NotFound
-            {
-                tracing::debug!(?invalidation, "kernel invalidation failed: {e}");
-            }
-        }
-        self.shared.downloads.drop_blobs(&outcome.dropped_blobs);
-    }
-
-    /// Storage quota reported by `statfs` (`df`).
-    pub fn set_quota(&self, quota: Quota) {
-        *self.shared.quota.lock().expect("quota mutex poisoned") = Some(quota);
-    }
 }
 
 impl<R: RemoteDrive> LokalFs<R> {
@@ -346,74 +267,6 @@ impl<R: RemoteDrive> LokalFs<R> {
             }
         }
     }
-}
-
-/// `to` relative to the directory `from` (both as components from the root).
-fn relative_path(from: &[String], to: &[String]) -> String {
-    let common = from.iter().zip(to).take_while(|(a, b)| a == b).count();
-    let mut parts: Vec<&str> = vec![".."; from.len() - common];
-    parts.extend(to[common..].iter().map(String::as_str));
-    if parts.is_empty() {
-        return ".".to_owned();
-    }
-    parts.join("/")
-}
-
-/// Programs that read files on their own, without the user asking for a file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BackgroundReader {
-    /// Thumbnail generators: allowed to download small files only.
-    Thumbnailer,
-    /// Desktop search indexers: never trigger a download (they would fetch the whole Drive).
-    Indexer,
-}
-
-/// Classifies the process behind a request. Reads the program name from the command line:
-/// `comm` is truncated to 15 bytes.
-fn background_reader(pid: u32) -> Option<BackgroundReader> {
-    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
-    let program = cmdline.split(|b| *b == 0).next().unwrap_or_default();
-    let name = program.rsplit(|b| *b == b'/').next().unwrap_or_default();
-    classify_program(&String::from_utf8_lossy(name))
-}
-
-fn classify_program(program: &str) -> Option<BackgroundReader> {
-    if program.contains("thumbnail") || program == "tumblerd" {
-        return Some(BackgroundReader::Thumbnailer);
-    }
-    let indexer = ["baloo", "localsearch", "tracker-extract", "tracker-miner"]
-        .iter()
-        .any(|prefix| program.starts_with(prefix));
-    indexer.then_some(BackgroundReader::Indexer)
-}
-
-/// Availability of a node's content, as exposed in [`XATTR_STATE`].
-fn content_state(node: &Node) -> &'static str {
-    let local = match node.kind {
-        NodeKind::File => node.is_cached(),
-        // Link files are generated locally; folders and shortcuts have no content of their own.
-        NodeKind::GoogleDoc | NodeKind::Directory | NodeKind::Shortcut => true,
-    };
-    match (node.pinned, local) {
-        (true, true) => "pinned",
-        (true, false) => "pinned-pending",
-        (false, true) if node.kind == NodeKind::File => "cached",
-        _ => "online",
-    }
-}
-
-/// Answers an xattr request with `value`, following the size-probe protocol.
-fn reply_xattr(reply: ReplyXattr, size: u32, value: &[u8]) {
-    let Ok(len) = u32::try_from(value.len()) else {
-        return reply.error(Errno::ERANGE);
-    };
-    if size == 0 {
-        return reply.size(len);
-    }
-    if len > size {
-        return reply.error(Errno::ERANGE);
-    }
-    reply.data(value);
 }
 
 impl<R: RemoteDrive> LokalFs<R> {
@@ -672,42 +525,6 @@ impl<R: RemoteDrive> LokalFs<R> {
         self.local_changed(node.inode);
         Ok(())
     }
-}
-
-fn io_errno(error: &io::Error) -> Errno {
-    tracing::warn!("local I/O error: {error}");
-    error.raw_os_error().map_or(Errno::EIO, Errno::from_i32)
-}
-
-fn store_errno(error: &StoreError) -> Errno {
-    match error {
-        StoreError::NameTaken => Errno::EEXIST,
-        StoreError::UnknownNode(_) => Errno::ENOENT,
-        // Like moving to another filesystem: `mv` and file managers copy instead.
-        StoreError::InTrash => Errno::EXDEV,
-        other => internal(other),
-    }
-}
-
-fn internal(error: &dyn std::fmt::Display) -> Errno {
-    tracing::error!("store error: {error}");
-    Errno::EIO
-}
-
-/// Reads up to `size` bytes at `offset`, looping over short reads.
-fn read_at(file: &File, offset: u64, size: u32) -> io::Result<Vec<u8>> {
-    let mut buf = vec![0; size as usize];
-    let mut filled = 0;
-    while filled < buf.len() {
-        match file.read_at(&mut buf[filled..], offset + filled as u64) {
-            Ok(0) => break,
-            Ok(n) => filled += n,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e),
-        }
-    }
-    buf.truncate(filled);
-    Ok(buf)
 }
 
 impl<R: RemoteDrive> Filesystem for LokalFs<R> {
@@ -1268,6 +1085,189 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         };
         reply.statfs(blocks, free, free, files, 0, BLOCK_SIZE, 255, BLOCK_SIZE);
     }
+}
+
+/// Lets the change poller invalidate kernel caches after the filesystem is mounted.
+pub struct Invalidator<R> {
+    shared: Arc<Shared<R>>,
+}
+
+impl<R> Clone for Invalidator<R> {
+    fn clone(&self) -> Self {
+        Self {
+            shared: Arc::clone(&self.shared),
+        }
+    }
+}
+
+impl<R: RemoteDrive> Invalidator<R> {
+    /// Applies the effects of remote changes: kernel invalidations and cache cleanup.
+    ///
+    /// Must not be called from a FUSE request handler (the kernel may wait on this daemon).
+    pub fn apply(&self, notifier: &Notifier, outcome: &ApplyOutcome) {
+        for invalidation in &outcome.invalidations {
+            let result = match invalidation {
+                Invalidation::Entry { parent, name } => {
+                    notifier.inval_entry(INodeNo(*parent), OsStr::new(name))
+                }
+                Invalidation::Inode(inode) => {
+                    self.shared.served().remove(inode);
+                    notifier.inval_inode(INodeNo(*inode), 0, 0)
+                }
+            };
+            // ENOENT only means the kernel had nothing cached.
+            if let Err(e) = result
+                && e.kind() != io::ErrorKind::NotFound
+            {
+                tracing::debug!(?invalidation, "kernel invalidation failed: {e}");
+            }
+        }
+        self.shared.downloads.drop_blobs(&outcome.dropped_blobs);
+    }
+
+    /// Storage quota reported by `statfs` (`df`).
+    pub fn set_quota(&self, quota: Quota) {
+        *self.shared.quota.lock().expect("quota mutex poisoned") = Some(quota);
+    }
+}
+
+/// State shared between the filesystem and the change poller.
+struct Shared<R> {
+    store: Arc<Mutex<Store>>,
+    downloads: Arc<Downloads<R>>,
+    /// Content key last served for each inode: reopening identical content keeps the kernel
+    /// page cache.
+    served: Mutex<HashMap<Inode, String>>,
+    quota: Mutex<Option<Quota>>,
+}
+
+impl<R> Shared<R> {
+    fn served(&self) -> MutexGuard<'_, HashMap<Inode, String>> {
+        self.served.lock().expect("served mutex poisoned")
+    }
+}
+
+#[allow(clippy::large_enum_variant)] // handles live behind an Arc, one per open file
+enum OpenFile {
+    Local(File),
+    Downloading {
+        file: File,
+        transfer: Reader,
+        size: u64,
+        node: Node,
+        /// Last block fetched directly from Drive, for reads far ahead of the download.
+        ahead: Mutex<Option<(u64, Vec<u8>)>>,
+    },
+    Memory(Vec<u8>),
+    /// Opened for writing: the local copy itself.
+    Writable {
+        file: File,
+        inode: Inode,
+    },
+}
+
+/// `to` relative to the directory `from` (both as components from the root).
+fn relative_path(from: &[String], to: &[String]) -> String {
+    let common = from.iter().zip(to).take_while(|(a, b)| a == b).count();
+    let mut parts: Vec<&str> = vec![".."; from.len() - common];
+    parts.extend(to[common..].iter().map(String::as_str));
+    if parts.is_empty() {
+        return ".".to_owned();
+    }
+    parts.join("/")
+}
+
+/// Programs that read files on their own, without the user asking for a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BackgroundReader {
+    /// Thumbnail generators: allowed to download small files only.
+    Thumbnailer,
+    /// Desktop search indexers: never trigger a download (they would fetch the whole Drive).
+    Indexer,
+}
+
+/// Classifies the process behind a request. Reads the program name from the command line:
+/// `comm` is truncated to 15 bytes.
+fn background_reader(pid: u32) -> Option<BackgroundReader> {
+    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let program = cmdline.split(|b| *b == 0).next().unwrap_or_default();
+    let name = program.rsplit(|b| *b == b'/').next().unwrap_or_default();
+    classify_program(&String::from_utf8_lossy(name))
+}
+
+fn classify_program(program: &str) -> Option<BackgroundReader> {
+    if program.contains("thumbnail") || program == "tumblerd" {
+        return Some(BackgroundReader::Thumbnailer);
+    }
+    let indexer = ["baloo", "localsearch", "tracker-extract", "tracker-miner"]
+        .iter()
+        .any(|prefix| program.starts_with(prefix));
+    indexer.then_some(BackgroundReader::Indexer)
+}
+
+/// Availability of a node's content, as exposed in [`XATTR_STATE`].
+fn content_state(node: &Node) -> &'static str {
+    let local = match node.kind {
+        NodeKind::File => node.is_cached(),
+        // Link files are generated locally; folders and shortcuts have no content of their own.
+        NodeKind::GoogleDoc | NodeKind::Directory | NodeKind::Shortcut => true,
+    };
+    match (node.pinned, local) {
+        (true, true) => "pinned",
+        (true, false) => "pinned-pending",
+        (false, true) if node.kind == NodeKind::File => "cached",
+        _ => "online",
+    }
+}
+
+/// Answers an xattr request with `value`, following the size-probe protocol.
+fn reply_xattr(reply: ReplyXattr, size: u32, value: &[u8]) {
+    let Ok(len) = u32::try_from(value.len()) else {
+        return reply.error(Errno::ERANGE);
+    };
+    if size == 0 {
+        return reply.size(len);
+    }
+    if len > size {
+        return reply.error(Errno::ERANGE);
+    }
+    reply.data(value);
+}
+
+fn io_errno(error: &io::Error) -> Errno {
+    tracing::warn!("local I/O error: {error}");
+    error.raw_os_error().map_or(Errno::EIO, Errno::from_i32)
+}
+
+fn store_errno(error: &StoreError) -> Errno {
+    match error {
+        StoreError::NameTaken => Errno::EEXIST,
+        StoreError::UnknownNode(_) => Errno::ENOENT,
+        // Like moving to another filesystem: `mv` and file managers copy instead.
+        StoreError::InTrash => Errno::EXDEV,
+        other => internal(other),
+    }
+}
+
+fn internal(error: &dyn std::fmt::Display) -> Errno {
+    tracing::error!("store error: {error}");
+    Errno::EIO
+}
+
+/// Reads up to `size` bytes at `offset`, looping over short reads.
+fn read_at(file: &File, offset: u64, size: u32) -> io::Result<Vec<u8>> {
+    let mut buf = vec![0; size as usize];
+    let mut filled = 0;
+    while filled < buf.len() {
+        match file.read_at(&mut buf[filled..], offset + filled as u64) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    buf.truncate(filled);
+    Ok(buf)
 }
 
 #[cfg(test)]

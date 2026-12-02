@@ -21,28 +21,6 @@ pub struct Config {
     pub safety: SafetyConfig,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct SafetyConfig {
-    /// More pending local deletions than this wait for `lokaldrive resume --confirm`.
-    pub max_delete: usize,
-}
-
-impl Default for SafetyConfig {
-    fn default() -> Self {
-        Self { max_delete: 50 }
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct CacheConfig {
-    /// Budget of the content cache (e.g. `10G`, `500M`).
-    pub max_size: String,
-    /// Largest online-only file a thumbnailer may download (`0` never downloads).
-    pub thumbnail_max_size: String,
-}
-
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -52,15 +30,6 @@ impl Default for Config {
             poll_interval: "15s".to_owned(),
             read_only: true,
             safety: SafetyConfig::default(),
-        }
-    }
-}
-
-impl Default for CacheConfig {
-    fn default() -> Self {
-        Self {
-            max_size: "10G".to_owned(),
-            thumbnail_max_size: "10M".to_owned(),
         }
     }
 }
@@ -123,6 +92,37 @@ impl Config {
 
     pub fn cache_max_bytes(&self) -> Result<u64> {
         parse_size(&self.cache.max_size)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SafetyConfig {
+    /// More pending local deletions than this wait for `lokaldrive resume --confirm`.
+    pub max_delete: usize,
+}
+
+impl Default for SafetyConfig {
+    fn default() -> Self {
+        Self { max_delete: 50 }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CacheConfig {
+    /// Budget of the content cache (e.g. `10G`, `500M`).
+    pub max_size: String,
+    /// Largest online-only file a thumbnailer may download (`0` never downloads).
+    pub thumbnail_max_size: String,
+}
+
+impl Default for CacheConfig {
+    fn default() -> Self {
+        Self {
+            max_size: "10G".to_owned(),
+            thumbnail_max_size: "10M".to_owned(),
+        }
     }
 }
 

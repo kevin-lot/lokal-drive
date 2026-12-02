@@ -40,28 +40,6 @@ pub enum CredentialStore {
     File(PathBuf),
 }
 
-/// The keyring entry, released on a thread of its own: its D-Bus connection blocks when
-/// dropped, which panics when the last owner is an async task ("Cannot start a runtime from
-/// within a runtime").
-pub struct KeyringEntry(Option<Entry>);
-
-impl std::ops::Deref for KeyringEntry {
-    type Target = Entry;
-
-    fn deref(&self) -> &Entry {
-        self.0.as_ref().expect("present until dropped")
-    }
-}
-
-impl Drop for KeyringEntry {
-    fn drop(&mut self) {
-        if let Some(entry) = self.0.take() {
-            // Joined, so the connection is closed when the store is gone.
-            let _ = std::thread::spawn(move || drop(entry)).join();
-        }
-    }
-}
-
 impl std::fmt::Debug for CredentialStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -154,6 +132,28 @@ impl CredentialStore {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
                 _ => Ok(()),
             },
+        }
+    }
+}
+
+/// The keyring entry, released on a thread of its own: its D-Bus connection blocks when
+/// dropped, which panics when the last owner is an async task ("Cannot start a runtime from
+/// within a runtime").
+pub struct KeyringEntry(Option<Entry>);
+
+impl std::ops::Deref for KeyringEntry {
+    type Target = Entry;
+
+    fn deref(&self) -> &Entry {
+        self.0.as_ref().expect("present until dropped")
+    }
+}
+
+impl Drop for KeyringEntry {
+    fn drop(&mut self) {
+        if let Some(entry) = self.0.take() {
+            // Joined, so the connection is closed when the store is gone.
+            let _ = std::thread::spawn(move || drop(entry)).join();
         }
     }
 }

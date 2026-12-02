@@ -38,14 +38,6 @@ struct CheckFs {
     mounted_at: SystemTime,
 }
 
-/// Kind, size, permissions and link count: a read-only root holding one read-only file.
-fn shape(ino: INodeNo) -> (FileType, u64, u16, u32) {
-    if ino == INodeNo::ROOT {
-        return (FileType::Directory, 0, 0o500, 2);
-    }
-    (FileType::RegularFile, PAYLOAD.len() as u64, 0o400, 1)
-}
-
 impl CheckFs {
     fn attr(&self, ino: INodeNo) -> FileAttr {
         let (kind, size, perm, nlink) = shape(ino);
@@ -102,6 +94,14 @@ impl Filesystem for CheckFs {
         let end = start.saturating_add(size as usize).min(PAYLOAD.len());
         reply.data(&PAYLOAD[start..end]);
     }
+}
+
+/// Kind, size, permissions and link count: a read-only root holding one read-only file.
+fn shape(ino: INodeNo) -> (FileType, u64, u16, u32) {
+    if ino == INodeNo::ROOT {
+        return (FileType::Directory, 0, 0o500, 2);
+    }
+    (FileType::RegularFile, PAYLOAD.len() as u64, 0o400, 1)
 }
 
 /// Mounts a throwaway filesystem in a temporary directory and reads a file through it.

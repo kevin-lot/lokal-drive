@@ -24,16 +24,6 @@ const PARALLEL: usize = 8;
 /// Longest wait for a burst of writes to settle before uploading what is already idle.
 const MAX_SETTLE: Duration = Duration::from_secs(10);
 
-/// What sending one file did.
-enum Sent {
-    Plain,
-    /// Both sides had changed: the local version went to a conflict copy.
-    Conflict {
-        copy: String,
-        outcome: ApplyOutcome,
-    },
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UploadReport {
     /// Items created, uploaded, renamed or trashed by the last pass.
@@ -67,16 +57,6 @@ pub struct Uploader<R> {
     max_delete: AtomicUsize,
     wake: Notify,
     report: Mutex<UploadReport>,
-}
-
-#[derive(Debug, thiserror::Error)]
-enum SendError {
-    #[error(transparent)]
-    Remote(#[from] RemoteError),
-    #[error(transparent)]
-    Store(#[from] StoreError),
-    #[error("waiting for its folder to be created on Drive")]
-    ParentPending,
 }
 
 impl<R: RemoteDrive> Uploader<R> {
@@ -392,6 +372,26 @@ impl<R: RemoteDrive> Uploader<R> {
         tracing::info!(name = node.name, "renamed or moved on Drive");
         Ok(())
     }
+}
+
+/// What sending one file did.
+enum Sent {
+    Plain,
+    /// Both sides had changed: the local version went to a conflict copy.
+    Conflict {
+        copy: String,
+        outcome: ApplyOutcome,
+    },
+}
+
+#[derive(Debug, thiserror::Error)]
+enum SendError {
+    #[error(transparent)]
+    Remote(#[from] RemoteError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error("waiting for its folder to be created on Drive")]
+    ParentPending,
 }
 
 fn record(report: &mut UploadReport, node: &Node, error: &SendError) {

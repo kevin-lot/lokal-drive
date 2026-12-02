@@ -15,43 +15,6 @@ struct Fixture {
     _dir: tempfile::TempDir,
 }
 
-async fn fixture() -> Fixture {
-    let drive = Arc::new(FakeDrive::default());
-    let docs_id = drive.create_folder(ROOT_ID, "Documents");
-    drive.create_file(&docs_id, "a.txt", b"v1");
-    let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
-    initial_sync(&*drive, &store).await.unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let downloads = Arc::new(
-        Downloads::new(
-            Arc::clone(&drive),
-            Arc::clone(&store),
-            dir.path().to_path_buf(),
-            1 << 20,
-            tokio::runtime::Handle::current(),
-        )
-        .unwrap(),
-    );
-    let uploader = Uploader::new(
-        Arc::clone(&drive),
-        Arc::clone(&store),
-        Arc::clone(&downloads),
-        UploaderConfig {
-            idle: Duration::ZERO,
-            max_delete: 2,
-            device: "laptop".to_owned(),
-        },
-    );
-    Fixture {
-        drive,
-        store,
-        downloads,
-        uploader,
-        docs_id,
-        _dir: dir,
-    }
-}
-
 impl Fixture {
     fn node(&self, path: &[&str]) -> Node {
         self.store.lock().unwrap().resolve(path).unwrap().unwrap()
@@ -104,6 +67,70 @@ impl Fixture {
 
     fn pending(&self) -> crate::store::PendingStats {
         self.store.lock().unwrap().pending_stats().unwrap()
+    }
+}
+
+impl Fixture {
+    /// What Nautilus and Nemo do on "Move to Trash": a `.Trash-1000/files` folder at the root
+    /// of the filesystem, then a rename into it.
+    fn move_to_trash(&self, path: &[&str]) -> Result<(), crate::store::StoreError> {
+        // Bound first: the store lock must be released before `create` takes it.
+        let existing = self
+            .store
+            .lock()
+            .unwrap()
+            .resolve(&[".Trash-1000", "files"])
+            .unwrap();
+        let files = existing.map_or_else(
+            || {
+                let trash = self.create(ROOT_INODE, ".Trash-1000", NodeKind::Directory);
+                self.create(trash, "files", NodeKind::Directory)
+            },
+            |node| node.inode,
+        );
+        let node = self.node(path);
+        let name = node.local_name.unwrap();
+        self.store
+            .lock()
+            .unwrap()
+            .rename_local(node.inode, files, &name)
+    }
+}
+
+async fn fixture() -> Fixture {
+    let drive = Arc::new(FakeDrive::default());
+    let docs_id = drive.create_folder(ROOT_ID, "Documents");
+    drive.create_file(&docs_id, "a.txt", b"v1");
+    let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+    initial_sync(&*drive, &store).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let downloads = Arc::new(
+        Downloads::new(
+            Arc::clone(&drive),
+            Arc::clone(&store),
+            dir.path().to_path_buf(),
+            1 << 20,
+            tokio::runtime::Handle::current(),
+        )
+        .unwrap(),
+    );
+    let uploader = Uploader::new(
+        Arc::clone(&drive),
+        Arc::clone(&store),
+        Arc::clone(&downloads),
+        UploaderConfig {
+            idle: Duration::ZERO,
+            max_delete: 2,
+            device: "laptop".to_owned(),
+        },
+    );
+    Fixture {
+        drive,
+        store,
+        downloads,
+        uploader,
+        docs_id,
+        _dir: dir,
     }
 }
 
@@ -394,33 +421,6 @@ async fn editor_temporary_files_never_reach_drive() {
     f.uploader.pass().await;
     assert_eq!(f.drive.writes(), Vec::<String>::new());
     assert_eq!(f.pending(), crate::store::PendingStats::default());
-}
-
-impl Fixture {
-    /// What Nautilus and Nemo do on "Move to Trash": a `.Trash-1000/files` folder at the root
-    /// of the filesystem, then a rename into it.
-    fn move_to_trash(&self, path: &[&str]) -> Result<(), crate::store::StoreError> {
-        // Bound first: the store lock must be released before `create` takes it.
-        let existing = self
-            .store
-            .lock()
-            .unwrap()
-            .resolve(&[".Trash-1000", "files"])
-            .unwrap();
-        let files = existing.map_or_else(
-            || {
-                let trash = self.create(ROOT_INODE, ".Trash-1000", NodeKind::Directory);
-                self.create(trash, "files", NodeKind::Directory)
-            },
-            |node| node.inode,
-        );
-        let node = self.node(path);
-        let name = node.local_name.unwrap();
-        self.store
-            .lock()
-            .unwrap()
-            .rename_local(node.inode, files, &name)
-    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

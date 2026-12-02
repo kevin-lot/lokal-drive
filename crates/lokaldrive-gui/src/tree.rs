@@ -57,8 +57,6 @@ struct Refresher {
     rows: RefCell<Vec<Weak<Row>>>,
 }
 
-type Rows = Rc<Refresher>;
-
 impl Refresher {
     fn add(&self, row: &Rc<Row>) {
         self.rows.borrow_mut().push(Rc::downgrade(row));
@@ -106,6 +104,8 @@ impl Refresher {
         }
     }
 }
+
+type Rows = Rc<Refresher>;
 
 /// Builds the tree of the folder mounted at `mount`.
 pub fn view(mount: &Path, daemon: &Daemon, toasts: &adw::ToastOverlay) -> gtk::Widget {
@@ -247,13 +247,6 @@ struct Row {
     /// Set while the box is changed by code rather than by the user.
     updating: Cell<bool>,
     watch: RefCell<Option<Watch>>,
-}
-
-/// What a row follows of its folder: being expanded, and its listing still loading.
-struct Watch {
-    expanded: glib::SignalHandlerId,
-    loading: Option<glib::Binding>,
-    tree_row: gtk::TreeListRow,
 }
 
 impl Row {
@@ -482,6 +475,13 @@ impl Row {
             }
         ));
     }
+}
+
+/// What a row follows of its folder: being expanded, and its listing still loading.
+struct Watch {
+    expanded: glib::SignalHandlerId,
+    loading: Option<glib::Binding>,
+    tree_row: gtk::TreeListRow,
 }
 
 #[cfg(test)]

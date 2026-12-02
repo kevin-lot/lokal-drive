@@ -168,74 +168,6 @@ pub struct Store {
     conn: Connection,
 }
 
-const NODE_COLUMNS: &str = "inode, file_id, parent_inode, name, local_name, kind, mime_type, \
-     size, modified_ns, created_ns, md5, version, shortcut_target, cached_key, pin, pinned, \
-     local_only, dirty_content, dirty_meta, base_key, ignored";
-
-/// Whether an item's content is kept on this device. Folders pass their
-/// setting down to everything inside, unless a descendant has its own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Pin {
-    /// Follow the parent folder.
-    Inherit,
-    /// Always keep on this device.
-    Pinned,
-    /// Never keep, even inside a pinned folder.
-    OnlineOnly,
-}
-
-impl Pin {
-    fn to_db(self) -> i64 {
-        match self {
-            Self::Inherit => 0,
-            Self::Pinned => 1,
-            Self::OnlineOnly => 2,
-        }
-    }
-
-    fn from_db(value: i64) -> Self {
-        match value {
-            1 => Self::Pinned,
-            2 => Self::OnlineOnly,
-            _ => Self::Inherit,
-        }
-    }
-
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Inherit => "inherit",
-            Self::Pinned => "pinned",
-            Self::OnlineOnly => "online-only",
-        }
-    }
-}
-
-impl std::str::FromStr for Pin {
-    type Err = String;
-
-    fn from_str(s: &str) -> std::result::Result<Self, String> {
-        match s {
-            "inherit" => Ok(Self::Inherit),
-            "pinned" => Ok(Self::Pinned),
-            "online-only" => Ok(Self::OnlineOnly),
-            other => Err(format!(
-                "unknown pin state {other:?} (expected inherit, pinned or online-only)"
-            )),
-        }
-    }
-}
-
-/// Totals over effectively pinned files.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct PinStats {
-    pub files: u64,
-    pub bytes: u64,
-    /// Pinned files whose current content is not on this device yet.
-    pub missing_files: u64,
-    pub missing_bytes: u64,
-}
-
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         Self::init(Connection::open(path)?)
@@ -1175,6 +1107,74 @@ impl Store {
         }
         Ok(node)
     }
+}
+
+const NODE_COLUMNS: &str = "inode, file_id, parent_inode, name, local_name, kind, mime_type, \
+     size, modified_ns, created_ns, md5, version, shortcut_target, cached_key, pin, pinned, \
+     local_only, dirty_content, dirty_meta, base_key, ignored";
+
+/// Whether an item's content is kept on this device. Folders pass their
+/// setting down to everything inside, unless a descendant has its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Pin {
+    /// Follow the parent folder.
+    Inherit,
+    /// Always keep on this device.
+    Pinned,
+    /// Never keep, even inside a pinned folder.
+    OnlineOnly,
+}
+
+impl Pin {
+    fn to_db(self) -> i64 {
+        match self {
+            Self::Inherit => 0,
+            Self::Pinned => 1,
+            Self::OnlineOnly => 2,
+        }
+    }
+
+    fn from_db(value: i64) -> Self {
+        match value {
+            1 => Self::Pinned,
+            2 => Self::OnlineOnly,
+            _ => Self::Inherit,
+        }
+    }
+
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Inherit => "inherit",
+            Self::Pinned => "pinned",
+            Self::OnlineOnly => "online-only",
+        }
+    }
+}
+
+impl std::str::FromStr for Pin {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<Self, String> {
+        match s {
+            "inherit" => Ok(Self::Inherit),
+            "pinned" => Ok(Self::Pinned),
+            "online-only" => Ok(Self::OnlineOnly),
+            other => Err(format!(
+                "unknown pin state {other:?} (expected inherit, pinned or online-only)"
+            )),
+        }
+    }
+}
+
+/// Totals over effectively pinned files.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PinStats {
+    pub files: u64,
+    pub bytes: u64,
+    /// Pinned files whose current content is not on this device yet.
+    pub missing_files: u64,
+    pub missing_bytes: u64,
 }
 
 /// File ID of a visible directory, for local creations and moves into it.

@@ -38,30 +38,6 @@ pub fn md5_hex(data: &[u8]) -> String {
     crate::hex(&Md5::digest(data))
 }
 
-#[derive(Default)]
-struct State {
-    seq: u64,
-    items: BTreeMap<String, RemoteItem>,
-    contents: BTreeMap<String, Vec<u8>>,
-    log: Vec<RemoteChange>,
-    failing_downloads: bool,
-    failing_uploads: bool,
-    /// Write operations received, for assertions (`"create:name"`, `"update:id"`…).
-    writes: Vec<String>,
-}
-
-impl State {
-    fn record(&mut self, id: &str) {
-        let change = RemoteChange::Changed(self.items[id].clone());
-        self.log.push(change);
-    }
-
-    fn next_seq(&mut self) -> u64 {
-        self.seq += 1;
-        self.seq
-    }
-}
-
 /// A scriptable Drive. Every mutation is appended to its change log.
 pub struct FakeDrive {
     state: Mutex<State>,
@@ -369,5 +345,29 @@ impl RemoteDrive for FakeDrive {
             sink(chunk).map_err(|e| RemoteError::permanent(e.to_string()))?;
         }
         Ok(())
+    }
+}
+
+#[derive(Default)]
+struct State {
+    seq: u64,
+    items: BTreeMap<String, RemoteItem>,
+    contents: BTreeMap<String, Vec<u8>>,
+    log: Vec<RemoteChange>,
+    failing_downloads: bool,
+    failing_uploads: bool,
+    /// Write operations received, for assertions (`"create:name"`, `"update:id"`…).
+    writes: Vec<String>,
+}
+
+impl State {
+    fn record(&mut self, id: &str) {
+        let change = RemoteChange::Changed(self.items[id].clone());
+        self.log.push(change);
+    }
+
+    fn next_seq(&mut self) -> u64 {
+        self.seq += 1;
+        self.seq
     }
 }

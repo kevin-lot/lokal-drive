@@ -28,10 +28,6 @@ pub struct StatusPage {
     toasts: adw::ToastOverlay,
 }
 
-fn row(title: &str) -> adw::ActionRow {
-    adw::ActionRow::builder().title(title).build()
-}
-
 impl StatusPage {
     pub fn new(daemon: &Daemon, toasts: &adw::ToastOverlay) -> Rc<Self> {
         let sync = adw::PreferencesGroup::builder()
@@ -187,6 +183,10 @@ impl StatusPage {
         row.add_suffix(&send);
         row
     }
+}
+
+fn row(title: &str) -> adw::ActionRow {
+    adw::ActionRow::builder().title(title).build()
 }
 
 fn problem_row(icon: &str, title: &str, subtitle: &str) -> adw::ActionRow {
