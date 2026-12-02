@@ -10,12 +10,20 @@ the window's title).
 
 ## [Unreleased]
 
+### Added
+
+- The window says when Lokal Drive does not respond, and shows "Loading…" under a folder
+  whose content waits for it.
+
 ### Fixed
 
 - After the daemon was killed (crash, watchdog), the next start could fail with "Transport
   endpoint is not connected" instead of clearing the dead mount, and systemd kept retrying.
 - Stopping while files were open in the folder (a video player, a shell) ended in an error
   and a misleading hint: the folder is now detached and the stop is a normal one.
+- The window froze while the daemon was busy: the state of each row is now read in the
+  background, one batch at a time.
+- The window said "Lokal Drive is stopped" for a few seconds only, then hid it again.
 
 ## [0.1.0] - 2026-12-02
 

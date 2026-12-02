@@ -126,6 +126,24 @@ impl Status {
     }
 }
 
+/// Why the daemon's status is missing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatusError {
+    /// Running but silent: suspended, or too busy to answer.
+    NotResponding,
+    /// Not on the bus, or the reply made no sense.
+    Stopped(String),
+}
+
+impl StatusError {
+    fn from_call(error: &glib::Error) -> Self {
+        if error.matches(gio::IOErrorEnum::TimedOut) {
+            return Self::NotResponding;
+        }
+        Self::Stopped(readable(error.message()).to_owned())
+    }
+}
+
 #[derive(Clone)]
 pub struct Daemon {
     bus: gio::DBusConnection,
@@ -138,20 +156,21 @@ impl Daemon {
         })
     }
 
-    /// Fails when the daemon is not running.
-    pub async fn status(&self) -> Result<Status, String> {
+    /// Fails when the daemon is not running, or does not answer within 10 s.
+    pub async fn status(&self) -> Result<Status, StatusError> {
         let reply = self
-            .call(
+            .call_raw(
                 "Status",
                 None,
                 Some(glib::VariantTy::new("(s)").expect("valid")),
                 10_000,
             )
-            .await?;
+            .await
+            .map_err(|e| StatusError::from_call(&e))?;
         let (json,) = reply
             .get::<(String,)>()
-            .ok_or_else(|| "unexpected reply from the daemon".to_owned())?;
-        serde_json::from_str(&json).map_err(|e| e.to_string())
+            .ok_or_else(|| StatusError::Stopped("unexpected reply from the daemon".to_owned()))?;
+        serde_json::from_str(&json).map_err(|e| StatusError::Stopped(e.to_string()))
     }
 
     pub async fn settings(&self) -> Result<Prefs, String> {
@@ -241,6 +260,18 @@ impl Daemon {
         reply_type: Option<&glib::VariantTy>,
         timeout_ms: i32,
     ) -> Result<glib::Variant, String> {
+        self.call_raw(method, parameters, reply_type, timeout_ms)
+            .await
+            .map_err(|e| readable(e.message()).to_owned())
+    }
+
+    async fn call_raw(
+        &self,
+        method: &str,
+        parameters: Option<&glib::Variant>,
+        reply_type: Option<&glib::VariantTy>,
+        timeout_ms: i32,
+    ) -> Result<glib::Variant, glib::Error> {
         self.bus
             .call_future(
                 Some(BUS_NAME),
@@ -253,7 +284,6 @@ impl Daemon {
                 timeout_ms,
             )
             .await
-            .map_err(|e| readable(e.message()).to_owned())
     }
 }
 
@@ -288,6 +318,20 @@ mod tests {
             "/x: no such item"
         );
         assert_eq!(readable("Timeout was reached"), "Timeout was reached");
+    }
+
+    #[test]
+    fn a_timeout_means_not_responding_anything_else_stopped() {
+        let timeout = glib::Error::new(gio::IOErrorEnum::TimedOut, "Timeout was reached");
+        assert_eq!(StatusError::from_call(&timeout), StatusError::NotResponding);
+        let gone = glib::Error::new(
+            gio::DBusError::ServiceUnknown,
+            "GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable",
+        );
+        assert_eq!(
+            StatusError::from_call(&gone),
+            StatusError::Stopped("The name is not activatable".to_owned())
+        );
     }
 
     #[test]

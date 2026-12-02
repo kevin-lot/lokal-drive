@@ -23,7 +23,7 @@ use adw::prelude::*;
 use gtk::glib;
 
 use crate::availability::tr;
-use crate::daemon::{Daemon, Status};
+use crate::daemon::{Daemon, Status, StatusError};
 
 const APP_ID: &str = "org.lokaldrive.LokalDrive";
 /// Shown under the sidebar's title: the package version, with the date and commit of a local
@@ -33,6 +33,8 @@ const VERSION: &str = match option_env!("LOKALDRIVE_BUILD") {
     None => env!("CARGO_PKG_VERSION"),
 };
 const STATUS_INTERVAL: Duration = Duration::from_secs(5);
+/// A status slower than this shows "not responding" while the call goes on.
+const STATUS_SLOW: Duration = Duration::from_secs(3);
 
 fn main() -> glib::ExitCode {
     let app = adw::Application::builder().application_id(APP_ID).build();
@@ -196,13 +198,23 @@ async fn start(ui: Ui) {
         show_status(&ui, &status);
         page.update(&status);
         ui.sidebar.set_badge("status", status.attention().count());
-        glib::timeout_future(STATUS_INTERVAL).await;
-        if ui.window.root().is_none() {
+        let Some(next) = next_status(&ui, &daemon).await else {
             return;
-        }
-        match daemon.status().await {
-            Ok(next) => status = next,
-            Err(_) => show_stopped(&ui),
+        };
+        status = next;
+    }
+}
+
+/// The daemon's next status, every few seconds, saying meanwhile when it is silent or
+/// stopped. `None` once the window is closed.
+async fn next_status(ui: &Ui, daemon: &Daemon) -> Option<Status> {
+    loop {
+        glib::timeout_future(STATUS_INTERVAL).await;
+        ui.window.root()?; // closed
+        match status_or_silence(ui, daemon).await {
+            Ok(status) => return Some(status),
+            Err(StatusError::NotResponding) => show_not_responding(ui),
+            Err(StatusError::Stopped(_)) => show_stopped(ui),
         }
     }
 }
@@ -258,6 +270,26 @@ fn banner(status: &Status) -> Option<(&'static str, Option<&'static str>)> {
         ));
     }
     None
+}
+
+/// The daemon's status, showing "not responding" when it takes a while.
+async fn status_or_silence(ui: &Ui, daemon: &Daemon) -> Result<Status, StatusError> {
+    let call = daemon.status();
+    let mut call = std::pin::pin!(call);
+    if let Ok(answer) = glib::future_with_timeout(STATUS_SLOW, call.as_mut()).await {
+        return answer;
+    }
+    show_not_responding(ui);
+    call.await
+}
+
+fn show_not_responding(ui: &Ui) {
+    ui.banner.set_title(tr(
+        "Lokal Drive is not responding: the folder waits until it is free again",
+        "Lokal Drive ne répond pas : le dossier attend qu'il se libère",
+    ));
+    ui.banner.set_button_label(None);
+    ui.banner.set_revealed(true);
 }
 
 fn show_stopped(ui: &Ui) {

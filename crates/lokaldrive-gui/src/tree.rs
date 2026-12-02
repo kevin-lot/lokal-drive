@@ -1,8 +1,9 @@
 //! The whole Drive as a tree, with a "Keep on this device" box per item.
 //!
 //! Folders are listed by GTK from the mount, lazily, when expanded. The state of each visible
-//! row is read from the mount's extended attributes, and read again every few seconds so
-//! downloads in progress show up.
+//! row is read from the mount's extended attributes, off the main loop (a busy daemon answers
+//! late, and the window must not wait for it), and read again every few seconds so downloads
+//! in progress show up.
 
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
@@ -20,8 +21,69 @@ const ATTRIBUTES: &str = "standard::name,standard::display-name,standard::symbol
                           standard::type,standard::size,standard::is-hidden";
 const REFRESH: Duration = Duration::from_secs(2);
 
-/// Rows currently on screen, to refresh them together.
-type Rows = Rc<RefCell<Vec<Weak<Row>>>>;
+/// Reads the state of the rows on screen in batches, on a worker thread. One batch at a time:
+/// a request during a batch makes another one right after it.
+#[derive(Default)]
+struct Refresher {
+    again: Cell<bool>,
+    rows: RefCell<Vec<Weak<Row>>>,
+    running: Cell<bool>,
+}
+
+type Rows = Rc<Refresher>;
+
+impl Refresher {
+    fn add(&self, row: &Rc<Row>) {
+        self.rows.borrow_mut().push(Rc::downgrade(row));
+    }
+
+    fn request(self: &Rc<Self>) {
+        if self.running.get() {
+            self.again.set(true);
+            return;
+        }
+        self.running.set(true);
+        glib::spawn_future_local(Rc::clone(self).run());
+    }
+
+    async fn run(self: Rc<Self>) {
+        loop {
+            self.again.set(false);
+            self.read_batch().await;
+            if !self.again.get() {
+                break;
+            }
+        }
+        self.running.set(false);
+    }
+
+    async fn read_batch(&self) {
+        self.rows.borrow_mut().retain(|row| row.strong_count() > 0);
+        let targets: Vec<(Rc<Row>, PathBuf)> = self
+            .rows
+            .borrow()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .filter_map(|row| {
+                let path = row.path.borrow().clone()?;
+                Some((row, path))
+            })
+            .collect();
+        let paths: Vec<PathBuf> = targets.iter().map(|(_, path)| path.clone()).collect();
+        let read = gio::spawn_blocking(move || {
+            paths
+                .iter()
+                .map(|path| Availability::read(path))
+                .collect::<Vec<_>>()
+        });
+        let Ok(states) = read.await else {
+            return;
+        };
+        for ((row, path), state) in targets.iter().zip(states) {
+            row.show_availability(path, state);
+        }
+    }
+}
 
 /// Builds the tree of the folder mounted at `mount`.
 pub fn view(mount: &Path, daemon: &Daemon, toasts: &adw::ToastOverlay) -> gtk::Widget {
@@ -50,7 +112,7 @@ pub fn view(mount: &Path, daemon: &Daemon, toasts: &adw::ToastOverlay) -> gtk::W
         move |_, object| {
             let list_item = object.downcast_ref::<gtk::ListItem>().expect("a list item");
             let row = Row::new(list_item, &daemon, &toasts, &rows);
-            rows.borrow_mut().push(Rc::downgrade(&row));
+            rows.add(&row);
         }
     ));
 
@@ -63,7 +125,7 @@ pub fn view(mount: &Path, daemon: &Daemon, toasts: &adw::ToastOverlay) -> gtk::W
             glib::ControlFlow::Break,
             move || {
                 let _ = &toasts; // stops with the window
-                refresh_all(&rows);
+                rows.request();
                 glib::ControlFlow::Continue
             }
         ),
@@ -107,11 +169,36 @@ fn directory(file: &gio::File) -> gio::ListModel {
     gtk::SortListModel::new(Some(shown), Some(sorter)).upcast()
 }
 
+/// "12 MB · On this device", or only the state for a folder; nothing while unknown.
+fn detail(availability: Option<Availability>, folder: bool, size: u64) -> String {
+    let Some(availability) = availability else {
+        return String::new();
+    };
+    if folder {
+        return availability.label().to_owned();
+    }
+    format!("{} · {}", glib::format_size(size), availability.label())
+}
+
 /// Folders first, then names in a case-insensitive order.
 fn compare(a: (bool, &str), b: (bool, &str)) -> Ordering {
     b.0.cmp(&a.0)
         .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
         .then_with(|| a.1.cmp(b.1))
+}
+
+/// The listing behind an expanded folder (see `directory`).
+fn listing(tree_row: &gtk::TreeListRow) -> Option<gtk::DirectoryList> {
+    tree_row
+        .children()?
+        .downcast::<gtk::SortListModel>()
+        .ok()?
+        .model()?
+        .downcast::<gtk::FilterListModel>()
+        .ok()?
+        .model()?
+        .downcast::<gtk::DirectoryList>()
+        .ok()
 }
 
 /// The file behind a `DirectoryList` entry.
@@ -121,25 +208,30 @@ fn file_of(info: &gio::FileInfo) -> Option<gio::File> {
         .ok()
 }
 
-fn refresh_all(rows: &Rows) {
-    rows.borrow_mut().retain(|row| row.strong_count() > 0);
-    let visible: Vec<_> = rows.borrow().iter().filter_map(Weak::upgrade).collect();
-    for row in visible {
-        row.refresh();
-    }
-}
-
 /// The widgets of one row, reused by GTK for whichever item scrolls into view.
 struct Row {
-    list_item: glib::WeakRef<gtk::ListItem>,
-    expander: gtk::TreeExpander,
-    icon: gtk::Image,
-    name: gtk::Label,
     detail: gtk::Label,
+    expander: gtk::TreeExpander,
+    folder: Cell<bool>,
+    icon: gtk::Image,
     keep: gtk::CheckButton,
+    list_item: glib::WeakRef<gtk::ListItem>,
+    /// "Loading…" under an expanded folder whose listing waits for the daemon.
+    loading: gtk::Box,
+    name: gtk::Label,
+    /// The item shown; its state arrives later, from a worker thread.
+    path: RefCell<Option<PathBuf>>,
+    size: Cell<u64>,
     /// Set while the box is changed by code rather than by the user.
     updating: Cell<bool>,
-    path: RefCell<Option<PathBuf>>,
+    watch: RefCell<Option<Watch>>,
+}
+
+/// What a row follows of its folder: being expanded, and its listing still loading.
+struct Watch {
+    expanded: glib::SignalHandlerId,
+    loading: Option<glib::Binding>,
+    tree_row: gtk::TreeListRow,
 }
 
 impl Row {
@@ -159,6 +251,21 @@ impl Row {
             .xalign(1.0)
             .css_classes(["dim-label", "caption"])
             .build();
+        let loading = gtk::Box::builder()
+            .spacing(6)
+            .visible(false)
+            .tooltip_text(tr(
+                "The folder's content waits for Lokal Drive",
+                "Le contenu du dossier attend Lokal Drive",
+            ))
+            .build();
+        loading.append(&gtk::Spinner::builder().spinning(true).build());
+        loading.append(
+            &gtk::Label::builder()
+                .label(tr("Loading…", "Chargement…"))
+                .css_classes(["dim-label", "caption"])
+                .build(),
+        );
         let keep = gtk::CheckButton::builder()
             .tooltip_text(tr(
                 "Always keep on this device",
@@ -168,6 +275,7 @@ impl Row {
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         content.append(&icon);
         content.append(&name);
+        content.append(&loading);
         content.append(&detail);
         content.append(&keep);
         let expander = gtk::TreeExpander::builder().child(&content).build();
@@ -175,14 +283,18 @@ impl Row {
         list_item.set_activatable(false);
 
         let row = Rc::new(Self {
-            list_item: list_item.downgrade(),
-            expander,
-            icon,
-            name,
             detail,
+            expander,
+            folder: Cell::new(false),
+            icon,
             keep,
-            updating: Cell::new(false),
+            list_item: list_item.downgrade(),
+            loading,
+            name,
             path: RefCell::default(),
+            size: Cell::new(0),
+            updating: Cell::new(false),
+            watch: RefCell::default(),
         });
         let weak = Rc::downgrade(&row);
         row.keep.connect_toggled(glib::clone!(
@@ -205,13 +317,18 @@ impl Row {
         list_item.connect_item_notify(glib::clone!(
             #[strong]
             row,
-            move |_| row.refresh()
+            #[strong]
+            rows,
+            move |_| {
+                row.bind();
+                rows.request();
+            }
         ));
         row
     }
 
-    /// Shows the item now bound to this row, with its current state.
-    fn refresh(&self) {
+    /// Shows the item now bound to this row: its name and icon at once, its state once read.
+    fn bind(self: &Rc<Self>) {
         let Some(tree_row) = self
             .list_item
             .upgrade()
@@ -219,39 +336,105 @@ impl Row {
             .and_downcast::<gtk::TreeListRow>()
         else {
             self.path.replace(None);
+            self.unwatch();
             return;
         };
         if self.expander.list_row().as_ref() != Some(&tree_row) {
             self.expander.set_list_row(Some(&tree_row));
         }
+        self.watch(&tree_row);
         let Some(info) = tree_row.item().and_downcast::<gio::FileInfo>() else {
             return;
         };
-        let path = file_of(&info).and_then(|f| f.path());
         self.name.set_label(&info.display_name());
         self.icon.set_from_gicon(
             &info
                 .symbolic_icon()
                 .unwrap_or_else(|| gio::ThemedIcon::new("text-x-generic-symbolic").upcast()),
         );
-        let availability = path.as_deref().and_then(Availability::read);
-        let folder = info.file_type() == gio::FileType::Directory;
-        let detail = match availability {
-            Some(availability) if folder => availability.label().to_owned(),
-            Some(availability) => format!(
-                "{} · {}",
-                glib::format_size(u64::try_from(info.size()).unwrap_or(0)),
-                availability.label()
-            ),
-            None => String::new(),
+        self.folder
+            .set(info.file_type() == gio::FileType::Directory);
+        self.size.set(u64::try_from(info.size()).unwrap_or(0));
+        let path = file_of(&info).and_then(|f| f.path());
+        if *self.path.borrow() == path {
+            return; // the same item: keep its state until the next read
+        }
+        self.path.replace(path);
+        self.show_state(None);
+    }
+
+    /// Follows `tree_row` being expanded, to show while its listing loads.
+    fn watch(self: &Rc<Self>, tree_row: &gtk::TreeListRow) {
+        if self
+            .watch
+            .borrow()
+            .as_ref()
+            .is_some_and(|watch| &watch.tree_row == tree_row)
+        {
+            return;
+        }
+        self.unwatch();
+        let weak = Rc::downgrade(self);
+        let expanded = tree_row.connect_expanded_notify(move |tree_row| {
+            if let Some(row) = weak.upgrade() {
+                row.follow_listing(tree_row);
+            }
+        });
+        self.watch.replace(Some(Watch {
+            expanded,
+            loading: None,
+            tree_row: tree_row.clone(),
+        }));
+        self.follow_listing(tree_row);
+    }
+
+    fn unwatch(&self) {
+        self.loading.set_visible(false);
+        let Some(watch) = self.watch.take() else {
+            return;
         };
-        self.detail.set_label(&detail);
+        watch.tree_row.disconnect(watch.expanded);
+        if let Some(loading) = watch.loading {
+            loading.unbind();
+        }
+    }
+
+    /// "Loading…" while the folder is expanded and its listing not done.
+    fn follow_listing(&self, tree_row: &gtk::TreeListRow) {
+        let mut watch = self.watch.borrow_mut();
+        let Some(watch) = watch.as_mut() else {
+            return;
+        };
+        if let Some(loading) = watch.loading.take() {
+            loading.unbind();
+        }
+        self.loading.set_visible(false);
+        let Some(list) = tree_row.is_expanded().then(|| listing(tree_row)).flatten() else {
+            return;
+        };
+        watch.loading = Some(
+            list.bind_property("loading", &self.loading, "visible")
+                .sync_create()
+                .build(),
+        );
+    }
+
+    /// The state read for `path`, unless the row shows another item by now.
+    fn show_availability(&self, path: &Path, availability: Option<Availability>) {
+        if self.path.borrow().as_deref() != Some(path) {
+            return;
+        }
+        self.show_state(availability);
+    }
+
+    fn show_state(&self, availability: Option<Availability>) {
+        self.detail
+            .set_label(&detail(availability, self.folder.get(), self.size.get()));
         self.updating.set(true);
         self.keep.set_sensitive(availability.is_some());
         self.keep
             .set_active(availability.is_some_and(Availability::kept));
         self.updating.set(false);
-        self.path.replace(path);
     }
 
     /// The user flipped the box: the daemon applies it.
@@ -273,7 +456,7 @@ impl Row {
                     toasts.add_toast(adw::Toast::new(&e));
                 }
                 // Children of a folder change too.
-                refresh_all(&rows);
+                rows.request();
             }
         ));
     }
@@ -282,6 +465,22 @@ impl Row {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detail_is_empty_until_the_state_is_read() {
+        assert_eq!(detail(None, false, 12_000_000), "");
+        assert_eq!(detail(None, true, 0), "");
+    }
+
+    #[test]
+    fn detail_shows_the_size_of_files_only() {
+        let state = Availability::Cached;
+        assert_eq!(detail(Some(state), true, 4096), state.label());
+        assert_eq!(
+            detail(Some(state), false, 12_000_000),
+            format!("12.0\u{a0}MB · {}", state.label())
+        );
+    }
 
     #[test]
     fn folders_come_first_then_names_ignoring_case() {
