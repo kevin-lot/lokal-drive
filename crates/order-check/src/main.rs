@@ -2,10 +2,11 @@
 //! `impl` block and module, the struct fields, the enum variants and the match arms. It only
 //! reports: it never changes the code. Function arguments are checked at review.
 //!
-//! Usage: `cargo run --package order-check [FILE…]` (default: the `*.rs` files that git tracks).
+//! Usage: `cargo run --package order-check [FILE…]` (default: the `*.rs` files under `crates/`).
 
 use std::collections::HashSet;
-use std::process::{Command, ExitCode};
+use std::path::Path;
+use std::process::ExitCode;
 
 use quote::ToTokens as _;
 use syn::spanned::Spanned as _;
@@ -220,8 +221,8 @@ enum Group {
 
 fn arm_key(head: &str) -> ArmKey {
     match head.parse::<i128>() {
-        Ok(number) => (false, number, String::new()),
         Err(_) => (true, 0, head.trim_matches('"').to_owned()),
+        Ok(number) => (false, number, String::new()),
     }
 }
 
@@ -259,11 +260,11 @@ fn check_source(file: &str, source: &str) -> Vec<String> {
         findings: Vec::new(),
     };
     let syntax = match syn::parse_file(source) {
-        Ok(syntax) => syntax,
         Err(e) => {
             checker.report(line(e.span()), &format!("cannot parse: {e}"));
             return checker.findings;
         }
+        Ok(syntax) => syntax,
     };
     let entries: Vec<_> = syntax.items.iter().filter_map(Entry::of_item).collect();
     checker.check_entries(&entries);
@@ -315,24 +316,6 @@ fn expected_order(entries: &[Entry]) -> Vec<usize> {
     order
 }
 
-/// The tracked Rust files, from git.
-fn git_files() -> Vec<String> {
-    let output = Command::new("git")
-        .args(["ls-files", "*.rs"])
-        .output()
-        .expect("git runs");
-    // An empty list would check nothing: stop instead.
-    assert!(
-        output.status.success(),
-        "git ls-files failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(str::to_owned)
-        .collect()
-}
-
 fn is_catch_all(pat: &syn::Pat) -> bool {
     match pat {
         syn::Pat::Ident(i) => {
@@ -364,7 +347,12 @@ fn line(span: proc_macro2::Span) -> usize {
 fn main() -> ExitCode {
     let mut files: Vec<String> = std::env::args().skip(1).collect();
     if files.is_empty() {
-        files = git_files();
+        files = rust_files(Path::new("crates"));
+        // An empty list would check nothing: stop instead.
+        assert!(
+            !files.is_empty(),
+            "no Rust file under crates/: run from the workspace"
+        );
     }
     let mut findings = Vec::new();
     for file in &files {
@@ -421,6 +409,24 @@ fn proptest_entry(item: &syn::ItemMacro, span: proc_macro2::Span) -> Option<Entr
         .find(|pair| pair[0] == "fn")
         .map_or_default(|pair| pair[1].clone());
     Some(Entry::new(Group::Fn, name, false, span))
+}
+
+/// The Rust files under `dir`, sorted.
+fn rust_files(dir: &Path) -> Vec<String> {
+    let entries =
+        std::fs::read_dir(dir).unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()));
+    let mut files = Vec::new();
+    for path in entries.flatten().map(|entry| entry.path()) {
+        if path.is_dir() {
+            files.extend(rust_files(&path));
+            continue;
+        }
+        if path.extension().is_some_and(|e| e == "rs") {
+            files.push(path.display().to_string());
+        }
+    }
+    files.sort();
+    files
 }
 
 fn type_name(ty: &syn::Type) -> String {

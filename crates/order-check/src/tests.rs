@@ -1,4 +1,4 @@
-use super::check_source;
+use super::{check_source, rust_files};
 
 #[test]
 fn a_catch_all_arm_stays_last() {
@@ -67,6 +67,17 @@ fn names_are_sorted_in_each_part() {
         findings(source),
         ["t.rs:1: `b` (line 1) is out of order: `a` (line 2) comes here"]
     );
+}
+
+#[test]
+fn rust_files_are_found_in_sub_folders() {
+    let dir = std::env::temp_dir().join(format!("order-check-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("a/b")).unwrap();
+    std::fs::write(dir.join("a/b/c.rs"), "").unwrap();
+    std::fs::write(dir.join("a/notes.md"), "").unwrap();
+    let files = rust_files(&dir);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(files, [dir.join("a/b/c.rs").display().to_string()]);
 }
 
 #[test]
