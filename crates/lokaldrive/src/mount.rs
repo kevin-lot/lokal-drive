@@ -303,15 +303,15 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
     }
     drop(bus);
     println!("Unmounting…");
-    tokio::task::spawn_blocking(move || session.umount_and_join())
+    let unmounted = tokio::task::spawn_blocking(move || lokaldrive_fs::unmount(session))
         .await?
-        .with_context(|| {
-            format!(
-                "cannot unmount {}: close the programs using it, then run `fusermount3 -u {}`",
-                mount_point.display(),
-                mount_point.display()
-            )
-        })?;
+        .with_context(|| format!("cannot unmount {}", mount_point.display()))?;
+    if unmounted == lokaldrive_fs::Unmounted::Detached {
+        tracing::warn!(
+            "files were still open in {}: detached, they stop working now",
+            mount_point.display()
+        );
+    }
     Ok(())
 }
 
@@ -327,18 +327,25 @@ async fn wait_for_unmount(mount_point: PathBuf) {
     }
 }
 
+/// The type of Lokal Drive's mounts in `/proc/self/mountinfo` (FUSE, subtype `lokaldrive`).
+const LOKALDRIVE_FS_TYPE: &str = "fuse.lokaldrive";
+
 /// Whether `mountinfo` lists `path` as a FUSE mount point.
 fn is_mounted(mountinfo: &str, path: &Path) -> bool {
-    mountinfo.lines().any(|line| {
-        let mut fields = line.split(' ');
-        let point = fields.nth(4).map(unescape_mountinfo);
-        let fs_type = line
-            .split(" - ")
-            .nth(1)
-            .and_then(|rest| rest.split(' ').next());
-        point.is_some_and(|p| Path::new(&p) == path)
-            && fs_type.is_some_and(|t| t.starts_with("fuse"))
-    })
+    mount_type(mountinfo, path).is_some_and(|t| t.starts_with("fuse"))
+}
+
+/// The filesystem type mounted at `path`, per `mountinfo` (the last mount wins).
+fn mount_type<'a>(mountinfo: &'a str, path: &Path) -> Option<&'a str> {
+    mountinfo
+        .lines()
+        .rev()
+        .filter(|line| {
+            line.split(' ')
+                .nth(4)
+                .is_some_and(|point| Path::new(&unescape_mountinfo(point)) == path)
+        })
+        .find_map(|line| line.split(" - ").nth(1)?.split(' ').next())
 }
 
 /// Undoes the octal escapes of `/proc/self/mountinfo` (`\040` for a space…).
@@ -537,18 +544,13 @@ async fn apply(
 
 /// Creates the mount point, clears a stale mount left by a crash, and refuses to hide files.
 fn prepare_mount_point(path: &Path) -> Result<()> {
+    let table = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    if left_by_dead_daemon(&table, path) {
+        clear_stale_mount(path)?;
+    }
     match std::fs::metadata(path) {
-        Err(e) if e.raw_os_error() == Some(ENOTCONN) => {
-            tracing::warn!("clearing a stale mount at {}", path.display());
-            let status = std::process::Command::new("fusermount3")
-                .arg("-uz")
-                .arg(path)
-                .status()
-                .context("cannot run fusermount3 (is the fuse3 package installed?)")?;
-            if !status.success() {
-                bail!("cannot clear the stale mount at {}", path.display());
-            }
-        }
+        // Another FUSE filesystem that died there (an old rclone mount, say).
+        Err(e) if e.raw_os_error() == Some(ENOTCONN) => clear_stale_mount(path)?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             std::fs::create_dir_all(path)?;
             return Ok(());
@@ -557,11 +559,34 @@ fn prepare_mount_point(path: &Path) -> Result<()> {
         Ok(meta) if !meta.is_dir() => bail!("{} is not a directory", path.display()),
         Ok(_) => {}
     }
-    if std::fs::read_dir(path)?.next().is_some() {
+    let mut entries =
+        std::fs::read_dir(path).with_context(|| format!("cannot list {}", path.display()))?;
+    if entries.next().is_some() {
         bail!(
             "{} is not empty: refusing to hide its content under the mount",
             path.display()
         );
+    }
+    Ok(())
+}
+
+/// Whether `path` is still a Lokal Drive mount. The caller holds the D-Bus name, so no other
+/// daemon serves it: it was left by one that died (killed, crashed, stopped by the watchdog).
+/// Its root may still answer `stat` from the kernel's attribute cache (up to `KERNEL_TTL`),
+/// while listing it fails: the mount table decides, not the folder.
+fn left_by_dead_daemon(mountinfo: &str, path: &Path) -> bool {
+    mount_type(mountinfo, path) == Some(LOKALDRIVE_FS_TYPE)
+}
+
+fn clear_stale_mount(path: &Path) -> Result<()> {
+    tracing::warn!("clearing a stale mount at {}", path.display());
+    let status = std::process::Command::new("fusermount3")
+        .arg("-uz")
+        .arg(path)
+        .status()
+        .context("cannot run fusermount3 (is the fuse3 package installed?)")?;
+    if !status.success() {
+        bail!("cannot clear the stale mount at {}", path.display());
     }
     Ok(())
 }
@@ -582,6 +607,26 @@ mod tests {
         );
         assert!(!is_mounted(table, Path::new("/home/u/GoogleDrive")));
         assert_eq!(unescape_mountinfo("a\\040b\\134c"), "a b\\c");
+    }
+
+    #[test]
+    fn a_lokaldrive_mount_left_behind_is_recognised_whatever_its_root_says() {
+        let table = "36 25 0:32 / /home/u/GoogleDrive rw - fuse.lokaldrive lokaldrive rw\n\
+                     37 25 0:33 / /home/u/rclone rw - fuse.rclone remote: rw\n\
+                     38 25 0:34 / /home/u/Disk rw - ext4 /dev/sda1 rw\n";
+        assert!(left_by_dead_daemon(table, Path::new("/home/u/GoogleDrive")));
+        assert!(
+            !left_by_dead_daemon(table, Path::new("/home/u/rclone")),
+            "another program's mount is left alone"
+        );
+        assert!(!left_by_dead_daemon(table, Path::new("/home/u/Disk")));
+        assert!(!left_by_dead_daemon(table, Path::new("/home/u/Empty")));
+        // Mounted over by something else afterwards: the last mount is the visible one.
+        let covered = format!("{table}39 36 0:35 / /home/u/GoogleDrive rw - ext4 /dev/sdb1 rw\n");
+        assert!(!left_by_dead_daemon(
+            &covered,
+            Path::new("/home/u/GoogleDrive")
+        ));
     }
 
     #[test]

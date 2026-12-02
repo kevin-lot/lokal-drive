@@ -10,6 +10,13 @@ the window's title).
 
 ## [Unreleased]
 
+### Fixed
+
+- After the daemon was killed (crash, watchdog), the next start could fail with "Transport
+  endpoint is not connected" instead of clearing the dead mount, and systemd kept retrying.
+- Stopping while files were open in the folder (a video player, a shell) ended in an error
+  and a misleading hint: the folder is now detached and the stop is a normal one.
+
 ## [0.1.0] - 2026-12-02
 
 First release: on-demand Google Drive for Linux, replacing rclone.

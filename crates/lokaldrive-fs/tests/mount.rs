@@ -197,6 +197,42 @@ fn read(path: &Path) -> Vec<u8> {
     out
 }
 
+fn mounted_at(path: &Path) -> bool {
+    let table = fs::read_to_string("/proc/self/mountinfo").unwrap();
+    table
+        .lines()
+        .any(|line| line.split(' ').nth(4) == Some(path.to_str().unwrap()))
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn stopping_frees_the_folder_even_with_files_open() {
+    let drive = FakeDrive::default();
+    drive.create_file(ROOT_ID, "film.mkv", b"frames");
+    let mut m = Mounted::new(drive);
+    // A video player keeps the file open while the daemon stops.
+    let open = fs::File::open(m.path("film.mkv")).unwrap();
+    let session = m.session.take().unwrap();
+    assert_eq!(
+        lokaldrive_fs::unmount(session).unwrap(),
+        lokaldrive_fs::Unmounted::Detached
+    );
+    assert!(
+        !mounted_at(&m.mount_point),
+        "free for the next mount at once"
+    );
+    drop(open);
+
+    // Nothing open: a clean unmount.
+    let mut m = Mounted::new(FakeDrive::default());
+    let session = m.session.take().unwrap();
+    assert_eq!(
+        lokaldrive_fs::unmount(session).unwrap(),
+        lokaldrive_fs::Unmounted::Clean
+    );
+    assert!(!mounted_at(&m.mount_point));
+}
+
 #[test]
 #[ignore = "mounts a FUSE filesystem"]
 fn browse_and_read_with_duplicates_and_google_docs() {
