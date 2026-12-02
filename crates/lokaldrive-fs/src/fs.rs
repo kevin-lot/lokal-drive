@@ -2,7 +2,7 @@
 //!
 //! Metadata comes from the local store, so browsing never touches the network. File contents
 //! are downloaded on first open; reads only wait for the bytes they need. Performance relies on
-//! the kernel caches (`PLAN.md` §5.9): long attribute/entry TTLs with explicit invalidation,
+//! the kernel caches: long attribute/entry TTLs with explicit invalidation,
 //! `READDIRPLUS`, and `FOPEN_KEEP_CACHE` when a file is reopened with unchanged content.
 
 use std::collections::HashMap;

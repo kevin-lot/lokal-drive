@@ -353,7 +353,7 @@ fn cache_accounting() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Property tests of the naming rules (PLAN.md §5.1).
+// Property tests of the naming rules.
 
 const NAMES: &[&str] = &[
     "a.txt",
@@ -568,7 +568,7 @@ proptest! {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Pinning (PLAN.md §5.2).
+// Pinning.
 
 fn node(store: &Store, file_id: &str) -> Node {
     store.get_by_file_id(file_id).unwrap().unwrap()

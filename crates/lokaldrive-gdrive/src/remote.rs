@@ -299,7 +299,7 @@ impl RemoteDrive for DriveClient {
         let changes = list
             .changes
             .into_iter()
-            // Shared drive changes are out of scope (PLAN.md §1).
+            // Shared drive changes are out of scope.
             .filter(|c| c.change_type.as_deref().is_none_or(|t| t == "file"))
             .filter_map(|c| match (c.removed, c.file, c.file_id) {
                 (false, Some(file), _) => Some(RemoteChange::Changed(file.into())),

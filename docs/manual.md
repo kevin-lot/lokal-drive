@@ -1,0 +1,76 @@
+# Lokal Drive manual
+
+This manual tells how to install, start, use and configure Lokal Drive.
+
+## Install
+
+Fedora:
+
+```bash
+sudo curl -fsSLo /etc/yum.repos.d/lokaldrive.repo https://kevin-lot.github.io/lokal-drive/lokaldrive.repo
+sudo dnf install lokaldrive
+```
+
+Debian 13, Ubuntu 24.04 and later:
+
+```bash
+sudo curl -fsSLo /etc/apt/sources.list.d/lokaldrive.sources https://kevin-lot.github.io/lokal-drive/lokaldrive.sources
+sudo apt update
+sudo apt install lokaldrive lokaldrive-nautilus    # or lokaldrive-nemo
+```
+
+`dnf upgrade` and `apt upgrade` install the new versions. The packages are signed. On
+Fedora, dnf also installs the Nautilus or Nemo integration if that file manager is installed.
+
+To build the packages or to install from source, see [CONTRIBUTING.md](../CONTRIBUTING.md).
+
+## Start
+
+1. Create your Google OAuth client: see [google-cloud-setup.md](google-cloud-setup.md).
+2. Open **Lokal Drive** in the applications menu.
+3. Follow the steps of the assistant: client, Google sign-in, folder.
+
+The first start reads the list of all your files. For 100 000 items, this takes
+approximately one minute.
+
+The folder is read-only by default. To change files, enable *Send local changes to Drive* in
+the preferences.
+
+## Use
+
+The window shows the Drive tree, with a *Keep on this device* box for each item. It also
+shows the status, the Drive trash and the preferences. An icon in the system tray opens the
+window (on GNOME, install the AppIndicator extension).
+
+| Command | Effect |
+|---|---|
+| `lokaldrive free PATH…` | Delete the local copies. The files stay online. |
+| `lokaldrive pin PATH…` | Keep on this computer, with all items added later. |
+| `lokaldrive resume --confirm` | Send the deletions that the safety limit stopped. |
+| `lokaldrive start [--open]` / `stop` | Start or stop the service. `--open` opens the folder. |
+| `lokaldrive status` | Show the connection, the changes to send, the conflicts and the space. |
+| `lokaldrive unpin PATH…` | Use the setting of the parent folder again. |
+
+**Trash.** *Move to Trash* in the file manager moves the item to the Drive trash. To restore
+the item, use drive.google.com. If you empty the desktop trash, Drive does not change.
+
+Scripts can use the extended attributes `user.lokaldrive.pin` (read and write) and
+`user.lokaldrive.state` (read).
+
+## Configuration
+
+Use the *Preferences* tab, or edit `~/.config/lokaldrive/config.toml`. All keys are
+optional. Sizes use decimal units (`10G` is 10 GB). For binary units, write `10GiB`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `cache.max_size` | `10G` | Maximum size of the files downloaded on demand. Pinned files are not included. |
+| `cache.thumbnail_max_size` | `10M` | Maximum size of an online file that a thumbnail tool can download. |
+| `full_resync_interval` | `24h` | Interval between two full lists of the Drive. |
+| `mount_point` | `~/LokalDrive` | The folder that shows My Drive. |
+| `poll_interval` | `15s` | Interval between two checks for remote changes. |
+| `read_only` | `true` | If `true`, Lokal Drive does not accept or send local changes. |
+| `safety.max_delete` | `50` | Above this number, deletions wait for `lokaldrive resume --confirm`. |
+
+If you change `mount_point` or `read_only`, the service restarts. Close the files of the
+Drive folder before you do this.

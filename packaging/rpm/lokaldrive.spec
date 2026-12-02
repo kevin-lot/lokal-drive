@@ -68,7 +68,7 @@ install -Dpm 0644 crates/lokaldrive/integrations/filemanager.py %{buildroot}%{_d
 
 %files
 %license LICENSE TRADEMARKS.md
-%doc CHANGELOG.md README.md docs/google-cloud-setup.md
+%doc CHANGELOG.md README.md docs/google-cloud-setup.md docs/manual.md
 %{_bindir}/lokaldrive
 %{_bindir}/lokaldrive-gui
 %{_userunitdir}/lokaldrive.service

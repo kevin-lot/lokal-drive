@@ -1,4 +1,4 @@
-//! Local → remote synchronisation (`PLAN.md` §5.4–5.7).
+//! Local → remote synchronisation.
 //!
 //! The filesystem records local changes in the store (local-only items, dirty content, dirty
 //! names, tombstones); the uploader sends them to Drive. State-based rather than a log of

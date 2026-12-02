@@ -1,4 +1,4 @@
-//! Remote → local metadata synchronisation (`PLAN.md` §5.3).
+//! Remote → local metadata synchronisation.
 
 use std::sync::Mutex;
 

@@ -1,0 +1,82 @@
+# Contributing
+
+## Tools
+
+[mise](https://mise.jdx.dev) installs the Rust version of `mise.toml` and runs the tasks of
+`mise-tasks/`. The CI (`.github/workflows/ci.yml`) runs the same tasks.
+
+```bash
+mise install                # Rust, with clippy and rustfmt
+mise run check              # format, clippy, tests (also the file manager extension)
+mise run fuse               # real FUSE mounts and the full daemon (needs fuse3, dbus)
+mise run package rpm        # or deb: packages, built in a container (packaging/out)
+mise run install            # install the last packages and restart the service (sudo)
+mise run install-test       # in a container: install the packages as root and check them
+TEST_KEY=1 mise run repo    # signed dnf and apt repositories of the packages (packaging/repo)
+mise run release            # publish the tagged commit on GitHub, with its packages
+```
+
+`mise run check` must pass before each commit.
+
+## Packages
+
+`mise run package` builds the packages in a container. It needs podman or docker, and no
+other build tools.
+
+| Package | Contents |
+|---|---|
+| `lokaldrive` | The program, the window, the systemd user service, the Google Docs link handler and the menu item. |
+| `lokaldrive-nautilus` | The Nautilus integration. On Fedora, dnf installs it with Nautilus. |
+| `lokaldrive-nemo` | The Nemo integration. On Fedora, dnf installs it with Nemo. |
+
+## From source
+
+You need the Rust of `mise.toml`, `fuse3`, GTK 4.14 or later and libadwaita 1.5 or later,
+with their development files:
+
+- Fedora: `gtk4-devel libadwaita-devel`
+- Debian, Ubuntu: `libgtk-4-dev libadwaita-1-dev`
+
+```bash
+cargo build --release
+target/release/lokaldrive install
+```
+
+`lokaldrive install` copies `lokaldrive` and `lokaldrive-gui` to `~/.local/bin`. It adds the
+service and the desktop files to your home folder, and starts the service.
+`lokaldrive uninstall` removes them. It keeps the settings and the data.
+
+Without the window, use `lokaldrive login` to sign in. Then, with the packages, use
+`systemctl --user enable --now lokaldrive`.
+
+## Version
+
+The version is the last git tag `v<version>`. No file contains it. Three commits after
+`v0.1.0`, a build has the version `0.1.0-1.3.gabc1234`. `mise run version` shows it.
+
+## Release
+
+1. In [CHANGELOG.md](CHANGELOG.md), move the *Unreleased* part below the new version.
+2. Commit.
+3. Tag, push and publish:
+
+   ```bash
+   git tag -a v0.2.0 -m "Lokal Drive 0.2.0"
+   git push origin main v0.2.0
+   mise run release
+   ```
+
+The release starts the Pages workflow (`.github/workflows/pages.yml`). This workflow builds
+the dnf and apt repositories from the packages of the release, signs them and publishes them
+on GitHub Pages.
+
+Do these steps one time before the first release:
+
+1. Make the repository public.
+2. In the GitHub settings, set *Pages → Source* to *GitHub Actions*.
+3. Create the signing key, without a passphrase, and keep a copy of it. The users trust this key.
+
+   ```bash
+   gpg --batch --passphrase '' --quick-gen-key 'Lokal Drive <mail+lokaldrive@kevinlot.me>' rsa4096 sign never
+   gpg --armor --export-secret-keys 'Lokal Drive' | gh secret set REPO_SIGNING_KEY
+   ```

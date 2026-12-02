@@ -67,6 +67,7 @@ assets = [
     ["../../README.md", "usr/share/doc/lokaldrive/", "644"],
     ["../../TRADEMARKS.md", "usr/share/doc/lokaldrive/", "644"],
     ["../../docs/google-cloud-setup.md", "usr/share/doc/lokaldrive/", "644"],
+    ["../../docs/manual.md", "usr/share/doc/lokaldrive/", "644"],
 ]
 
 # `@VERSION@`: this build's version, put in by `mise run package deb` (cargo-deb cannot).

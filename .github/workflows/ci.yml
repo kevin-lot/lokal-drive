@@ -4,8 +4,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Format, lint (clippy), tests (the extension too) on each target distribution
-  # (PLAN.md §9), with the Rust of mise.toml; nothing to ship.
+  # Format, lint (clippy), tests (the extension too) on each target distribution,
+  # with the Rust of mise.toml; nothing to ship.
   check:
     container: ${{ matrix.image }}
     name: ${{ matrix.distro }}

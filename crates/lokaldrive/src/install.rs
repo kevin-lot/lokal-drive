@@ -1,5 +1,5 @@
 //! `lokaldrive install` / `uninstall`: one systemd user unit, the handler that opens Google Docs
-//! link files, and the file manager integrations (`PLAN.md` §7, §9).
+//! link files, and the file manager integrations.
 //!
 //! Everything goes under the user's home (XDG directories): no root access is needed.
 

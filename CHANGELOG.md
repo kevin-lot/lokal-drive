@@ -21,6 +21,9 @@ title).
 
 ### Changed
 
+- The README is shorter, in Simplified Technical English. The install, the use and the
+  configuration move to docs/manual.md (also in the packages). Builds from source, the tasks and the release
+  steps move to CONTRIBUTING.md.
 - Development and the CI go through [mise](https://mise.jdx.dev): a pinned Rust
   (`mise.toml`) and tasks (`mise run check`, `fuse`, `package`, `install`).
 - Packages are built with `mise run package rpm` (or `deb`); `packaging/package.sh` is gone.

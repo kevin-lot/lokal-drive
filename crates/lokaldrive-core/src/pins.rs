@@ -1,4 +1,4 @@
-//! Keeps pinned content on this device (`PLAN.md` §5.2).
+//! Keeps pinned content on this device.
 //!
 //! The keeper downloads every pinned file whose current content is missing: after a pin, after
 //! remote changes (new or edited files in a pinned folder), and periodically to retry failures

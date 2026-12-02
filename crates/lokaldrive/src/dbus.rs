@@ -1,7 +1,7 @@
 //! D-Bus control interface of the daemon, and its client side.
 //!
-//! The CLI, file manager extensions and the future GUI all go through this interface
-//! (`PLAN.md` §3): none of them touches the daemon's state directly.
+//! The CLI, file manager extensions and the future GUI all go through this interface:
+//! none of them touches the daemon's state directly.
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};

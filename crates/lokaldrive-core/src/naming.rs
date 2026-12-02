@@ -1,4 +1,4 @@
-//! Local names exposed in the filesystem (`PLAN.md` §5.1).
+//! Local names exposed in the filesystem.
 //!
 //! A local name is a *view* of the Drive name: it never changes the name on Drive. This module
 //! holds the pure parts (escaping, suffixing, truncation); the stateful rules (persistence,

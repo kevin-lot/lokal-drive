@@ -432,7 +432,7 @@ impl DriveClient {
     /// Resolves a `/`-separated path from the root of My Drive.
     ///
     /// Returns `None` for the root itself. Fails on duplicate names: local disambiguation
-    /// (`PLAN.md` §5.1) arrives with the metadata store in M1.
+    /// arrives with the metadata store in M1.
     pub async fn resolve_path(&self, path: &str) -> Result<Option<DriveFile>> {
         let mut current: Option<DriveFile> = None;
         for component in path.split('/').filter(|c| !c.is_empty() && *c != ".") {

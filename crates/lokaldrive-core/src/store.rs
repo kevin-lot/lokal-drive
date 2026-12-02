@@ -172,7 +172,7 @@ const NODE_COLUMNS: &str = "inode, file_id, parent_inode, name, local_name, kind
      size, modified_ns, created_ns, md5, version, shortcut_target, cached_key, pin, pinned, \
      local_only, dirty_content, dirty_meta, base_key, ignored";
 
-/// Whether an item's content is kept on this device (`PLAN.md` §5.2). Folders pass their
+/// Whether an item's content is kept on this device. Folders pass their
 /// setting down to everything inside, unless a descendant has its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Pin {
@@ -1440,7 +1440,7 @@ fn ensure_root(tx: &Transaction<'_>, root_id: &str) -> Result<()> {
     }
 }
 
-/// Inserts or updates an item, assigning or keeping its local name per `PLAN.md` §5.1.
+/// Inserts or updates an item, assigning or keeping its local name.
 fn upsert(tx: &Transaction<'_>, item: &RemoteItem, outcome: &mut ApplyOutcome) -> Result<()> {
     if is_tombstoned(tx, &item.id)? {
         // Deleted locally, trash pending: do not bring it back.
