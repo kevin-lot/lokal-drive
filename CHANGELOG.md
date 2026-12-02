@@ -20,6 +20,11 @@ the window's title).
 - Development and the CI go through [mise](https://mise.jdx.dev): a pinned Rust
   (`mise.toml`) and tasks (`mise run check`, `fuse`, `package`, `install`).
 - Packages are built with `mise run package rpm` (or `deb`); `packaging/package.sh` is gone.
+- The CI installs the packages in clean Fedora and Debian images and checks them (programs,
+  libraries, desktop files, service, extensions), and keeps Cargo's cache between runs.
+- `mise run package` builds the packages only: the tests are a step of their own
+  (`mise run check`, which `mise run release` runs before building), and there are no debug packages
+  any more (`FULL=1` is gone).
 - `mise run release` publishes a tagged version on GitHub, with its packages and its part
   of this changelog.
 - The Nautilus/Nemo extension has tests (emblems, column, menu, D-Bus calls), run by

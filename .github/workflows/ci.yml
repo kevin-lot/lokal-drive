@@ -15,6 +15,10 @@ jobs:
         run: ${{ matrix.setup }}
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v5
+      # Downloaded and compiled crates, kept between runs; after mise, whose Rust it keys on.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.distro }}
       - name: Check
         run: mise run check
     strategy:
@@ -31,6 +35,39 @@ jobs:
             image: docker.io/library/ubuntu:24.04
             setup: apt-get -qq update && apt-get -qq install -y build-essential ca-certificates curl git libadwaita-1-dev libgtk-4-dev python3
 
+  # The packages installed in a clean official image of their distribution, as a user gets them.
+  install:
+    container: ${{ matrix.image }}
+    name: install (${{ matrix.format }})
+    needs: [package]
+    runs-on: ubuntu-latest
+    steps:
+      - name: System packages
+        run: ${{ matrix.setup }}
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-${{ matrix.format }}
+          path: packaging/out
+      # Tasks only: nothing is compiled here.
+      - uses: jdx/mise-action@v5
+        with:
+          install: false
+      - name: Install and check
+        env:
+          MISE_TASK_RUN_AUTO_INSTALL: false
+        run: mise run install-test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - format: deb
+            image: docker.io/library/debian:stable
+            setup: apt-get -qq update && apt-get -qq install -y ca-certificates curl
+          - format: rpm
+            image: registry.fedoraproject.org/fedora:latest
+            setup: dnf -y -q install curl
+
   # Real FUSE mounts: needs /dev/fuse, available on the GitHub runner itself.
   fuse:
     runs-on: ubuntu-latest
@@ -42,6 +79,7 @@ jobs:
           sudo apt-get -qq install -y fuse3
           sudo chmod 666 /dev/fuse
       - uses: jdx/mise-action@v5
+      - uses: Swatinem/rust-cache@v2
       - name: Mount tests
         run: mise run fuse
 
@@ -56,9 +94,8 @@ jobs:
         with:
           install: false
       - name: Package ${{ matrix.format }}
-        # The complete build: tests inside the package build, debug packages.
+        # Packages only: the check jobs above ran the tests.
         env:
-          FULL: 1
           MISE_TASK_RUN_AUTO_INSTALL: false
         run: mise run package ${{ matrix.format }}
       - uses: actions/upload-artifact@v4

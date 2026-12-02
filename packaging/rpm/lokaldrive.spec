@@ -1,4 +1,6 @@
 Name:           lokaldrive
+# Packages only: the tests are a step of their own (`mise run check`), and no debug packages.
+%global debug_package %{nil}
 # The version of Cargo.toml, given by `mise run package`.
 Version:        %{lokaldrive_version}
 # 1 for a release; 1.<date>.<time>.git<commit> for a local build (mise run package), which
@@ -63,10 +65,6 @@ install -Dpm 0644 packaging/files/org.lokaldrive.LokalDrive.desktop %{buildroot}
 install -Dpm 0644 -t %{buildroot}%{_datadir}/icons/hicolor/scalable/emblems crates/lokaldrive/integrations/emblems/*.svg
 install -Dpm 0644 crates/lokaldrive/integrations/filemanager.py %{buildroot}%{_datadir}/nautilus-python/extensions/lokaldrive.py
 install -Dpm 0644 crates/lokaldrive/integrations/filemanager.py %{buildroot}%{_datadir}/nemo-python/extensions/lokaldrive.py
-
-%check
-# FUSE tests need /dev/fuse and are skipped here (they are ignored by default).
-cargo test --release --locked --workspace
 
 %files
 %license LICENSE TRADEMARKS.md

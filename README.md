@@ -125,6 +125,7 @@ mise run check              # format, clippy, tests (the file manager extension 
 mise run fuse               # real FUSE mounts (needs fuse3)
 mise run package rpm        # or deb: packages in a container (packaging/out)
 mise run install            # installs the packages built last, restarts the service
+mise run install-test       # in a container: installs them as root and checks them
 mise run release            # publishes the tagged commit on GitHub, with its packages
 ```
 

@@ -8,7 +8,6 @@
 # when this script changes them), and Cargo's downloads and compiled crates stay in a volume
 # (lokaldrive-build-rpm, lokaldrive-build-deb), so only what changed is compiled again.
 #
-#   FULL=1      also runs the tests in the package build and makes the debug packages (CI);
 #   CLEAN=1     forgets the Cargo cache first (a build from scratch);
 #   FEDORA=45, DEBIAN=13: distribution versions (defaults: latest Fedora, Debian stable).
 set -euo pipefail
@@ -78,9 +77,6 @@ ENV PATH=/root/.cargo/bin:\$PATH
 EOF
 )
     options="--define 'lokaldrive_version $version' --define 'lokaldrive_release $release'"
-    if [ -z "${FULL:-}" ]; then
-        options="$options --nocheck --define 'debug_package %{nil}'"
-    fi
     rm -f "$out"/*.rpm
     "$engine" run --rm -v "$PWD/packaging:/packaging:Z" -v "$(cache rpm):/cache:Z" \
         -e CARGO_HOME=/cache/cargo -e CARGO_TARGET_DIR=/cache/target \
