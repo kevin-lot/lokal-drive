@@ -91,6 +91,7 @@ impl DriveClient {
     ) -> Result<RemoteItem, RemoteError> {
         let io = |e: std::io::Error| RemoteError::permanent(format!("{}: {e}", source.display()));
         let size = tokio::fs::metadata(source).await.map_err(io)?.len();
+        let origin = url.origin();
         let session = self
             .send(
                 Some(metadata),
@@ -103,8 +104,16 @@ impl DriveClient {
             .headers()
             .get(reqwest::header::LOCATION)
             .and_then(|v| v.to_str().ok())
-            .ok_or_else(|| RemoteError::permanent("upload session without location"))?
-            .to_owned();
+            .and_then(|v| Url::parse(v).ok())
+            .ok_or_else(|| RemoteError::permanent("upload session without location"))?;
+        // The token goes with the content to the session: only on the origin of the request
+        // that made it. The address itself is not shown: its `upload_id` is a credential.
+        if location.origin() != origin {
+            return Err(RemoteError::permanent(format!(
+                "upload session on another server: {}",
+                location.host_str().unwrap_or_default()
+            )));
+        }
         let file = tokio::fs::File::open(source).await.map_err(io)?;
         let body = reqwest::Body::wrap_stream(tokio_util::io::ReaderStream::new(file));
         let token = self.bearer().await?;
@@ -518,6 +527,33 @@ mod tests {
         assert!(drive.read_range("big", 4, 10).await.is_err());
         // From the start, the whole file holds the range: only its first bytes.
         assert_eq!(drive.read_range("big", 4, 0).await.unwrap(), b"0123");
+    }
+
+    #[tokio::test]
+    async fn an_upload_session_on_another_server_gets_no_token() {
+        let server = MockServer::start().await;
+        let elsewhere = MockServer::start().await;
+        let drive = client(&server).await;
+        let session = format!("{}/session/1", elsewhere.uri());
+        Mock::given(method("POST"))
+            .and(path("/upload/drive/v3/files"))
+            .respond_with(ResponseTemplate::new(200).insert_header("Location", session.as_str()))
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&elsewhere)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("a.txt");
+        std::fs::write(
+            &source,
+            vec![b'x'; usize::try_from(MULTIPART_MAX).unwrap() + 1],
+        )
+        .unwrap();
+        // The client adds the token itself to the request to the session: only to Google.
+        assert!(drive.upload_new("a.txt", "p", &source).await.is_err());
     }
 
     #[tokio::test]
