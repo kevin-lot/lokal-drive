@@ -71,6 +71,17 @@ Do these steps one time:
 3. Install the Claude GitHub App on the repository (https://github.com/apps/claude). Its pull
    requests start the CI; pull requests made with the default GitHub token do not.
 
+To compare, `.github/workflows/dependencies-aw.md` does the same with GitHub Agentic Workflows
+(same model and effort, same secret). It runs only when you start it by hand. After a change
+to the `.md` file, compile it with the `gh aw` extension, and commit the two files:
+
+```bash
+gh extension install github/gh-aw
+gh aw compile dependencies-aw
+```
+
+Do not edit `dependencies-aw.lock.yml`: `gh aw compile` writes it.
+
 ## Version
 
 The version is the last git tag `v<version>`. No file contains it. Three commits after

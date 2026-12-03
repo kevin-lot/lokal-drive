@@ -30,8 +30,10 @@ link to it from tracked files.
 - Debug-only test hooks (`LOKALDRIVE_TEST_GOOGLE`, `LOKALDRIVE_TEST_CALL_TIMEOUT_MS`) must
   stay out of release builds.
 - GitHub Actions: use the official `actions/*` actions, not third-party ones. The exceptions are
-  the vendors' own actions: `anthropics/claude-code-action` (the weekly dependency update) and
-  `jdx/mise-action` (mise).
+  the vendors' own actions: `anthropics/claude-code-action` (the weekly dependency update),
+  `github/gh-aw-actions` (in the generated `dependencies-aw.lock.yml`) and `jdx/mise-action`.
+- `dependencies-aw.md` is the source of `dependencies-aw.lock.yml`: change the `.md`, then run
+  `gh aw compile dependencies-aw`. Never edit the `.lock.yml`.
 
 ## Conventions
 
