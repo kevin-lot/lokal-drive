@@ -51,12 +51,13 @@ Without the window, use `lokaldrive login` to sign in. Then, with the packages, 
 
 ## Dependencies
 
-Every Monday, the Dependencies workflow (`.github/workflows/dependencies.yml`) updates the Rust
-dependencies with Claude (Sonnet 5.5, low effort). It runs `cargo update`, then each major
-version one by one, with `mise run check` after each. It opens one pull request, or nothing
-when all is up to date. Read the pull request like any other: the CI runs on it.
+Every Monday, the workflow `.github/workflows/dependencies-claude-code-action.yml` updates
+the Rust dependencies with Claude (Sonnet 5.5, low effort). It runs `cargo update`, then each
+major version one by one, with `mise run check` after each. It adds its commits to its open pull
+request (branch `deps/claude-code-action`), or opens one; nothing when all is up to date. Read
+the pull request like any other: the CI runs on it.
 
-You can also start it by hand: *Actions → Dependencies → Run workflow*.
+You can also start it by hand: *Actions → Dependencies (claude-code-action) → Run workflow*.
 
 Do these steps one time:
 
@@ -71,16 +72,18 @@ Do these steps one time:
 3. Install the Claude GitHub App on the repository (https://github.com/apps/claude). Its pull
    requests start the CI; pull requests made with the default GitHub token do not.
 
-To compare, `.github/workflows/dependencies-aw.md` does the same with GitHub Agentic Workflows
-(same model and effort, same secret). It runs only when you start it by hand. After a change
-to the `.md` file, compile it with the `gh aw` extension, and commit the two files:
+To compare, `.github/workflows/dependencies-github-agentic-workflow.md` does the same with GitHub
+Agentic Workflows (same model and effort, same secret), with its own pull request (branch
+`deps/github-agentic-workflow`). It runs only when you start it by hand: *Actions →
+Update the Rust dependencies → Run workflow*. After a change to the `.md` file, compile it with
+the `gh aw` extension, and commit the two files:
 
 ```bash
 gh extension install github/gh-aw
-gh aw compile dependencies-aw
+gh aw compile dependencies-github-agentic-workflow
 ```
 
-Do not edit `dependencies-aw.lock.yml`: `gh aw compile` writes it.
+Do not edit `dependencies-github-agentic-workflow.lock.yml`: `gh aw compile` writes it.
 
 ## Version
 

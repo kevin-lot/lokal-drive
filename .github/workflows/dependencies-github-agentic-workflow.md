@@ -1,0 +1,98 @@
+---
+# The workflow dependencies-claude-code-action.yml, written for GitHub Agentic Workflows, to
+# compare the two: started by hand only. Each workflow has its own branch and pull request.
+# Compile with `gh aw compile dependencies-github-agentic-workflow` (CONTRIBUTING.md,
+# "Dependencies").
+checkout:
+  # The branch of the open pull request, to add commits to it.
+  fetch: ["*"]
+  fetch-depth: 0
+engine:
+  # Claude Code's own flag: the schema has no effort key.
+  args: ["--effort", "low"]
+  id: claude
+  model: claude-sonnet-5-5
+max-turns: 80
+network:
+  allowed:
+    - defaults
+    - rust
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  pull-requests: read
+safe-outputs:
+  create-pull-request:
+    if-no-changes: ignore
+    preserve-branch-name: true
+    # The Cargo files are the subject of the pull request. The other protected files (.github/,
+    # CLAUDE.md) stay blocked.
+    protected-files:
+      exclude: [Cargo.lock, Cargo.toml]
+      policy: blocked
+    # The branch of a closed pull request is made again from main.
+    recreate-ref: true
+    title-prefix: "build(deps): "
+  push-to-pull-request-branch:
+    if-no-changes: ignore
+    protected-files:
+      exclude: [Cargo.lock, Cargo.toml]
+      policy: blocked
+    required-title-prefix: "build(deps): "
+    # The merge of main into the branch is a merge commit.
+    signed-commits: false
+    target: "*"
+  update-pull-request:
+    # A new run adds its updates to the end of the body.
+    operation: append
+    required-title-prefix: "build(deps): "
+    target: "*"
+    title: false
+steps:
+  - name: System packages
+    run: |
+      sudo apt-get --quiet=2 update
+      sudo apt-get --quiet=2 install --yes libadwaita-1-dev libgtk-4-dev
+  - uses: jdx/mise-action@v5
+timeout-minutes: 60
+tools:
+  # Claude Code's syntax; gh-aw adds the git commands that a pull request needs.
+  bash:
+    - "cargo check:*"
+    - "cargo update:*"
+    - "mise run check"
+  edit:
+---
+
+# Update the Rust dependencies
+
+Read CLAUDE.md first and follow it. Your branch is `deps/github-agentic-workflow`.
+
+1. Look for an open pull request of this repository whose head branch is
+   `deps/github-agentic-workflow`.
+   - If there is one, run `git checkout deps/github-agentic-workflow`, then
+     `git merge origin/main`. You add your commits to this pull request.
+   - If there is none, run `git checkout -B deps/github-agentic-workflow origin/main`.
+2. Run `cargo update`. If Cargo.lock changes, run `mise run check`. When it passes, commit with
+   the message "build(deps): update the dependencies to their compatible versions".
+3. Run `cargo update --dry-run --verbose`. Each line "Unchanged <crate> … (available: …)" whose
+   crate is in a `crates/*/Cargo.toml` is a major update. Do them one at a time (crates of one
+   family, like md-5 and sha2, together):
+   - Change the version in the Cargo.toml.
+   - Read the changes of the crate in its source under ~/.cargo/registry (CHANGELOG, renamed
+     items) and fix the code.
+   - Run `mise run check` until it passes. Add a test when the behaviour can change.
+   - Commit with the message "build(deps): <crate> <version>" and a body that tells what
+     changed in the code.
+   - If you cannot make the check pass, undo this dependency (git checkout) and go on with the
+     next one.
+4. If you made no commit, stop: propose nothing.
+5. Write a text that lists each update, and each dependency that you had to leave out, with the
+   reason.
+   - If the pull request of step 1 is open, push your commits to it, and add the text to the end
+     of its body.
+   - Else, create a pull request from the branch `deps/github-agentic-workflow`, with the text
+     as its body.
+
+Never change the files under .github/, mise-tasks/ or packaging/.
