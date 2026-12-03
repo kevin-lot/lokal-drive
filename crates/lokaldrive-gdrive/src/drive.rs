@@ -21,6 +21,9 @@ const GOOGLE_APPS_PREFIX: &str = "application/vnd.google-apps.";
 const MAX_ATTEMPTS: u32 = 6;
 /// Attempts when the server cannot be reached at all.
 const MAX_CONNECT_ATTEMPTS: u32 = 2;
+/// Google's access tokens last one hour: a longer lifetime is capped, so that the expiry time
+/// never overflows.
+const MAX_TOKEN_LIFETIME: Duration = Duration::from_secs(3600);
 
 /// Reads the stored credentials again (blocking), so a new `lokaldrive login` is picked up
 /// without restarting the daemon.
@@ -337,7 +340,9 @@ impl DriveClient {
             other => other?,
         };
         drop(slot);
-        let lifetime = Duration::from_secs(fresh.expires_in).saturating_sub(EXPIRY_MARGIN);
+        let lifetime = Duration::from_secs(fresh.expires_in)
+            .min(MAX_TOKEN_LIFETIME)
+            .saturating_sub(EXPIRY_MARGIN);
         *token = Some(AccessToken {
             expires_at: Instant::now() + lifetime,
             value: fresh.access_token.clone(),
@@ -521,6 +526,31 @@ mod tests {
         let client = revoked_client(&server, "rt-old").await;
         let error = client.access_token().await.unwrap_err().to_string();
         assert!(error.contains("invalid_grant"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_token_lifetime_out_of_range_is_capped() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "at", "expires_in": u64::MAX
+            })))
+            .mount(&server)
+            .await;
+        let base = Url::parse(&server.uri()).unwrap();
+        let client = DriveClient::with_endpoints(
+            base.join("/drive/v3/").unwrap(),
+            credentials("rt"),
+            OAuthEndpoints {
+                authorize: base.join("/auth").unwrap(),
+                revoke: base.join("/revoke").unwrap(),
+                token: base.join("/token").unwrap(),
+            },
+            reqwest::Client::new(),
+        );
+        // Adding that lifetime to the time of now would overflow (a panic).
+        assert_eq!(client.access_token().await.unwrap(), "at");
     }
 
     async fn client_for(server: &MockServer) -> DriveClient {
