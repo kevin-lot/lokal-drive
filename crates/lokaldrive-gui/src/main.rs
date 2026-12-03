@@ -257,7 +257,7 @@ async fn running_status(daemon: &Daemon, ui: &Ui) -> Status {
 /// Whether systemd gave up on the service, or waits to restart it after a failure. Asked
 /// without blocking the window: systemd can be slow to answer (a busy machine, a resume).
 async fn service_failed() -> bool {
-    let Ok(process) = gio::Subprocess::newv(
+    let process = match gio::Subprocess::newv(
         &[
             "systemctl".as_ref(),
             "--user".as_ref(),
@@ -266,11 +266,13 @@ async fn service_failed() -> bool {
             "lokaldrive".as_ref(),
         ],
         gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE,
-    ) else {
-        return false;
+    ) {
+        Err(_) => return false,
+        Ok(process) => process,
     };
-    let Ok((Some(out), _)) = process.communicate_utf8_future(None).await else {
-        return false;
+    let out = match process.communicate_utf8_future(None).await {
+        Ok((Some(out), _)) => out,
+        _ => return false,
     };
     failed_state(&out)
 }
@@ -285,8 +287,9 @@ fn show_not_responding(ui: &Ui) {
 }
 
 fn show_status(status: &Status, ui: &Ui) {
-    let Some((title, button)) = banner(status) else {
-        return ui.banner.set_revealed(false);
+    let (title, button) = match banner(status) {
+        Some((title, button)) => (title, button),
+        _ => return ui.banner.set_revealed(false),
     };
     ui.banner.set_title(title);
     ui.banner.set_button_label(button);
@@ -367,8 +370,9 @@ async fn start(ui: Ui) {
         show_status(&status, &ui);
         page.update(&status);
         ui.sidebar.set_badge(status.attention().count(), "status");
-        let Some(next) = next_status(&daemon, &ui).await else {
-            return;
+        let next = match next_status(&daemon, &ui).await {
+            None => return,
+            Some(next) => next,
         };
         status = next;
     }

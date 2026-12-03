@@ -47,15 +47,18 @@ pub fn derives_from(base: &str, local: &str) -> bool {
         return true;
     }
     let (stem, ext) = split_extension(base);
-    let Some(rest) = local.strip_suffix(ext) else {
-        return false;
+    let rest = match local.strip_suffix(ext) {
+        None => return false,
+        Some(rest) => rest,
     };
-    let Some(open) = rest.rfind(" (") else {
-        return false;
+    let open = match rest.rfind(" (") {
+        None => return false,
+        Some(open) => open,
     };
     let (local_stem, suffix) = rest.split_at(open);
-    let Some(digits) = suffix.strip_prefix(" (").and_then(|s| s.strip_suffix(')')) else {
-        return false;
+    let digits = match suffix.strip_prefix(" (").and_then(|s| s.strip_suffix(')')) {
+        None => return false,
+        Some(digits) => digits,
     };
     // The stem may have been truncated to make room for the suffix.
     !digits.is_empty()

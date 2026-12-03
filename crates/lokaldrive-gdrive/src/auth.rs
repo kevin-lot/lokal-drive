@@ -235,12 +235,16 @@ async fn receive_code_within(
     loop {
         let (mut stream, _) = listener.accept().await?;
         let request = tokio::time::timeout(request_timeout, read_request_target(&mut stream));
-        let Ok(Ok(Some(target))) = request.await else {
-            continue;
+        let target = match request.await {
+            Ok(Ok(Some(target))) => target,
+            _ => continue,
         };
-        let Ok(url) = Url::parse("http://localhost").and_then(|base| base.join(&target)) else {
-            respond("Invalid request.", "400 Bad Request", &mut stream).await;
-            continue;
+        let url = match Url::parse("http://localhost").and_then(|base| base.join(&target)) {
+            Err(_) => {
+                respond("Invalid request.", "400 Bad Request", &mut stream).await;
+                continue;
+            }
+            Ok(url) => url,
         };
         if url.path() != "/" {
             respond("", "404 Not Found", &mut stream).await;

@@ -153,8 +153,9 @@ async fn account(json: bool) -> Result<()> {
 }
 
 fn ago(unix_secs: Option<u64>) -> String {
-    let Some(secs) = unix_secs else {
-        return "never".to_owned();
+    let secs = match unix_secs {
+        None => return "never".to_owned(),
+        Some(secs) => secs,
     };
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -242,8 +243,9 @@ async fn doctor() -> Result<()> {
 /// builds only: in a release, this would send the login elsewhere.
 #[cfg(debug_assertions)]
 fn fake_google() -> Result<Option<(url::Url, OAuthEndpoints)>> {
-    let Some(base) = std::env::var_os("LOKALDRIVE_TEST_GOOGLE") else {
-        return Ok(None);
+    let base = match std::env::var_os("LOKALDRIVE_TEST_GOOGLE") {
+        None => return Ok(None),
+        Some(base) => base,
     };
     let base = url::Url::parse(&base.to_string_lossy()).context("LOKALDRIVE_TEST_GOOGLE")?;
     tracing::warn!("using the fake Google at {base}");
@@ -375,9 +377,12 @@ async fn login(client_id: Option<String>, client_secret: Option<String>) -> Resu
 
 async fn logout() -> Result<()> {
     let (store, creds) = load_credentials(credential_store().await?).await?;
-    let Some(creds) = creds else {
-        println!("Not logged in.");
-        return Ok(());
+    let creds = match creds {
+        None => {
+            println!("Not logged in.");
+            return Ok(());
+        }
+        Some(creds) => creds,
     };
     let http = lokaldrive_gdrive::http_client(VERSION)?;
     if let Err(e) = auth::revoke(&OAuthEndpoints::google()?, &http, &creds.refresh_token).await {

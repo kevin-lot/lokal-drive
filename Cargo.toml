@@ -17,6 +17,8 @@ pedantic = { level = "warn", priority = -1 }
 module_name_repetitions = "allow"
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
+# No `else`, not even `let … else`: a `match` names each case (CLAUDE.md).
+manual_let_else = "allow"
 # A panic stops the daemon: no `expect()` or `unwrap()` outside the tests (clippy.toml allows
 # them there).
 expect_used = "deny"

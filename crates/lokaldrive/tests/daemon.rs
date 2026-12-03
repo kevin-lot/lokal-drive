@@ -113,12 +113,15 @@ mod tests {
         let pid = child.id();
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || sender.send(child.wait_with_output()));
-        let Ok(output) = receiver.recv_timeout(limit) else {
-            let _ = Command::new("kill")
-                .args(["--signal", "KILL"])
-                .arg(pid.to_string())
-                .status();
-            panic!("{command:?} did not answer within {limit:?}");
+        let output = match receiver.recv_timeout(limit) {
+            Err(_) => {
+                let _ = Command::new("kill")
+                    .args(["--signal", "KILL"])
+                    .arg(pid.to_string())
+                    .status();
+                panic!("{command:?} did not answer within {limit:?}");
+            }
+            Ok(output) => output,
         };
         output.unwrap()
     }

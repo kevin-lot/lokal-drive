@@ -53,8 +53,9 @@ impl Sidebar {
         let stack = stack.clone();
         let title = title.clone();
         this.list.connect_row_selected(move |_, row| {
-            let (Some(this), Some(row)) = (weak.upgrade(), row) else {
-                return;
+            let (this, row) = match (weak.upgrade(), row) {
+                (Some(this), Some(row)) => (this, row),
+                _ => return,
             };
             let index = usize::try_from(row.index()).unwrap_or(0);
             if let Some((name, _, page_title)) = this.pages.borrow().get(index) {

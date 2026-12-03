@@ -162,9 +162,12 @@ impl<R: RemoteDrive> Uploader<R> {
             .store()
             .remote_parent(node.inode)?
             .ok_or(SendError::ParentPending)?;
-        let Some(remote) = self.remote.get_item(&node.file_id).await? else {
-            // Deleted on Drive: the change log will report it.
-            return Ok(());
+        let remote = match self.remote.get_item(&node.file_id).await? {
+            None => {
+                // Deleted on Drive: the change log will report it.
+                return Ok(());
+            }
+            Some(remote) => remote,
         };
         let old_parent = remote.parents.first().cloned().unwrap_or_default();
         let moving = (old_parent != parent).then_some((old_parent.as_str(), parent.as_str()));
@@ -345,12 +348,15 @@ impl<R: RemoteDrive> Uploader<R> {
             .get_item(&file.file_id)
             .await?
             .filter(|item| !item.trashed);
-        let Some(remote) = remote else {
-            // Gone from Drive meanwhile: the local version becomes a new file.
-            let item = self.remote.upload_new(&file.name, &parent, &source).await?;
-            self.store().finish_upload(file.inode, &item, written_at)?;
-            tracing::warn!(file = file.name, "deleted on Drive: uploaded again as new");
-            return Ok(Sent::Plain);
+        let remote = match remote {
+            None => {
+                // Gone from Drive meanwhile: the local version becomes a new file.
+                let item = self.remote.upload_new(&file.name, &parent, &source).await?;
+                self.store().finish_upload(file.inode, &item, written_at)?;
+                tracing::warn!(file = file.name, "deleted on Drive: uploaded again as new");
+                return Ok(Sent::Plain);
+            }
+            Some(remote) => remote,
         };
         let remote_key = remote
             .md5

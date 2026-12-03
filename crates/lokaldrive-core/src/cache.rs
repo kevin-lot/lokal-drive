@@ -422,8 +422,9 @@ impl Drop for Reader {
         let transfer = Arc::clone(transfer);
         self.0.handle.spawn(async move {
             tokio::time::sleep(transfer.cancel_grace).await;
-            let Some(inflight) = transfer.inflight.upgrade() else {
-                return;
+            let inflight = match transfer.inflight.upgrade() {
+                None => return,
+                Some(inflight) => inflight,
             };
             // Decided under the lock `open` holds while joining: a reader arriving now either
             // joined already (readers > 0) or will start a fresh download.
@@ -586,16 +587,17 @@ mod tests {
     fn a_reader_coming_back_within_the_grace_period_keeps_the_download() {
         let (f, gate) = gated(&[("video", b"0123456789abcdef")]);
         let node = f.node("video");
-        let Content::Downloading { transfer, .. } = f.downloads.open(&node).unwrap() else {
-            panic!("expected a download");
+        let transfer = match f.downloads.open(&node).unwrap() {
+            Content::Downloading { transfer, .. } => transfer,
+            Content::Local(_) => panic!("expected a download"),
         };
         let observer = Arc::clone(&transfer.0);
         drop(transfer);
-        let Content::Downloading {
-            transfer: again, ..
-        } = f.downloads.open(&node).unwrap()
-        else {
-            panic!("expected a download");
+        let again = match f.downloads.open(&node).unwrap() {
+            Content::Downloading {
+                transfer: again, ..
+            } => again,
+            Content::Local(_) => panic!("expected the same download"),
         };
         assert!(Arc::ptr_eq(&again.0, &observer));
         std::thread::sleep(std::time::Duration::from_millis(200));
@@ -626,8 +628,9 @@ mod tests {
         let f = fixture(FakeDrive::default(), &[("a", b"data")], 1 << 20);
         let mut node = f.node("a");
         node.md5 = Some("00000000000000000000000000000000".into());
-        let Content::Downloading { transfer, .. } = f.downloads.open(&node).unwrap() else {
-            panic!("expected a download");
+        let transfer = match f.downloads.open(&node).unwrap() {
+            Content::Downloading { transfer, .. } => transfer,
+            Content::Local(_) => panic!("expected a download"),
         };
         let err = transfer.wait_until(u64::MAX).unwrap_err();
         assert!(err.to_string().contains("checksum mismatch"));
@@ -666,8 +669,9 @@ mod tests {
     fn downloads_without_readers_are_cancelled() {
         let (f, gate) = gated(&[("video", b"0123456789abcdef")]);
         let node = f.node("video");
-        let Content::Downloading { transfer, .. } = f.downloads.open(&node).unwrap() else {
-            panic!("expected a download");
+        let transfer = match f.downloads.open(&node).unwrap() {
+            Content::Downloading { transfer, .. } => transfer,
+            Content::Local(_) => panic!("expected a download"),
         };
         let observer = Arc::clone(&transfer.0);
         drop(transfer);
@@ -694,8 +698,9 @@ mod tests {
         let f = fixture(FakeDrive::default(), &[("a", b"data")], 1 << 20);
         f.drive.fail_downloads(true);
         let node = f.node("a");
-        let Content::Downloading { transfer, .. } = f.downloads.open(&node).unwrap() else {
-            panic!("expected a download");
+        let transfer = match f.downloads.open(&node).unwrap() {
+            Content::Downloading { transfer, .. } => transfer,
+            Content::Local(_) => panic!("expected a download"),
         };
         assert!(transfer.wait_until(4).is_err());
         f.drive.fail_downloads(false);
@@ -783,8 +788,9 @@ mod tests {
         let (f, gate) = gated(&[("doc", b"0123456789abcdef")]);
         let node = f.node("doc");
         // A reader starts the download, then leaves; pinning takes it over.
-        let Content::Downloading { transfer, .. } = f.downloads.open(&node).unwrap() else {
-            panic!("expected a download");
+        let transfer = match f.downloads.open(&node).unwrap() {
+            Content::Downloading { transfer, .. } => transfer,
+            Content::Local(_) => panic!("expected a download"),
         };
         let downloads = Arc::clone(&f.downloads);
         let pinned = f.runtime.spawn({
@@ -831,8 +837,9 @@ mod tests {
         drive.chunk_gate = Some(Arc::clone(&gate));
         let f = fixture(drive, &[("big", b"0123456789abcdef")], 1 << 20);
         let node = f.node("big");
-        let Content::Downloading { file, transfer } = f.downloads.open(&node).unwrap() else {
-            panic!("expected a download");
+        let (file, transfer) = match f.downloads.open(&node).unwrap() {
+            Content::Downloading { file, transfer } => (file, transfer),
+            Content::Local(_) => panic!("expected a download"),
         };
         // A second reader joins the same transfer.
         assert!(matches!(

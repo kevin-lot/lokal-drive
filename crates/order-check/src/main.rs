@@ -39,11 +39,12 @@ impl Checker {
                 .trim_start_matches('_')
                 .to_owned()
         };
-        let Some(pair) = names
+        let pair = match names
             .windows(2)
             .find(|pair| key(&pair[0].0) > key(&pair[1].0))
-        else {
-            return;
+        {
+            None => return,
+            Some(pair) => pair,
         };
         let message = format!(
             "argument `{}` of `{}` comes before `{}`",
@@ -55,11 +56,12 @@ impl Checker {
     /// Reports the first entry of `entries` that is not where the order puts it.
     fn check_entries(&mut self, entries: &[Entry]) {
         let expected = expected_order(entries);
-        let Some((found, wanted)) = (0..entries.len())
+        let (found, wanted) = match (0..entries.len())
             .map(|at| (at, expected[at]))
             .find(|(at, wanted)| at != wanted)
-        else {
-            return;
+        {
+            Some((found, wanted)) => (found, wanted),
+            _ => return,
         };
         let message = format!(
             "{} is out of order: {} comes here",
@@ -71,8 +73,9 @@ impl Checker {
 
     /// Reports names that are not in alphabetical order.
     fn check_names(&mut self, names: &[(String, usize)], what: &str) {
-        let Some(pair) = names.windows(2).find(|pair| pair[0].0 > pair[1].0) else {
-            return;
+        let pair = match names.windows(2).find(|pair| pair[0].0 > pair[1].0) {
+            None => return,
+            Some(pair) => pair,
         };
         let message = format!("{what} `{}` comes before `{}`", pair[1].0, pair[0].0);
         self.report(pair[1].1, &message);
@@ -87,9 +90,12 @@ impl Checker {
 impl Visit<'_> for Checker {
     fn visit_expr_match(&mut self, node: &syn::ExprMatch) {
         if let Some(keys) = arm_keys(&node.arms) {
-            let Some(pair) = keys.windows(2).find(|pair| pair[0].0 > pair[1].0) else {
-                visit::visit_expr_match(self, node);
-                return;
+            let pair = match keys.windows(2).find(|pair| pair[0].0 > pair[1].0) {
+                None => {
+                    visit::visit_expr_match(self, node);
+                    return;
+                }
+                Some(pair) => pair,
             };
             let message = format!("match arm `{}` comes before `{}`", pair[1].0.2, pair[0].0.2);
             self.report(pair[1].1, &message);

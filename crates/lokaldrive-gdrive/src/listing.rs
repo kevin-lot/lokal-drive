@@ -65,16 +65,18 @@ where
             let page = fetch(window.clone());
             in_flight.push(async move { (window, page.await) });
         }
-        let Some((window, page)) = in_flight.next().await else {
-            break;
+        let (window, page) = match in_flight.next().await {
+            Some((window, page)) => (window, page),
+            _ => break,
         };
         let page = page?;
         let last_modified = page.items.last().map(|i| i.modified);
         for item in page.items {
             items.insert(item.id.clone(), item);
         }
-        let Some(token) = page.next_page_token else {
-            continue;
+        let token = match page.next_page_token {
+            None => continue,
+            Some(token) => token,
         };
         match last_modified {
             // Progress was made and the rest is wide enough: split it.

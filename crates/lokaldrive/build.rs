@@ -52,8 +52,11 @@ fn main() {
         .ok()
         .filter(|output| output.status.success())
         .and_then(|output| String::from_utf8(output.stdout).ok());
-    let Some(version) = described.map(|v| v.trim().to_owned()) else {
-        return; // no git (an archive of the sources): 0.0.0
+    let version = match described.map(|v| v.trim().to_owned()) {
+        None => {
+            return; // no git (an archive of the sources): 0.0.0
+        }
+        Some(version) => version,
     };
     println!("cargo::rustc-env=LOKALDRIVE_BUILD={version}");
 }

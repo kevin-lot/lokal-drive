@@ -282,8 +282,11 @@ fn check_invariants(
         if Some(*inode) == touched_inode {
             continue;
         }
-        let Some((new_parent, new_local, _)) = after.get(inode) else {
-            continue; // deleted
+        let (new_parent, new_local) = match after.get(inode) {
+            Some((new_parent, new_local, _)) => (new_parent, new_local),
+            _ => {
+                continue; // deleted
+            }
         };
         prop_assert_eq!(parent, new_parent);
         if old_local != new_local {
@@ -594,9 +597,7 @@ proptest! {
                     model.push(m);
                     (change, Some(id))
                 }
-                Op::Rename { .. } | Op::Move { .. } | Op::Delete { .. } if model.is_empty() => {
-                    continue;
-                }
+                Op::Rename { .. } | Op::Move { .. } | Op::Delete { .. } if model.is_empty() => continue,
                 Op::Rename { name, target } => {
                     let index = target % model.len();
                     let m = &mut model[index];

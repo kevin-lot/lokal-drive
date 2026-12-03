@@ -609,8 +609,9 @@ impl Store {
             if components.len() > MAX_DEPTH {
                 return Ok(None);
             }
-            let Some(node) = self.get(current)? else {
-                return Ok(None);
+            let node = match self.get(current)? {
+                None => return Ok(None),
+                Some(node) => node,
             };
             match (node.parent_inode, node.local_name) {
                 (Some(parent), Some(name)) => {
@@ -1702,8 +1703,9 @@ fn reachable_in_order(items: Vec<RemoteItem>, root_id: &str) -> Vec<RemoteItem> 
     let mut ordered = Vec::new();
     let mut queue = VecDeque::from([root_id.to_owned()]);
     while let Some(folder) = queue.pop_front() {
-        let Some(mut children) = by_parent.remove(&folder) else {
-            continue;
+        let mut children = match by_parent.remove(&folder) {
+            None => continue,
+            Some(children) => children,
         };
         children.sort_by(|a, b| a.created.cmp(&b.created).then_with(|| a.id.cmp(&b.id)));
         for child in children {
@@ -1759,8 +1761,9 @@ fn refresh_pinned(conn: &Connection, inode: Inode) -> Result<()> {
 /// Removes an item; the children of a removed folder become detached, ready to be adopted
 /// again if the folder comes back (e.g. restored from the trash).
 fn remove(file_id: &str, outcome: &mut ApplyOutcome, tx: &Transaction<'_>) -> Result<()> {
-    let Some(node) = node_by_file_id(tx, file_id)? else {
-        return Ok(());
+    let node = match node_by_file_id(tx, file_id)? {
+        None => return Ok(()),
+        Some(node) => node,
     };
     if node.inode == ROOT_INODE || node.local_only {
         return Ok(());
@@ -1829,7 +1832,7 @@ fn take_back_from_desktop_trash(
     outcome: &mut ApplyOutcome,
     tx: &Transaction<'_>,
 ) -> Result<()> {
-    let Some((top, parent, local_name)) = tx
+    let (top, parent, local_name) = match tx
         .query_row(
             "SELECT inode, parent_inode, local_name FROM nodes WHERE trashed_from = ?1",
             [file_id],
@@ -1842,8 +1845,9 @@ fn take_back_from_desktop_trash(
             },
         )
         .optional()?
-    else {
-        return Ok(());
+    {
+        Some((top, parent, local_name)) => (top, parent, local_name),
+        _ => return Ok(()),
     };
     if let (Some(files), Some(name)) = (parent, local_name)
         && let Some(info) = trash_info_of(files, &name, tx)?

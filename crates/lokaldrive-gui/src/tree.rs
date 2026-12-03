@@ -83,8 +83,9 @@ impl Refresher {
                 .map(|path| Availability::read(path))
                 .collect::<Vec<_>>()
         });
-        let Ok(states) = read.await else {
-            return;
+        let states = match read.await {
+            Err(_) => return,
+            Ok(states) => states,
         };
         for ((row, path), state) in targets.iter().zip(states) {
             row.show_availability(state, path);
@@ -129,22 +130,26 @@ struct Row {
 impl Row {
     /// Shows the item now bound to this row: its name and icon at once, its state once read.
     fn bind(self: &Rc<Self>) {
-        let Some(tree_row) = self
+        let tree_row = match self
             .list_item
             .upgrade()
             .and_then(|item| item.item())
             .and_downcast::<gtk::TreeListRow>()
-        else {
-            self.path.replace(None);
-            self.unwatch();
-            return;
+        {
+            None => {
+                self.path.replace(None);
+                self.unwatch();
+                return;
+            }
+            Some(tree_row) => tree_row,
         };
         if self.expander.list_row().as_ref() != Some(&tree_row) {
             self.expander.set_list_row(Some(&tree_row));
         }
         self.watch(&tree_row);
-        let Some(info) = tree_row.item().and_downcast::<gio::FileInfo>() else {
-            return;
+        let info = match tree_row.item().and_downcast::<gio::FileInfo>() {
+            None => return,
+            Some(info) => info,
         };
         self.name.set_label(&info.display_name());
         self.icon.set_from_gicon(
@@ -165,8 +170,9 @@ impl Row {
 
     /// The user flipped the box: the daemon applies it.
     fn flip(&self, daemon: &Daemon, rows: &Rows, toasts: &adw::ToastOverlay) {
-        let Some(path) = self.path.borrow().clone() else {
-            return;
+        let path = match self.path.borrow().clone() {
+            None => return,
+            Some(path) => path,
         };
         let kept = self.keep.is_active();
         glib::spawn_future_local(glib::clone!(
@@ -190,15 +196,17 @@ impl Row {
     /// "Loading…" while the folder is expanded and its listing not done.
     fn follow_listing(&self, tree_row: &gtk::TreeListRow) {
         let mut watch = self.watch.borrow_mut();
-        let Some(watch) = watch.as_mut() else {
-            return;
+        let watch = match watch.as_mut() {
+            None => return,
+            Some(watch) => watch,
         };
         if let Some(loading) = watch.loading.take() {
             loading.unbind();
         }
         self.loading.set_visible(false);
-        let Some(list) = tree_row.is_expanded().then(|| listing(tree_row)).flatten() else {
-            return;
+        let list = match tree_row.is_expanded().then(|| listing(tree_row)).flatten() {
+            None => return,
+            Some(list) => list,
         };
         watch.loading = Some(
             list.bind_property("loading", &self.loading, "visible")
@@ -319,8 +327,9 @@ impl Row {
 
     fn unwatch(&self) {
         self.loading.set_visible(false);
-        let Some(watch) = self.watch.take() else {
-            return;
+        let watch = match self.watch.take() {
+            None => return,
+            Some(watch) => watch,
         };
         watch.tree_row.disconnect(watch.expanded);
         if let Some(loading) = watch.loading {
@@ -386,8 +395,9 @@ pub fn view(daemon: &Daemon, mount: &Path, toasts: &adw::ToastOverlay) -> gtk::W
         #[weak]
         toasts,
         move |_, object| {
-            let Some(list_item) = object.downcast_ref::<gtk::ListItem>() else {
-                return;
+            let list_item = match object.downcast_ref::<gtk::ListItem>() {
+                None => return,
+                Some(list_item) => list_item,
             };
             let row = Row::new(&daemon, list_item, &rows, &toasts);
             rows.add(&row);
@@ -430,8 +440,9 @@ fn compare(a: (bool, &str), b: (bool, &str)) -> Ordering {
 
 /// "12 MB · On this device", or only the state for a folder; nothing while unknown.
 fn detail(availability: Option<Availability>, folder: bool, size: u64) -> String {
-    let Some(availability) = availability else {
-        return String::new();
+    let availability = match availability {
+        None => return String::new(),
+        Some(availability) => availability,
     };
     if folder {
         return availability.label().to_owned();
@@ -444,11 +455,12 @@ fn directory(file: &gio::File) -> gio::ListModel {
     let list = gtk::DirectoryList::new(Some(ATTRIBUTES), Some(file));
     list.set_monitored(false);
     let sorter = gtk::CustomSorter::new(|a, b| {
-        let (Some(a), Some(b)) = (
+        let (a, b) = match (
             a.downcast_ref::<gio::FileInfo>(),
             b.downcast_ref::<gio::FileInfo>(),
-        ) else {
-            return gtk::Ordering::Equal;
+        ) {
+            (Some(a), Some(b)) => (a, b),
+            _ => return gtk::Ordering::Equal,
         };
         compare(
             (a.file_type() == gio::FileType::Directory, &a.display_name()),

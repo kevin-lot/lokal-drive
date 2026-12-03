@@ -187,8 +187,9 @@ impl StatusPage {
 
 /// "just now", "2 min ago"…
 fn ago(now: u64, then: Option<u64>) -> String {
-    let Some(then) = then else {
-        return tr("Not yet", "Pas encore").to_owned();
+    let then = match then {
+        None => return tr("Not yet", "Pas encore").to_owned(),
+        Some(then) => then,
     };
     let elapsed = match now.saturating_sub(then) {
         0..60 => return tr("Just now", "À l'instant").to_owned(),

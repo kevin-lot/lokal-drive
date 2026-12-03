@@ -710,8 +710,9 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
     }
 
     fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
-        let Some(name) = name.to_str() else {
-            return reply.error(Errno::ENOENT);
+        let name = match name.to_str() {
+            None => return reply.error(Errno::ENOENT),
+            Some(name) => name,
         };
         let found = self.store().lookup(name, parent.0);
         match found.map(|node| node.and_then(|n| self.visible(n))) {
@@ -819,8 +820,9 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         _lock_owner: Option<LockOwner>,
         reply: ReplyData,
     ) {
-        let Some(handle) = self.handles().get(&fh.0).cloned() else {
-            return reply.error(Errno::EBADF);
+        let handle = match self.handles().get(&fh.0).cloned() {
+            None => return reply.error(Errno::EBADF),
+            Some(handle) => handle,
         };
         let data = match &*handle {
             OpenFile::Downloading {
@@ -1043,8 +1045,9 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         let pin = std::str::from_utf8(value)
             .ok()
             .and_then(|v| v.trim_end_matches('\0').parse::<Pin>().ok());
-        let Some(pin) = pin else {
-            return reply.error(Errno::EINVAL);
+        let pin = match pin {
+            None => return reply.error(Errno::EINVAL),
+            Some(pin) => pin,
         };
         match self
             .node(ino)
@@ -1111,11 +1114,13 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         _lock_owner: Option<LockOwner>,
         reply: ReplyWrite,
     ) {
-        let Some(handle) = self.handles().get(&fh.0).cloned() else {
-            return reply.error(Errno::EBADF);
+        let handle = match self.handles().get(&fh.0).cloned() {
+            None => return reply.error(Errno::EBADF),
+            Some(handle) => handle,
         };
-        let OpenFile::Writable { file, inode } = &*handle else {
-            return reply.error(Errno::EBADF);
+        let (file, inode) = match &*handle {
+            OpenFile::Writable { file, inode } => (file, inode),
+            _ => return reply.error(Errno::EBADF),
         };
         let result = file
             .write_all_at(data, offset)
@@ -1262,8 +1267,9 @@ fn relative_path(from: &[String], to: &[String]) -> String {
 
 /// Answers an xattr request with `value`, following the size-probe protocol.
 fn reply_xattr(reply: ReplyXattr, size: u32, value: &[u8]) {
-    let Ok(len) = u32::try_from(value.len()) else {
-        return reply.error(Errno::ERANGE);
+    let len = match u32::try_from(value.len()) {
+        Err(_) => return reply.error(Errno::ERANGE),
+        Ok(len) => len,
     };
     if size == 0 {
         return reply.size(len);

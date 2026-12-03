@@ -37,5 +37,7 @@ link to it from tracked files.
 - Order exceptions (reason 2, a format reads by position): the D-Bus methods (`#[interface]`,
   `#[proxy]`) keep their argument order, because the extension and other clients call them
   by position.
+- Test code lives under `#[cfg(test)]` (a `mod tests`, or the whole file of `tests/daemon.rs`):
+  clippy.toml then allows `expect()` and `unwrap()` in it, helpers included.
 - `FakeDrive` (tests) has an inherent `create_folder` and `RemoteDrive::create_folder`: the
   calls without `.await` are the inherent one.

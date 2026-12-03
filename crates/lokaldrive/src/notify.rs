@@ -55,7 +55,10 @@ impl Notifier {
 
     /// Starts `lokaldrive login` when a login notification is clicked. Runs until the bus closes.
     pub async fn handle_actions(&self) {
-        let Some(proxy) = &self.proxy else { return };
+        let proxy = match &self.proxy {
+            None => return,
+            Some(proxy) => proxy,
+        };
         let mut actions = match proxy.receive_action_invoked().await {
             Err(e) => {
                 tracing::debug!("cannot follow notification actions: {e}");
@@ -65,7 +68,10 @@ impl Notifier {
         };
         let mut login: Option<Child> = None;
         while let Some(signal) = actions.next().await {
-            let Ok(args) = signal.args() else { continue };
+            let args = match signal.args() {
+                Err(_) => continue,
+                Ok(args) => args,
+            };
             let ours = self
                 .login_ids
                 .lock()

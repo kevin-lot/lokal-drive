@@ -41,21 +41,27 @@ pub fn source(file: PathBuf, present: Arc<AtomicBool>) -> CredentialSource {
 /// (`NameOwnerChanged`): no polling, no time limit.
 pub async fn watch() -> Arc<AtomicBool> {
     let present = Arc::new(AtomicBool::new(false));
-    let Ok(bus) = zbus::Connection::session().await else {
-        return present; // no session bus: only the file can hold the login
+    let bus = match zbus::Connection::session().await {
+        Err(_) => {
+            return present; // no session bus: only the file can hold the login
+        }
+        Ok(bus) => bus,
     };
-    let Ok(dbus) = zbus::fdo::DBusProxy::new(&bus).await else {
-        return present;
+    let dbus = match zbus::fdo::DBusProxy::new(&bus).await {
+        Err(_) => return present,
+        Ok(dbus) => dbus,
     };
     // Subscribed before the first check, so an appearance in between is not missed.
-    let Ok(mut changes) = dbus
+    let mut changes = match dbus
         .receive_name_owner_changed_with_args(&[(0, SECRET_SERVICE)])
         .await
-    else {
-        return present;
+    {
+        Err(_) => return present,
+        Ok(changes) => changes,
     };
-    let Ok(name) = zbus::names::BusName::try_from(SECRET_SERVICE) else {
-        return present;
+    let name = match zbus::names::BusName::try_from(SECRET_SERVICE) {
+        Err(_) => return present,
+        Ok(name) => name,
     };
     present.store(
         dbus.name_has_owner(name).await.unwrap_or(false),
