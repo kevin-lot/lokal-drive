@@ -12,6 +12,11 @@ on:
   pull_request:
   push:
 
+# Read only, whatever the default of the repository: the jobs run the build scripts of the
+# crates.
+permissions:
+  contents: read
+
 jobs:
   # Format, lint (clippy), tests (the extension too) on each target distribution,
   # with the Rust of mise.toml; nothing to ship.
