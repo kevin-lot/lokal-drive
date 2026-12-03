@@ -20,7 +20,7 @@ use fuser::{
     ReplyData, ReplyDirectory, ReplyDirectoryPlus, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyStatfs,
     ReplyWrite, ReplyXattr, Request, TimeOrNow, WriteFlags,
 };
-use lokaldrive_core::cache::{Content, Downloads, Reader};
+use lokaldrive_core::cache::{Content, Downloads, Edit, Reader};
 use lokaldrive_core::remote::Quota;
 use lokaldrive_core::remote::google_doc_content;
 use lokaldrive_core::store::{ApplyOutcome, Invalidation};
@@ -446,6 +446,8 @@ impl<R: RemoteDrive> LokalFs<R> {
             NodeKind::GoogleDoc => return Err(Errno::EPERM),
             NodeKind::Shortcut => return Err(Errno::ELOOP),
         }
+        // Before the download: its content must stay until the first write makes it local.
+        let edit = self.shared.downloads.edit(node.inode);
         self.prepare_local(truncate, node)?;
         let file = OpenOptions::new()
             .read(true)
@@ -460,6 +462,7 @@ impl<R: RemoteDrive> LokalFs<R> {
         }
         self.shared.served().remove(&node.inode);
         Ok(OpenFile::Writable {
+            _edit: edit,
             file,
             inode: node.inode,
         })
@@ -610,6 +613,7 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
             Ok((node, file)) => {
                 let attr = self.attr(&node);
                 let fh = self.register(OpenFile::Writable {
+                    _edit: self.shared.downloads.edit(node.inode),
                     file,
                     inode: node.inode,
                 });
@@ -1126,7 +1130,7 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
             Some(handle) => handle,
         };
         let (file, inode) = match &*handle {
-            OpenFile::Writable { file, inode } => (file, inode),
+            OpenFile::Writable { file, inode, .. } => (file, inode),
             _ => return reply.error(Errno::EBADF),
         };
         let result = file
@@ -1180,6 +1184,8 @@ enum OpenFile {
     Memory(Vec<u8>),
     /// Opened for writing: the local copy itself.
     Writable {
+        /// Keeps the content from the eviction until the first write makes it local.
+        _edit: Edit,
         file: File,
         inode: Inode,
     },

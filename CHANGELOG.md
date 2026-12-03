@@ -21,6 +21,9 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 
 - A file truncated by its path (truncate(2)) while it was downloading for a reader got its
   old content back when the download ended. The new content now stays.
+- A file open for writing but not written yet could lose its content to the cache eviction
+  or to "Free up space": the writes that followed were lost. Its content now stays while it
+  is open.
 - When the system asks for less motion, the home page of the repositories shows the files of
   the animation still, on their paths. Before, it showed no file.
 

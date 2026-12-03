@@ -29,6 +29,9 @@ pub const DEFAULT_CANCEL_GRACE: Duration = Duration::from_secs(10);
 
 const CANCELLED: &str = "download cancelled: no more readers";
 
+/// Inodes open for writing, with their number of open files.
+type Editors = Mutex<HashMap<Inode, usize>>;
+
 type Inflight = Mutex<HashMap<Inode, Arc<Transfer>>>;
 
 #[derive(Debug, thiserror::Error)]
@@ -55,6 +58,7 @@ pub enum Content {
 pub struct Downloads<R> {
     cancel_grace: Duration,
     dir: PathBuf,
+    editors: Arc<Editors>,
     handle: Handle,
     inflight: Arc<Inflight>,
     /// Budget of evictable content; changed live by the preferences.
@@ -100,6 +104,18 @@ impl<R: RemoteDrive> Downloads<R> {
         }
     }
 
+    /// Keeps the content of `inode` while the returned value lives: a file open for writing.
+    /// Its content becomes local work only at the first write; until then, the eviction and
+    /// "free up space" would delete it under the open file.
+    #[must_use]
+    pub fn edit(&self, inode: Inode) -> Edit {
+        *lock(&self.editors).entry(inode).or_default() += 1;
+        Edit {
+            editors: Arc::clone(&self.editors),
+            inode,
+        }
+    }
+
     /// Makes sure the current content of `node` is cached, downloading it to completion
     /// even without readers (pinned files).
     pub async fn ensure_cached(self: &Arc<Self>, node: &Node) -> Result<(), CacheError> {
@@ -122,8 +138,10 @@ impl<R: RemoteDrive> Downloads<R> {
     }
 
     /// Deletes least recently used unpinned content until it fits in the cache budget.
-    /// Open files keep working: their descriptors outlive the unlink.
+    /// Open files keep working: their descriptors outlive the unlink. Files open for writing
+    /// keep their content.
     pub fn evict(&self, keep: Inode) -> Result<(), CacheError> {
+        let editing = self.editing();
         let store = self.store();
         // Pinned content is not subject to the budget.
         let mut usage = store.evictable_usage()?;
@@ -134,7 +152,7 @@ impl<R: RemoteDrive> Downloads<R> {
             if usage <= self.max_bytes.load(Ordering::Relaxed) {
                 break;
             }
-            if entry.inode == keep {
+            if entry.inode == keep || editing.contains(&entry.inode) {
                 continue;
             }
             remove_if_exists(&self.blob_path(entry.inode))?;
@@ -146,10 +164,15 @@ impl<R: RemoteDrive> Downloads<R> {
     }
 
     /// Deletes the cached content of `inode` and everything below it ("free up space").
-    /// Open files keep working: their descriptors outlive the unlink.
+    /// Open files keep working: their descriptors outlive the unlink. Files open for writing
+    /// keep their content.
     pub fn free(&self, inode: Inode) -> Result<(), CacheError> {
+        let editing = self.editing();
         let store = self.store();
         for entry in store.cached_in_subtree(inode)? {
+            if editing.contains(&entry.inode) {
+                continue;
+            }
             if store
                 .get(entry.inode)?
                 .is_some_and(|n| n.has_local_content())
@@ -191,6 +214,7 @@ impl<R: RemoteDrive> Downloads<R> {
         Ok(Self {
             cancel_grace: DEFAULT_CANCEL_GRACE,
             dir,
+            editors: Arc::default(),
             handle,
             inflight: Arc::default(),
             max_bytes: AtomicU64::new(max_bytes),
@@ -281,6 +305,11 @@ impl<R: RemoteDrive> Downloads<R> {
             }
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// The inodes open for writing.
+    fn editing(&self) -> std::collections::HashSet<Inode> {
+        lock(&self.editors).keys().copied().collect()
     }
 
     /// Streams the content into the part file, publishing progress; returns the size.
@@ -426,6 +455,27 @@ impl<R: RemoteDrive> Downloads<R> {
     }
 }
 
+/// A file open for writing: its content stays (`Downloads::edit`).
+#[derive(Debug)]
+pub struct Edit {
+    editors: Arc<Editors>,
+    inode: Inode,
+}
+
+impl Drop for Edit {
+    fn drop(&mut self) {
+        let mut editors = lock(&self.editors);
+        let open = match editors.get_mut(&self.inode) {
+            None => return,
+            Some(open) => open,
+        };
+        *open -= 1;
+        if *open == 0 {
+            editors.remove(&self.inode);
+        }
+    }
+}
+
 /// State of a running download.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Progress {
@@ -557,6 +607,10 @@ fn forget(inflight: &mut HashMap<Inode, Arc<Transfer>>, inode: Inode) {
     if transfer.readers.load(Ordering::SeqCst) == 0 {
         transfer.cancel.notify_one();
     }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A cancelled download is expected (nobody reads it any more): only failures are warnings.
@@ -704,6 +758,27 @@ mod tests {
         f.downloads.set_max_bytes(8).unwrap();
         assert_eq!(f.downloads.max_bytes(), 8);
         assert!(f.store.lock().unwrap().cache_usage().unwrap() <= 8);
+    }
+
+    #[test]
+    fn content_open_for_writing_is_kept() {
+        let f = fixture(FakeDrive::default(), &[("a", b"aaaaaaaa")], 1 << 20);
+        let node = f.node("a");
+        f.runtime
+            .block_on(f.downloads.ensure_cached(&node))
+            .unwrap();
+        let blob = f.downloads.blob_path(node.inode);
+        let first = f.downloads.edit(node.inode);
+        let second = f.downloads.edit(node.inode);
+        f.downloads.free(crate::ROOT_INODE).unwrap();
+        f.downloads.set_max_bytes(0).unwrap();
+        assert!(blob.exists());
+        drop(first);
+        f.downloads.evict(0).unwrap();
+        assert!(blob.exists(), "still open once");
+        drop(second);
+        f.downloads.evict(0).unwrap();
+        assert!(!blob.exists());
     }
 
     #[test]

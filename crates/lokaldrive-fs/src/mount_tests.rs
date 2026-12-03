@@ -21,6 +21,7 @@ use lokaldrive_core::{Inode, Pin, Store};
 
 struct Mounted {
     dir: tempfile::TempDir,
+    downloads: Arc<Downloads<FakeDrive>>,
     drive: Arc<FakeDrive>,
     hooks: Arc<TestHooks>,
     invalidator: Invalidator<FakeDrive>,
@@ -115,7 +116,7 @@ impl Mounted {
             store: Arc::clone(&store),
         });
         let fs = LokalFs::new(
-            downloads,
+            Arc::clone(&downloads),
             Arc::clone(&hooks) as Arc<dyn Hooks>,
             FsOptions {
                 gid: std::os::unix::fs::MetadataExt::gid(&meta),
@@ -140,6 +141,7 @@ impl Mounted {
         let notifier = session.notifier();
         Self {
             dir,
+            downloads,
             drive,
             hooks,
             invalidator,
@@ -212,6 +214,24 @@ fn a_download_still_running_lands_in_the_desktop_trash() {
     );
     release.join().unwrap();
     drop(open);
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_file_open_for_writing_keeps_its_content() {
+    let drive = FakeDrive::default();
+    drive.create_file(b"old content", "notes.txt", ROOT_ID);
+    let m = Mounted::writable(drive);
+    assert_eq!(read(&m.path("notes.txt")), b"old content");
+    // Open for writing, not written yet: "free up space" runs on the folder.
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .open(m.path("notes.txt"))
+        .unwrap();
+    m.downloads.free(lokaldrive_core::ROOT_INODE).unwrap();
+    std::io::Write::write_all(&mut file, b"NEW").unwrap();
+    drop(file);
+    assert_eq!(read(&m.path("notes.txt")), b"NEW content");
 }
 
 #[test]
