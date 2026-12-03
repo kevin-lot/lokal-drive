@@ -48,10 +48,28 @@ struct Page {
     next_page_token: Option<String>,
 }
 
+/// Whether an item is in the trash (`delete_forever`).
+#[derive(Deserialize)]
+struct TrashState {
+    #[serde(default)]
+    trashed: bool,
+}
+
 impl DriveClient {
-    /// Deletes an item for good, skipping the trash's 30 days. Irreversible.
+    /// Deletes an item of the trash for good, skipping its 30 days. Irreversible. Only an item
+    /// in the trash: `files.delete` erases any item, which would skip the trash and the safety
+    /// limit of deletions (`NotTrashed`).
     pub async fn delete_forever(&self, file_id: &str) -> Result<()> {
         check_id(file_id)?;
+        let state = self
+            .get_json::<TrashState>(&format!("files/{file_id}"), &[("fields", "trashed")])
+            .await;
+        match state {
+            Ok(TrashState { trashed: true }) => {}
+            Ok(TrashState { trashed: false }) => return Err(Error::NotTrashed(file_id.to_owned())),
+            Err(Error::Api { status: 404, .. }) => return Ok(()),
+            Err(e) => return Err(e),
+        }
         match self
             .send(
                 None,
@@ -175,6 +193,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_items_in_the_trash_are_deleted_for_good() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/drive/v3/files/kept"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"trashed": false})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let client = client(&server).await;
+        // An item outside the trash: files.delete would erase it, skipping the trash.
+        assert!(matches!(
+            client.delete_forever("kept").await,
+            Err(Error::NotTrashed(_))
+        ));
+        // Already gone: nothing to do.
+        client.delete_forever("gone").await.unwrap();
+    }
+
+    #[tokio::test]
     async fn only_items_trashed_themselves_are_listed_newest_first() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
@@ -215,6 +258,13 @@ mod tests {
                 ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": "abc"})),
             )
             .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/drive/v3/files/abc"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"trashed": true})),
+            )
             .mount(&server)
             .await;
         Mock::given(method("DELETE"))

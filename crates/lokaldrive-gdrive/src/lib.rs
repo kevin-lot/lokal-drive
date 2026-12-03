@@ -32,6 +32,8 @@ pub enum Error {
     NotFound(String),
     #[error("not logged in: run `lokaldrive login` first")]
     NotLoggedIn,
+    #[error("not in the Drive trash: {0}")]
+    NotTrashed(String),
     /// The login cannot be read yet, but will be (the session's keyring is starting).
     #[error("{0}")]
     NotYetAvailable(String),
