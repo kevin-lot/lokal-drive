@@ -1263,6 +1263,10 @@ fn adopt_orphans(
         rows.collect::<rusqlite::Result<_>>()?
     };
     for (inode, base) in orphans {
+        // Never under itself: a loop (see `upsert`).
+        if inside(inode, tx, folder)? {
+            continue;
+        }
         tx.execute(
             "UPDATE nodes SET parent_inode = ?2 WHERE inode = ?1",
             params![inode, folder],
@@ -1492,6 +1496,30 @@ fn insert_new(
     }
     refresh_pinned(tx, inode)?;
     Ok(inode)
+}
+
+/// Whether `inode` is `ancestor` or below it. Too deep counts as inside: a loop.
+fn inside(ancestor: Inode, conn: &Connection, inode: Inode) -> Result<bool> {
+    const MAX_DEPTH: usize = 4096;
+    let mut current = inode;
+    for _ in 0..MAX_DEPTH {
+        if current == ancestor {
+            return Ok(true);
+        }
+        let parent: Option<Inode> = conn
+            .query_row(
+                "SELECT parent_inode FROM nodes WHERE inode = ?1",
+                [current],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        current = match parent {
+            None => return Ok(false),
+            Some(parent) => parent,
+        };
+    }
+    Ok(true)
 }
 
 /// Not-ignored items directly inside an ignored folder.
@@ -2011,7 +2039,15 @@ fn upsert(item: &RemoteItem, outcome: &mut ApplyOutcome, tx: &Transaction<'_>) -
     if existing.as_ref().is_some_and(|n| n.inode == ROOT_INODE) {
         return Ok(());
     }
-    let incoming = Incoming::new(item, tx)?;
+    let mut incoming = Incoming::new(item, tx)?;
+    // A folder moved into one of its own subfolders, whose move out has not come yet (Drive
+    // lists each item once, at its last change): it waits detached, and `adopt_orphans`
+    // attaches it when its parent comes. A loop would make the recursive queries run for ever.
+    if let (Some(old), Some(parent)) = (&existing, incoming.parent_inode)
+        && inside(old.inode, tx, parent)?
+    {
+        incoming.parent_inode = None;
+    }
     let inode = match &existing {
         None => insert_new(&incoming, outcome, tx)?,
         Some(old) => update_known(&incoming, old, outcome, tx)?,

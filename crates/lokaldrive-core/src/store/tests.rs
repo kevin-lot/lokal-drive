@@ -49,6 +49,42 @@ enum PinOp {
 /// A whole folder in the desktop trash: restored on Drive, it comes back with what it held,
 /// even when Drive reports the folder only. What was made inside the trash goes.
 #[test]
+fn a_folder_moved_into_its_own_subfolder_makes_no_loop() {
+    // Drive lists each item once, at its last change: "B moved out of A", "A moved into B",
+    // then "B renamed" come as A (in B), then B (at the top, renamed). A loop in the tree
+    // would make the recursive queries run for ever, under the store lock.
+    let mut store = loaded(vec![folder("a", "A", ROOT_ID, 1), folder("b", "B", "a", 2)]);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        store
+            .apply_changes(
+                &[
+                    RemoteChange::Changed(folder("a", "A", "b", 3)),
+                    RemoteChange::Changed(folder("b", "B2", ROOT_ID, 4)),
+                ],
+                "t1",
+            )
+            .unwrap();
+        let a = store.get_by_file_id("a").unwrap().unwrap();
+        let b = store.get_by_file_id("b").unwrap().unwrap();
+        sender
+            .send((
+                a.parent_inode,
+                b.parent_inode,
+                b.inode,
+                store.subtree(b.inode).unwrap(),
+            ))
+            .unwrap();
+    });
+    let (a_parent, b_parent, b, subtree) = receiver
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("the changes never ended: a loop in the tree");
+    assert_eq!(b_parent, Some(ROOT_INODE));
+    assert_eq!(a_parent, Some(b), "A ends in B, as on Drive");
+    assert_eq!(subtree.len(), 2);
+}
+
+#[test]
 fn a_folder_restored_on_drive_comes_back_with_its_content() {
     let mut store = loaded(vec![
         folder("projet", "Projet", ROOT_ID, 1),

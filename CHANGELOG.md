@@ -34,6 +34,9 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 - `lokaldrive resume --confirm` and "Send to trash" in the window confirmed all the paused
   deletions, also the ones that came after the number shown. They now confirm that number
   only; more deletions stay paused.
+- A folder moved on Drive into one of its own subfolders, after that subfolder moved out,
+  could freeze the whole mount for good: the change log can list the two moves in the
+  other order. The folder now waits until its new parent arrives.
 - When the system asks for less motion, the home page of the repositories shows the files of
   the animation still, on their paths. Before, it showed no file.
 
