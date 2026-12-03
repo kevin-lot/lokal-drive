@@ -11,6 +11,11 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 
 ## [Unreleased]
 
+### Changed
+
+- The manual adds the Fedora repository with `dnf config-manager addrepo`, and gives the
+  fingerprint of the signing key, to compare when dnf asks to import it.
+
 ## [0.2.2] - 2026-12-03
 
 ### Changed
