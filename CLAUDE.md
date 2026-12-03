@@ -29,7 +29,9 @@ link to it from tracked files.
 - At each Fedora release: `FEDORA_RELEASES` in `mise.toml` and the `test-install` matrix.
 - Debug-only test hooks (`LOKALDRIVE_TEST_GOOGLE`, `LOKALDRIVE_TEST_CALL_TIMEOUT_MS`) must
   stay out of release builds.
-- GitHub Actions: use the official `actions/*` actions, not third-party ones.
+- GitHub Actions: use the official `actions/*` actions, not third-party ones. The exceptions are
+  the vendors' own actions: `anthropics/claude-code-action` (the weekly dependency update) and
+  `jdx/mise-action` (mise).
 
 ## Conventions
 

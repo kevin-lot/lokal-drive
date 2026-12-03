@@ -1,0 +1,68 @@
+# Updates the Rust dependencies every week with Claude (Sonnet, low effort): the compatible
+# versions (cargo update), then the major versions one by one, as CLAUDE.md asks. Opens one pull
+# request, or nothing when all is up to date. Needs the secret ANTHROPIC_API_KEY and the Claude
+# GitHub App on the repository: its pull requests start the CI (CONTRIBUTING.md, "Dependencies").
+# Keys are in alphabetical order, except: `jobs` is the last top-level key, and a job comes after
+# the jobs in its needs. Steps keep their execution order.
+
+concurrency:
+  cancel-in-progress: false
+  group: dependencies
+
+name: Dependencies
+
+on:
+  schedule:
+    # Every Monday at 06:00 UTC.
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+jobs:
+  update:
+    permissions:
+      contents: write
+      id-token: write
+      pull-requests: write
+    runs-on: ubuntu-latest
+    steps:
+      # The build tools of `mise run check` (GTK for the window).
+      - name: System packages
+        run: |
+          sudo apt-get --quiet=2 update
+          sudo apt-get --quiet=2 install --yes libadwaita-1-dev libgtk-4-dev
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      # The commands it may run are listed one by one: no other shell command, no web access.
+      - name: Update with Claude
+        uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude_args: |
+            --allowedTools "Bash(cargo check *),Bash(cargo update *),Bash(cargo update),Bash(gh pr create *),Bash(git *),Bash(mise run check),Edit,Glob,Grep,Read"
+            --effort low
+            --max-turns 80
+            --model claude-sonnet-5-5
+          prompt: |
+            Update the Rust dependencies of this repository. Read CLAUDE.md first and follow it.
+
+            1. Run `cargo update`. If Cargo.lock changes, run `mise run check`. When it passes,
+               commit with the message "build(deps): update the dependencies to their
+               compatible versions".
+            2. Run `cargo update --dry-run --verbose`. Each line "Unchanged <crate> … (available:
+               …)" whose crate is in a `crates/*/Cargo.toml` is a major update. Do them one at a
+               time (crates of one family, like md-5 and sha2, together):
+               - Change the version in the Cargo.toml.
+               - Read the changes of the crate in its source under ~/.cargo/registry (CHANGELOG,
+                 renamed items) and fix the code.
+               - Run `mise run check` until it passes. Add a test when the behaviour can change.
+               - Commit with the message "build(deps): <crate> <version>" and a body that tells
+                 what changed in the code.
+               - If you cannot make the check pass, undo this dependency (git checkout) and go
+                 on with the next one.
+            3. If you made at least one commit, push the branch "deps/<YYYY-MM-DD>" and open one
+               pull request to main with `gh pr create`. Its body lists each update, and each
+               dependency that you had to leave out, with the reason. If you made no commit,
+               stop: no branch and no pull request.
+
+            Never change the files under .github/, mise-tasks/, packaging/ or the signing key.
+    timeout-minutes: 60

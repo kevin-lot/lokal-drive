@@ -49,6 +49,28 @@ service and the desktop files to your home folder, and starts the service.
 Without the window, use `lokaldrive login` to sign in. Then, with the packages, use
 `systemctl --user enable --now lokaldrive`.
 
+## Dependencies
+
+Every Monday, the Dependencies workflow (`.github/workflows/dependencies.yml`) updates the Rust
+dependencies with Claude (Sonnet 5.5, low effort). It runs `cargo update`, then each major
+version one by one, with `mise run check` after each. It opens one pull request, or nothing
+when all is up to date. Read the pull request like any other: the CI runs on it.
+
+You can also start it by hand: *Actions → Dependencies → Run workflow*.
+
+Do these steps one time:
+
+1. Create an API key in the Anthropic Console (https://console.anthropic.com/settings/keys).
+2. Give it to the repository. The command reads the key from the keyboard and does not show
+   it:
+
+   ```bash
+   gh secret set ANTHROPIC_API_KEY
+   ```
+
+3. Install the Claude GitHub App on the repository (https://github.com/apps/claude). Its pull
+   requests start the CI; pull requests made with the default GitHub token do not.
+
 ## Version
 
 The version is the last git tag `v<version>`. No file contains it. Three commits after
