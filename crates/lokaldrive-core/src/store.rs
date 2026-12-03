@@ -46,6 +46,13 @@ impl ApplyOutcome {
             self.invalidations.push(invalidation);
         }
     }
+
+    fn merge(&mut self, other: Self) {
+        for invalidation in other.invalidations {
+            self.invalidate(invalidation);
+        }
+        self.dropped_blobs.extend(other.dropped_blobs);
+    }
 }
 
 /// An entry of the content cache, for eviction.
@@ -233,13 +240,20 @@ impl Store {
         }
         let mut outcome = ApplyOutcome::default();
         for change in changes {
-            match change {
-                RemoteChange::Removed { file_id } => remove(file_id, &mut outcome, &tx)?,
-                RemoteChange::Changed(item) if item.trashed => {
-                    remove(&item.id, &mut outcome, &tx)?;
-                }
-                RemoteChange::Changed(item) => upsert(item, &mut outcome, &tx)?,
+            // A change that fails is undone alone and left out, with a warning: the change log
+            // would give the same batch again at each poll. The next full resync tries it again.
+            tx.execute_batch("SAVEPOINT change")?;
+            let mut applied = ApplyOutcome::default();
+            if let Err(e) = apply_change(change, &mut applied, &tx) {
+                tracing::warn!(
+                    file_id = change_file_id(change),
+                    "a remote change is left out: {e}"
+                );
+                tx.execute_batch("ROLLBACK TO change; RELEASE change")?;
+                continue;
             }
+            tx.execute_batch("RELEASE change")?;
+            outcome.merge(applied);
         }
         set_meta(&tx, META_CHANGE_TOKEN, new_change_token)?;
         tx.commit()?;
@@ -251,13 +265,7 @@ impl Store {
         let tx = self.conn.transaction()?;
         let mut outcome = ApplyOutcome::default();
         for change in changes {
-            match change {
-                RemoteChange::Removed { file_id } => remove(file_id, &mut outcome, &tx)?,
-                RemoteChange::Changed(item) if item.trashed => {
-                    remove(&item.id, &mut outcome, &tx)?;
-                }
-                RemoteChange::Changed(item) => upsert(item, &mut outcome, &tx)?,
-            }
+            apply_change(change, &mut outcome, &tx)?;
         }
         tx.commit()?;
         Ok(outcome)
@@ -1278,6 +1286,19 @@ fn adopt_orphans(
     Ok(())
 }
 
+/// Applies one remote change to the store.
+fn apply_change(
+    change: &RemoteChange,
+    outcome: &mut ApplyOutcome,
+    tx: &Transaction<'_>,
+) -> Result<()> {
+    match change {
+        RemoteChange::Removed { file_id } => remove(file_id, outcome, tx),
+        RemoteChange::Changed(item) if item.trashed => remove(&item.id, outcome, tx),
+        RemoteChange::Changed(item) => upsert(item, outcome, tx),
+    }
+}
+
 /// Gives `inode` (already moved under `parent`, without local name) its local name.
 ///
 /// - a free base name is taken as is;
@@ -1336,6 +1357,14 @@ fn cached_entry(r: &Row<'_>) -> rusqlite::Result<CachedEntry> {
         inode: r.get(0)?,
         size: r.get::<_, Option<u64>>(2)?.unwrap_or(0),
     })
+}
+
+/// The Drive ID of the item of `change`.
+fn change_file_id(change: &RemoteChange) -> &str {
+    match change {
+        RemoteChange::Changed(item) => &item.id,
+        RemoteChange::Removed { file_id } => file_id,
+    }
 }
 
 /// The version an edit of `node` replaces, for conflict detection: the one its local edits

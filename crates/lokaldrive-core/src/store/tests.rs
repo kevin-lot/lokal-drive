@@ -49,6 +49,29 @@ enum PinOp {
 /// A whole folder in the desktop trash: restored on Drive, it comes back with what it held,
 /// even when Drive reports the folder only. What was made inside the trash goes.
 #[test]
+fn a_bad_item_does_not_stop_the_other_changes() {
+    // A size that SQLite cannot hold (more than i64::MAX) makes this item fail. The change log
+    // gives the same batch again until it applies: one bad item must not stop the others.
+    let mut store = loaded(vec![]);
+    let bad = RemoteItem {
+        size: Some(u64::MAX),
+        ..file("bad", "bad.pdf", ROOT_ID, 1)
+    };
+    store
+        .apply_changes(
+            &[
+                RemoteChange::Changed(bad),
+                RemoteChange::Changed(file("good", "good.pdf", ROOT_ID, 2)),
+            ],
+            "t1",
+        )
+        .unwrap();
+    assert!(store.get_by_file_id("good").unwrap().is_some());
+    assert!(store.get_by_file_id("bad").unwrap().is_none());
+    assert_eq!(store.change_token().unwrap().as_deref(), Some("t1"));
+}
+
+#[test]
 fn a_folder_moved_into_its_own_subfolder_makes_no_loop() {
     // Drive lists each item once, at its last change: "B moved out of A", "A moved into B",
     // then "B renamed" come as A (in B), then B (at the top, renamed). A loop in the tree
