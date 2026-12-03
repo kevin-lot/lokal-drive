@@ -131,17 +131,33 @@ At each Fedora release, change `FEDORA_RELEASES` in `mise.toml` (the supported r
 the `test-install` matrix in `.github/workflows/ci.yml`. Each release gets its RPMs and its
 dnf repository.
 
-The release starts the Pages workflow (`.github/workflows/pages.yml`). This workflow builds
-the dnf and apt repositories from the packages of the release, signs them and publishes them
-on GitHub Pages.
+The release starts the Pages workflow (`.github/workflows/pages.yml`). Its `sign` job builds
+the dnf and apt repositories from the packages of the release and signs them, in the `signing`
+environment; its `publish` job publishes them on GitHub Pages, without the key.
 
 Do these steps one time before the first release:
 
 1. Make the repository public.
 2. In the GitHub settings, set *Pages → Source* to *GitHub Actions*.
-3. Create the signing key, without a passphrase, and keep a copy of it. The users trust this key.
+3. Create the `signing` environment, for `main` and the `v*` tags only (like `github-pages`):
+
+   ```bash
+   gh api --method PUT repos/kevin-lot/lokal-drive/environments/signing --field 'deployment_branch_policy[custom_branch_policies]=true' --field 'deployment_branch_policy[protected_branches]=false'
+   ```
+
+   ```bash
+   gh api --method POST repos/kevin-lot/lokal-drive/environments/signing/deployment-branch-policies --raw-field name=main --raw-field type=branch
+   ```
+
+   ```bash
+   gh api --method POST repos/kevin-lot/lokal-drive/environments/signing/deployment-branch-policies --raw-field 'name=v*' --raw-field type=tag
+   ```
+
+4. Create the signing key, without a passphrase, and keep a copy of it. The users trust this key.
+   Put it in the `signing` environment only: a secret of the repository could be read by a
+   workflow on any branch.
 
    ```bash
    gpg --batch --passphrase '' --quick-gen-key 'Lokal Drive <mail+lokaldrive@kevinlot.me>' rsa4096 sign never
-   gpg --armor --export-secret-keys 'Lokal Drive' | gh secret set REPO_SIGNING_KEY
+   gpg --armor --export-secret-keys 'Lokal Drive' | gh secret set REPO_SIGNING_KEY --env signing
    ```

@@ -21,13 +21,15 @@ link to it from tracked files.
   `mise run test-install` runs only in a container or the CI.
 - `mise run install` needs sudo: the user runs it.
 - Never print or commit the Google login (`credentials.json`, the keyring entry), the OAuth
-  client secret, or the repository signing key (`REPO_SIGNING_KEY`, a GitHub secret). The
-  repository is public: the CI logs are public too.
+  client secret, or the repository signing key (`REPO_SIGNING_KEY`, a secret of the `signing`
+  environment). The repository is public: the CI logs are public too.
 - Each user-visible change gets a line in CHANGELOG.md, under Unreleased. Tag, push and
   release only when the user asks.
 - Release: `mise run release` on the pushed tag publishes the GitHub release. The release
-  starts the Pages workflow, which signs and publishes the dnf and apt repositories on
-  https://kevin-lot.github.io/lokal-drive/ (environment `github-pages`: `main` and `v*` tags).
+  starts the Pages workflow: its `sign` job signs the dnf and apt repositories (environment
+  `signing`, which alone holds the key), its `publish` job puts them on
+  https://kevin-lot.github.io/lokal-drive/ (environment `github-pages`). Both environments
+  accept `main` and `v*` tags only.
 - At each Fedora release: `FEDORA_RELEASES` in `mise.toml` and the `test-install` matrix.
 - Debug-only test hooks (`LOKALDRIVE_TEST_GOOGLE`, `LOKALDRIVE_TEST_CALL_TIMEOUT_MS`) must
   stay out of release builds.

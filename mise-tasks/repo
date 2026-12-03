@@ -13,7 +13,8 @@
 # Built in a container (podman or docker), from packaging/out/*.rpm and *.deb. Only these
 # packages are published: the repositories hold the latest release, all an upgrade needs.
 #
-#   REPO_SIGNING_KEY  the armored secret GPG key, without passphrase (a GitHub secret);
+#   REPO_SIGNING_KEY  the armored secret GPG key, without passphrase (a secret of the GitHub
+#                     environment `signing`);
 #   TEST_KEY=1        signs with a throwaway key instead (the CI's install test);
 #   REPO_URL          where the website is served (default: the project's GitHub Pages).
 set -o errexit -o nounset -o pipefail
