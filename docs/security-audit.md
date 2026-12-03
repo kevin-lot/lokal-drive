@@ -105,3 +105,50 @@ After the fixes: 63 findings, 60 suppressed. Left: `unpinned-images` (finding 2,
 - e9f5e78: `cache: false` on the `jdx/mise-action` of the `sign` job (zizmor `cache-poisoning`).
 - 21cf6ed: the signing image pinned by digest, and its update in `docs/maintainer.md`
   (finding 5).
+
+### Domain 2: isolation of errors
+
+Can one bad item, or one failure, stop the work on the others?
+
+#### Checked and safe
+
+- **Upload** (`upload.rs`): each folder, file, rename and deletion is sent on its own. An
+  error is recorded for its item (`record`, `report.failures`), and the pass goes on.
+- **Pinned files** (`pins.rs`): one task for each download (`JoinSet`), with a failure
+  recorded for each file.
+- **Extreme items from Drive**: a probe applied 7 items to the store. A version of
+  `i64::MAX`, a time thousands of years ahead, a folder that is its own parent, an empty ID, a
+  name of 4 KB and the same ID twice in one batch all apply. Only a size above `i64::MAX`
+  fails (finding 2).
+
+#### Findings
+
+1. **A full resync that fails stops the polling of changes** (medium, not proven by a test,
+   fixed in fda5bcb). In `mount.rs`, `due` depends only on `last_full_sync`, which changes only after a
+   success (lines 616-621), and `fetch_changes` gives back the result of `full_resync` with no
+   other try (lines 352-357). While the full resync fails (offline, an error on one item, a
+   store error), each cycle (15 s by default) lists the whole Drive again, and the change log is
+   never read: the local folder stops getting the changes made on Drive. Proof: a fact (the
+   code). A test needs the loop of the daemon. Fix: when the full resync fails, poll the
+   changes in the same cycle, and try the full resync again only after a delay (one hour).
+2. **One item that fails stops the whole batch of changes** (low, fixed in 716692a). `apply_changes`
+   applies the items with `?` in one transaction: the first error cancels the batch, and the
+   change token does not move. The change log then gives the same batch at each poll: the
+   sync stops for good. The only item that fails today has a size above `i64::MAX`, and Drive
+   gives the sizes itself: no attacker can send it. Proof: the test
+   `a_bad_item_does_not_stop_the_other_changes` fails (`ToSqlConversionFailure`). Fix: a
+   savepoint for each item; an item that fails is undone, written in the log, and left out. The
+   next full resync tries it again.
+
+#### Fixes
+
+- fda5bcb: after a full resync that fails, the changes are polled in the same cycle, and the
+  next full resync waits one hour (`full_resync_due`, with a test of the rule).
+- 716692a: each remote change in its own savepoint; a change that fails is undone alone,
+  written in the log and left out. Cost measured on 20 000 changes (release build): 2.00 s
+  instead of 1.94 s.
+
+#### Not covered
+
+- The loop of the daemon (`sync_loop`) has no test of its own: finding 1 rests on the code,
+  and its fix on the test of `full_resync_due` and the daemon test.
