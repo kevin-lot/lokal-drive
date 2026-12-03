@@ -37,6 +37,9 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 - A folder moved on Drive into one of its own subfolders, after that subfolder moved out,
   could freeze the whole mount for good: the change log can list the two moves in the
   other order. The folder now waits until its new parent arrives.
+- A file name with `<`, `>` or `&` became markup in the conflict notification: a crafted
+  name could add a link, or an image loaded from the web. Names are now escaped when the
+  notification server reads markup.
 - When the system asks for less motion, the home page of the repositories shows the files of
   the animation still, on their paths. Before, it showed no file.
 

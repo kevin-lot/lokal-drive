@@ -36,6 +36,8 @@ pub struct Notifier {
     fr: bool,
     /// Notifications whose click starts a login.
     login_ids: Arc<Mutex<HashSet<u32>>>,
+    /// The server reads markup in the body (`body-markup`).
+    markup: bool,
     proxy: Option<NotificationsProxy<'static>>,
 }
 
@@ -85,9 +87,17 @@ impl Notifier {
 
     pub async fn new(connection: &zbus::Connection) -> Self {
         let proxy = NotificationsProxy::new(connection).await.ok();
+        let markup = match &proxy {
+            None => false,
+            Some(proxy) => proxy
+                .get_capabilities()
+                .await
+                .is_ok_and(|capabilities| capabilities.iter().any(|c| c == "body-markup")),
+        };
         Self {
             fr: french(),
             login_ids: Arc::default(),
+            markup,
             proxy,
         }
     }
@@ -123,13 +133,14 @@ impl Notifier {
     async fn send_with(&self, actions: &[&str], body: &str, summary: &str) -> Option<u32> {
         tracing::info!("{summary}: {body}");
         let proxy = self.proxy.as_ref()?;
+        let body = body_text(body, self.markup);
         match proxy
             .notify(
                 "Lokal Drive",
                 0,
                 "folder-remote",
                 summary,
-                body,
+                &body,
                 actions,
                 &HashMap::new(),
                 -1,
@@ -162,6 +173,8 @@ pub struct Snapshot {
     default_path = "/org/freedesktop/Notifications"
 )]
 trait Notifications {
+    fn get_capabilities(&self) -> zbus::Result<Vec<String>>;
+
     #[allow(clippy::too_many_arguments)] // the freedesktop specification
     fn notify(
         &self,
@@ -263,6 +276,17 @@ pub(crate) fn pick<T>(en: T, fr: bool, fr_value: T) -> T {
     en
 }
 
+/// The body as the server reads it. With `body-markup`, the `&`, `<` and `>` of a file name
+/// would be markup: a link, or an image loaded from the web.
+fn body_text(body: &str, markup: bool) -> String {
+    if !markup {
+        return body.to_owned();
+    }
+    body.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
 /// Runs `lokaldrive login`, which opens the browser; at most one at a time. The daemon picks
 /// up the new login by itself.
 fn start_login(running: &mut Option<Child>) {
@@ -289,6 +313,16 @@ fn start_login(running: &mut Option<Child>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_names_are_not_markup() {
+        let body = "a <a href=\"https://example.com\">b</a> & c.txt";
+        assert_eq!(
+            body_text(body, true),
+            "a &lt;a href=\"https://example.com\"&gt;b&lt;/a&gt; &amp; c.txt"
+        );
+        assert_eq!(body_text(body, false), body);
+    }
 
     #[test]
     fn only_new_problems_are_notified() {
