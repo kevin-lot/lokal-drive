@@ -28,6 +28,9 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
   or deleted during the listing was removed (then came back as a new file, or as a duplicate
   on Drive), renamed back, or came back until the next day. Each difference is now checked
   with Drive first.
+- A download that ended after its file was deleted left its content in the cache for good,
+  and "Online only" did not free a file whose download was running. The download now stops
+  and leaves nothing.
 - When the system asks for less motion, the home page of the repositories shows the files of
   the animation still, on their paths. Before, it showed no file.
 

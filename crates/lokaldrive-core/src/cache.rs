@@ -95,9 +95,12 @@ impl<R: RemoteDrive> Downloads<R> {
         }
     }
 
-    /// Deletes cached contents of items removed remotely or locally.
+    /// Deletes cached contents of items removed remotely or locally. Their running downloads
+    /// are forgotten: they would bring the content back.
     pub fn drop_blobs(&self, inodes: &[Inode]) {
+        let mut inflight = self.inflight();
         for inode in inodes {
+            forget(&mut inflight, *inode);
             if let Err(e) = remove_if_exists(&self.blob_path(*inode)) {
                 tracing::warn!("cannot delete cached content of inode {inode}: {e}");
             }
@@ -168,6 +171,14 @@ impl<R: RemoteDrive> Downloads<R> {
     /// keep their content.
     pub fn free(&self, inode: Inode) -> Result<(), CacheError> {
         let editing = self.editing();
+        // The running downloads too: they would bring the content back.
+        let subtree = self.store().subtree(inode)?;
+        {
+            let mut inflight = self.inflight();
+            for inode in subtree.iter().filter(|inode| !editing.contains(inode)) {
+                forget(&mut inflight, *inode);
+            }
+        }
         let store = self.store();
         for entry in store.cached_in_subtree(inode)? {
             if editing.contains(&entry.inode) {
@@ -597,7 +608,8 @@ impl Transfer {
 }
 
 /// Forgets the transfer of `inode`: it never lands in place (`run`). Cancelled at once without
-/// readers; else it ends for them, and the last one leaving cancels it.
+/// readers; else it ends for them, and the last one leaving cancels it. A pinned download
+/// (`ensure_cached`) is cancelled too: it ends with an error.
 fn forget(inflight: &mut HashMap<Inode, Arc<Transfer>>, inode: Inode) {
     let transfer = match inflight.remove(&inode) {
         None => return,
@@ -718,6 +730,38 @@ mod tests {
                 .unwrap()
                 .is_cached()
         );
+    }
+
+    #[test]
+    fn a_download_ending_after_its_file_is_gone_leaves_nothing() {
+        let (f, gate) = gated(&[
+            ("deleted", b"0123456789abcdef"),
+            ("freed", b"fedcba9876543210"),
+        ]);
+        let deleted = f.node("deleted");
+        let freed = f.node("freed");
+        let reader = match f.downloads.open(&deleted).unwrap() {
+            Content::Downloading { transfer, .. } => transfer,
+            Content::Local(_) => panic!("expected a download"),
+        };
+        let pinned = f.runtime.spawn({
+            let downloads = Arc::clone(&f.downloads);
+            let freed = freed.clone();
+            async move { downloads.ensure_cached(&freed).await }
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        // Deleted while a reader reads it; freed ("online only") while it is pinned.
+        f.downloads.drop_blobs(&[deleted.inode]);
+        f.downloads.free(freed.inode).unwrap();
+        gate.add_permits(20);
+        reader.wait_until(16).unwrap();
+        let _ = f.runtime.block_on(pinned).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        for node in [&deleted, &freed] {
+            assert!(!f.downloads.blob_path(node.inode).exists(), "{}", node.name);
+            let current = f.store.lock().unwrap().get(node.inode).unwrap().unwrap();
+            assert!(!current.is_cached(), "{}", node.name);
+        }
     }
 
     #[test]
