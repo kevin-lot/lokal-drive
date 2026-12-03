@@ -32,16 +32,16 @@ jobs:
           sudo apt-get --quiet=2 update
           sudo apt-get --quiet=2 install --yes libadwaita-1-dev libgtk-4-dev
       # All the branches: the branch of the open pull request.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: jdx/mise-action@v5
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
       # The commands it may run are listed one by one; for git, only those its prompt needs (no
       # `git -c`, no alias). They still run code from outside: `cargo check` builds the new
       # versions of the crates (build scripts, macros), with this job's token. The rulesets of
       # the repository keep `main` and the `v*` tags out of this token's reach.
       - name: Update with Claude
-        uses: anthropics/claude-code-action@v1
+        uses: anthropics/claude-code-action@8691f69327002595490e21392d8cf8d0308763df # v1.0.294
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           claude_args: |

@@ -69,7 +69,14 @@ effort). It runs `cargo update`, then each major version one by one, with `mise 
 each, and `mise run audit` at the end. It adds its commits to its open pull request (branch
 `deps/claude-code-action`), or opens one; nothing when all is up to date. Read the pull request
 like any other: the CI runs on it.
-The versions of the GitHub actions stay manual: the agents do not change `.github/`.
+The versions of the GitHub actions stay manual: the agents do not change `.github/`. Each
+action is pinned by the SHA of its commit, with the version as a comment. To update one, find
+the commit of the new version (follow an annotated tag down to its commit), then change the
+SHA and the comment:
+
+```bash
+gh api repos/actions/checkout/git/ref/tags/v7.0.2 --jq '.object.type, .object.sha'
+```
 
 You can also start it by hand: *Actions → Dependencies (claude-code-action) → Run workflow*.
 
