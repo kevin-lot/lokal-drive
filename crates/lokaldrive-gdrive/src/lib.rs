@@ -24,8 +24,9 @@ pub enum Error {
     Api { message: String, status: u16 },
     #[error("credential store error: {0}")]
     Credentials(String),
+    /// Without the query of its URL (`From<reqwest::Error>`).
     #[error("HTTP request failed: {0}")]
-    Http(#[from] reqwest::Error),
+    Http(reqwest::Error),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("path not found: {0}")]
@@ -43,6 +44,17 @@ pub enum Error {
     Url(#[from] url::ParseError),
 }
 
+impl From<reqwest::Error> for Error {
+    /// The message shows the URL without its query: the `upload_id` of a resumable upload is
+    /// enough to upload to its session, and the message goes to the logs and the status.
+    fn from(mut error: reqwest::Error) -> Self {
+        if let Some(url) = error.url_mut() {
+            url.set_query(None);
+        }
+        Self::Http(error)
+    }
+}
+
 /// HTTP client shared by OAuth and Drive calls. The user agent carries no personal data.
 /// `version`: the program's, sent to Google in the `User-Agent`.
 pub fn http_client(version: &str) -> Result<reqwest::Client> {
@@ -51,4 +63,20 @@ pub fn http_client(version: &str) -> Result<reqwest::Client> {
         .connect_timeout(std::time::Duration::from_secs(8))
         .timeout(std::time::Duration::from_secs(120))
         .build()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn http_errors_do_not_show_the_query_of_the_url() {
+        // The URI of a resumable upload session is enough to upload to it, without the token.
+        let url =
+            "http://127.0.0.1:1/upload/drive/v3/files/x?uploadType=resumable&upload_id=SECRET";
+        let error = reqwest::Client::new().get(url).send().await.unwrap_err();
+        let shown = Error::from(error).to_string();
+        assert!(!shown.contains("SECRET"), "{shown}");
+        assert!(shown.contains("/upload/drive/v3/files/x"), "{shown}");
+    }
 }

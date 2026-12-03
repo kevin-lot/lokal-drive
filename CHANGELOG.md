@@ -45,6 +45,9 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
   extension. They are now printed as escapes (`\u{1b}`, `\u{202e}`).
 - "Delete for good" (D-Bus `DeleteForever`) erased any Drive item it got, also one outside
   the trash. It now erases only items in the trash.
+- A failed upload of a large file wrote its upload session address in the log and the
+  status, with its `upload_id`, which is enough to upload to that session for a week. Error
+  messages now show addresses without their query.
 - When the system asks for less motion, the home page of the repositories shows the files of
   the animation still, on their paths. Before, it showed no file.
 
