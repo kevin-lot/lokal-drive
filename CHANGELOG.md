@@ -40,6 +40,9 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 - A file name with `<`, `>` or `&` became markup in the conflict notification: a crafted
   name could add a link, or an image loaded from the web. Names are now escaped when the
   notification server reads markup.
+- `lokaldrive ls` and `lokaldrive status` printed file names as they are: control
+  characters in a name could act on the terminal, and direction controls could hide its real
+  extension. They are now printed as escapes (`\u{1b}`, `\u{202e}`).
 - When the system asks for less motion, the home page of the repositories shows the files of
   the animation still, on their paths. Before, it showed no file.
 

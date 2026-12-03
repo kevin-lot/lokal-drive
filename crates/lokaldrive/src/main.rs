@@ -222,10 +222,11 @@ fn daemon_error(error: zbus::Error) -> anyhow::Error {
 
 /// Folders end with a `/`, like `ls -F`.
 fn display_name(entry: &DriveFile) -> String {
+    let name = printable(&entry.name);
     if entry.is_folder() {
-        return format!("{}/", entry.name);
+        return format!("{name}/");
     }
-    entry.name.clone()
+    name
 }
 
 async fn doctor() -> Result<()> {
@@ -454,6 +455,22 @@ fn print_report(report: &install::Report) {
     }
 }
 
+/// `text` safe to print in a terminal. A name from Drive is someone else's text: its control
+/// characters could act on the terminal (`ESC ] 52` writes the clipboard on some terminals),
+/// and its direction controls could show `invoice\u{202e}fdp.exe` as `invoiceexe.pdf`. Both
+/// are printed as escapes.
+fn printable(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {
+                c.escape_unicode().to_string()
+            }
+            c if c.is_control() => c.escape_default().to_string(),
+            c => c.to_string(),
+        })
+        .collect()
+}
+
 /// Asks for whatever part of the OAuth client was not given on the command line.
 fn prompt_client(
     client_id: Option<String>,
@@ -638,16 +655,16 @@ async fn status() -> Result<()> {
     if !s.conflicts.is_empty() {
         println!("Conflicts    (both sides edited; your version was kept as a copy)");
         for name in &s.conflicts {
-            println!("  {name}");
+            println!("  {}", printable(name));
         }
     }
     for (name, error) in &s.upload_failures {
-        println!("  not sent: {name}: {error}");
+        println!("  not sent: {}: {}", printable(name), printable(error));
     }
     if !s.pin_failures.is_empty() {
         println!("Problems:");
         for (name, error) in &s.pin_failures {
-            println!("  {name}: {error}");
+            println!("  {}: {}", printable(name), printable(error));
         }
     }
     Ok(())
@@ -711,6 +728,18 @@ mod tests {
     }
 
     /// Other users of the computer can read a process's command line (`ps`).
+    #[test]
+    fn names_from_drive_cannot_act_on_the_terminal() {
+        // Writes the clipboard on some terminals, then shows "invoiceexe.pdf".
+        let name = "a\u{1b}]52;c;cm0gLXJm\u{7}invoice\u{202e}fdp.exe";
+        let printed = format_entry(&entry("application/pdf", name, Some(1)), false);
+        assert_eq!(
+            printed,
+            "a\\u{1b}]52;c;cm0gLXJm\\u{7}invoice\\u{202e}fdp.exe"
+        );
+        assert_eq!(printable("Résumé\tété.txt"), "Résumé\\tété.txt");
+    }
+
     #[test]
     fn the_client_secret_is_never_taken_from_the_command_line() {
         let secret = Cli::try_parse_from(["lokaldrive", "login", "--client-secret", "s"]);
