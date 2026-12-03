@@ -174,16 +174,27 @@ impl ksni::Tray for Tray {
             ..ksni::ToolTip::default()
         }
     }
+
+    fn watcher_offline(&self, reason: ksni::OfflineReason) -> bool {
+        tracing::info!("no tray host yet, the icon waits for it: {reason:?}");
+        true
+    }
+
+    fn watcher_online(&self) {
+        tracing::info!("tray host ready: the icon shows");
+    }
 }
 
-/// Shows the icon and keeps it up to date; without a tray host, it just logs it once.
+/// Shows the icon and keeps it up to date. At login, the service often starts before the tray
+/// host of the desktop (on GNOME, the `AppIndicator` extension): the icon then waits for the host
+/// and shows when it comes. Other errors (no session bus) are only logged.
 pub async fn run(sources: Sources) {
     let tray = Tray {
         fr: french(),
         mount_point: sources.mount_point.clone(),
         state: State::default(),
     };
-    let handle = match tray.spawn().await {
+    let handle = match tray.assume_sni_available(true).spawn().await {
         Err(e) => {
             tracing::info!("no system tray: {e}");
             return;

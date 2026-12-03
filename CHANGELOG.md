@@ -57,6 +57,9 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 - A seek far into a file that is still downloading (a video) trusted any answer: a server
   that ignored the byte range gave the start of the file at that place, and all of it in
   memory. Only the bytes asked for are used now; otherwise the read waits for the download.
+- After a login, the icon in the system tray did not show: the service started before the
+  tray of the desktop (on GNOME, the AppIndicator extension) and did not try again. The icon
+  now waits for the tray and shows when it is ready.
 - A `config.toml` edited by hand with `cache` or `safety` that is not a table made
   `lokaldrive setup` crash when it saved the settings. It now reports the key.
 - When the system asks for less motion, the home page of the repositories shows the files of
