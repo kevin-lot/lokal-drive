@@ -1,6 +1,6 @@
 //! Checks the order of the Rust code, as CLAUDE.md asks ("Order"): the items of each file,
-//! `impl` block and module, the struct fields, the enum variants and the match arms. It only
-//! reports: it never changes the code. Function arguments are checked at review.
+//! `impl` block and module, the struct fields, the enum variants, the match arms and the
+//! function arguments. It only reports: it never changes the code.
 //!
 //! Usage: `cargo run --package order-check [FILE…]` (default: the `*.rs` files under `crates/`).
 
@@ -22,6 +22,36 @@ struct Checker {
 }
 
 impl Checker {
+    /// Reports arguments that are not in alphabetical order (`self` stays first, a leading `_`
+    /// does not count).
+    fn check_arguments(&mut self, signature: &syn::Signature) {
+        let names: Vec<_> = signature
+            .inputs
+            .iter()
+            .filter_map(|input| match input {
+                syn::FnArg::Receiver(_) => None,
+                syn::FnArg::Typed(typed) => Some(typed),
+            })
+            .map(|typed| (typed.pat.to_token_stream().to_string(), line(typed.span())))
+            .collect();
+        let key = |name: &str| {
+            name.trim_start_matches("mut ")
+                .trim_start_matches('_')
+                .to_owned()
+        };
+        let Some(pair) = names
+            .windows(2)
+            .find(|pair| key(&pair[0].0) > key(&pair[1].0))
+        else {
+            return;
+        };
+        let message = format!(
+            "argument `{}` of `{}` comes before `{}`",
+            pair[1].0, signature.ident, pair[0].0
+        );
+        self.report(pair[1].1, &message);
+    }
+
     /// Reports the first entry of `entries` that is not where the order puts it.
     fn check_entries(&mut self, entries: &[Entry]) {
         let expected = expected_order(entries);
@@ -97,7 +127,20 @@ impl Visit<'_> for Checker {
         visit::visit_item_enum(self, node);
     }
 
+    fn visit_item_fn(&mut self, node: &syn::ItemFn) {
+        self.check_arguments(&node.sig);
+        visit::visit_item_fn(self, node);
+    }
+
     fn visit_item_impl(&mut self, node: &syn::ItemImpl) {
+        // A trait sets the arguments of its methods; D-Bus reads them by position (reason 2).
+        if node.trait_.is_none() && !has_attribute(&node.attrs, "interface") {
+            for item in &node.items {
+                if let syn::ImplItem::Fn(function) = item {
+                    self.check_arguments(&function.sig);
+                }
+            }
+        }
         let entries: Vec<_> = node.items.iter().filter_map(Entry::of_impl_item).collect();
         self.check_entries(&entries);
         visit::visit_item_impl(self, node);
@@ -109,6 +152,18 @@ impl Visit<'_> for Checker {
             self.check_entries(&entries);
         }
         visit::visit_item_mod(self, node);
+    }
+
+    fn visit_item_trait(&mut self, node: &syn::ItemTrait) {
+        // A D-Bus proxy reads the arguments by position (reason 2).
+        if !has_attribute(&node.attrs, "proxy") {
+            for item in &node.items {
+                if let syn::TraitItem::Fn(function) = item {
+                    self.check_arguments(&function.sig);
+                }
+            }
+        }
+        visit::visit_item_trait(self, node);
     }
 
     fn visit_pat_struct(&mut self, node: &syn::PatStruct) {
@@ -314,6 +369,13 @@ fn expected_order(entries: &[Entry]) -> Vec<usize> {
         order.extend(impls);
     }
     order
+}
+
+/// Whether `attrs` hold `#[name]` or `#[path::name(…)]`.
+fn has_attribute(attrs: &[syn::Attribute], name: &str) -> bool {
+    attrs
+        .iter()
+        .any(|a| a.path().segments.last().is_some_and(|s| s.ident == name))
 }
 
 fn is_catch_all(pat: &syn::Pat) -> bool {

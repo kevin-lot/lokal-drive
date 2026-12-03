@@ -18,6 +18,22 @@ fn an_impl_comes_right_after_its_type() {
 }
 
 #[test]
+fn arguments_are_sorted() {
+    let source = "struct S;\nimpl S {\n    fn f(&self, _a: u8, mut b: u8) {}\n}";
+    assert_eq!(findings(source), Vec::<String>::new());
+    let source = "fn f(\n    b: u8,\n    a: u8,\n) {}";
+    assert_eq!(
+        findings(source),
+        ["t.rs:3: argument `a` of `f` comes before `b`"]
+    );
+    let source = "trait T {\n    fn f(&self, b: u8, a: u8);\n}";
+    assert_eq!(
+        findings(source),
+        ["t.rs:2: argument `a` of `f` comes before `b`"]
+    );
+}
+
+#[test]
 fn arms_that_can_overlap_keep_their_order() {
     let guarded =
         "fn f(x: Option<u8>) { match x { Some(n) if n > 1 => (), None => (), Some(_) => () } }";
@@ -67,6 +83,17 @@ fn names_are_sorted_in_each_part() {
         findings(source),
         ["t.rs:1: `b` (line 1) is out of order: `a` (line 2) comes here"]
     );
+}
+
+#[test]
+fn positional_arguments_keep_their_order() {
+    // A trait sets them, or D-Bus reads them by position.
+    let source = "struct S;\n\
+                  #[zbus::interface(name = \"x\")]\nimpl S {\n    fn g(&self, b: u8, a: u8) {}\n}\n\
+                  impl T for S {\n    fn f(&self, b: u8, a: u8) {}\n}\n\
+                  impl std::ops::Add<u8> for S {\n    type Output = u8;\n    fn add(self, z: u8) -> u8 { z }\n}\n\
+                  #[proxy(interface = \"x\")]\ntrait Z {\n    fn h(&self, b: u8, a: u8);\n}";
+    assert_eq!(findings(source), Vec::<String>::new());
 }
 
 #[test]
