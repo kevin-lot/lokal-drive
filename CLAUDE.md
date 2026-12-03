@@ -15,6 +15,8 @@ link to it from tracked files.
 - `mise run check` must pass before a commit. It runs `crates/order-check`, which checks the
   order of the items, fields, variants, match arms and function arguments. When it reports an
   argument, change the calls too: the compiler does not see two swapped arguments of one type.
+- `mise run audit` (RustSec) runs in its own workflow, not in `check`: a new advisory must not
+  stop the commits. Accept an advisory without a fix only in `.cargo/audit.toml`, with the reason.
 - `mise run test-fuse` must pass too when the FUSE layer or the mount changes.
   `mise run test-install` runs only in a container or the CI.
 - `mise run install` needs sudo: the user runs it.

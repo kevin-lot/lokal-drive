@@ -2,12 +2,14 @@
 
 ## Tools
 
-[mise](https://mise.jdx.dev) installs the Rust version of `mise.toml` and runs the tasks of
-`mise-tasks/`. The CI (`.github/workflows/ci.yml`) runs the same tasks.
+[mise](https://mise.jdx.dev) installs the tools of `mise.toml` (Rust, actionlint, cargo-audit,
+shellcheck) and runs the tasks of `mise-tasks/`. The CI (`.github/workflows/ci.yml`) runs the
+same tasks.
 
 ```bash
-mise install                # Rust, with clippy and rustfmt
-mise run check              # format, order, clippy, tests (also the file manager extension)
+mise install                # Rust (with clippy and rustfmt), actionlint, cargo-audit, shellcheck
+mise run audit              # the RustSec advisories of the crates in Cargo.lock
+mise run check              # workflows, shell, format, order, clippy, tests (extension too)
 mise run test-fuse          # real FUSE mounts and the full daemon (needs fuse3, dbus)
 mise run package rpm        # or deb: packages, built in a container (packaging/out)
 mise run install            # install the last packages and restart the service (sudo)
@@ -17,6 +19,16 @@ mise run release            # publish the tagged commit on GitHub, with its pack
 ```
 
 `mise run check` must pass before each commit.
+
+`mise run audit` runs in its own workflow (`.github/workflows/audit.yml`) on each change. The
+dependency agents run it each Monday too, and fix what they can. It fails on a vulnerability. Update the crate when a fixed
+version exists. When there is none, accept the advisory in `.cargo/audit.toml`, with the reason:
+
+```toml
+[advisories]
+# RUSTSEC-YYYY-NNNN: <crate>, no fixed version; <why it does not touch Lokal Drive>.
+ignore = ["RUSTSEC-YYYY-NNNN"]
+```
 
 ## Packages
 
@@ -54,8 +66,9 @@ Without the window, use `lokaldrive login` to sign in. Then, with the packages, 
 Every Monday, the workflow `.github/workflows/dependencies-claude-code-action.yml` updates
 the tools of `mise.toml` (Rust included) and the Rust dependencies with Claude (Sonnet 5.5, low
 effort). It runs `cargo update`, then each major version one by one, with `mise run check` after
-each. It adds its commits to its open pull request (branch `deps/claude-code-action`), or opens
-one; nothing when all is up to date. Read the pull request like any other: the CI runs on it.
+each, and `mise run audit` at the end. It adds its commits to its open pull request (branch
+`deps/claude-code-action`), or opens one; nothing when all is up to date. Read the pull request
+like any other: the CI runs on it.
 The versions of the GitHub actions stay manual: the agents do not change `.github/`.
 
 You can also start it by hand: *Actions → Dependencies (claude-code-action) → Run workflow*.

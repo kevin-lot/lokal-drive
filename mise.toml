@@ -11,5 +11,7 @@ FEDORA_RELEASES = "44 45"
 [tools]
 # Lint of the GitHub workflows and of the shell scripts (mise run check).
 actionlint = "1.7.12"
+# The RustSec advisories of the crates in Cargo.lock (mise run audit).
+cargo-audit = "0.23.0"
 rust = { version = "1.100.1", components = "clippy,rustfmt", profile = "minimal" }
 shellcheck = "0.11.0"

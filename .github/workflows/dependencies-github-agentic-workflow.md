@@ -15,7 +15,11 @@ engine:
 max-turns: 80
 network:
   allowed:
+    # The releases of the mise tools (mise latest).
+    - api.github.com
     - defaults
+    # The RustSec advisories (mise run audit) and the downloads of the mise tools.
+    - github
     - rust
 on:
   workflow_dispatch:
@@ -63,6 +67,7 @@ tools:
     - "cargo update:*"
     - "mise install"
     - "mise latest:*"
+    - "mise run audit"
     - "mise run check"
   edit:
 ---
@@ -93,9 +98,12 @@ Read CLAUDE.md first and follow it. Your branch is `deps/github-agentic-workflow
      changed in the code.
    - If you cannot make the check pass, undo this dependency (git checkout) and go on with the
      next one.
-5. If you made no commit, stop: propose nothing.
-6. Write a text that lists each update, and each dependency that you had to leave out, with the
-   reason.
+5. Run `mise run audit`. For each vulnerability that has a fixed version, update the crate
+   (`cargo update --package <crate> --precise <version>`, or its Cargo.toml), run
+   `mise run check` and commit with the message "fix(deps): <crate> <version> (<RUSTSEC ID>)".
+6. If you made no commit, stop: propose nothing.
+7. Write a text that lists each update, each dependency that you had to leave out, with the
+   reason, and each advisory that has no fix.
    - If the pull request of step 1 is open, push your commits to it, and add the text to the end
      of its body.
    - Else, create a pull request from the branch `deps/github-agentic-workflow`, with the text

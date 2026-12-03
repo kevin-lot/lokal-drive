@@ -1,0 +1,33 @@
+# Looks for the RustSec advisories of the crates in Cargo.lock (mise run audit) on each change.
+# The new advisories are the work of the dependency agents, each Monday: no schedule here. Apart
+# from the CI workflow, so that a new advisory does not stop its check job.
+# Keys are in alphabetical order, except: `jobs` is the last top-level key, and a job comes after
+# the jobs in its needs. Steps keep their execution order.
+
+name: Audit
+
+on:
+  pull_request:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Installs cargo-audit and the Rust of mise.toml, and keeps them in its cache.
+      - uses: jdx/mise-action@v5
+      # The RustSec database, a git clone: each run gets the last copy and fetches only the new
+      # advisories. The key changes at each run, so that the new copy is saved.
+      - uses: actions/cache@v6
+        with:
+          key: advisory-db-${{ github.run_id }}
+          path: ~/.cargo/advisory-db
+          restore-keys: advisory-db-
+      - name: Audit
+        run: mise run audit
+    timeout-minutes: 10
