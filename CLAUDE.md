@@ -35,6 +35,8 @@ link to it from tracked files.
   the vendors' own actions: `anthropics/claude-code-action` (the weekly dependency update),
   `github/gh-aw-actions` (in the generated `dependencies-github-agentic-workflow.lock.yml`) and
   `jdx/mise-action`.
+- `main` and the `v*` tags are protected by rulesets (changes through a PR, the admin may
+  bypass): the token of the weekly dependency agent cannot reach them.
 - `dependencies-github-agentic-workflow.md` is the source of its `.lock.yml`: change the `.md`,
   then run `gh aw compile dependencies-github-agentic-workflow`. Never edit the `.lock.yml`.
 

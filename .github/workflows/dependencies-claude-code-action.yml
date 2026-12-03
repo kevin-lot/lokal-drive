@@ -36,13 +36,16 @@ jobs:
         with:
           fetch-depth: 0
       - uses: jdx/mise-action@v5
-      # The commands it may run are listed one by one: no other shell command, no web access.
+      # The commands it may run are listed one by one; for git, only those its prompt needs (no
+      # `git -c`, no alias). They still run code from outside: `cargo check` builds the new
+      # versions of the crates (build scripts, macros), with this job's token. The rulesets of
+      # the repository keep `main` and the `v*` tags out of this token's reach.
       - name: Update with Claude
         uses: anthropics/claude-code-action@v1
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           claude_args: |
-            --allowedTools "Bash(cargo check *),Bash(cargo update *),Bash(cargo update),Bash(gh pr create *),Bash(gh pr edit *),Bash(gh pr list *),Bash(gh pr view *),Bash(git *),Bash(mise install),Bash(mise latest *),Bash(mise run audit),Bash(mise run check),Edit,Glob,Grep,Read"
+            --allowedTools "Bash(cargo check *),Bash(cargo update *),Bash(cargo update),Bash(gh pr create *),Bash(gh pr edit *),Bash(gh pr list *),Bash(gh pr view *),Bash(git add *),Bash(git checkout *),Bash(git commit *),Bash(git diff *),Bash(git diff),Bash(git log *),Bash(git merge origin/main),Bash(git push --force --set-upstream origin deps/claude-code-action),Bash(git push),Bash(git status),Bash(mise install),Bash(mise latest *),Bash(mise run audit),Bash(mise run check),Edit,Glob,Grep,Read"
             --effort low
             --max-turns 80
             --model claude-sonnet-5-5
