@@ -247,7 +247,7 @@ impl Entry {
             syn::Item::Impl(i) => {
                 let mut impl_entry = Self::new(Group::ForeignImpl, String::new(), false, span);
                 impl_entry.impl_of = Some(type_name(&i.self_ty));
-                impl_entry.trait_name = i.trait_.as_ref().map_or_default(|t| path_text(&t.1));
+                impl_entry.trait_name = i.trait_.as_ref().map_or_default(|t| path_text(&t.0));
                 impl_entry.name = impl_entry.impl_of.clone().unwrap_or_default();
                 impl_entry
             }
@@ -294,7 +294,7 @@ fn arm_keys(arms: &[syn::Arm]) -> Option<Vec<(ArmKey, usize)>> {
     if arms.last().is_some_and(|arm| is_catch_all(&arm.pat)) {
         arms.pop();
     }
-    if arms.len() < 2 || arms.iter().any(|arm| arm.guard.is_some()) {
+    if arms.len() < 2 || arms.iter().any(|arm| matches!(arm.pat, syn::Pat::Guard(_))) {
         return None;
     }
     let mut heads = HashSet::new();
