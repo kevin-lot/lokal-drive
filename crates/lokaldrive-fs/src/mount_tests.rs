@@ -20,7 +20,7 @@ use lokaldrive_core::upload::{Uploader, UploaderConfig};
 use lokaldrive_core::{Inode, Pin, Store};
 
 struct Mounted {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     drive: Arc<FakeDrive>,
     hooks: Arc<TestHooks>,
     invalidator: Invalidator<FakeDrive>,
@@ -139,7 +139,7 @@ impl Mounted {
         let session = fuser::spawn_mount(fs, &mount_point, &config).unwrap();
         let notifier = session.notifier();
         Self {
-            _dir: dir,
+            dir,
             drive,
             hooks,
             invalidator,
@@ -212,6 +212,57 @@ fn a_download_still_running_lands_in_the_desktop_trash() {
     );
     release.join().unwrap();
     drop(open);
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_truncation_by_path_wins_over_a_running_download() {
+    // A reader starts the download, held after its first chunk. Then the file is truncated by
+    // its path, truncate(2) without a file handle, and gets a new content before the download
+    // ends. Not the same as an open with O_TRUNC or ftruncate(2): these open the file first,
+    // and the open waits for the download.
+    let gate = Arc::new(tokio::sync::Semaphore::new(1));
+    let mut drive = FakeDrive::default();
+    drive.chunk_gate = Some(Arc::clone(&gate));
+    drive.create_file(b"old content from Drive", "notes.txt", ROOT_ID);
+    let m = Mounted::writable(drive);
+    let reader = fs::File::open(m.path("notes.txt")).unwrap();
+    // The standard library has no truncate(2); Python's os.truncate calls it with a path.
+    let truncated = std::process::Command::new("python3")
+        .arg("-I")
+        .arg("-c")
+        .arg("import os, sys; os.truncate(sys.argv[1], 0)")
+        .arg(m.path("notes.txt"))
+        .status()
+        .unwrap();
+    assert!(truncated.success());
+    fs::OpenOptions::new()
+        .write(true)
+        .open(m.path("notes.txt"))
+        .and_then(|mut file| std::io::Write::write_all(&mut file, b"new"))
+        .unwrap();
+    gate.add_permits(64);
+    // The download ends: its part file goes away.
+    let blobs = m.dir.path().join("blobs");
+    let downloading = || {
+        fs::read_dir(&blobs).unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|e| e == "part")
+        })
+    };
+    for _ in 0..200 {
+        if !downloading() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!downloading());
+    // The end of the download did not replace the new content.
+    assert_eq!(read(&m.path("notes.txt")), b"new");
+    drop(reader);
 }
 
 fn access(writable: bool) -> MountOption {

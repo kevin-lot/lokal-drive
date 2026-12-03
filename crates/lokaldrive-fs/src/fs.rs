@@ -472,8 +472,15 @@ impl<R: RemoteDrive> LokalFs<R> {
             return Ok(());
         }
         if discard {
-            let blob = self.shared.downloads.blob_path(node.inode);
-            File::create(&blob).map_err(|e| io_errno(&e))?;
+            // Local work first, so that no new download starts for it; then the empty
+            // content, which a download still running never replaces.
+            self.store()
+                .local_write(node.inode, SystemTime::now(), 0)
+                .map_err(|e| store_errno(&e))?;
+            self.shared
+                .downloads
+                .discard(node.inode)
+                .map_err(|e| io_errno(&e))?;
             return Ok(());
         }
         self.shared

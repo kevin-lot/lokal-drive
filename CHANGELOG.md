@@ -19,6 +19,8 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 
 ### Fixed
 
+- A file truncated by its path (truncate(2)) while it was downloading for a reader got its
+  old content back when the download ended. The new content now stays.
 - When the system asks for less motion, the home page of the repositories shows the files of
   the animation still, on their paths. Before, it showed no file.
 

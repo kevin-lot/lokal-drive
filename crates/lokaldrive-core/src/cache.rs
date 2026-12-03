@@ -72,6 +72,16 @@ impl<R: RemoteDrive> Downloads<R> {
         self.dir.join(inode.to_string())
     }
 
+    /// Replaces the content of `inode` with an empty file, for a truncation without a file
+    /// handle. The caller records the local write first. A download still running for `inode`
+    /// is forgotten under the same lock: it never lands on the new content.
+    pub fn discard(&self, inode: Inode) -> io::Result<()> {
+        let mut inflight = self.inflight();
+        forget(&mut inflight, inode);
+        File::create(self.blob_path(inode))?;
+        Ok(())
+    }
+
     /// Bytes already written by the download behind `transfer`.
     #[must_use]
     pub fn downloaded(transfer: &Transfer) -> Option<u64> {
@@ -96,7 +106,7 @@ impl<R: RemoteDrive> Downloads<R> {
         let key = node.content_key().ok_or(CacheError::NoContent)?;
         let transfer = {
             let mut inflight = self.inflight();
-            if self.cached_file(node)?.is_some() {
+            if self.cached_file(node)?.is_some() || self.local_now(node.inode)? {
                 return Ok(());
             }
             let transfer = self.transfer(&mut inflight, key, node)?;
@@ -199,6 +209,10 @@ impl<R: RemoteDrive> Downloads<R> {
         let mut inflight = self.inflight();
         if let Some(file) = self.cached_file(node)? {
             return Ok(Content::Local(file));
+        }
+        // Made local after the caller read `node` (`discard`): no download.
+        if self.local_now(node.inode)? {
+            return Ok(Content::Local(File::open(self.blob_path(node.inode))?));
         }
         let transfer = self.transfer(&mut inflight, key, node)?;
         let file = File::open(&transfer.part_path)?;
@@ -306,6 +320,14 @@ impl<R: RemoteDrive> Downloads<R> {
         self.inflight.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The content of `inode` is local work now, as the store says under the inflight lock.
+    fn local_now(&self, inode: Inode) -> Result<bool, CacheError> {
+        Ok(self
+            .store()
+            .get(inode)?
+            .is_some_and(|current| current.has_local_content()))
+    }
+
     async fn run(
         self: Arc<Self>,
         node: Node,
@@ -318,19 +340,33 @@ impl<R: RemoteDrive> Downloads<R> {
             () = transfer.cancel.notified() => Err(CANCELLED.to_owned()),
         };
         let mut inflight = self.inflight();
-        let outcome = result.and_then(|size| {
-            let blob = self.blob_path(node.inode);
-            fs::rename(&transfer.part_path, &blob).map_err(|e| e.to_string())?;
-            self.store()
-                .set_cached(node.inode, &transfer.content_key, size)
-                .map_err(|e| e.to_string())
-        });
-        if inflight
+        // Forgotten (`discard`) or replaced by a newer version: the open files keep its bytes,
+        // but it never takes the place of the content.
+        let current = inflight
             .get(&node.inode)
-            .is_some_and(|t| Arc::ptr_eq(t, &transfer))
-        {
+            .is_some_and(|t| Arc::ptr_eq(t, &transfer));
+        if current {
             inflight.remove(&node.inode);
         }
+        let outcome = match (result, current) {
+            (Err(e), _) => Err(e),
+            (Ok(_), false) => {
+                drop(inflight);
+                let _ = fs::remove_file(&transfer.part_path);
+                tx.send_replace(Progress::Done);
+                return;
+            }
+            (Ok(size), true) => {
+                let blob = self.blob_path(node.inode);
+                fs::rename(&transfer.part_path, &blob)
+                    .map_err(|e| e.to_string())
+                    .and_then(|()| {
+                        self.store()
+                            .set_cached(node.inode, &transfer.content_key, size)
+                            .map_err(|e| e.to_string())
+                    })
+            }
+        };
         drop(inflight);
         if let Err(e) = outcome {
             log_failure(&e, node.local_name.as_deref().unwrap_or(&node.name));
@@ -429,16 +465,18 @@ impl Drop for Reader {
             // Decided under the lock `open` holds while joining: a reader arriving now either
             // joined already (readers > 0) or will start a fresh download.
             let mut inflight = inflight.lock().unwrap_or_else(PoisonError::into_inner);
-            let current = inflight
+            if transfer.readers.load(Ordering::SeqCst) != 0 || transfer.keep.load(Ordering::SeqCst)
+            {
+                return;
+            }
+            // A transfer that is not current any more (forgotten, replaced) is cancelled too.
+            if inflight
                 .get(&transfer.inode)
-                .is_some_and(|t| Arc::ptr_eq(t, &transfer));
-            if current
-                && transfer.readers.load(Ordering::SeqCst) == 0
-                && !transfer.keep.load(Ordering::SeqCst)
+                .is_some_and(|t| Arc::ptr_eq(t, &transfer))
             {
                 inflight.remove(&transfer.inode);
-                transfer.cancel.notify_one();
             }
+            transfer.cancel.notify_one();
         });
     }
 }
@@ -505,6 +543,19 @@ impl Transfer {
     fn reader(self: &Arc<Self>) -> Reader {
         self.readers.fetch_add(1, Ordering::SeqCst);
         Reader(Arc::clone(self))
+    }
+}
+
+/// Forgets the transfer of `inode`: it never lands in place (`run`). Cancelled at once without
+/// readers; else it ends for them, and the last one leaving cancels it.
+fn forget(inflight: &mut HashMap<Inode, Arc<Transfer>>, inode: Inode) {
+    let transfer = match inflight.remove(&inode) {
+        None => return,
+        Some(transfer) => transfer,
+    };
+    transfer.keep.store(false, Ordering::SeqCst);
+    if transfer.readers.load(Ordering::SeqCst) == 0 {
+        transfer.cancel.notify_one();
     }
 }
 
@@ -581,6 +632,38 @@ mod tests {
             }
             panic!("{name} never became cached");
         }
+    }
+
+    #[test]
+    fn a_discarded_content_is_not_replaced_by_its_download() {
+        let (f, gate) = gated(&[("video", b"0123456789abcdef")]);
+        let node = f.node("video");
+        let (file, transfer) = match f.downloads.open(&node).unwrap() {
+            Content::Downloading { file, transfer } => (file, transfer),
+            Content::Local(_) => panic!("expected a download"),
+        };
+        f.downloads.discard(node.inode).unwrap();
+        fs::write(f.downloads.blob_path(node.inode), b"new").unwrap();
+        gate.add_permits(10);
+        // The reader still gets the whole content it opened.
+        transfer.wait_until(16).unwrap();
+        let mut all = [0u8; 16];
+        file.read_exact_at(&mut all, 0).unwrap();
+        assert_eq!(&all, b"0123456789abcdef");
+        f.runtime.block_on(async {
+            transfer.finished().await.unwrap();
+        });
+        // The download did not take the place of the new content.
+        assert_eq!(fs::read(f.downloads.blob_path(node.inode)).unwrap(), b"new");
+        assert!(
+            !f.store
+                .lock()
+                .unwrap()
+                .get(node.inode)
+                .unwrap()
+                .unwrap()
+                .is_cached()
+        );
     }
 
     #[test]
