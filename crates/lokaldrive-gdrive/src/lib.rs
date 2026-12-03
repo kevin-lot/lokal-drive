@@ -68,7 +68,26 @@ fn client_with(read_timeout: std::time::Duration, version: &str) -> Result<reqwe
         .user_agent(format!("lokaldrive/{version}"))
         .connect_timeout(std::time::Duration::from_secs(8))
         .read_timeout(read_timeout)
+        .redirect(reqwest::redirect::Policy::custom(
+            |attempt| match redirect_refusal(attempt.url(), attempt.previous()) {
+                None => attempt.follow(),
+                Some(reason) => attempt.error(reason),
+            },
+        ))
         .build()?)
+}
+
+/// Why a redirect to `next` is refused: a step from `https` to `http` (the content would come
+/// in clear text), or more than 10 redirects (as the default policy of reqwest).
+fn redirect_refusal(next: &url::Url, previous: &[url::Url]) -> Option<&'static str> {
+    if previous.len() >= 10 {
+        return Some("too many redirects");
+    }
+    let from_https = previous.last().is_some_and(|url| url.scheme() == "https");
+    if from_https && next.scheme() != "https" {
+        return Some("redirect from https to http refused");
+    }
+    None
 }
 
 #[cfg(test)]
@@ -98,6 +117,36 @@ mod tests {
             .bytes()
             .await;
         assert!(body.unwrap_err().is_timeout());
+    }
+
+    #[test]
+    fn a_redirect_from_https_to_http_is_refused() {
+        let url = |text: &str| url::Url::parse(text).unwrap();
+        let secure = url("https://www.googleapis.com/drive/v3/files/x");
+        assert_eq!(
+            redirect_refusal(
+                &url("http://www.googleapis.com/x"),
+                std::slice::from_ref(&secure)
+            ),
+            Some("redirect from https to http refused")
+        );
+        assert_eq!(
+            redirect_refusal(
+                &url("https://content.googleapis.com/x"),
+                std::slice::from_ref(&secure)
+            ),
+            None
+        );
+        // Local test servers have no TLS.
+        assert_eq!(
+            redirect_refusal(&url("http://127.0.0.1:1/b"), &[url("http://127.0.0.1:1/a")]),
+            None
+        );
+        let ten = vec![secure; 10];
+        assert_eq!(
+            redirect_refusal(&url("https://www.googleapis.com/y"), &ten),
+            Some("too many redirects")
+        );
     }
 
     #[tokio::test]
