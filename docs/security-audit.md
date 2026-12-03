@@ -1,0 +1,107 @@
+# Security audit
+
+Severity: critical, high, medium, low, info. Status: fixed, not fixed, not confirmed, not proven
+by a test (a fact confirms it).
+
+## Audit 1 (2026-12-03)
+
+A first audit of race conditions, then of 8 domains. Each fix has a test that failed before
+it, or facts for the settings.
+
+| Domain | Fixes |
+|---|---|
+| Race conditions | 2dd8769 (a download wrote over a truncated file), 7249d2f (eviction of a file open for writing), f63fc76 (the full resync applied an old listing), 80d152a (downloads of deleted or freed files), ced3ea6 (the deletion confirmation covered more than the user saw) |
+| Data from Drive | 0ec970b (a folder moved into its subfolder froze the mount), eb8a621 (markup in notifications), ac9e450 (control characters in the terminal) |
+| D-Bus | 692ece2 ("Delete for good" out of the trash) |
+| Secrets | 2de6c55 (the `upload_id` in error messages) |
+| FUSE and files | 8289ecf (cache and state open to other users) |
+| Network | 7f265f5 (transfers stopped after 2 minutes), bc86f7b (a byte range that the server ignored) |
+| Local files and install | none |
+| Build and CI | cf5392a (git commands of the agent), 9bd439f (actions pinned by SHA), 8d34554 (the `signing` environment), 3b88a70 (one agent, GAW, read only); rulesets on `main` and on the `v*` tags (GitHub settings) |
+| Robustness | 15905f1 (a config key that is not a table), 71ddfc7 (token lifetime) |
+
+## Audit 2 (2026-12-04)
+
+Only what is new since audit 1: the checks learned from the audits of Podkast and lite-lsp,
+and the leads that stayed open. The code of IPC, local secrets, files and commands did not
+change since audit 1: it is not audited again.
+
+Threat model: the assets are the Google token, the contents of the files and their integrity,
+the Drive account, the users of the signed dnf and apt repositories, and the machine. The
+attackers, the most probable first: a compromised dependency (crate, action, downloaded tool),
+a person who shares files with the user, a program of the user's session, another user of the
+machine, the network.
+
+### Domain 1: CI and supply chain
+
+#### Checked and safe
+
+- **Caches of the dependency agent**: the agent job of the GAW lock file has `cache-mode: read`:
+  GitHub refuses any cache save from it. Also, `jdx/mise-action` at the pinned SHA (v5.5.0)
+  saves its cache right after the install of the tools (`cache_save_post` is `false`), before
+  the later steps run. The code of the crates cannot get into a cache that the CI or the
+  `sign` job restores.
+- **`GH_AW_CI_TRIGGER_TOKEN`**: only the step "Process Safe Outputs" of the separate job gets
+  it, never the agent job (lock file, line 2451).
+- **Secrets in the history**: 102 commits, all branches, searched for the formats of GitHub,
+  Google, Anthropic, AWS and Slack tokens, private keys, and values given to
+  `client_secret`, `refresh_token` and `password`. No secret. The 3 matches are code
+  (`client_secret.trim()`, `refresh_token.clone()`).
+- **Downloads of the build**: `cargo-deb` has a pinned version and a SHA-256 check; `rustup`
+  comes over TLS and checks the components against its signed manifest; mise checks the
+  signatures of the tools when the registry gives them (`aqua.cosign`, `aqua.slsa`).
+- **Signed repositories**: the published RPMs are signed (RSA/SHA512, key
+  `B5464AE1D501C2CD`), and `lokaldrive.repo` sets `gpgcheck=1` and `repo_gpgcheck=1`. The apt
+  source holds the key (`Signed-By`), and apt checks the signed `Release` file, which holds the
+  checksums of the packages.
+
+#### Findings
+
+1. **`ci.yml` depends on the setting of the repository for its token** (low, fixed in f257fc4).
+   `ci.yml` has no `permissions:` key. Its token is read only because the default of the
+   repository is `read`. If this setting changes, the CI jobs, which run the build scripts of
+   the crates, get a write token. Proof: a fact (`audit.yml` and `pages.yml` set
+   `permissions:`, `ci.yml` does not). Fix: `permissions: contents: read` at the top of
+   `ci.yml`.
+2. **Container images pinned by tag** (info, not fixed). `fedora:44`, `fedora:45`,
+   `debian:stable`, `ubuntu:24.04` and `fedora:latest` come from the official registries over
+   TLS, by tag. A digest would make the builds repeatable, but it would also stop the security
+   updates of the images. Proposed: keep the tags.
+3. **No `mise.lock`** (info, not fixed). mise checks the signatures of the tools, but no file
+   pins their checksums. `mise lock` could add one. Proposed: not now.
+4. **`GH_AW_CI_TRIGGER_TOKEN`, before you make it** (info). A personal token of the admin can
+   bypass the rulesets of `main`. GAW uses it only to push an empty commit to the branch of its
+   pull request, and the agent never sees it. Make it fine-grained: this repository only, with
+   *Contents: Read and write* only. Without it, start the CI of the agent's pull requests by
+   hand.
+
+5. **The signing key goes into a container pinned by tag** (low, fixed in 21cf6ed). `mise-tasks/repo`
+   signs the repositories in a container built `FROM docker.io/library/debian:stable`, and
+   gives it `REPO_SIGNING_KEY` (`--env`). The packages of that image come from the Debian
+   archive, which apt checks; the tag of Docker Hub is one more party to trust. A compromised
+   image would get the key. Proof: a fact (`mise-tasks/repo`, the recipe and `--env
+   REPO_SIGNING_KEY`). zizmor does not see it: the image is in a script. Fix: pin the image by
+   its digest in `mise-tasks/repo`, and change the digest by hand from time to time.
+
+#### zizmor 1.33.1
+
+Pinned in `mise.toml`. `zizmor --offline .github/workflows/` gives 71 findings, 60 of them
+suppressed by its defaults. The 11 others:
+
+| zizmor | Where | Reading |
+|---|---|---|
+| `artipacked` (medium, low confidence), 7 times | the checkouts of `ci.yml`, `audit.yml`, `pages.yml` | The token stays in `.git/config`. No artifact holds `.git` (`packaging/out/*.rpm`, `*.deb`, `packaging/repo`), and no job pushes: no leak. Fixed in 92eaeec: `persist-credentials: false` removes the token from the reach of the build scripts of the crates. |
+| `cache-poisoning` (high, low confidence) | `pages.yml`, `jdx/mise-action` of the `sign` job | Only the CI runs of `main` write this cache, right after the install; the agent cannot (see above). The job uses `install: false`: the cache is of no use there. Fixed in e9f5e78: `cache: false`. |
+| `unpinned-images` (high) | the containers of `ci.yml` | Finding 2. No secret in these jobs: kept as info. Finding 5 is the case where it matters. |
+| `adhoc-packages` (low), 2 times | the GAW lock file | `npm install -g @anthropic-ai/claude-code@2.1.317`, written by `gh aw`, with a pinned version. Generated: not ours to change. |
+
+After the fixes: 63 findings, 60 suppressed. Left: `unpinned-images` (finding 2, kept) and
+`adhoc-packages` (generated by `gh aw`).
+
+#### Fixes
+
+- f257fc4: `permissions: contents: read` in `ci.yml` (finding 1).
+- 92eaeec: `persist-credentials: false` on the 7 checkouts (zizmor `artipacked`).
+- e9f5e78: `cache: false` on the `jdx/mise-action` of the `sign` job (zizmor `cache-poisoning`).
+- 21cf6ed: the signing image pinned by digest, and its update in `docs/maintainer.md`
+  (finding 5).

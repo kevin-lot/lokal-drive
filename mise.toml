@@ -15,3 +15,5 @@ actionlint = "1.7.12"
 cargo-audit = "0.23.0"
 rust = { version = "1.100.1", components = "clippy,rustfmt", profile = "minimal" }
 shellcheck = "0.11.0"
+# Security lint of the GitHub workflows (docs/security-audit.md).
+zizmor = "1.33.1"
