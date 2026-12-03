@@ -17,6 +17,11 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
   to compare when dnf asks to import it. The manual adds the Fedora repository with
   `dnf config-manager addrepo`.
 
+### Fixed
+
+- When the system asks for less motion, the home page of the repositories shows the files of
+  the animation still, on their paths. Before, it showed no file.
+
 ## [0.2.2] - 2026-12-03
 
 ### Changed

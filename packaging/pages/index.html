@@ -208,9 +208,16 @@
     root.dataset.theme = dark() ? "light" : "dark";
     try { localStorage.setItem("theme", root.dataset.theme); } catch (e) {}
   });
-  // No moving background for people who ask the system for less motion.
+  // No motion for people who ask the system for less: the files stay still, visible, at 30, 50
+  // and 70 % of their path (at time 0 the animation shows no file).
   if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
     document.querySelector(".scene").pauseAnimations();
+    document.querySelectorAll(".file").forEach((file, index) => {
+      const path = document.querySelector(file.querySelector("mpath").getAttribute("href"));
+      const point = path.getPointAtLength(path.getTotalLength() * [0.3, 0.5, 0.7][index % 3]);
+      file.querySelectorAll("animate, animateMotion").forEach((animation) => animation.remove());
+      file.setAttribute("transform", `translate(${point.x} ${point.y})`);
+    });
   }
 </script>
 </body>
