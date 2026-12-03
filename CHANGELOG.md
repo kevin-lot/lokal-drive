@@ -48,6 +48,9 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 - A failed upload of a large file wrote its upload session address in the log and the
   status, with its `upload_id`, which is enough to upload to that session for a week. Error
   messages now show addresses without their query.
+- The cache (the contents of your files) and the local state (their names) were in folders
+  open to other users of the computer, protected only by the home folder. They are now
+  closed to others (`0700`), also when they exist already.
 - When the system asks for less motion, the home page of the repositories shows the files of
   the animation still, on their paths. Before, it showed no file.
 

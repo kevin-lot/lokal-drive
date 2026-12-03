@@ -483,7 +483,7 @@ fn octal_escape(field: &str, i: usize) -> Option<u8> {
 /// The local state of the Drive, listed in full at the first start.
 async fn open_state(remote: &DriveClient) -> Result<Arc<Mutex<Store>>> {
     let data_dir = config::data_dir()?;
-    std::fs::create_dir_all(&data_dir)?;
+    lokaldrive_core::create_private_dir(&data_dir)?;
     let store = Store::open(&data_dir.join("state.db")).context("cannot open the local state")?;
     let store = Arc::new(Mutex::new(store));
     let initialised = store

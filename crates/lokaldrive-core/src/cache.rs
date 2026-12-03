@@ -202,7 +202,8 @@ impl<R: RemoteDrive> Downloads<R> {
         self.max_bytes.load(Ordering::Relaxed)
     }
 
-    /// Creates the cache directory and removes parts left by an interrupted run.
+    /// Creates the cache directory, for the owner only, and removes parts left by an
+    /// interrupted run.
     pub fn new(
         dir: PathBuf,
         handle: Handle,
@@ -210,7 +211,7 @@ impl<R: RemoteDrive> Downloads<R> {
         remote: Arc<R>,
         store: Arc<Mutex<Store>>,
     ) -> io::Result<Self> {
-        fs::create_dir_all(&dir)?;
+        crate::create_private_dir(&dir)?;
         for entry in fs::read_dir(&dir)? {
             let path = entry?.path();
             // Interrupted downloads, and caches named by Drive ID before schema v3.
