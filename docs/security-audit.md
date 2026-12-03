@@ -195,3 +195,48 @@ Can one bad item, or one failure, stop the work on the others?
   host.
 - 162bd48: a redirect policy refuses a step from `https` to `http` (`redirect_refusal`, with
   a test), and keeps the limit of 10 redirects.
+
+### Domain 4: regression check
+
+Are the fixes of audit 1 still in place?
+
+#### Checked and safe
+
+- **Tests**: the 17 tests that proved the findings of audit 1 are all there, once each.
+  `mise run check` passes 200 tests, 0 fail; `mise run test-fuse` passes 21 (the FUSE tests and
+  the daemon test).
+- **Rulesets**: `main` (`deletion`, `non_fast_forward`, `pull_request`) and `release tags`
+  (`creation`, `deletion`, `update` on `refs/tags/v*`) are active. Only the admin role can
+  bypass them.
+- **Token and secrets**: the default token is `read`, and Actions cannot approve pull
+  requests. The repository has no secret. `REPO_SIGNING_KEY` is only in `signing`. `signing`
+  and `github-pages` accept `main` and the `v*` tags only.
+- **Actions**: all are pinned by commit SHA, the GAW lock file too.
+- **Tools**: `cargo audit` finds no vulnerability in 380 crates, and the same 4 warnings
+  (unmaintained) as in audit 1. zizmor gives only the 3 accepted findings. `actionlint` passes.
+  The release binary holds no test hook.
+
+#### Findings
+
+None.
+
+## Results of audit 2
+
+| Domain | Fixes | Notes |
+|---|---|---|
+| 1. CI and supply chain | f257fc4, 92eaeec, e9f5e78, 21cf6ed | images of the CI by tag, no `mise.lock`, `GH_AW_CI_TRIGGER_TOKEN` (info) |
+| 2. Isolation of errors | fda5bcb, 716692a | `sync_loop` has no test of its own |
+| 3. Data from Drive | a270485, 162bd48 | one bad size stops a page (info) |
+| 4. Regression check | none | none |
+
+## Left
+
+- **For the user**: the `ANTHROPIC_API_KEY` secret and, if wanted, `GH_AW_CI_TRIGGER_TOKEN`
+  (`docs/maintainer.md`). Make the token fine-grained: this repository only, *Contents: Read
+  and write* only.
+- **Not fixed by choice**: the images of the CI by tag (domain 1, finding 2), no `mise.lock`
+  (finding 3), one bad size that stops a page of changes (domain 3, finding 3).
+- **To do some day**: replace `humantime` with `jiff` (one dependency less, and an
+  unmaintained one). The other three warnings (`zvariant`, `zvariant_derive`, `zbus_names`)
+  wait for `ksni` and `secret-service` to move to zbus 6.
+- **From time to time**: the digest of the signing image (`docs/maintainer.md`).
