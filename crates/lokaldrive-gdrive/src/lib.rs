@@ -58,16 +58,47 @@ impl From<reqwest::Error> for Error {
 /// HTTP client shared by OAuth and Drive calls. The user agent carries no personal data.
 /// `version`: the program's, sent to Google in the `User-Agent`.
 pub fn http_client(version: &str) -> Result<reqwest::Client> {
+    client_with(std::time::Duration::from_secs(60), version)
+}
+
+/// `read_timeout` limits each wait for data, not the whole request: a large download or
+/// upload lasts as long as data comes, and a silent server fails.
+fn client_with(read_timeout: std::time::Duration, version: &str) -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
         .user_agent(format!("lokaldrive/{version}"))
         .connect_timeout(std::time::Duration::from_secs(8))
-        .timeout(std::time::Duration::from_secs(120))
+        .read_timeout(read_timeout)
         .build()?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_long_transfer_lasts_while_data_comes() {
+        let gap = std::time::Duration::from_millis(300);
+        let client = client_with(std::time::Duration::from_secs(1), "test").unwrap();
+        // 3 s in all, longer than the limit, but data comes every 300 ms.
+        let body = client
+            .get(slow_server(10, gap).await)
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await;
+        assert_eq!(body.unwrap().len(), 10);
+        // A server that stops sending fails after the limit.
+        let stalled = std::time::Duration::from_secs(5);
+        let body = client
+            .get(slow_server(1, stalled).await)
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await;
+        assert!(body.unwrap_err().is_timeout());
+    }
 
     #[tokio::test]
     async fn http_errors_do_not_show_the_query_of_the_url() {
@@ -78,5 +109,26 @@ mod tests {
         let shown = Error::from(error).to_string();
         assert!(!shown.contains("SECRET"), "{shown}");
         assert!(shown.contains("/upload/drive/v3/files/x"), "{shown}");
+    }
+
+    /// A local server that sends `chunks` bytes, one every `gap`, after the headers.
+    async fn slow_server(chunks: usize, gap: std::time::Duration) -> String {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request).await.unwrap();
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {chunks}\r\n\r\n");
+            stream.write_all(head.as_bytes()).await.unwrap();
+            for _ in 0..chunks {
+                tokio::time::sleep(gap).await;
+                if stream.write_all(b"x").await.is_err() {
+                    return;
+                }
+            }
+        });
+        format!("http://{address}/")
     }
 }

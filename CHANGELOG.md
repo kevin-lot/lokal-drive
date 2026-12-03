@@ -51,6 +51,9 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 - The cache (the contents of your files) and the local state (their names) were in folders
   open to other users of the computer, protected only by the home folder. They are now
   closed to others (`0700`), also when they exist already.
+- A download or an upload that took more than 2 minutes always failed, and started again
+  from zero: a large file on a slow connection never arrived. The limit now applies only
+  when no data comes for 60 seconds.
 - When the system asks for less motion, the home page of the repositories shows the files of
   the animation still, on their paths. Before, it showed no file.
 
