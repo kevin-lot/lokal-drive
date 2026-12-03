@@ -76,6 +76,22 @@ When an advisory has no fix, add it to `.cargo/audit.toml`, with the reason:
 ignore = ["RUSTSEC-YYYY-NNNN"]
 ```
 
+### Update the image of the signing container
+
+`mise-tasks/repo` signs the repositories in a `debian:stable` container, pinned by digest: the
+signing key goes into it. From time to time, read the digest of the new image, then change it
+and the date in `mise-tasks/repo`:
+
+```bash
+skopeo inspect --raw docker://docker.io/library/debian:stable | sha256sum
+```
+
+Then make the repositories once with a test key, to check the new image:
+
+```bash
+TEST_KEY=1 mise run repo
+```
+
 ### Update a GitHub action
 
 1. Find the commit of the new version:

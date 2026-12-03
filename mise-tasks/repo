@@ -34,7 +34,9 @@ for format in deb rpm; do
   fi
 done
 
-recipe='FROM docker.io/library/debian:stable
+# The signing key goes into this container: its image is pinned by digest (debian:stable of
+# 2026-11-23), not by a tag that Docker Hub can move. Update: docs/maintainer.md.
+recipe='FROM docker.io/library/debian:stable@sha256:a32b8984739287d78c4783b0825bdaaad187d157b16a98e0c0c5e5f2675d81fa
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get --quiet=2 update && apt-get --quiet=2 install --yes apt-utils createrepo-c gnupg \
   rpm >/dev/null && rm --force --recursive /var/lib/apt/lists/*'
