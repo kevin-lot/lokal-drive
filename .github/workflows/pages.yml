@@ -36,9 +36,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release download --dir packaging/out --pattern '*.deb' --pattern '*.rpm'
-      # Tasks only: the repositories are built in a container.
+      # Tasks only: the repositories are built in a container. No cache: this job installs no
+      # tool, and it holds the signing key.
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
+          cache: false
           install: false
       - name: Repositories
         env:
