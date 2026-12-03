@@ -783,6 +783,20 @@ mod tests {
         );
     }
 
+    /// The checksum that Drive announces: an update of the md5 crate must give the same.
+    #[test]
+    fn md5_matches_the_reference_values() {
+        // RFC 1321, appendix A.5.
+        assert_eq!(
+            crate::hex(&Md5::digest(b"")),
+            "d41d8cd98f00b204e9800998ecf8427e"
+        );
+        assert_eq!(
+            crate::hex(&Md5::digest(b"abc")),
+            "900150983cd24fb0d6963f7d28e17f72"
+        );
+    }
+
     #[test]
     fn pinned_downloads_complete_without_readers() {
         let (f, gate) = gated(&[("doc", b"0123456789abcdef")]);
