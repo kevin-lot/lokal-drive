@@ -14,7 +14,7 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 ### Changed
 
 - The home page of the repositories has a light and a dark theme (a button keeps the
-  choice) and an animation: files go from Google Drive to the folder and to the computer.
+  choice) and an animation of the two-way sync between Google Drive and the computer.
   Everything is in the one HTML file.
 - `mise run check` also checks the order of the function arguments (`self` first; trait
   methods and D-Bus methods keep theirs).
