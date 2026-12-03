@@ -1,6 +1,6 @@
 //! Remote → local metadata synchronisation.
 
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 use crate::remote::{RemoteDrive, RemoteError};
 use crate::store::{ApplyOutcome, Store, StoreError};
@@ -91,7 +91,7 @@ pub async fn poll_changes<R: RemoteDrive>(
 }
 
 fn lock(store: &Mutex<Store>) -> std::sync::MutexGuard<'_, Store> {
-    store.lock().expect("store mutex poisoned")
+    store.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]

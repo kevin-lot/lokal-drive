@@ -37,6 +37,8 @@ pub enum Error {
     NotYetAvailable(String),
     #[error("OAuth error: {0}")]
     OAuth(String),
+    #[error("invalid URL: {0}")]
+    Url(#[from] url::ParseError),
 }
 
 /// HTTP client shared by OAuth and Drive calls. The user agent carries no personal data.

@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result, bail};
@@ -457,7 +457,7 @@ async fn notify_loop(
                 deletions_paused: uploads.deletions_paused,
                 login_expired: sync
                     .lock()
-                    .expect("sync mutex poisoned")
+                    .unwrap_or_else(PoisonError::into_inner)
                     .last_error
                     .as_deref()
                     .is_some_and(login_expired),
@@ -486,11 +486,17 @@ async fn open_state(remote: &DriveClient) -> Result<Arc<Mutex<Store>>> {
     std::fs::create_dir_all(&data_dir)?;
     let store = Store::open(&data_dir.join("state.db")).context("cannot open the local state")?;
     let store = Arc::new(Mutex::new(store));
-    let initialised = store.lock().expect("store").is_initialised()?;
+    let initialised = store
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .is_initialised()?;
     if !initialised {
         first_listing(remote, &store).await?;
     }
-    let count = store.lock().expect("store").attached_count()?;
+    let count = store
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .attached_count()?;
     println!("{count} items known.");
     Ok(store)
 }
@@ -525,7 +531,7 @@ fn prepare_mount_point(path: &Path) -> Result<()> {
 
 /// Tracks connectivity, logging only transitions so an offline laptop does not flood the log.
 fn record(result: &Result<ApplyOutcome, SyncError>, state: &Mutex<SyncState>) {
-    let mut state = state.lock().expect("sync mutex poisoned");
+    let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
     if let Err(e) = result {
         record_failure(e, &mut state);
         return;
@@ -596,13 +602,17 @@ async fn sync_loop(ctx: SyncLoop) -> Result<()> {
             match ctx.remote.quota().await {
                 Err(e) => tracing::debug!("cannot read the quota: {e}"),
                 Ok(quota) => {
-                    *ctx.quota.lock().expect("quota mutex poisoned") = Some(quota);
+                    *ctx.quota.lock().unwrap_or_else(PoisonError::into_inner) = Some(quota);
                     ctx.invalidator.set_quota(quota);
                 }
             }
         }
         polls = polls.wrapping_add(1);
-        let last = ctx.store.lock().expect("store").last_full_sync()?;
+        let last = ctx
+            .store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .last_full_sync()?;
         let due = last.is_none_or(|last| {
             SystemTime::now()
                 .duration_since(last)
@@ -610,7 +620,11 @@ async fn sync_loop(ctx: SyncLoop) -> Result<()> {
         });
         let result = fetch_changes(&ctx, due).await;
         record(&result, &ctx.state);
-        let pending = ctx.store.lock().expect("store").pending_stats()?;
+        let pending = ctx
+            .store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pending_stats()?;
         let waiting = pending.folders + pending.uploads + pending.renames + pending.deletions;
         let link = result.as_ref().map_or("offline", |_| "online");
         systemd(&[sd_notify::NotifyState::Status(&format!(

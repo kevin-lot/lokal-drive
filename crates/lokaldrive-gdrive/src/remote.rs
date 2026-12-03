@@ -210,7 +210,7 @@ impl RemoteDrive for DriveClient {
                 Some(&metadata),
                 Method::POST,
                 &[("fields", ITEM_FIELDS)],
-                self.api_url("files"),
+                self.api_url("files")?,
             )
             .await?
             .json()
@@ -317,7 +317,7 @@ impl RemoteDrive for DriveClient {
                 |request| request.header(reqwest::header::RANGE, range.as_str()),
                 Method::GET,
                 &[("alt", "media")],
-                self.api_url(&format!("files/{file_id}")),
+                self.api_url(&format!("files/{file_id}"))?,
             )
             .await;
         match response {
@@ -354,7 +354,7 @@ impl RemoteDrive for DriveClient {
                 Some(&serde_json::json!({ "trashed": true })),
                 Method::PATCH,
                 &[("fields", "id")],
-                self.api_url(&format!("files/{file_id}")),
+                self.api_url(&format!("files/{file_id}"))?,
             )
             .await
         {
@@ -380,7 +380,7 @@ impl RemoteDrive for DriveClient {
                 Some(&serde_json::json!({ "name": name })),
                 Method::PATCH,
                 &query,
-                self.api_url(&format!("files/{file_id}")),
+                self.api_url(&format!("files/{file_id}"))?,
             )
             .await?
             .json()
@@ -396,9 +396,9 @@ impl RemoteDrive for DriveClient {
     ) -> Result<RemoteItem, RemoteError> {
         check_file_id(file_id)?;
         let url = self
-            .upload_base()
+            .upload_base()?
             .join(&format!("files/{file_id}"))
-            .expect("checked file id");
+            .map_err(Error::from)?;
         self.upload(&serde_json::json!({}), Method::PATCH, source, url)
             .await
     }
@@ -410,7 +410,7 @@ impl RemoteDrive for DriveClient {
         source: &Path,
     ) -> Result<RemoteItem, RemoteError> {
         let metadata = serde_json::json!({ "name": name, "parents": [parent_id] });
-        let url = self.upload_base().join("files").expect("static endpoint");
+        let url = self.upload_base()?.join("files").map_err(Error::from)?;
         self.upload(&metadata, Method::POST, source, url).await
     }
 }

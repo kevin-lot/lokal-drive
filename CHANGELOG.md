@@ -16,6 +16,9 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 - The home page of the repositories has a light and a dark theme (a button keeps the
   choice) and an animation of the two-way sync between Google Drive and the computer.
   Everything is in the one HTML file.
+- The programs have no `expect()` or `unwrap()` outside the tests (clippy refuses them): an
+  error is returned instead of a stop. A lock that another thread left in a panic is used
+  again instead of stopping the daemon.
 - `mise run check` also checks the order of the function arguments (`self` first; trait
   methods and D-Bus methods keep theirs).
 

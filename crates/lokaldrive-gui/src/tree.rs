@@ -386,7 +386,9 @@ pub fn view(daemon: &Daemon, mount: &Path, toasts: &adw::ToastOverlay) -> gtk::W
         #[weak]
         toasts,
         move |_, object| {
-            let list_item = object.downcast_ref::<gtk::ListItem>().expect("a list item");
+            let Some(list_item) = object.downcast_ref::<gtk::ListItem>() else {
+                return;
+            };
             let row = Row::new(&daemon, list_item, &rows, &toasts);
             rows.add(&row);
         }

@@ -13,6 +13,8 @@ use crate::{Error, Result};
 
 pub const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
 /// Renew access tokens slightly before Google expires them.
+/// Google's Drive API.
+const DRIVE_API: &str = "https://www.googleapis.com/drive/v3/";
 const EXPIRY_MARGIN: Duration = Duration::from_secs(60);
 const FILE_FIELDS: &str = "id,name,mimeType,size,modifiedTime,md5Checksum";
 const GOOGLE_APPS_PREFIX: &str = "application/vnd.google-apps.";
@@ -56,8 +58,8 @@ impl DriveClient {
         Ok(about.user.email_address)
     }
 
-    pub(crate) fn api_url(&self, endpoint: &str) -> Url {
-        self.api_base.join(endpoint).expect("static endpoint")
+    pub(crate) fn api_url(&self, endpoint: &str) -> Result<Url> {
+        Ok(self.api_base.join(endpoint)?)
     }
 
     /// A fresh access token, for requests built outside [`Self::send`] (upload bodies).
@@ -67,14 +69,13 @@ impl DriveClient {
 
     /// A client that reads its credentials from `source` when it first needs them, and again
     /// until it gets them: the daemon starts before the session's keyring is available.
-    #[must_use]
-    pub fn from_source(http: reqwest::Client, source: CredentialSource) -> Self {
-        Self::from_source_with_endpoints(
-            Url::parse("https://www.googleapis.com/drive/v3/").expect("valid"),
-            OAuthEndpoints::default(),
+    pub fn from_source(http: reqwest::Client, source: CredentialSource) -> Result<Self> {
+        Ok(Self::from_source_with_endpoints(
+            Url::parse(DRIVE_API)?,
+            OAuthEndpoints::google()?,
             http,
             source,
-        )
+        ))
     }
 
     /// [`Self::from_source`] with other URLs than Google's, for tests.
@@ -103,7 +104,7 @@ impl DriveClient {
         endpoint: &str,
         query: &[(&str, &str)],
     ) -> Result<reqwest::Response> {
-        let url = self.api_base.join(endpoint).expect("static endpoint");
+        let url = self.api_base.join(endpoint)?;
         self.send(None, reqwest::Method::GET, query, url).await
     }
 
@@ -150,14 +151,13 @@ impl DriveClient {
         }
     }
 
-    #[must_use]
-    pub fn new(credentials: StoredCredentials, http: reqwest::Client) -> Self {
-        Self::with_endpoints(
-            Url::parse("https://www.googleapis.com/drive/v3/").expect("valid"),
+    pub fn new(credentials: StoredCredentials, http: reqwest::Client) -> Result<Self> {
+        Ok(Self::with_endpoints(
+            Url::parse(DRIVE_API)?,
             credentials,
-            OAuthEndpoints::default(),
+            OAuthEndpoints::google()?,
             http,
-        )
+        ))
     }
 
     /// When Google revokes the login, reads the credentials again from `source`: once the user
@@ -290,10 +290,8 @@ impl DriveClient {
     }
 
     /// Base URL of the media upload endpoints.
-    pub(crate) fn upload_base(&self) -> Url {
-        self.api_base
-            .join("../../upload/drive/v3/")
-            .expect("valid upload base")
+    pub(crate) fn upload_base(&self) -> Result<Url> {
+        Ok(self.api_base.join("../../upload/drive/v3/")?)
     }
 
     /// Overrides Google's URLs, for tests.

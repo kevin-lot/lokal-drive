@@ -31,7 +31,7 @@ impl CredentialStore {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
                 _ => Ok(()),
             },
-            Self::Keyring(entry) => match entry.delete_credential() {
+            Self::Keyring(entry) => match entry.get()?.delete_credential() {
                 Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
                 Err(e) => Err(Error::Credentials(e.to_string())),
             },
@@ -74,7 +74,7 @@ impl CredentialStore {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
                 Err(e) => return Err(e.into()),
             },
-            Self::Keyring(entry) => match entry.get_password() {
+            Self::Keyring(entry) => match entry.get()?.get_password() {
                 Ok(json) => json,
                 Err(keyring_core::Error::NoEntry) => return Ok(None),
                 Err(e) => return Err(Error::Credentials(e.to_string())),
@@ -91,6 +91,7 @@ impl CredentialStore {
         match self {
             Self::File(path) => write_private(json.as_bytes(), path),
             Self::Keyring(entry) => entry
+                .get()?
                 .set_password(&json)
                 .map_err(|e| Error::Credentials(e.to_string())),
         }
@@ -125,20 +126,21 @@ impl std::fmt::Debug for CredentialStore {
 /// within a runtime").
 pub struct KeyringEntry(Option<Entry>);
 
+impl KeyringEntry {
+    /// The entry: only gone once dropped.
+    fn get(&self) -> Result<&Entry> {
+        self.0
+            .as_ref()
+            .ok_or_else(|| Error::Credentials("keyring entry closed".to_owned()))
+    }
+}
+
 impl Drop for KeyringEntry {
     fn drop(&mut self) {
         if let Some(entry) = self.0.take() {
             // Joined, so the connection is closed when the store is gone.
             let _ = std::thread::spawn(move || drop(entry)).join();
         }
-    }
-}
-
-impl std::ops::Deref for KeyringEntry {
-    type Target = Entry;
-
-    fn deref(&self) -> &Entry {
-        self.0.as_ref().expect("present until dropped")
     }
 }
 

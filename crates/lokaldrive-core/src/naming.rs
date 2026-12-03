@@ -76,15 +76,19 @@ pub fn drive_name(local_name: &str) -> String {
 }
 
 /// Returns the first candidate among `base`, `base (2)`, `base (3)`… that is not taken.
-#[allow(clippy::maybe_infinite_iter)] // terminates: only finitely many names are taken
+/// Terminates: only finitely many names are taken.
 pub fn first_free(base: &str, mut is_taken: impl FnMut(&str) -> bool) -> String {
     if !is_taken(base) {
         return base.to_owned();
     }
-    (2..)
-        .map(|n| with_suffix(base, n))
-        .find(|candidate| !is_taken(candidate))
-        .expect("an unbounded sequence of distinct names always has a free one")
+    let mut n = 2;
+    loop {
+        let candidate = with_suffix(base, n);
+        if !is_taken(&candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
 }
 
 /// Files created by editors and desktops that must never reach Drive.

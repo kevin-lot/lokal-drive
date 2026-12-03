@@ -367,7 +367,7 @@ impl Store {
                 now_ms(),
             ],
         )?;
-        let inode: Inode = tx.last_insert_rowid().try_into().expect("positive rowid");
+        let inode: Inode = tx.last_insert_rowid().cast_unsigned();
         refresh_pinned(&tx, inode)?;
         tx.commit()?;
         self.get(inode)?.ok_or(StoreError::UnknownNode(inode))
@@ -1471,7 +1471,7 @@ fn insert_new(
             incoming.base,
         ],
     )?;
-    let inode: Inode = tx.last_insert_rowid().try_into().expect("positive rowid");
+    let inode: Inode = tx.last_insert_rowid().cast_unsigned();
     if let Some(parent) = incoming.parent_inode {
         assign_name(&incoming.base, inode, outcome, parent, tx)?;
         outcome.invalidate(Invalidation::Inode(parent));

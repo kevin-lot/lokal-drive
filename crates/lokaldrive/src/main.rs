@@ -169,7 +169,7 @@ async fn authenticated_client() -> Result<DriveClient> {
     Ok(DriveClient::new(
         creds,
         lokaldrive_gdrive::http_client(VERSION)?,
-    ))
+    )?)
 }
 
 fn connection(s: &dbus::Status) -> String {
@@ -202,7 +202,7 @@ async fn daemon_client() -> Result<DriveClient> {
             api_base, endpoints, http, source,
         ));
     }
-    Ok(DriveClient::from_source(http, source))
+    Ok(DriveClient::from_source(http, source)?)
 }
 
 /// The daemon's message for a D-Bus error, without the error name.
@@ -333,7 +333,7 @@ async fn login(client_id: Option<String>, client_secret: Option<String>) -> Resu
     };
 
     let http = lokaldrive_gdrive::http_client(VERSION)?;
-    let endpoints = OAuthEndpoints::default();
+    let endpoints = OAuthEndpoints::google()?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let redirect_uri = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
     let pkce = Pkce::generate()?;
@@ -364,7 +364,7 @@ async fn login(client_id: Option<String>, client_secret: Option<String>) -> Resu
         refresh_token,
     };
 
-    let email = DriveClient::new(creds.clone(), http)
+    let email = DriveClient::new(creds.clone(), http)?
         .account_email()
         .await?;
     let location = store.describe();
@@ -380,7 +380,7 @@ async fn logout() -> Result<()> {
         return Ok(());
     };
     let http = lokaldrive_gdrive::http_client(VERSION)?;
-    if let Err(e) = auth::revoke(&OAuthEndpoints::default(), &http, &creds.refresh_token).await {
+    if let Err(e) = auth::revoke(&OAuthEndpoints::google()?, &http, &creds.refresh_token).await {
         eprintln!(
             "warning: could not revoke the token at Google ({e}); forgetting it locally anyway"
         );

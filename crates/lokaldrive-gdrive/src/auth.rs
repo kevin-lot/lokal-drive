@@ -48,13 +48,14 @@ pub struct OAuthEndpoints {
     pub token: Url,
 }
 
-impl Default for OAuthEndpoints {
-    fn default() -> Self {
-        Self {
-            authorize: Url::parse("https://accounts.google.com/o/oauth2/v2/auth").expect("valid"),
-            revoke: Url::parse("https://oauth2.googleapis.com/revoke").expect("valid"),
-            token: Url::parse("https://oauth2.googleapis.com/token").expect("valid"),
-        }
+impl OAuthEndpoints {
+    /// Google's endpoints.
+    pub fn google() -> Result<Self> {
+        Ok(Self {
+            authorize: Url::parse("https://accounts.google.com/o/oauth2/v2/auth")?,
+            revoke: Url::parse("https://oauth2.googleapis.com/revoke")?,
+            token: Url::parse("https://oauth2.googleapis.com/token")?,
+        })
     }
 }
 
@@ -329,7 +330,7 @@ mod tests {
         let pkce = Pkce::from_verifier("v".repeat(43));
         let url = authorize_url(
             &client(),
-            &OAuthEndpoints::default(),
+            &OAuthEndpoints::google().unwrap(),
             &pkce,
             "http://127.0.0.1:4242",
             "st",

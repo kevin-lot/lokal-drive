@@ -1,4 +1,5 @@
-//! End-to-end tests: a real FUSE mount backed by the in-memory Drive.
+//! End-to-end tests: a real FUSE mount backed by the in-memory Drive. A test module
+//! (`#[cfg(test)]`): clippy.toml allows `expect()` and `unwrap()` in its helpers too.
 //!
 //! They need `/dev/fuse` and `fusermount3`: run with `cargo test -- --include-ignored`.
 
@@ -9,6 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::{FsOptions, Hooks, Invalidator, LokalFs};
 use fuser::{BackgroundSession, Config, MountOption, Notifier};
 use lokaldrive_core::cache::Downloads;
 use lokaldrive_core::remote::Quota;
@@ -16,7 +18,6 @@ use lokaldrive_core::sync::{initial_sync, poll_changes};
 use lokaldrive_core::testing::{FakeDrive, ROOT_ID};
 use lokaldrive_core::upload::{Uploader, UploaderConfig};
 use lokaldrive_core::{Inode, Pin, Store};
-use lokaldrive_fs::{FsOptions, Hooks, Invalidator, LokalFs};
 
 struct Mounted {
     _dir: tempfile::TempDir,
@@ -579,10 +580,7 @@ fn stopping_frees_the_folder_even_with_files_open() {
     // A video player keeps the file open while the daemon stops.
     let open = fs::File::open(m.path("film.mkv")).unwrap();
     let session = m.session.take().unwrap();
-    assert_eq!(
-        lokaldrive_fs::unmount(session).unwrap(),
-        lokaldrive_fs::Unmounted::Detached
-    );
+    assert_eq!(crate::unmount(session).unwrap(), crate::Unmounted::Detached);
     assert!(
         !mounted_at(&m.mount_point),
         "free for the next mount at once"
@@ -592,10 +590,7 @@ fn stopping_frees_the_folder_even_with_files_open() {
     // Nothing open: a clean unmount.
     let mut m = Mounted::new(FakeDrive::default());
     let session = m.session.take().unwrap();
-    assert_eq!(
-        lokaldrive_fs::unmount(session).unwrap(),
-        lokaldrive_fs::Unmounted::Clean
-    );
+    assert_eq!(crate::unmount(session).unwrap(), crate::Unmounted::Clean);
     assert!(!mounted_at(&m.mount_point));
 }
 

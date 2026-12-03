@@ -4,7 +4,7 @@
 //! remote changes (new or edited files in a pinned folder), and periodically to retry failures
 //! (offline, quota…).
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use tokio::sync::{Notify, Semaphore};
@@ -97,13 +97,16 @@ impl<R: RemoteDrive> PinKeeper<R> {
                 "some pinned files are not downloaded yet"
             );
         }
-        *self.report.lock().expect("report mutex poisoned") = report.clone();
+        *self.report.lock().unwrap_or_else(PoisonError::into_inner) = report.clone();
         report
     }
 
     #[must_use]
     pub fn report(&self) -> KeeperReport {
-        self.report.lock().expect("report mutex poisoned").clone()
+        self.report
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Runs passes forever: on every wake-up, and every `retry` to recover from failures.
@@ -153,7 +156,7 @@ impl<R: RemoteDrive> PinKeeper<R> {
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {
-        self.store.lock().expect("store mutex poisoned")
+        self.store.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

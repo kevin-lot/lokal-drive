@@ -80,7 +80,7 @@ impl Daemon {
             .call(
                 "SetSettings",
                 Some(&(json,).to_variant()),
-                Some(glib::VariantTy::new("(b)").expect("valid")),
+                Some(&<(bool,)>::static_variant_type()),
                 60_000,
             )
             .await?;
@@ -95,7 +95,7 @@ impl Daemon {
             .call(
                 "Settings",
                 None,
-                Some(glib::VariantTy::new("(s)").expect("valid")),
+                Some(&<(String,)>::static_variant_type()),
                 10_000,
             )
             .await?;
@@ -111,7 +111,7 @@ impl Daemon {
             .call_raw(
                 "Status",
                 None,
-                Some(glib::VariantTy::new("(s)").expect("valid")),
+                Some(&<(String,)>::static_variant_type()),
                 10_000,
             )
             .await
@@ -127,7 +127,7 @@ impl Daemon {
             .call(
                 "Trash",
                 None,
-                Some(glib::VariantTy::new("(s)").expect("valid")),
+                Some(&<(String,)>::static_variant_type()),
                 60_000,
             )
             .await?;

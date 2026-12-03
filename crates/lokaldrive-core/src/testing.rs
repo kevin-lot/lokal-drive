@@ -1,10 +1,10 @@
 //! In-memory Drive for tests (enabled by the `testing` feature).
 
-// The trait is async; the fake answers immediately.
-#![allow(clippy::unused_async_trait_impl)]
+// The trait is async; the fake answers immediately. Test code: a missing item is a test bug.
+#![allow(clippy::expect_used, clippy::unused_async_trait_impl)]
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, UNIX_EPOCH};
 
 use md5::{Digest, Md5};
@@ -155,7 +155,7 @@ impl FakeDrive {
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state.lock().expect("fake drive poisoned")
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

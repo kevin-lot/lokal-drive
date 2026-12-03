@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use futures_util::StreamExt as _;
 use zbus::Variant as Value;
@@ -66,7 +66,11 @@ impl Notifier {
         let mut login: Option<Child> = None;
         while let Some(signal) = actions.next().await {
             let Ok(args) = signal.args() else { continue };
-            let ours = self.login_ids.lock().expect("ids").contains(&args.id);
+            let ours = self
+                .login_ids
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(&args.id);
             if ours && LOGIN_ACTIONS.contains(&args.action_key) {
                 start_login(&mut login);
             }
@@ -88,7 +92,10 @@ impl Notifier {
             if let Some(id) = self.send_with(&actions, &event.body, &event.summary).await
                 && event.login
             {
-                self.login_ids.lock().expect("ids").insert(id);
+                self.login_ids
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(id);
             }
         }
     }

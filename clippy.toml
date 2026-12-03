@@ -1,0 +1,3 @@
+# Tests may panic: `expect()` or `unwrap()` there is how a test fails.
+allow-expect-in-tests = true
+allow-unwrap-in-tests = true

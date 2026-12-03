@@ -6,7 +6,7 @@
 //! another pass.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use futures_util::stream::{self, StreamExt as _};
@@ -97,13 +97,16 @@ impl<R: RemoteDrive> Uploader<R> {
                 "some local changes are not on Drive yet"
             );
         }
-        *self.report.lock().expect("report mutex poisoned") = report;
+        *self.report.lock().unwrap_or_else(PoisonError::into_inner) = report;
         outcome
     }
 
     #[must_use]
     pub fn report(&self) -> UploadReport {
-        self.report.lock().expect("report mutex poisoned").clone()
+        self.report
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Runs passes forever: on every wake-up (after the idle delay, so a burst of writes is one
@@ -319,7 +322,7 @@ impl<R: RemoteDrive> Uploader<R> {
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {
-        self.store.lock().expect("store mutex poisoned")
+        self.store.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     async fn upload(&self, file: &Node) -> Result<Sent, SendError> {

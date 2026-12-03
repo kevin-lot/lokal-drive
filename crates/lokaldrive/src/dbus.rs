@@ -4,7 +4,7 @@
 //! none of them touches the daemon's state directly.
 
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
@@ -61,7 +61,7 @@ impl Api {
                 }
             }
         }
-        let store = self.store.lock().expect("store mutex poisoned");
+        let store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
         match store.resolve(&components) {
             Ok(Some(node)) => Ok(node.inode),
             Ok(None) => Err(fdo::Error::InvalidArgs(format!(
@@ -73,12 +73,12 @@ impl Api {
 
     fn status_snapshot(&self) -> Result<Status> {
         let report = self.keeper.report();
-        let sync = self.sync.lock().expect("sync mutex poisoned");
-        let store = self.store.lock().expect("store mutex poisoned");
+        let sync = self.sync.lock().unwrap_or_else(PoisonError::into_inner);
+        let store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
         let pins = store.pin_stats()?;
         let pending = store.pending_stats()?;
         let uploads = self.uploader.as_ref().map_or_default(|u| u.report());
-        let quota = *self.quota.lock().expect("quota mutex poisoned");
+        let quota = *self.quota.lock().unwrap_or_else(PoisonError::into_inner);
         Ok(Status {
             cache_bytes: store.cache_usage()?,
             cache_max_bytes: self.settings.downloads.max_bytes(),

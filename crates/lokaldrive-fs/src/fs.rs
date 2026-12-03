@@ -11,7 +11,7 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::unix::fs::FileExt as _;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use fuser::{
@@ -98,7 +98,11 @@ impl<R: RemoteDrive> Invalidator<R> {
 
     /// Storage quota reported by `statfs` (`df`).
     pub fn set_quota(&self, quota: Quota) {
-        *self.shared.quota.lock().expect("quota mutex poisoned") = Some(quota);
+        *self
+            .shared
+            .quota
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(quota);
     }
 }
 
@@ -208,7 +212,7 @@ impl<R: RemoteDrive> LokalFs<R> {
     }
 
     fn handles(&self) -> MutexGuard<'_, HashMap<u64, Arc<OpenFile>>> {
-        self.handles.lock().expect("handles mutex poisoned")
+        self.handles.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Relative path from a shortcut to its target, if the target is in My Drive.
@@ -273,7 +277,10 @@ impl<R: RemoteDrive> LokalFs<R> {
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {
-        self.shared.store.lock().expect("store mutex poisoned")
+        self.shared
+            .store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Modification and creation times; the root's are the mount time.
@@ -491,22 +498,25 @@ impl<R: RemoteDrive> LokalFs<R> {
         size: u32,
         total: u64,
     ) -> io::Result<Vec<u8>> {
-        let mut block = ahead.lock().expect("ahead mutex poisoned");
+        let mut block = ahead.lock().unwrap_or_else(PoisonError::into_inner);
         let covers = |(start, data): &(u64, Vec<u8>)| {
             let block_end = *start + data.len() as u64;
             offset >= *start && (offset + u64::from(size) <= block_end || block_end >= total)
         };
-        if !block.as_ref().is_some_and(covers) {
-            let len = AHEAD_BLOCK
-                .max(u64::from(size))
-                .min(total.saturating_sub(offset));
-            let data = self
-                .shared
-                .downloads
-                .read_range_blocking(len, node, offset)?;
-            *block = Some((offset, data));
-        }
-        let (start, data) = block.as_ref().expect("filled above");
+        let current = match block.take() {
+            Some(kept) if covers(&kept) => kept,
+            _ => {
+                let len = AHEAD_BLOCK
+                    .max(u64::from(size))
+                    .min(total.saturating_sub(offset));
+                let data = self
+                    .shared
+                    .downloads
+                    .read_range_blocking(len, node, offset)?;
+                (offset, data)
+            }
+        };
+        let (start, data) = &*block.insert(current);
         let from = usize::try_from(offset - start)
             .unwrap_or(usize::MAX)
             .min(data.len());
@@ -1051,7 +1061,11 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
 
     fn statfs(&self, _req: &Request, _ino: INodeNo, reply: ReplyStatfs) {
         let files = self.store().attached_count().unwrap_or(0);
-        let quota = *self.shared.quota.lock().expect("quota mutex poisoned");
+        let quota = *self
+            .shared
+            .quota
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let (blocks, free) = match quota {
             None => (0, 0),
             Some(q) => {
@@ -1171,7 +1185,7 @@ struct Shared<R> {
 
 impl<R> Shared<R> {
     fn served(&self) -> MutexGuard<'_, HashMap<Inode, String>> {
-        self.served.lock().expect("served mutex poisoned")
+        self.served.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

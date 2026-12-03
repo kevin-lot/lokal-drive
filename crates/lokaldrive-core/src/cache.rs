@@ -14,7 +14,7 @@ use std::io::{self, Write as _};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use md5::{Digest, Md5};
@@ -303,7 +303,7 @@ impl<R: RemoteDrive> Downloads<R> {
     }
 
     fn inflight(&self) -> MutexGuard<'_, HashMap<Inode, Arc<Transfer>>> {
-        self.inflight.lock().expect("inflight mutex poisoned")
+        self.inflight.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     async fn run(
@@ -345,7 +345,7 @@ impl<R: RemoteDrive> Downloads<R> {
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {
-        self.store.lock().expect("store mutex poisoned")
+        self.store.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The running transfer for this content, or a new one.
@@ -427,7 +427,7 @@ impl Drop for Reader {
             };
             // Decided under the lock `open` holds while joining: a reader arriving now either
             // joined already (readers > 0) or will start a fresh download.
-            let mut inflight = inflight.lock().expect("inflight mutex poisoned");
+            let mut inflight = inflight.lock().unwrap_or_else(PoisonError::into_inner);
             let current = inflight
                 .get(&transfer.inode)
                 .is_some_and(|t| Arc::ptr_eq(t, &transfer));
@@ -531,7 +531,6 @@ mod tests {
     use super::*;
     use crate::sync::{initial_sync, poll_changes};
     use crate::testing::{FakeDrive, ROOT_ID};
-
     struct Fixture {
         dir: tempfile::TempDir,
         downloads: Arc<Downloads<FakeDrive>>,
@@ -596,7 +595,7 @@ mod tests {
             transfer: again, ..
         } = f.downloads.open(&node).unwrap()
         else {
-            panic!("expected the same download");
+            panic!("expected a download");
         };
         assert!(Arc::ptr_eq(&again.0, &observer));
         std::thread::sleep(std::time::Duration::from_millis(200));

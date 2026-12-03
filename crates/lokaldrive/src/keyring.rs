@@ -9,7 +9,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use futures_util::StreamExt as _;
 use lokaldrive_gdrive::{CredentialSource, CredentialStore, Error};
@@ -30,7 +30,7 @@ pub fn source(file: PathBuf, present: Arc<AtomicBool>) -> CredentialSource {
         if !present.load(Ordering::SeqCst) {
             return Err(Error::NotYetAvailable(WAITING.to_owned()));
         }
-        let mut store = keyring.lock().expect("keyring mutex poisoned");
+        let mut store = keyring.lock().unwrap_or_else(PoisonError::into_inner);
         store
             .get_or_insert_with(|| CredentialStore::detect(file.clone()))
             .load()
@@ -54,7 +54,9 @@ pub async fn watch() -> Arc<AtomicBool> {
     else {
         return present;
     };
-    let name = zbus::names::BusName::try_from(SECRET_SERVICE).expect("valid name");
+    let Ok(name) = zbus::names::BusName::try_from(SECRET_SERVICE) else {
+        return present;
+    };
     present.store(
         dbus.name_has_owner(name).await.unwrap_or(false),
         Ordering::SeqCst,

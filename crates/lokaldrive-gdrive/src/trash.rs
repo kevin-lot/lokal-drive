@@ -57,7 +57,7 @@ impl DriveClient {
                 None,
                 Method::DELETE,
                 &[],
-                self.api_url(&format!("files/{file_id}")),
+                self.api_url(&format!("files/{file_id}"))?,
             )
             .await
         {
@@ -68,7 +68,7 @@ impl DriveClient {
 
     /// Deletes everything in the trash for good. Irreversible.
     pub async fn empty_trash(&self) -> Result<()> {
-        self.send(None, Method::DELETE, &[], self.api_url("files/trash"))
+        self.send(None, Method::DELETE, &[], self.api_url("files/trash")?)
             .await
             .map(drop)
     }
@@ -80,7 +80,7 @@ impl DriveClient {
             Some(&serde_json::json!({ "trashed": false })),
             Method::PATCH,
             &[("fields", "id")],
-            self.api_url(&format!("files/{file_id}")),
+            self.api_url(&format!("files/{file_id}"))?,
         )
         .await
         .map(drop)

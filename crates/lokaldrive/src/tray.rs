@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ksni::TrayMethods as _;
@@ -208,10 +208,10 @@ fn read(sources: &Sources) -> State {
     let pending = sources
         .store
         .lock()
-        .expect("store mutex poisoned")
+        .unwrap_or_else(PoisonError::into_inner)
         .pending_stats()
         .map_or(0, |p| p.folders + p.uploads + p.renames + p.deletions);
-    let sync = sources.sync.lock().expect("sync mutex poisoned");
+    let sync = sources.sync.lock().unwrap_or_else(PoisonError::into_inner);
     let error = sync.last_error.as_deref().unwrap_or_default();
     State {
         attention: uploads.conflicts.len()
