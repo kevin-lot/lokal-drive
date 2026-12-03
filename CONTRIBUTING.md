@@ -78,5 +78,5 @@ does not accept uncommitted changes.
 The release starts the Pages workflow. This workflow signs the dnf and apt repositories and
 publishes them on GitHub Pages.
 
-The setup of the repository, the signing key and the dependency agents is in
+The state of the repository and the tasks of the maintainer are in
 [docs/maintainer.md](docs/maintainer.md).
