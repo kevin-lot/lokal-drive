@@ -125,7 +125,7 @@ impl StatusPage {
             let daemon = daemon.clone();
             let toasts = toasts.clone();
             glib::spawn_future_local(async move {
-                if let Err(e) = daemon.confirm_deletions().await {
+                if let Err(e) = daemon.confirm_deletions(count).await {
                     toasts.add_toast(adw::Toast::new(&e));
                 }
             });

@@ -31,6 +31,9 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 - A download that ended after its file was deleted left its content in the cache for good,
   and "Online only" did not free a file whose download was running. The download now stops
   and leaves nothing.
+- `lokaldrive resume --confirm` and "Send to trash" in the window confirmed all the paused
+  deletions, also the ones that came after the number shown. They now confirm that number
+  only; more deletions stay paused.
 - When the system asks for less motion, the home page of the repositories shows the files of
   the animation still, on their paths. Before, it showed no file.
 

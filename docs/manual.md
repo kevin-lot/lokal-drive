@@ -63,7 +63,7 @@ window (on GNOME, install the AppIndicator extension).
 |---|---|
 | `lokaldrive free PATH…` | Delete the local copies. The files stay online. |
 | `lokaldrive pin PATH…` | Keep on this computer, with all items added later. |
-| `lokaldrive resume --confirm` | Send the deletions that the safety limit stopped. |
+| `lokaldrive resume --confirm` | Send the deletions that the safety limit stopped: the number it shows, not more. |
 | `lokaldrive start [--open]` / `stop` | Start or stop the service. `--open` opens the folder. |
 | `lokaldrive status` | Show the connection, the changes to send, the conflicts and the space. |
 | `lokaldrive unpin PATH…` | Use the setting of the parent folder again. |

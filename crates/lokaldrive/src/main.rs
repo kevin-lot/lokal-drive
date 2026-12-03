@@ -485,6 +485,28 @@ fn prompt_line(prompt: &str) -> Result<String> {
     Ok(line)
 }
 
+/// Confirms the deletions held back by the safety limit: the number that the status shows
+/// now, and no deletion that comes after.
+async fn resume() -> Result<()> {
+    let daemon = dbus::connect().await?;
+    let json = daemon.status().await.map_err(daemon_error)?;
+    let s: dbus::Status =
+        serde_json::from_str(&json).context("unexpected status from the daemon")?;
+    let count = match s.deletions_paused {
+        None => {
+            println!("No deletions wait for confirmation.");
+            return Ok(());
+        }
+        Some(count) => count,
+    };
+    daemon
+        .confirm_deletions(u64::try_from(count).unwrap_or(u64::MAX))
+        .await
+        .map_err(daemon_error)?;
+    println!("{count} pending deletions will be sent to the Drive trash.");
+    Ok(())
+}
+
 async fn run(command: Command) -> Result<()> {
     match command {
         Command::Account { json } => account(json).await,
@@ -511,15 +533,7 @@ async fn run(command: Command) -> Result<()> {
         Command::Mount { mount_point } => mount::run(daemon_client().await?, mount_point).await,
         Command::Open { file } => install::open_link(&file),
         Command::Pin { paths } => set_pin(&paths, "pinned").await,
-        Command::Resume { .. } => {
-            dbus::connect()
-                .await?
-                .confirm_deletions()
-                .await
-                .map_err(daemon_error)?;
-            println!("Pending deletions will be sent to the Drive trash.");
-            Ok(())
-        }
+        Command::Resume { .. } => resume().await,
         Command::Setup {
             mount_point,
             read_only,

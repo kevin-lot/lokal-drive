@@ -98,6 +98,46 @@ impl Fixture {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_confirmation_covers_only_the_deletions_it_counted() {
+    let f = fixture().await;
+    let docs = f.inode(&["Documents"]);
+    let names = ["w", "x", "y", "z"];
+    for name in names {
+        let inode = f.create(NodeKind::File, name, docs);
+        f.write(name.as_bytes(), inode);
+    }
+    f.uploader.pass().await;
+    let nodes: Vec<_> = names.iter().map(|n| f.node(&["Documents", n])).collect();
+    let delete = |node: &crate::store::Node| {
+        f.store.lock().unwrap().delete_local(node.inode).unwrap();
+    };
+    nodes[1..].iter().for_each(delete);
+    f.uploader.pass().await;
+    assert_eq!(f.uploader.report().deletions_paused, Some(3));
+
+    // The user confirms the 3 deletions shown; one more comes before the next pass.
+    f.uploader.confirm_deletions(3);
+    delete(&nodes[0]);
+    f.uploader.pass().await;
+    assert_eq!(f.uploader.report().deletions_paused, Some(4));
+    assert!(
+        nodes
+            .iter()
+            .all(|n| !f.drive.item(&n.file_id).unwrap().trashed),
+        "nothing trashed yet"
+    );
+
+    f.uploader.confirm_deletions(4);
+    f.uploader.pass().await;
+    assert_eq!(f.uploader.report().deletions_paused, None);
+    assert!(
+        nodes
+            .iter()
+            .all(|n| f.drive.item(&n.file_id).unwrap().trashed)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_deleted_item_is_not_resurrected_before_the_trash_is_sent() {
     let f = fixture().await;
     let a = f.node(&["Documents", "a.txt"]);
@@ -232,7 +272,7 @@ async fn deletions_go_to_the_trash_and_mass_deletions_wait_for_confirmation() {
         "nothing trashed yet"
     );
 
-    f.uploader.confirm_deletions();
+    f.uploader.confirm_deletions(3);
     f.uploader.pass().await;
     assert_eq!(f.uploader.report().deletions_paused, None);
     assert!(

@@ -34,11 +34,18 @@ pub struct Daemon {
 }
 
 impl Daemon {
-    /// Sends the deletions held back by the safety limit to the Drive trash.
-    pub async fn confirm_deletions(&self) -> Result<(), String> {
-        self.call("ConfirmDeletions", None, None, 10_000)
-            .await
-            .map(drop)
+    /// Sends the deletions held back by the safety limit to the Drive trash: `count`, the
+    /// number shown. More deletions that came since stay paused.
+    pub async fn confirm_deletions(&self, count: usize) -> Result<(), String> {
+        let count = u64::try_from(count).unwrap_or(u64::MAX);
+        self.call(
+            "ConfirmDeletions",
+            Some(&(count,).to_variant()),
+            None,
+            10_000,
+        )
+        .await
+        .map(drop)
     }
 
     pub async fn connect() -> Result<Self, glib::Error> {

@@ -111,12 +111,13 @@ impl Api {
 
 #[interface(name = "org.lokaldrive.Daemon1")]
 impl Api {
-    /// Sends the local deletions held back by the safety limit.
-    fn confirm_deletions(&self) -> fdo::Result<()> {
+    /// Sends the local deletions held back by the safety limit, if they are not more than
+    /// `count`: the number the user saw (`deletions_paused` of `Status`).
+    fn confirm_deletions(&self, count: u64) -> fdo::Result<()> {
         match &self.uploader {
             None => Err(fdo::Error::Failed("mounted read-only".to_owned())),
             Some(uploader) => {
-                uploader.confirm_deletions();
+                uploader.confirm_deletions(usize::try_from(count).unwrap_or(usize::MAX));
                 Ok(())
             }
         }
@@ -225,7 +226,7 @@ impl Api {
 pub trait Daemon {
     async fn set_pin(&self, paths: Vec<String>, state: &str) -> zbus::Result<()>;
     async fn status(&self) -> zbus::Result<String>;
-    async fn confirm_deletions(&self) -> zbus::Result<()>;
+    async fn confirm_deletions(&self, count: u64) -> zbus::Result<()>;
 }
 
 /// Snapshot returned by `Status`, serialised as JSON so the interface can evolve freely.

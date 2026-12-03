@@ -5,7 +5,7 @@
 //! operations: ten saves of a file are one upload, and replaying after an outage is just
 //! another pass.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -39,7 +39,8 @@ pub struct UploadReport {
 
 pub struct Uploader<R> {
     config: UploaderConfig,
-    deletions_confirmed: AtomicBool,
+    /// Number of pending deletions the user confirmed (0: none).
+    deletions_confirmed: AtomicUsize,
     downloads: Arc<Downloads<R>>,
     /// Starts as `config.max_delete`; changed live by the preferences.
     max_delete: AtomicUsize,
@@ -50,9 +51,11 @@ pub struct Uploader<R> {
 }
 
 impl<R: RemoteDrive> Uploader<R> {
-    /// Lets the next pass send deletions beyond the safety limit (`lokaldrive resume --confirm`).
-    pub fn confirm_deletions(&self) {
-        self.deletions_confirmed.store(true, Ordering::SeqCst);
+    /// Lets the next pass send deletions beyond the safety limit (`lokaldrive resume --confirm`),
+    /// if they are not more than `count`: the number the user saw. More deletions that came
+    /// since stay paused and need a new confirmation.
+    pub fn confirm_deletions(&self, count: usize) {
+        self.deletions_confirmed.store(count, Ordering::SeqCst);
         self.wake();
     }
 
@@ -65,7 +68,7 @@ impl<R: RemoteDrive> Uploader<R> {
         let max_delete = AtomicUsize::new(config.max_delete);
         Self {
             config,
-            deletions_confirmed: AtomicBool::new(false),
+            deletions_confirmed: AtomicUsize::new(0),
             downloads,
             max_delete,
             remote,
@@ -237,8 +240,10 @@ impl<R: RemoteDrive> Uploader<R> {
         }
 
         let tombstones = self.store().tombstones()?;
-        let confirmed = self.deletions_confirmed.swap(false, Ordering::SeqCst);
-        if tombstones.len() > self.max_delete.load(Ordering::Relaxed) && !confirmed {
+        let confirmed = self.deletions_confirmed.swap(0, Ordering::SeqCst);
+        if tombstones.len() > self.max_delete.load(Ordering::Relaxed)
+            && tombstones.len() > confirmed
+        {
             tracing::warn!(
                 count = tombstones.len(),
                 "deletions paused: run `lokaldrive resume --confirm` to send them"
