@@ -24,6 +24,10 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 - A file open for writing but not written yet could lose its content to the cache eviction
   or to "Free up space": the writes that followed were lost. Its content now stays while it
   is open.
+- The daily full resync applied a listing that can be minutes old. A file uploaded, renamed
+  or deleted during the listing was removed (then came back as a new file, or as a duplicate
+  on Drive), renamed back, or came back until the next day. Each difference is now checked
+  with Drive first.
 - When the system asks for less motion, the home page of the repositories shows the files of
   the animation still, on their paths. Before, it showed no file.
 

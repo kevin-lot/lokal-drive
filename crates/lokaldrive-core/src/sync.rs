@@ -1,9 +1,15 @@
 //! Remote → local metadata synchronisation.
 
+use std::collections::HashSet;
 use std::sync::{Mutex, PoisonError};
 
-use crate::remote::{RemoteDrive, RemoteError};
-use crate::store::{ApplyOutcome, Store, StoreError};
+use futures_util::stream::{self, StreamExt as _, TryStreamExt as _};
+
+use crate::remote::{RemoteChange, RemoteDrive, RemoteError, RemoteItem};
+use crate::store::{ApplyOutcome, ResyncDifferences, Store, StoreError};
+
+/// Items read at the same time to check the differences of a full resync.
+const PARALLEL: usize = 8;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SyncError {
@@ -24,7 +30,9 @@ impl SyncError {
 /// Compares a complete listing with the store and applies the differences.
 ///
 /// The change log is reliable but not infallible (missed pages, server-side glitches, a local
-/// state restored from a backup); this periodic pass makes any divergence temporary.
+/// state restored from a backup); this periodic pass makes any divergence temporary. The
+/// listing of a large drive takes minutes, without the store lock: each difference is checked
+/// with Drive first (`confirm`), so that the changes made meanwhile are not undone.
 pub async fn full_resync<R: RemoteDrive>(
     remote: &R,
     store: &Mutex<Store>,
@@ -35,7 +43,9 @@ pub async fn full_resync<R: RemoteDrive>(
     let items = remote.list_all().await?;
     let listed = started.elapsed();
     let count = items.len();
-    let outcome = lock(store).reconcile(&token, items, &root_id)?;
+    let differences = lock(store).resync_differences(items, &root_id)?;
+    let changes = confirm(differences, remote, &root_id).await?;
+    let outcome = lock(store).finish_resync(&token, &changes)?;
     tracing::info!(
         items = count,
         listing = ?listed,
@@ -90,8 +100,74 @@ pub async fn poll_changes<R: RemoteDrive>(
     }
 }
 
+/// The differences of a full resync, as Drive has them now. A listed item that changed is
+/// read again. An item that the listing does not have stays only if Drive still has it in My
+/// Drive (created or moved there during the listing); the others are removed, with the items
+/// whose folder is outside My Drive.
+async fn confirm<R: RemoteDrive>(
+    differences: ResyncDifferences,
+    remote: &R,
+    root_id: &str,
+) -> Result<Vec<RemoteChange>, SyncError> {
+    let ResyncDifferences {
+        changed,
+        listed,
+        removed,
+    } = differences;
+    let mut changes: Vec<RemoteChange> = read_all(changed.into_iter().map(|i| i.id), remote)
+        .await?
+        .into_iter()
+        .map(|(file_id, now)| match now {
+            None => RemoteChange::Removed { file_id },
+            Some(item) => RemoteChange::Changed(item),
+        })
+        .collect();
+    let mut known: HashSet<String> = listed;
+    known.insert(root_id.to_owned());
+    let mut pending = read_all(removed.into_iter(), remote).await?;
+    // A folder made during the listing comes before its contents: repeat while one is found.
+    loop {
+        let before = pending.len();
+        pending.retain(|(file_id, now)| {
+            let in_my_drive = now.as_ref().is_some_and(|item| {
+                !item.trashed && item.parents.first().is_some_and(|p| known.contains(p))
+            });
+            if !in_my_drive {
+                return true;
+            }
+            known.insert(file_id.clone());
+            changes.extend(now.clone().map(RemoteChange::Changed));
+            false
+        });
+        if pending.len() == before {
+            break;
+        }
+    }
+    changes.extend(
+        pending
+            .into_iter()
+            .map(|(file_id, _)| RemoteChange::Removed { file_id }),
+    );
+    Ok(changes)
+}
+
 fn lock(store: &Mutex<Store>) -> std::sync::MutexGuard<'_, Store> {
     store.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The items `ids` as Drive has them now, in the same order (`None`: gone).
+async fn read_all<R: RemoteDrive>(
+    ids: impl Iterator<Item = String>,
+    remote: &R,
+) -> Result<Vec<(String, Option<RemoteItem>)>, RemoteError> {
+    stream::iter(ids)
+        .map(|id| async move {
+            let item = remote.get_item(&id).await?;
+            Ok((id, item))
+        })
+        .buffered(PARALLEL)
+        .try_collect()
+        .await
 }
 
 #[cfg(test)]
@@ -113,6 +189,35 @@ mod tests {
         assert!(lock(&store).get_by_file_id("orphan").unwrap().is_some());
         full_resync(&drive, &store).await.unwrap();
         assert!(lock(&store).get_by_file_id("orphan").unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn full_resync_keeps_what_changed_during_its_listing() {
+        let drive = FakeDrive::default();
+        let kept = drive.create_file(b"k", "kept.txt", ROOT_ID);
+        let deleted = drive.create_file(b"d", "deleted.txt", ROOT_ID);
+        let store = Mutex::new(Store::open_in_memory().unwrap());
+        initial_sync(&drive, &store).await.unwrap();
+        // The listing of the full resync starts. These changes happen while it runs, and a
+        // poll applies them first.
+        drive.freeze_listing();
+        let new = drive.create_file(b"n", "new.txt", ROOT_ID);
+        let folder = drive.create_folder("Fresh", ROOT_ID);
+        drive.create_file(b"i", "inside.txt", &folder);
+        drive.rename(&kept, "renamed.txt");
+        drive.delete(&deleted);
+        poll_changes(&drive, &store).await.unwrap();
+        let before = lock(&store).get_by_file_id(&new).unwrap().unwrap();
+
+        full_resync(&drive, &store).await.unwrap();
+        assert_eq!(
+            names(ROOT_INODE, &store),
+            ["Fresh", "new.txt", "renamed.txt"]
+        );
+        let folder_inode = lock(&store).get_by_file_id(&folder).unwrap().unwrap().inode;
+        assert_eq!(names(folder_inode, &store), ["inside.txt"]);
+        let after = lock(&store).get_by_file_id(&new).unwrap().unwrap();
+        assert_eq!(after.inode, before.inode, "unchanged identity");
     }
 
     #[tokio::test]

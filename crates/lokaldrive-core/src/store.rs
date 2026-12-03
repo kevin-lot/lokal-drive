@@ -4,7 +4,7 @@
 //! unknown or was removed are *detached* (no parent inode, no local name) and invisible until
 //! their parent shows up again. Inodes are never reused.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -202,6 +202,18 @@ pub struct PinStats {
     pub missing_bytes: u64,
     /// Pinned files whose current content is not on this device yet.
     pub missing_files: u64,
+}
+
+/// What a complete listing would change in the store. The listing can be minutes old: each
+/// difference is checked with Drive before it is applied (`sync::full_resync`).
+#[derive(Debug, Default)]
+pub struct ResyncDifferences {
+    /// Listed items that differ from the store, parents before children.
+    pub changed: Vec<RemoteItem>,
+    /// Drive IDs of the listed items that are reachable from My Drive.
+    pub listed: HashSet<String>,
+    /// Drive IDs that the store knows and the listing does not have.
+    pub removed: Vec<String>,
 }
 
 pub struct Store {
@@ -421,6 +433,20 @@ impl Store {
             params![inode, item.name, item.parents.first(), item.version],
         )?;
         Ok(())
+    }
+
+    /// Applies the differences of a full resync, as checked with Drive, and records it.
+    pub fn finish_resync(
+        &mut self,
+        change_token: &str,
+        changes: &[RemoteChange],
+    ) -> Result<ApplyOutcome> {
+        if !changes.is_empty() {
+            tracing::info!(count = changes.len(), "full resync found differences");
+        }
+        let outcome = self.apply_changes(changes, change_token)?;
+        set_meta(&self.conn, META_LAST_FULL_SYNC, &now_secs().to_string())?;
+        Ok(outcome)
     }
 
     /// Records the result of creating or uploading `inode` on Drive.
@@ -720,57 +746,6 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Brings the store in line with a complete listing, applying only the differences, so
-    /// unchanged items keep their inode and local name. Catches anything the change log missed.
-    pub fn reconcile(
-        &mut self,
-        change_token: &str,
-        items: Vec<RemoteItem>,
-        root_id: &str,
-    ) -> Result<ApplyOutcome> {
-        match self.root_file_id()? {
-            None => return Err(StoreError::NotInitialised),
-            Some(stored) if stored != root_id => {
-                return Err(StoreError::RootMismatch {
-                    actual: root_id.to_owned(),
-                    stored,
-                });
-            }
-            Some(_) => {}
-        }
-        let remote = reachable_in_order(items, root_id);
-        let remote_ids: std::collections::HashSet<&str> =
-            remote.iter().map(|i| i.id.as_str()).collect();
-        let local = self.snapshot()?;
-
-        let mut removed: Vec<&String> = local
-            .iter()
-            .filter(|(id, known)| {
-                *id != root_id && !known.local_only && !remote_ids.contains(id.as_str())
-            })
-            .map(|(id, _)| id)
-            .collect();
-        removed.sort();
-        let mut changes: Vec<RemoteChange> = removed
-            .into_iter()
-            .map(|id| RemoteChange::Removed {
-                file_id: id.clone(),
-            })
-            .collect();
-        changes.extend(
-            remote
-                .into_iter()
-                .filter(|item| local.get(&item.id).is_none_or(|known| !known.matches(item)))
-                .map(RemoteChange::Changed),
-        );
-        if !changes.is_empty() {
-            tracing::info!(count = changes.len(), "full resync found differences");
-        }
-        let outcome = self.apply_changes(&changes, change_token)?;
-        set_meta(&self.conn, META_LAST_FULL_SYNC, &now_secs().to_string())?;
-        Ok(outcome)
-    }
-
     /// Drive ID of the folder holding `inode`, once that folder exists on Drive.
     pub fn remote_parent(&self, inode: Inode) -> Result<Option<String>> {
         Ok(self
@@ -895,6 +870,44 @@ impl Store {
             };
         }
         Ok(node)
+    }
+
+    /// The differences between a complete listing and the store (`ResyncDifferences`). Only
+    /// they are applied, so unchanged items keep their inode and local name. They catch
+    /// anything the change log missed.
+    pub fn resync_differences(
+        &self,
+        items: Vec<RemoteItem>,
+        root_id: &str,
+    ) -> Result<ResyncDifferences> {
+        match self.root_file_id()? {
+            None => return Err(StoreError::NotInitialised),
+            Some(stored) if stored != root_id => {
+                return Err(StoreError::RootMismatch {
+                    actual: root_id.to_owned(),
+                    stored,
+                });
+            }
+            Some(_) => {}
+        }
+        let remote = reachable_in_order(items, root_id);
+        let listed: HashSet<String> = remote.iter().map(|i| i.id.clone()).collect();
+        let local = self.snapshot()?;
+        let mut removed: Vec<String> = local
+            .iter()
+            .filter(|(id, known)| *id != root_id && !known.local_only && !listed.contains(*id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        removed.sort();
+        let changed = remote
+            .into_iter()
+            .filter(|item| local.get(&item.id).is_none_or(|known| !known.matches(item)))
+            .collect();
+        Ok(ResyncDifferences {
+            changed,
+            listed,
+            removed,
+        })
     }
 
     pub fn root_file_id(&self) -> Result<Option<String>> {

@@ -82,6 +82,19 @@ impl FakeDrive {
     }
 
     /// Current metadata of an item, trashed or not.
+    /// From now on, `list_all` returns the items of this moment: a listing that started now
+    /// and is still running while the drive changes.
+    pub fn freeze_listing(&self) {
+        let mut state = self.state();
+        let listing = state
+            .items
+            .values()
+            .filter(|i| !i.trashed)
+            .cloned()
+            .collect();
+        state.frozen_listing = Some(listing);
+    }
+
     pub fn item(&self, id: &str) -> Option<RemoteItem> {
         self.state().items.get(id).cloned()
     }
@@ -226,8 +239,11 @@ impl RemoteDrive for FakeDrive {
     }
 
     async fn list_all(&self) -> Result<Vec<RemoteItem>, RemoteError> {
-        Ok(self
-            .state()
+        let state = self.state();
+        if let Some(listing) = &state.frozen_listing {
+            return Ok(listing.clone());
+        }
+        Ok(state
             .items
             .values()
             .filter(|i| !i.trashed)
@@ -336,6 +352,8 @@ struct State {
     contents: BTreeMap<String, Vec<u8>>,
     failing_downloads: bool,
     failing_uploads: bool,
+    /// The listing that `list_all` returns, when frozen.
+    frozen_listing: Option<Vec<RemoteItem>>,
     items: BTreeMap<String, RemoteItem>,
     log: Vec<RemoteChange>,
     seq: u64,
