@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result, bail};
 use lokaldrive_core::Store;
@@ -26,6 +26,9 @@ use crate::settings;
 use crate::tray;
 
 const ENOTCONN: i32 = 107;
+/// After a full resync that failed, the changes are polled, and the next full resync waits
+/// this long: a resync that fails at each cycle would stop the polling of the changes.
+const FULL_RESYNC_RETRY: Duration = Duration::from_hours(1);
 const FUSE_THREADS: usize = 8;
 /// Long kernel cache lifetime: remote changes are invalidated explicitly.
 const KERNEL_TTL: Duration = Duration::from_secs(3600);
@@ -349,12 +352,28 @@ fn clear_stale_mount(path: &Path) -> Result<()> {
 }
 
 /// A complete listing when one is `due`, otherwise the change log.
-async fn fetch_changes(ctx: &SyncLoop, due: bool) -> Result<ApplyOutcome, SyncError> {
-    if due {
-        tracing::info!("full resync");
-        return full_resync(&*ctx.remote, &ctx.store).await;
+/// A full resync when it is due, else a poll of the changes. A full resync that fails is
+/// followed by a poll in the same cycle, and is not tried again before `FULL_RESYNC_RETRY`.
+async fn fetch_changes(
+    ctx: &SyncLoop,
+    due: bool,
+    resync_failed_at: &mut Option<Instant>,
+) -> Result<ApplyOutcome, SyncError> {
+    if !due {
+        return poll_changes(&*ctx.remote, &ctx.store).await;
     }
-    poll_changes(&*ctx.remote, &ctx.store).await
+    tracing::info!("full resync");
+    match full_resync(&*ctx.remote, &ctx.store).await {
+        Err(e) => {
+            tracing::warn!("full resync failed, the changes are polled; next try in an hour: {e}");
+            *resync_failed_at = Some(Instant::now());
+            poll_changes(&*ctx.remote, &ctx.store).await
+        }
+        Ok(outcome) => {
+            *resync_failed_at = None;
+            Ok(outcome)
+        }
+    }
 }
 
 /// Lists the whole Drive: minutes on a large one, so systemd's start timeout is pushed back
@@ -379,6 +398,21 @@ async fn first_listing(remote: &DriveClient, store: &Mutex<Store>) -> Result<()>
     let listed = initial_sync(remote, store).await;
     keepalive.abort();
     Ok(listed?)
+}
+
+/// Whether a full resync is due: the last one is older than `interval` (or there is none),
+/// and a resync that failed is older than `FULL_RESYNC_RETRY`. A clock that went back is not
+/// a reason for a resync.
+fn full_resync_due(
+    failed_ago: Option<Duration>,
+    interval: Duration,
+    last: Option<SystemTime>,
+    now: SystemTime,
+) -> bool {
+    if failed_ago.is_some_and(|ago| ago < FULL_RESYNC_RETRY) {
+        return false;
+    }
+    last.is_none_or(|last| now.duration_since(last).is_ok_and(|age| age >= interval))
 }
 
 /// Whether `mountinfo` lists `path` as a FUSE mount point.
@@ -593,6 +627,7 @@ fn spawn_watchdog() -> Option<tokio::task::JoinHandle<()>> {
 /// Polls the change log, with a complete listing when one is due.
 async fn sync_loop(ctx: SyncLoop) -> Result<()> {
     let mut polls = 0u32;
+    let mut resync_failed_at: Option<Instant> = None;
     loop {
         if polls > 0 {
             let secs = ctx.poll_interval_secs.load(Ordering::Relaxed);
@@ -613,12 +648,13 @@ async fn sync_loop(ctx: SyncLoop) -> Result<()> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .last_full_sync()?;
-        let due = last.is_none_or(|last| {
-            SystemTime::now()
-                .duration_since(last)
-                .is_ok_and(|age| age >= ctx.full_resync_interval)
-        });
-        let result = fetch_changes(&ctx, due).await;
+        let due = full_resync_due(
+            resync_failed_at.map(|at| at.elapsed()),
+            ctx.full_resync_interval,
+            last,
+            SystemTime::now(),
+        );
+        let result = fetch_changes(&ctx, due, &mut resync_failed_at).await;
         record(&result, &ctx.state);
         let pending = ctx
             .store
@@ -690,6 +726,34 @@ async fn wait_for_unmount(mount_point: PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_full_resync_waits_before_the_next_try() {
+        let day = Duration::from_hours(24);
+        let now = SystemTime::now();
+        let old = now - 2 * day;
+        assert!(full_resync_due(None, day, None, now), "never done");
+        assert!(!full_resync_due(None, day, Some(now), now), "just done");
+        assert!(
+            full_resync_due(None, day, Some(old), now),
+            "older than the interval"
+        );
+        let ten_minutes = Duration::from_secs(600);
+        assert!(
+            !full_resync_due(Some(ten_minutes), day, Some(old), now),
+            "failed just now"
+        );
+        assert!(full_resync_due(
+            Some(2 * FULL_RESYNC_RETRY),
+            day,
+            Some(old),
+            now
+        ));
+        assert!(
+            !full_resync_due(None, day, Some(now + day), now),
+            "clock went back"
+        );
+    }
 
     #[test]
     fn a_lokaldrive_mount_left_behind_is_recognised_whatever_its_root_says() {

@@ -57,6 +57,9 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 - A seek far into a file that is still downloading (a video) trusted any answer: a server
   that ignored the byte range gave the start of the file at that place, and all of it in
   memory. Only the bytes asked for are used now; otherwise the read waits for the download.
+- When the daily full resync failed (offline, an error on one item), each check listed the whole
+  Drive again and never read the changes: the folder stopped getting the changes made on
+  Drive. The changes are now read in the same check, and the full resync waits one hour.
 - After a login, the icon in the system tray did not show: the service started before the
   tray of the desktop (on GNOME, the AppIndicator extension) and did not try again. The icon
   now waits for the tray and shows when it is ready.
