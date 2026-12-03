@@ -152,3 +152,46 @@ Can one bad item, or one failure, stop the work on the others?
 
 - The loop of the daemon (`sync_loop`) has no test of its own: finding 1 rests on the code,
   and its fix on the test of `full_resync_due` and the daemon test.
+
+### Domain 3: data from Drive, the new checks
+
+#### Checked and safe
+
+- **URLs from the data**: the client builds all its URLs from Drive IDs, which `check_id`
+  checks. No link of the data (`webViewLink`, `thumbnailLink`, `exportLinks`) is used, and no
+  address of the data is opened: no SSRF, no scheme to check.
+- **Endpoints**: fixed `https://` addresses. `LOKALDRIVE_TEST_GOOGLE` is in debug builds only.
+- **Numbers**: the probe of domain 2 (version, dates, a folder that is its own parent, empty
+  ID, long name). A bad date gives the epoch (`parse_time`).
+- **Sizes**: a download goes to its part file and is checked against the md5 of Drive; a part
+  that does not match is deleted. A read far ahead uses only the bytes it asked for (audit 1,
+  bc86f7b). A page of the listing holds at most 1 000 items.
+- **Token on a redirect**: `reqwest` 0.13.5 removes `Authorization` when a redirect changes the
+  host, the port or the scheme (`remove_sensitive_headers`).
+
+#### Findings
+
+1. **The upload session can send the token to another server** (low, fixed in a270485). For a large
+   file, the client sends the content to the address in the `Location` header of Google's
+   answer (`remote.rs:104`), and adds the token itself (`bearer_auth`). It is not a redirect:
+   `reqwest` removes nothing. A `Location` on another host gets the token and the content. The
+   answer comes from Google over TLS: only a fault of Google could do it. Proof: the test
+   `an_upload_session_on_another_server_gets_no_token` fails (the other server gets the
+   `PUT`). Fix: send to the session only when it has the origin (scheme, host, port) of the
+   upload request.
+2. **A redirect can go from `https` to `http`** (info, fixed in 162bd48). The client uses the default
+   policy of `reqwest` (`Policy::limited(10)`), which follows any scheme. The token is removed,
+   but the content would then come in clear text. Only Google can send such a redirect. Proof:
+   a fact (`redirect.rs` of `reqwest` 0.13.5); a test needs an `https` server. Fix: a policy
+   that refuses a redirect from `https` to `http`.
+3. **One bad field stops a whole page** (info, not fixed). A size that is not a number
+   (`de_opt_u64`) makes the parsing of the whole page of changes fail, and the poll gives the
+   same page again. The sizes come from Google. The savepoints of domain 2 do not help here:
+   the page fails before the store. Proposed: not now.
+
+#### Fixes
+
+- a270485: the upload session must have the origin of its request; the error shows only the
+  host.
+- 162bd48: a redirect policy refuses a step from `https` to `http` (`redirect_refusal`, with
+  a test), and keeps the limit of 10 redirects.
