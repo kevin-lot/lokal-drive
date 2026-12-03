@@ -11,6 +11,8 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-03
+
 ### Changed
 
 - The home page of the repositories has a light and a dark theme (a button keeps the
