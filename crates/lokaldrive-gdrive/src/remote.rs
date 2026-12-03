@@ -320,12 +320,33 @@ impl RemoteDrive for DriveClient {
                 self.api_url(&format!("files/{file_id}"))?,
             )
             .await;
-        match response {
-            Ok(r) => Ok(r.bytes().await.map_err(Error::from)?.to_vec()),
+        let mut response = match response {
+            Ok(response) => response,
             // Past the end of the file.
-            Err(Error::Api { status: 416, .. }) => Ok(Vec::new()),
-            Err(e) => Err(e.into()),
+            Err(Error::Api { status: 416, .. }) => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        // A server that ignores the range sends the whole file from its first byte: these are
+        // the bytes asked for only when the range starts there.
+        match (response.status().as_u16(), offset) {
+            (206, _) | (200, 0) => {}
+            (status, _) => {
+                return Err(RemoteError::permanent(format!(
+                    "byte range not served (HTTP {status})"
+                )));
+            }
         }
+        // Never more than asked: the whole file may come.
+        let limit = usize::try_from(len).unwrap_or(usize::MAX);
+        let mut data = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(Error::from)? {
+            let room = limit - data.len();
+            data.extend_from_slice(&chunk[..chunk.len().min(room)]);
+            if data.len() == limit {
+                break;
+            }
+        }
+        Ok(data)
     }
 
     async fn root_id(&self) -> Result<String, RemoteError> {
@@ -480,6 +501,24 @@ mod tests {
     use url::Url;
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn a_range_answered_with_the_whole_file_is_not_served() {
+        let server = MockServer::start().await;
+        let drive = client(&server).await;
+        // The Range header ignored: 200 and the whole file, from its first byte.
+        Mock::given(path("/drive/v3/files/big"))
+            .and(query_param("alt", "media"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_bytes(b"0123456789abcdefghij".to_vec()),
+            )
+            .mount(&server)
+            .await;
+        // Not the bytes at offset 10: an error, so that the reader waits for the download.
+        assert!(drive.read_range("big", 4, 10).await.is_err());
+        // From the start, the whole file holds the range: only its first bytes.
+        assert_eq!(drive.read_range("big", 4, 0).await.unwrap(), b"0123");
+    }
 
     #[tokio::test]
     async fn classifies_errors() {

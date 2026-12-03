@@ -54,6 +54,9 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 - A download or an upload that took more than 2 minutes always failed, and started again
   from zero: a large file on a slow connection never arrived. The limit now applies only
   when no data comes for 60 seconds.
+- A seek far into a file that is still downloading (a video) trusted any answer: a server
+  that ignored the byte range gave the start of the file at that place, and all of it in
+  memory. Only the bytes asked for are used now; otherwise the read waits for the download.
 - When the system asks for less motion, the home page of the repositories shows the files of
   the animation still, on their paths. Before, it showed no file.
 

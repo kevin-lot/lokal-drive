@@ -846,10 +846,16 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
                 let end = offset.saturating_add(u64::from(size)).min(*total);
                 let downloaded = Downloads::<R>::downloaded(transfer);
                 match downloaded {
-                    // Far ahead of the download (a seek): fetch that block directly.
-                    Some(done) if offset > done.saturating_add(AHEAD_THRESHOLD) => {
-                        self.read_ahead(ahead, node, offset, size, *total)
-                    }
+                    // Far ahead of the download (a seek): fetch that block directly, or wait
+                    // for the download when that fails.
+                    Some(done) if offset > done.saturating_add(AHEAD_THRESHOLD) => self
+                        .read_ahead(ahead, node, offset, size, *total)
+                        .or_else(|e| {
+                            tracing::debug!("direct read failed, waiting for the download: {e}");
+                            transfer
+                                .wait_until(end)
+                                .and_then(|()| read_at(file, offset, size))
+                        }),
                     // Blocks this FUSE worker only, until the requested range has arrived.
                     _ => transfer
                         .wait_until(end)
