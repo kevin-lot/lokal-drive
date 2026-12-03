@@ -2,11 +2,9 @@
 #MISE description="Format, order, lint (clippy, workflows, shell) and test everything, the extension too; the CI runs the same"
 set -o errexit -o nounset -o pipefail
 
-# The workflows (and the shell of their steps), but not the files that gh aw generates: they use
-# GitHub keys that actionlint does not know yet. No git ls-files: the CI containers do not own the
-# checkout.
-shopt -s extglob
-actionlint .github/workflows/!(*.lock).yml
+# The workflows and the shell of their steps (.github/actionlint.yaml leaves out the files that
+# gh aw generates).
+actionlint
 shellcheck mise-tasks/*
 cargo fmt --all --check
 # The order of the Rust code (CLAUDE.md, "Order"): items, fields, variants, match arms.

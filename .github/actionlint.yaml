@@ -1,0 +1,6 @@
+# actionlint (mise run check): the files that gh aw generates use GitHub keys that actionlint does
+# not know yet (concurrency.queue, cache-mode). Their source is the .md file next to them.
+paths:
+  .github/workflows/*.lock.yml:
+    ignore:
+      - ".*"
