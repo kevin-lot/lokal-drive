@@ -1,7 +1,8 @@
 # Lokal Drive: notes for Claude
 
-Commands live in docs/manual.md (install, use) and CONTRIBUTING.md (tasks, release): do not
-copy them here. The design is in PLAN.md (in French): a local file only, not in git. Do not
+Commands live in docs/manual.md (install, use), CONTRIBUTING.md (tasks, release) and
+docs/maintainer.md (GitHub setup, signing key, dependency agents, actions): do not copy them
+here. The design is in PLAN.md (in French): a local file only, not in git. Do not
 link to it from tracked files.
 
 ## Rules

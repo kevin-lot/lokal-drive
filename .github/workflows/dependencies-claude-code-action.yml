@@ -2,7 +2,8 @@
 # effort): the compatible versions (cargo update), then the major versions one by one, as
 # CLAUDE.md asks. Adds its commits to its open pull request (branch deps/claude-code-action), or
 # opens one; nothing when all is up to date. Needs the secret ANTHROPIC_API_KEY and the Claude
-# GitHub App on the repository: its pull requests start the CI (CONTRIBUTING.md, "Dependencies").
+# GitHub App on the repository: its pull requests start the CI (docs/maintainer.md,
+# "Dependency agent").
 # Keys are in alphabetical order, except: `jobs` is the last top-level key, and a job comes after
 # the jobs in its needs. Steps keep their execution order.
 

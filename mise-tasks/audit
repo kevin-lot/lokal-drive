@@ -3,5 +3,6 @@
 set -o errexit -o nounset -o pipefail
 
 # Fails on a vulnerability; the other advisories (unmaintained, yanked) are warnings. To accept a
-# vulnerability that has no fix, add its ID to .cargo/audit.toml with the reason (CONTRIBUTING.md).
+# vulnerability that has no fix, add its ID to .cargo/audit.toml with the reason
+# (docs/maintainer.md, "Security advisories").
 cargo audit

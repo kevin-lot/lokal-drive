@@ -1,6 +1,6 @@
 # Publishes the dnf and apt repositories on GitHub Pages for each release, so that
-# `dnf upgrade` and `apt upgrade` find it (docs/manual.md). One-time setup: CONTRIBUTING.md,
-# "Release".
+# `dnf upgrade` and `apt upgrade` find it (docs/manual.md). One-time setup: docs/maintainer.md,
+# "Setup for the first release".
 # Keys are in alphabetical order, except: `jobs` is the last top-level key, and a job comes after
 # the jobs in its needs. Steps keep their execution order.
 

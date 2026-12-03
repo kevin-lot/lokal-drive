@@ -1,8 +1,8 @@
 ---
 # The workflow dependencies-claude-code-action.yml, written for GitHub Agentic Workflows, to
 # compare the two: started by hand only. Each workflow has its own branch and pull request.
-# Compile with `gh aw compile dependencies-github-agentic-workflow` (CONTRIBUTING.md,
-# "Dependencies").
+# Compile with `gh aw compile dependencies-github-agentic-workflow` (docs/maintainer.md,
+# "GitHub Agentic Workflows").
 checkout:
   # The branch of the open pull request, to add commits to it.
   fetch: ["*"]
