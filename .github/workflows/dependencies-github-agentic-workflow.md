@@ -61,6 +61,8 @@ tools:
   bash:
     - "cargo check:*"
     - "cargo update:*"
+    - "mise install"
+    - "mise latest:*"
     - "mise run check"
   edit:
 ---
@@ -74,9 +76,13 @@ Read CLAUDE.md first and follow it. Your branch is `deps/github-agentic-workflow
    - If there is one, run `git checkout deps/github-agentic-workflow`, then
      `git merge origin/main`. You add your commits to this pull request.
    - If there is none, run `git checkout -B deps/github-agentic-workflow origin/main`.
-2. Run `cargo update`. If Cargo.lock changes, run `mise run check`. When it passes, commit with
+2. For each tool in the [tools] of mise.toml, run `mise latest <tool>`. If this version is newer
+   than the version in mise.toml, change it there (for rust, also `rust-version` in Cargo.toml:
+   major.minor only). Run `mise install`, then `mise run check` until it passes (new lints).
+   Commit each tool with the message "build(deps): <tool> <version>".
+3. Run `cargo update`. If Cargo.lock changes, run `mise run check`. When it passes, commit with
    the message "build(deps): update the dependencies to their compatible versions".
-3. Run `cargo update --dry-run --verbose`. Each line "Unchanged <crate> … (available: …)" whose
+4. Run `cargo update --dry-run --verbose`. Each line "Unchanged <crate> … (available: …)" whose
    crate is in a `crates/*/Cargo.toml` is a major update. Do them one at a time (crates of one
    family, like md-5 and sha2, together):
    - Change the version in the Cargo.toml.
@@ -87,8 +93,8 @@ Read CLAUDE.md first and follow it. Your branch is `deps/github-agentic-workflow
      changed in the code.
    - If you cannot make the check pass, undo this dependency (git checkout) and go on with the
      next one.
-4. If you made no commit, stop: propose nothing.
-5. Write a text that lists each update, and each dependency that you had to leave out, with the
+5. If you made no commit, stop: propose nothing.
+6. Write a text that lists each update, and each dependency that you had to leave out, with the
    reason.
    - If the pull request of step 1 is open, push your commits to it, and add the text to the end
      of its body.

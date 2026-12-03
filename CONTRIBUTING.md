@@ -52,10 +52,11 @@ Without the window, use `lokaldrive login` to sign in. Then, with the packages, 
 ## Dependencies
 
 Every Monday, the workflow `.github/workflows/dependencies-claude-code-action.yml` updates
-the Rust dependencies with Claude (Sonnet 5.5, low effort). It runs `cargo update`, then each
-major version one by one, with `mise run check` after each. It adds its commits to its open pull
-request (branch `deps/claude-code-action`), or opens one; nothing when all is up to date. Read
-the pull request like any other: the CI runs on it.
+the tools of `mise.toml` (Rust included) and the Rust dependencies with Claude (Sonnet 5.5, low
+effort). It runs `cargo update`, then each major version one by one, with `mise run check` after
+each. It adds its commits to its open pull request (branch `deps/claude-code-action`), or opens
+one; nothing when all is up to date. Read the pull request like any other: the CI runs on it.
+The versions of the GitHub actions stay manual: the agents do not change `.github/`.
 
 You can also start it by hand: *Actions → Dependencies (claude-code-action) → Run workflow*.
 
