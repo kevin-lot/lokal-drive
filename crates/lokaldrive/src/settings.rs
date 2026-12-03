@@ -123,9 +123,13 @@ fn edit(home: &Path, prefs: &Prefs, text: &str) -> Result<String> {
     doc["mount_point"] = value(mount_point);
     doc["poll_interval"] = value(format!("{}s", prefs.poll_interval_secs));
     doc["read_only"] = value(prefs.read_only);
-    doc["cache"]["max_size"] = value(size_text(prefs.cache_max_bytes));
-    doc["cache"]["thumbnail_max_size"] = value(size_text(prefs.thumbnail_max_bytes));
-    doc["safety"]["max_delete"] = value(i64::try_from(prefs.max_delete)?);
+    let cache = table(&mut doc, "cache")?;
+    cache.insert("max_size", value(size_text(prefs.cache_max_bytes)));
+    cache.insert(
+        "thumbnail_max_size",
+        value(size_text(prefs.thumbnail_max_bytes)),
+    );
+    table(&mut doc, "safety")?.insert("max_delete", value(i64::try_from(prefs.max_delete)?));
     Ok(doc.to_string())
 }
 
@@ -166,9 +170,28 @@ fn size_text(bytes: u64) -> String {
     }
 }
 
+/// The table `key` of `doc`, made when missing. A file edited by hand may hold something else
+/// there: an error, where indexing would panic.
+fn table<'a>(
+    doc: &'a mut toml_edit::DocumentMut,
+    key: &str,
+) -> Result<&'a mut dyn toml_edit::TableLike> {
+    doc.entry(key)
+        .or_insert_with(toml_edit::table)
+        .as_table_like_mut()
+        .with_context(|| format!("invalid configuration: `{key}` must be a table"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_that_is_not_a_table_is_an_error() {
+        // Edited by hand: `cache` must hold `max_size`, it is a number here.
+        let error = edit(Path::new("/home/u"), &prefs(), "cache = 5\n").unwrap_err();
+        assert!(error.to_string().contains("cache"), "{error}");
+    }
 
     #[test]
     fn an_empty_file_gets_every_key() {
