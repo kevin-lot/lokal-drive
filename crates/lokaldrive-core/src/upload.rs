@@ -284,7 +284,9 @@ impl<R: RemoteDrive> Uploader<R> {
         file: &Node,
         remote: crate::remote::RemoteItem,
     ) -> Result<Sent, SendError> {
-        let date = jiff::Zoned::now().strftime("%Y-%m-%d %Hh%M").to_string();
+        let date = jiff::ZonedDateTime::now()
+            .strftime("%Y-%m-%d %Hh%M")
+            .to_string();
         let local_name = file.local_name.as_deref().unwrap_or(&file.name);
         let label = format!("conflict {} {date}", self.config.device);
         let conflict_name = naming::with_label(&label, local_name);

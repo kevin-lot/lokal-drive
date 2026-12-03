@@ -281,8 +281,19 @@ async fn edits_on_both_sides_produce_a_conflict_copy() {
     let report = f.uploader.report();
     assert_eq!(report.conflicts.len(), 1);
     let copy_name = &report.conflicts[0];
-    assert!(copy_name.starts_with("a (conflict laptop "), "{copy_name}");
-    assert!(copy_name.ends_with(").txt"));
+    // `a (conflict laptop 2026-12-03 14h05).txt`: the local date and time.
+    let date = copy_name
+        .strip_prefix("a (conflict laptop ")
+        .and_then(|rest| rest.strip_suffix(").txt"))
+        .unwrap_or_default();
+    let shape: String = date
+        .chars()
+        .map(|c| match c {
+            '0'..='9' => '9',
+            other => other,
+        })
+        .collect();
+    assert_eq!(shape, "9999-99-99 99h99", "{copy_name}");
     assert_ne!(outcome.invalidations, []);
 
     // The original keeps the remote edit, the copy holds the local one: nothing lost.
