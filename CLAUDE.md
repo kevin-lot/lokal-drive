@@ -14,8 +14,9 @@ link to it from tracked files.
   (`crates/lokaldrive/build.rs`, shared by `lokaldrive-gui`).
 - `mise run check` must pass before a commit. It runs `crates/order-check`, which checks the
   order of the items, fields, variants, match arms and function arguments. When it reports an
-  argument, change the calls too: the compiler does not see two swapped arguments of one type. `mise run test-fuse` too when the FUSE layer or
-  the mount changes. `mise run test-install` runs only in a container or the CI.
+  argument, change the calls too: the compiler does not see two swapped arguments of one type.
+- `mise run test-fuse` must pass too when the FUSE layer or the mount changes.
+  `mise run test-install` runs only in a container or the CI.
 - `mise run install` needs sudo: the user runs it.
 - Never print or commit the Google login (`credentials.json`, the keyring entry), the OAuth
   client secret, or the repository signing key (`REPO_SIGNING_KEY`, a GitHub secret). The
