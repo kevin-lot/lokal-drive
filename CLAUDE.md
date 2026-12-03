@@ -35,7 +35,7 @@ from tracked files.
 - Keep the test hooks (`LOKALDRIVE_TEST_GOOGLE`, `LOKALDRIVE_TEST_CALL_TIMEOUT_MS`) in debug
   builds only.
 - In GitHub Actions, use the official `actions/*` actions. The only other actions are those of
-  the vendors: `anthropics/claude-code-action`, `github/gh-aw-actions` and `jdx/mise-action`.
+  the vendors: `github/gh-aw-actions` and `jdx/mise-action`.
 - Pin each action to the SHA of its commit. Write its version in a comment on the same line:
   `uses: actions/checkout@<sha> # v7.0.1`.
 - Do not change `dependencies-github-agentic-workflow.lock.yml`. Change its source, the `.md`

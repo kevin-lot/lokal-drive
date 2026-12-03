@@ -1,6 +1,8 @@
 ---
-# The workflow dependencies-claude-code-action.yml, written for GitHub Agentic Workflows, to
-# compare the two: started by hand only. Each workflow has its own branch and pull request.
+# Updates the tools of mise.toml and the Rust dependencies each Monday with Claude (Sonnet, low
+# effort): the compatible versions, then the major versions one at a time, then the security
+# fixes. One pull request (branch deps/github-agentic-workflow). The agent can only read: a
+# separate job writes the pull request, after a check for threats.
 # Compile with `gh aw compile dependencies-github-agentic-workflow` (docs/maintainer.md,
 # "Change the GAW agent").
 checkout:
@@ -22,6 +24,8 @@ network:
     - github
     - rust
 on:
+  # Each Monday at 09:51 UTC: gh aw spreads the time between repositories.
+  schedule: weekly on monday
   workflow_dispatch:
 permissions:
   contents: read
