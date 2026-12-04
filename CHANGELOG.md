@@ -16,6 +16,10 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 - The manual and the home page of the repositories give the fingerprint of the signing key,
   to compare when dnf asks to import it. The manual adds the Fedora repository with
   `dnf config-manager addrepo`.
+- `mise run repo` is now `mise run sign-repos`.
+- The scripts in `mise-tasks/` are easier to read. Each container image and the script that
+  runs in it are now two files with the same name in `packaging/container/` (for example
+  `build-deb.containerfile` and `build-deb.sh`), and shellcheck checks the scripts.
 
 ### Fixed
 
@@ -75,6 +79,12 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
   `lokaldrive setup` crash when it saved the settings. It now reports the key.
 - When the system asks for less motion, the home page of the repositories shows the files of
   the animation still, on their paths. Before, it showed no file.
+
+### Security
+
+- The images that build the packages installed Rust with the rustup script, downloaded and
+  run without a check (`curl https://sh.rustup.rs | sh`). They now download the Rust
+  tarball and check its signature with the Rust signing key, which the repository holds.
 
 ## [0.2.2] - 2026-12-03
 

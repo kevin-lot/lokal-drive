@@ -126,7 +126,7 @@ jobs:
 
   # The dnf and apt repositories of the packages, signed with a throwaway key: the Pages
   # workflow builds the same with the real one, on each release.
-  repo:
+  sign-repos:
     needs: [package]
     runs-on: ubuntu-latest
     steps:
@@ -145,7 +145,7 @@ jobs:
         env:
           MISE_TASK_RUN_AUTO_INSTALL: false
           TEST_KEY: 1
-        run: mise run repo
+        run: mise run sign-repos
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: repo
@@ -156,7 +156,7 @@ jobs:
   test-install:
     container: ${{ matrix.image }}
     name: test-install (${{ matrix.distro }})
-    needs: [repo]
+    needs: [sign-repos]
     runs-on: ubuntu-latest
     steps:
       - name: System packages

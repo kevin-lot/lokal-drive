@@ -11,9 +11,12 @@ if [[ ! -e /run/.containerenv && ! -e /.dockerenv && -z "${CI:-}" ]]; then
   exit 1
 fi
 out=$(realpath packaging/out)
-# FROM_REPO=1: from the repositories of mise run repo instead (packaging/repo), through their
-# own .repo and .sources files, read from that folder: signatures checked, as `dnf upgrade` does.
+# FROM_REPO=1: install from the repositories of `mise run sign-repos` (packaging/repo) instead, with
+# their own .repo and .sources files. The signatures are checked, as `dnf upgrade` does.
 repo=$(realpath --canonicalize-missing packaging/repo)
+# Prints the repository file <name>, with its web addresses changed to the local folder:
+#   baseurl=https://kevin-lot.github.io/lokal-drive/rpm/$releasever
+#   becomes baseurl=file:///…/packaging/repo/rpm/$releasever
 from_repo() {
   sed --regexp-extended \
     "s#^(baseurl|gpgkey|URIs)(=|: )https?://[^ ]*/(rpm/[^ ]*|deb/|lokaldrive.asc)\$#\\1\\2file://$repo/\\3#" \

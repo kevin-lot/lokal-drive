@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+#MISE description="Build the signed dnf and apt repositories from the packages built last (packaging/repo)"
+#
+# Makes the website that the Pages workflow (.github/workflows/pages.yml) publishes at each
+# release. With it, `dnf upgrade` and `apt upgrade` find the new versions:
+#
+#   rpm/<release>/      the RPMs of a Fedora release and their index, all signed
+#   deb/                the deb packages and their flat index (Packages, InRelease signed)
+#   lokaldrive.asc      the public signing key
+#   lokaldrive.repo     the file to put in /etc/yum.repos.d/
+#   lokaldrive.sources  the file to put in /etc/apt/sources.list.d/ (the key is in it)
+#   index.html          the home page (packaging/github-pages/index.html)
+#
+# It uses the packages in packaging/out, and only them: the repositories hold the last
+# release, and an upgrade needs nothing more. The signature is made in a container
+# (packaging/container/sign-repos.sh).
+#
+# Environment:
+#   REPO_SIGNING_KEY  the armored secret GPG key, without passphrase (a secret of the GitHub
+#                     environment `signing`);
+#   REPO_URL          where the website is served (default: the GitHub Pages of the project);
+#   TEST_KEY=1        sign with a throwaway key instead (the install test of the CI).
+set -o errexit -o nounset -o pipefail
+
+cd "$(dirname "$0")/.."
+# shellcheck source=packaging/container/build-image.sh
+source packaging/container/build-image.sh
+
+url=${REPO_URL:-https://kevin-lot.github.io/lokal-drive}
+if [[ -z "${REPO_SIGNING_KEY:-}" && -z "${TEST_KEY:-}" ]]; then
+  echo "No signing key: set REPO_SIGNING_KEY (or TEST_KEY=1 for a throwaway one)" >&2
+  exit 1
+fi
+for format in deb rpm; do
+  if ! compgen -G "packaging/out/*.$format" >/dev/null; then
+    echo "No $format package in packaging/out: mise run package $format" >&2
+    exit 1
+  fi
+done
+
+image=$(build_image sign-repos BASE="$debian_image")
+# The key goes into the container through the environment, never on a command line.
+"$engine" run --env REPO_SIGNING_KEY --env TEST_KEY --env URL="$url" --rm \
+  --volume "$PWD/packaging:/packaging:Z" "$image" bash /packaging/container/sign-repos.sh
+find packaging/repo -maxdepth 2 -type f | sort

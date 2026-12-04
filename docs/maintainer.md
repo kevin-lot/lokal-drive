@@ -65,7 +65,7 @@ gh aw compile dependencies-github-agentic-workflow
 
 Change `FEDORA_RELEASES` in `mise.toml` and the `test-install` matrix in
 `.github/workflows/ci.yml`. Add the image of the new release, pinned by digest, to
-`fedora_image` in `mise-tasks/package` and to the matrix (see "Update the container images").
+`fedora_image` in `packaging/container/build-image.sh` and to the matrix (see "Update the container images").
 
 ### Accept a security advisory
 
@@ -91,8 +91,8 @@ mise lock --platform linux-x64
 Each container image is pinned by the digest of its index, with its date in a comment, in
 these files:
 
-- `mise-tasks/package`: the images that build the packages (`fedora_image`, `debian_image`);
-- `mise-tasks/repo`: the image that signs the repositories (the signing key goes into it);
+- `packaging/container/build-image.sh`: the images that build the packages (`fedora_image`,
+  `debian_image`). The Debian image also signs the repositories: the signing key goes into it;
 - `.github/workflows/ci.yml`: the images of the `check` and `test-install` jobs.
 
 From time to time, read the digest of each image, then change the digest and the date. For
@@ -109,7 +109,7 @@ mise run package rpm
 ```
 
 ```bash
-TEST_KEY=1 mise run repo
+TEST_KEY=1 mise run sign-repos
 ```
 
 ### Update a GitHub action

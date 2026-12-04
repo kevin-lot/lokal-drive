@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Runs in the build of the images build-deb and build-rpm (their containerfiles). Installs
+# Rust <version> (rustc, cargo and the standard library) from its tarball on
+# static.rust-lang.org. Before it uses the tarball, it checks the signature with the Rust
+# signing key (rust-key.asc, in this folder). There is no rustup and no script from the
+# network: nothing runs before the check.
+#
+#   install-rust.sh <version> <key file>
+set -o errexit -o nounset -o pipefail
+
+version=$1
+key=$2
+# The primary key of "Rust Language (Tag and Release Signing Key)". The key file must hold
+# this key: a change of the file alone does not change the key that is trusted.
+fingerprint=108F66205EAEB0AAA8DD5E1C85AB96E6FA1BE5FE
+name=rust-$version-x86_64-unknown-linux-gnu
+url=https://static.rust-lang.org/dist/$name.tar.xz
+
+work=$(mktemp --directory)
+cd "$work"
+GNUPGHOME="$work/gnupg"
+export GNUPGHOME
+mkdir --mode=700 "$GNUPGHOME"
+
+# `awk -F`: mawk has no long form.
+found=$(gpg --show-keys --with-colons "$key" | awk -F : '$1 == "fpr" { print $10; exit }')
+if [[ $found != "$fingerprint" ]]; then
+  echo "$key does not hold the Rust signing key $fingerprint (found: $found)" >&2
+  exit 1
+fi
+gpg --batch --dearmor --output rust.gpg "$key"
+
+curl --fail --output "$name.tar.xz" --show-error --silent "$url"
+curl --fail --output "$name.tar.xz.asc" --show-error --silent "$url.asc"
+# gpgv trusts only the keys of the keyring that it gets: here, the Rust key alone.
+gpgv --keyring "$work/rust.gpg" "$name.tar.xz.asc" "$name.tar.xz"
+
+tar --extract --file "$name.tar.xz" --xz
+"$name/install.sh" --components=cargo,rustc,rust-std-x86_64-unknown-linux-gnu --prefix=/usr/local
+cd /
+rm --force --recursive "$work"

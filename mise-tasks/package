@@ -1,73 +1,52 @@
 #!/usr/bin/env bash
 #MISE description="Build the rpm or deb packages in a container (podman or docker)"
 #USAGE arg "<format>" help="rpm (Fedora) or deb (Debian, Ubuntu)" { choices "deb" "rpm"; }
-# Builds the packages in containers: no build tools needed on the host. They land in
-# packaging/out/.
 #
-# Fast by default, for trying a change: the build tools live in an image made once (and again
-# when this script changes them), and Cargo's downloads and compiled crates stay in a volume
-# (lokaldrive-build-rpm, lokaldrive-build-deb), so only what changed is compiled again.
+# Builds the packages in containers, into packaging/out. The computer needs no build tools.
+# Each image and the script that runs in it are in packaging/container
+# (build-deb, build-rpm).
 #
-#   CLEAN=1     forgets the Cargo cache first (a build from scratch);
-#   PACKAGE_CACHE=dir: keeps the Cargo cache in dir/rpm or dir/deb instead of a volume (the CI
-#               saves that folder between runs);
-#   FEDORA_RELEASES="44 45": the Fedora releases to build RPMs for (default: mise.toml);
-#   DEBIAN=13: the Debian release of the deb packages (default: the pinned Debian stable).
-# Short forms that have no long form: `command -v`, `sh -s`, rustup's `-y`, `rpmbuild -bb`.
+# After the first build, a build is fast:
+# - the image of each format is built once, and again only after a change;
+# - Cargo keeps its downloads and the compiled crates in a volume
+#   (lokaldrive-build-<format>): only what changed compiles again.
+#
+# Environment:
+#   CLEAN=1            delete the Cargo cache first: a build from zero.
+#   DEBIAN=13          build the deb packages on this Debian release. Its tag is not pinned:
+#                      for a test only.
+#   FEDORA_RELEASES    the Fedora releases that get RPMs (from mise.toml).
+#   PACKAGE_CACHE=dir  keep the Cargo cache in dir/<format>, not in a volume (the CI saves this
+#                      folder between the runs).
 set -o errexit -o nounset -o pipefail
 
 cd "$(dirname "$0")/.."
-# podman, else docker.
-engine=$(command -v podman docker | head --lines=1)
-# The Rust of mise.toml, as everywhere else: a new version makes new build images.
+# shellcheck source=packaging/container/build-image.sh
+source packaging/container/build-image.sh
+
+out=packaging/out
+# The Rust version of mise.toml. A new version makes new images.
 rust=$(mise config get --file mise.toml tools.rust.version)
-# The cargo-deb release used for the deb packages, and the SHA-256 of its package.
-cargo_deb=3.8.0
-cargo_deb_sha256=c6bd0a4affaa232814cc615b2597457f1d44fdfe1c8ebd643f3a491a1f244040
-# The base images, pinned by digest: the packages that the users install are built in them, and
-# a tag can move (docs/maintainer.md, "Update the container images").
-declare -A fedora_image=(
-  [44]=registry.fedoraproject.org/fedora:44@sha256:d317f1db22b7782036867979e7333f58c81d46a3d9a5ca8e07812118b3373709 # 2026-12-03
-  [45]=registry.fedoraproject.org/fedora:45@sha256:e61010c2e5b14f0805903f20f7f91d336c1a9fd9ecd064b9bc0821a4f2e968e3 # 2026-12-03
-)
-debian_image=docker.io/library/debian:stable@sha256:a32b8984739287d78c4783b0825bdaaad187d157b16a98e0c0c5e5f2675d81fa # 2026-11-23
-# DEBIAN=13 takes the tag of that release instead: not pinned, for a try only.
+# The version of this build, from the last git tag: <version>-<release>.
+build=$(mise-tasks/version)
+version=${build%%-*}
 if [[ -n "${DEBIAN:-}" ]]; then
   debian_image=docker.io/library/debian:$DEBIAN
 fi
-out=packaging/out
-mkdir --parents "$out"
 
-# This build's version, from the last git tag (mise-tasks/version): <version>-<release>.
-build=$(mise-tasks/version)
-version=${build%%-*}
-release=${build#*-}
-echo "Building $build" >&2
-
-# The working tree (committed or not), without build outputs. Only this one: a tarball of
-# another version left in packaging/out would be unpacked too.
-rm --force "$out"/lokaldrive-*.tar.gz
-tarball="$out/lokaldrive-$version.tar.gz"
-tar --create --exclude=./.package-cache --exclude=./packaging/out --exclude=./packaging/repo \
-  --exclude=./target --exclude=.git --file "$tarball" --gzip \
-  --transform "s,^\.,lokaldrive-$version," .
-
-# Builds the image described on stdin once, named after its content: a change makes a new one.
-builder() {
-  local name=$1 recipe tag
-  recipe=$(cat)
-  tag="lokaldrive-builder-$name:$(printf '%s' "$recipe" | sha256sum | cut --characters=1-12)"
-  if ! "$engine" image inspect "$tag" >/dev/null 2>&1; then
-    echo "Preparing the $name build image (once)…" >&2
-    printf '%s\n' "$recipe" | "$engine" build --quiet --tag "$tag" - >/dev/null
-  fi
-  echo "$tag"
+# Runs packaging/container/<script> in <image>, with the Cargo cache <cache>.
+build_in() {
+  local cache=$1 image=$2 script=$3
+  "$engine" run --env CARGO_HOME=/cache/cargo --env CARGO_TARGET_DIR=/cache/target \
+    --env LOKALDRIVE_BUILD="$build" --rm --volume "$(cargo_cache "$cache"):/cache:Z" \
+    --volume "$PWD/packaging:/packaging:Z" "$image" bash "/packaging/container/$script"
 }
 
-# The Cargo cache of a format, emptied first with CLEAN=1.
-cache() {
+# Prints the Cargo cache <name>: a folder of PACKAGE_CACHE, else a volume. CLEAN=1 empties it.
+cargo_cache() {
+  local name=$1
   if [[ -n "${PACKAGE_CACHE:-}" ]]; then
-    local dir="$PACKAGE_CACHE/$1"
+    local dir="$PACKAGE_CACHE/$name"
     if [[ -n "${CLEAN:-}" ]]; then
       rm --force --recursive "$dir"
     fi
@@ -75,83 +54,45 @@ cache() {
     realpath "$dir"
     return
   fi
-  local volume="lokaldrive-build-$1"
+  local volume="lokaldrive-build-$name"
   if [[ -n "${CLEAN:-}" ]]; then
     "$engine" volume rm --force "$volume" >/dev/null 2>&1 || true
   fi
   echo "$volume"
 }
 
-# One set of RPMs for each Fedora release (`.fc45`…): each links to the libraries of its release.
-rpm_for() {
-  local fedora=$1 image base
-  base=${fedora_image[$fedora]:?no pinned image for Fedora $fedora: add it at the top of mise-tasks/package}
-  image=$(builder "rpm-$fedora" <<EOF
-FROM $base
-RUN dnf --assumeyes --quiet install gcc gtk4-devel libadwaita-devel rpm-build systemd-rpm-macros \
-  && dnf clean all
-RUN curl --fail --show-error --silent https://sh.rustup.rs | sh -s -- --default-toolchain $rust \
-  --profile minimal --quiet -y
-ENV PATH=/root/.cargo/bin:\$PATH
-EOF
-  )
-  "$engine" run --env CARGO_HOME=/cache/cargo --env CARGO_TARGET_DIR=/cache/target \
-    --env LOKALDRIVE_BUILD="$build" --rm --volume "$(cache "rpm-$fedora"):/cache:Z" \
-    --volume "$PWD/packaging:/packaging:Z" "$image" bash -o errexit -o nounset -o pipefail -c "
-    mkdir --parents ~/rpmbuild/SOURCES
-    cp /packaging/out/lokaldrive-$version.tar.gz ~/rpmbuild/SOURCES/
-    rpmbuild -bb --define 'lokaldrive_release $release' --define 'lokaldrive_version $version' \
-      /packaging/rpm/lokaldrive.spec
-    cp ~/rpmbuild/RPMS/*/*.rpm /packaging/out/"
-}
+echo "Building $build" >&2
+mkdir --parents "$out"
+
+# The sources: the working tree (committed or not), without the build outputs. First delete
+# the tarballs of other versions: the build would also unpack them.
+rm --force "$out"/lokaldrive-*.tar.gz
+tar --create --exclude=./.package-cache --exclude=./packaging/out --exclude=./packaging/repo \
+  --exclude=./target --exclude=.git --file "$out/lokaldrive-$version.tar.gz" --gzip \
+  --transform "s,^\.,lokaldrive-$version," .
 
 case "${usage_format:?}" in
+deb)
+  rm --force "$out"/*.deb
+  image=$(build_image build-deb BASE="$debian_image" RUST="$rust")
+  build_in deb "$image" build-deb.sh
+  ;;
 rpm)
   rm --force "$out"/*.rpm
+  # One set of RPMs for each Fedora release (`.fc45`): each links to the libraries of its
+  # release.
   for fedora in ${FEDORA_RELEASES:?}; do
-    rpm_for "$fedora"
+    base=${fedora_image[$fedora]:-}
+    if [[ -z "$base" ]]; then
+      echo "No pinned image for Fedora $fedora: add it to packaging/container/build-image.sh" >&2
+      exit 1
+    fi
+    image=$(build_image build-rpm BASE="$base" RUST="$rust")
+    build_in "rpm-$fedora" "$image" build-rpm.sh
   done
   ;;
-deb)
-  image=$(builder deb <<EOF
-FROM $debian_image
-RUN apt-get --quiet=2 update && apt-get --quiet=2 install --yes build-essential ca-certificates \
-  curl libadwaita-1-dev libgtk-4-dev pkg-config >/dev/null && rm --force --recursive \
-  /var/lib/apt/lists/*
-RUN curl --fail --show-error --silent https://sh.rustup.rs | sh -s -- --default-toolchain $rust \
-  --profile minimal --quiet -y
-# cargo-deb's own package, rather than compiled: pinned, and checked against its checksum.
-RUN curl --fail --location --output /tmp/cargo-deb.deb --show-error --silent \
-  https://github.com/kornelski/cargo-deb/releases/download/v$cargo_deb/cargo-deb_$cargo_deb-1_amd64.deb \
-  && echo "$cargo_deb_sha256  /tmp/cargo-deb.deb" | sha256sum --check --quiet && apt-get --quiet=2 \
-  install --yes /tmp/cargo-deb.deb >/dev/null && rm /tmp/cargo-deb.deb
-ENV PATH=/root/.cargo/bin:\$PATH
-EOF
-  )
-  # The registry only: the toolchain stays in the image's ~/.cargo. The deb version is this
-  # build's, as for the RPM.
-  # cargo-deb cannot put the version in a dependency: the integrations' `@VERSION@` is
-  # replaced in the copy of the sources by this build's.
-  rm --force "$out"/*.deb
-  # shellcheck disable=SC2016 # $LOKALDRIVE_BUILD is expanded in the container
-  "$engine" run --env CARGO_TARGET_DIR=/cache/target --env LOKALDRIVE_BUILD="$build" \
-    --env TARBALL="${tarball#"$out"/}" --rm --volume "$(cache deb):/cache:Z" \
-    --volume "$PWD/packaging:/packaging:Z" "$image" bash -o errexit -o nounset -o pipefail -c '
-    mkdir --parents /build /cache/registry
-    ln --force --no-dereference --symbolic /cache/registry ~/.cargo/registry
-    tar --directory /build --extract --file "/packaging/out/$TARBALL" --gzip --strip-components=1
-    cd /build
-    sed --in-place "s/@VERSION@/$LOKALDRIVE_BUILD/" crates/lokaldrive/Cargo.toml
-    cargo build --locked --package lokaldrive-gui --release
-    cargo deb --deb-version "$LOKALDRIVE_BUILD" --locked --output /packaging/out/ \
-      --package lokaldrive
-    for variant in nautilus nemo; do
-      cargo deb --deb-version "$LOKALDRIVE_BUILD" --no-build --output /packaging/out/ \
-        --package lokaldrive --variant "$variant"
-    done'
-  ;;
 *)
-  echo "unknown format: $usage_format (rpm or deb)" >&2
+  echo "Unknown format: $usage_format (rpm or deb)" >&2
   exit 2
   ;;
 esac
