@@ -12,7 +12,7 @@
 #   PACKAGE_CACHE=dir: keeps the Cargo cache in dir/rpm or dir/deb instead of a volume (the CI
 #               saves that folder between runs);
 #   FEDORA_RELEASES="44 45": the Fedora releases to build RPMs for (default: mise.toml);
-#   DEBIAN=13: the Debian release of the deb packages (default: Debian stable).
+#   DEBIAN=13: the Debian release of the deb packages (default: the pinned Debian stable).
 # Short forms that have no long form: `command -v`, `sh -s`, rustup's `-y`, `rpmbuild -bb`.
 set -o errexit -o nounset -o pipefail
 
@@ -24,6 +24,17 @@ rust=$(mise config get --file mise.toml tools.rust.version)
 # The cargo-deb release used for the deb packages, and the SHA-256 of its package.
 cargo_deb=3.8.0
 cargo_deb_sha256=c6bd0a4affaa232814cc615b2597457f1d44fdfe1c8ebd643f3a491a1f244040
+# The base images, pinned by digest: the packages that the users install are built in them, and
+# a tag can move (docs/maintainer.md, "Update the container images").
+declare -A fedora_image=(
+  [44]=registry.fedoraproject.org/fedora:44@sha256:d317f1db22b7782036867979e7333f58c81d46a3d9a5ca8e07812118b3373709 # 2026-12-03
+  [45]=registry.fedoraproject.org/fedora:45@sha256:e61010c2e5b14f0805903f20f7f91d336c1a9fd9ecd064b9bc0821a4f2e968e3 # 2026-12-03
+)
+debian_image=docker.io/library/debian:stable@sha256:a32b8984739287d78c4783b0825bdaaad187d157b16a98e0c0c5e5f2675d81fa # 2026-11-23
+# DEBIAN=13 takes the tag of that release instead: not pinned, for a try only.
+if [[ -n "${DEBIAN:-}" ]]; then
+  debian_image=docker.io/library/debian:$DEBIAN
+fi
 out=packaging/out
 mkdir --parents "$out"
 
@@ -73,9 +84,10 @@ cache() {
 
 # One set of RPMs for each Fedora release (`.fc45`…): each links to the libraries of its release.
 rpm_for() {
-  local fedora=$1 image
+  local fedora=$1 image base
+  base=${fedora_image[$fedora]:?no pinned image for Fedora $fedora: add it at the top of mise-tasks/package}
   image=$(builder "rpm-$fedora" <<EOF
-FROM registry.fedoraproject.org/fedora:$fedora
+FROM $base
 RUN dnf --assumeyes --quiet install gcc gtk4-devel libadwaita-devel rpm-build systemd-rpm-macros \
   && dnf clean all
 RUN curl --fail --show-error --silent https://sh.rustup.rs | sh -s -- --default-toolchain $rust \
@@ -102,7 +114,7 @@ rpm)
   ;;
 deb)
   image=$(builder deb <<EOF
-FROM docker.io/library/debian:${DEBIAN:-stable}
+FROM $debian_image
 RUN apt-get --quiet=2 update && apt-get --quiet=2 install --yes build-essential ca-certificates \
   curl libadwaita-1-dev libgtk-4-dev pkg-config >/dev/null && rm --force --recursive \
   /var/lib/apt/lists/*

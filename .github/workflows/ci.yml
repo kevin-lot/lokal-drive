@@ -49,17 +49,17 @@ jobs:
       matrix:
         include:
           - distro: debian-stable
-            image: docker.io/library/debian:stable
+            image: docker.io/library/debian:stable@sha256:a32b8984739287d78c4783b0825bdaaad187d157b16a98e0c0c5e5f2675d81fa # 2026-11-23
             setup: |
               apt-get --quiet=2 update
               apt-get --quiet=2 install --yes build-essential ca-certificates curl git \
                 libadwaita-1-dev libgtk-4-dev python3
           - distro: fedora
-            image: registry.fedoraproject.org/fedora:latest
+            image: registry.fedoraproject.org/fedora:45@sha256:e61010c2e5b14f0805903f20f7f91d336c1a9fd9ecd064b9bc0821a4f2e968e3 # the latest, 2026-12-03
             setup: |
               dnf --assumeyes --quiet install curl gcc git gtk4-devel libadwaita-devel python3
           - distro: ubuntu-24.04
-            image: docker.io/library/ubuntu:24.04
+            image: docker.io/library/ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 # 2026-11-23
             setup: |
               apt-get --quiet=2 update
               apt-get --quiet=2 install --yes build-essential ca-certificates curl git \
@@ -183,13 +183,13 @@ jobs:
         # The Fedora releases: as FEDORA_RELEASES in mise.toml.
         include:
           - distro: debian-stable
-            image: docker.io/library/debian:stable
+            image: docker.io/library/debian:stable@sha256:a32b8984739287d78c4783b0825bdaaad187d157b16a98e0c0c5e5f2675d81fa # 2026-11-23
             setup: |
               apt-get --quiet=2 update
               apt-get --quiet=2 install --yes ca-certificates curl
           - distro: fedora-44
-            image: registry.fedoraproject.org/fedora:44
+            image: registry.fedoraproject.org/fedora:44@sha256:d317f1db22b7782036867979e7333f58c81d46a3d9a5ca8e07812118b3373709 # 2026-12-03
             setup: dnf --assumeyes --quiet install curl
           - distro: fedora-45
-            image: registry.fedoraproject.org/fedora:45
+            image: registry.fedoraproject.org/fedora:45@sha256:e61010c2e5b14f0805903f20f7f91d336c1a9fd9ecd064b9bc0821a4f2e968e3 # 2026-12-03
             setup: dnf --assumeyes --quiet install curl

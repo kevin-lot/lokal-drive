@@ -64,7 +64,8 @@ gh aw compile dependencies-github-agentic-workflow
 ### Add a Fedora release
 
 Change `FEDORA_RELEASES` in `mise.toml` and the `test-install` matrix in
-`.github/workflows/ci.yml`.
+`.github/workflows/ci.yml`. Add the image of the new release, pinned by digest, to
+`fedora_image` in `mise-tasks/package` and to the matrix (see "Update the container images").
 
 ### Accept a security advisory
 
@@ -76,17 +77,27 @@ When an advisory has no fix, add it to `.cargo/audit.toml`, with the reason:
 ignore = ["RUSTSEC-YYYY-NNNN"]
 ```
 
-### Update the image of the signing container
+### Update the container images
 
-`mise-tasks/repo` signs the repositories in a `debian:stable` container, pinned by digest: the
-signing key goes into it. From time to time, read the digest of the new image, then change it
-and the date in `mise-tasks/repo`:
+Each container image is pinned by the digest of its index, with its date in a comment, in
+these files:
+
+- `mise-tasks/package`: the images that build the packages (`fedora_image`, `debian_image`);
+- `mise-tasks/repo`: the image that signs the repositories (the signing key goes into it);
+- `.github/workflows/ci.yml`: the images of the `check` and `test-install` jobs.
+
+From time to time, read the digest of each image, then change the digest and the date. For
+example:
 
 ```bash
-skopeo inspect --raw docker://docker.io/library/debian:stable | sha256sum
+skopeo inspect --raw docker://registry.fedoraproject.org/fedora:45 | sha256sum
 ```
 
-Then make the repositories once with a test key, to check the new image:
+Then build the packages and the repositories once, with a test key:
+
+```bash
+mise run package rpm
+```
 
 ```bash
 TEST_KEY=1 mise run repo
