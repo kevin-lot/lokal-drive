@@ -11,6 +11,8 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-04
+
 ### Changed
 
 - The manual and the home page of the repositories give the fingerprint of the signing key,
