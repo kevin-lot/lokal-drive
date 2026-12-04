@@ -10,11 +10,11 @@ set -o errexit -o nounset -o pipefail
 
 version=$1
 key=$2
-# The primary key of "Rust Language (Tag and Release Signing Key)". The key file must hold
-# this key: a change of the file alone does not change the key that is trusted. The key file
-# comes from https://static.rust-lang.org/rust-key.gpg.ascii. An independent source gives the
-# same fingerprint: SIGNING_KEY_ID in with-rust-key.sh of https://github.com/rust-lang/simpleinfra
-# (the script of the Rust infrastructure team that signs the releases).
+# The primary key of "Rust Language (Tag and Release Signing Key)". Only this key is trusted:
+# a change of the key file alone does not change it. The key file comes from
+# https://static.rust-lang.org/rust-key.gpg.ascii. An independent source gives the same
+# fingerprint: SIGNING_KEY_ID in with-rust-key.sh of https://github.com/rust-lang/simpleinfra,
+# the script of the Rust infrastructure team that signs the release tags with this key.
 fingerprint=108F66205EAEB0AAA8DD5E1C85AB96E6FA1BE5FE
 name=rust-$version-x86_64-unknown-linux-gnu
 url=https://static.rust-lang.org/dist/$name.tar.xz
@@ -25,13 +25,14 @@ GNUPGHOME="$work/gnupg"
 export GNUPGHOME
 mkdir --mode=700 "$GNUPGHOME"
 
-# `awk -F`: mawk has no long form.
-found=$(gpg --show-keys --with-colons "$key" | awk -F : '$1 == "fpr" { print $10; exit }')
-if [[ $found != "$fingerprint" ]]; then
-  echo "$key does not hold the Rust signing key $fingerprint (found: $found)" >&2
+# The keyring of gpgv gets the key with this fingerprint only (and its subkeys). Another key
+# in the key file is never exported, so it is never trusted.
+gpg --batch --import --quiet "$key"
+gpg --batch --export --output rust.gpg "$fingerprint"
+if [[ ! -s rust.gpg ]]; then
+  echo "$key does not hold the Rust signing key $fingerprint" >&2
   exit 1
 fi
-gpg --batch --dearmor --output rust.gpg "$key"
 
 curl --fail --output "$name.tar.xz" --show-error --silent "$url"
 curl --fail --output "$name.tar.xz.asc" --show-error --silent "$url.asc"
