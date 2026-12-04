@@ -17,6 +17,11 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
   took longer than 10 seconds (a large file, a slow disk), the download was cancelled and its
   content deleted. The next read downloaded it again.
 
+### Security
+
+- The build of the packages trusts only the Rust signing key, by its fingerprint. Before, another
+  key added to the key file in the repository was trusted too.
+
 ## [0.2.3] - 2026-12-04
 
 ### Changed
