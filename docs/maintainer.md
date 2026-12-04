@@ -7,9 +7,11 @@ are in [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 - The repository is public. GitHub Pages publishes the dnf and apt repositories on
   https://kevin-lot.github.io/lokal-drive/.
-- `main` accepts changes only through a pull request. Only the admin can create, move or delete
-  a `v*` tag. The admin can bypass these two rules: GitHub then shows "Bypassed rule
-  violations".
+- `main` accepts changes only through a pull request. The pull request must pass the
+  `ci-passed` check of the CI, and its branch must be up to date with `main`. `ci-passed`
+  fails when another job of the CI did not pass: a new job needs no change of the ruleset.
+- Only the admin can create, move or delete a `v*` tag.
+- The admin can bypass these rules: GitHub then shows "Bypassed rule violations".
 - The signing key (`REPO_SIGNING_KEY`) is a secret of the `signing` environment. Only the runs
   from `main` and from the `v*` tags can use this environment.
 - Each Monday, an agent of GitHub Agentic Workflows (GAW) updates the dependencies
@@ -20,7 +22,7 @@ Not done yet:
 
 - The `ANTHROPIC_API_KEY` secret: without it, the agent cannot run.
 - The `GH_AW_CI_TRIGGER_TOKEN` secret: without it, the CI does not run on the pull requests of
-  the agent.
+  the agent, so they never get `ci-passed`. Only the admin can merge them.
 
 ## Tasks
 
