@@ -68,15 +68,21 @@ does not accept uncommitted changes.
 1. On a branch, in [CHANGELOG.md](CHANGELOG.md), move the *Unreleased* part below the new
    version.
 2. Commit, push and open a pull request. Merge it when the CI passes.
-3. On the updated `main`, tag, push the tag and publish:
+3. Tag the commit of this pull request on `main`, not the last commit of `main`: a pull
+   request merged after it is not in the release. Then push the tag and publish from it:
 
    ```bash
-   git switch main
-   git pull --ff-only
-   git tag --annotate --message "Lokal Drive 0.2.0" v0.2.0
+   git fetch origin
+   commit=$(gh pr view <number> --json mergeCommit --jq .mergeCommit.oid)
+   git tag --annotate --message "Lokal Drive 0.2.0" v0.2.0 "$commit"
    git push origin v0.2.0
+   git switch --detach v0.2.0
    mise run release
+   git switch main
    ```
+
+   `mise run release` stops when the tag is not on the commit that adds the section of the
+   version to CHANGELOG.md, or when a change is left under *Unreleased*.
 
 The release starts the Pages workflow. This workflow signs the dnf and apt repositories and
 publishes them on GitHub Pages.
