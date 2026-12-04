@@ -670,6 +670,8 @@ mod tests {
         drive: Arc<FakeDrive>,
         runtime: tokio::runtime::Runtime,
         store: Arc<Mutex<Store>>,
+        /// The last download that `read_all` started for each name: `wait_done` reads its end.
+        transfers: Mutex<HashMap<String, Arc<Transfer>>>,
     }
 
     impl Fixture {
@@ -682,12 +684,17 @@ mod tests {
             let node = self.node(name);
             match self.downloads.open(&node).unwrap() {
                 Content::Downloading { file, transfer } => {
+                    self.transfers
+                        .lock()
+                        .unwrap()
+                        .insert(name.to_owned(), Arc::clone(&transfer.0));
                     transfer.wait_until(node.size).unwrap();
                     let mut out = vec![0; usize::try_from(node.size).unwrap()];
                     file.read_exact_at(&mut out, 0).unwrap();
                     out
                 }
                 Content::Local(mut f) => {
+                    self.transfers.lock().unwrap().remove(name);
                     let mut out = Vec::new();
                     f.read_to_end(&mut out).unwrap();
                     out
@@ -695,13 +702,24 @@ mod tests {
             }
         }
 
-        /// The download commits after its last byte (`sync_data`, then the store): a reader can
-        /// have all the bytes before the content is cached. The deadline only stops a test that
-        /// would wait for ever.
+        /// Waits until the content of `name` is cached. The download commits after its last byte
+        /// (`sync_data`, then the store): a reader can have all the bytes before the content is
+        /// cached. A download that ends without the cache stops the test at once, with its
+        /// reason. The deadline only stops a test that would wait for ever.
         fn wait_done(&self, name: &str) {
             let node = self.node(name);
+            let transfer = self
+                .transfers
+                .lock()
+                .unwrap()
+                .get(name)
+                .cloned()
+                .or_else(|| self.downloads.inflight().get(&node.inode).cloned());
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             while std::time::Instant::now() < deadline {
+                // Read before the store: `run` sends Done after the store update, so Done and
+                // not cached means that the content never landed.
+                let progress = transfer.as_ref().map(|t| t.progress());
                 if self
                     .store
                     .lock()
@@ -712,6 +730,13 @@ mod tests {
                     .is_cached()
                 {
                     return;
+                }
+                match progress {
+                    None | Some(Progress::Running(_)) => {}
+                    Some(Progress::Done) => {
+                        panic!("{name}: the download ended, but its content was not cached")
+                    }
+                    Some(Progress::Failed(e)) => panic!("{name}: the download failed: {e}"),
                 }
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
@@ -971,6 +996,7 @@ mod tests {
             drive,
             runtime,
             store,
+            transfers: Mutex::default(),
         }
     }
 
@@ -1147,5 +1173,19 @@ mod tests {
         );
         // Nothing to wait for: returns at once.
         f.downloads.settle_blocking(&[node.inode]);
+    }
+
+    /// A download cancelled after its last byte: `wait_done` gives the reason at once.
+    #[test]
+    #[should_panic(expected = "a: the download failed: download cancelled")]
+    fn wait_done_reports_why_a_download_did_not_land() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let mut f = fixture(FakeDrive::default(), &[("a", b"aaaaaaaa")], 1 << 20);
+        Arc::get_mut(&mut f.downloads).unwrap().commit_gate = Some(Arc::clone(&gate));
+        assert_eq!(f.read_all("a"), b"aaaaaaaa");
+        // Forgotten without readers: cancelled at once. The gate stays closed, so the commit
+        // cannot win the race.
+        f.downloads.discard(f.node("a").inode).unwrap();
+        f.wait_done("a");
     }
 }
