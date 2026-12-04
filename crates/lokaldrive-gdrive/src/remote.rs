@@ -59,8 +59,10 @@ struct ApiItem {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ChangeList {
+    /// Read one at a time (`read_change`): one change that cannot be read must not stop the
+    /// others, since the poll would get the same page again.
     #[serde(default)]
-    changes: Vec<ApiChange>,
+    changes: Vec<serde_json::Value>,
     new_start_page_token: Option<String>,
     next_page_token: Option<String>,
 }
@@ -195,6 +197,7 @@ impl RemoteDrive for DriveClient {
         let changes = list
             .changes
             .into_iter()
+            .filter_map(read_change)
             // Shared drive changes are out of scope.
             .filter(|c| c.change_type.as_deref().is_none_or(|t| t == "file"))
             .filter_map(|c| match (c.removed, c.file, c.file_id) {
@@ -502,6 +505,23 @@ fn parse_time(value: Option<&str>) -> SystemTime {
         .unwrap_or(UNIX_EPOCH)
 }
 
+/// One change of a page, or `None`, with a warning, when it cannot be read. The next full
+/// resync reads the item again.
+fn read_change(value: serde_json::Value) -> Option<ApiChange> {
+    let file_id = value
+        .get("fileId")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    match serde_json::from_value(value) {
+        Err(e) => {
+            tracing::warn!(file_id, "a change from Drive cannot be read, left out: {e}");
+            None
+        }
+        Ok(change) => Some(change),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -510,6 +530,30 @@ mod tests {
     use url::Url;
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn a_change_that_cannot_be_read_does_not_stop_the_page() {
+        let server = MockServer::start().await;
+        let drive = client(&server).await;
+        Mock::given(path("/drive/v3/changes"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "changes": [
+                    {"changeType": "file", "removed": false, "fileId": "bad",
+                     "file": {"id": "bad", "name": "b", "mimeType": "text/plain",
+                              "size": "not a number"}},
+                    {"changeType": "file", "removed": false, "fileId": "good",
+                     "file": {"id": "good", "name": "g", "mimeType": "text/plain", "size": "3"}}
+                ],
+                "newStartPageToken": "43"
+            })))
+            .mount(&server)
+            .await;
+        // The poll would get the same page again: the other changes of the page must come.
+        let page = drive.changes("42").await.unwrap();
+        assert_eq!(page.changes.len(), 1);
+        assert!(matches!(&page.changes[0], RemoteChange::Changed(i) if i.id == "good"));
+        assert_eq!(page.new_start_page_token.as_deref(), Some("43"));
+    }
 
     #[tokio::test]
     async fn a_range_answered_with_the_whole_file_is_not_served() {
