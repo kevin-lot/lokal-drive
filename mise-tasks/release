@@ -2,7 +2,7 @@
 #MISE description="Publish the tagged commit: build its packages and create its GitHub release"
 set -o errexit -o nounset -o pipefail
 
-# Runs on a commit tagged v<version> (the version: no file holds it), with nothing
+# Runs on the release commit tagged v<version> (the version: no file holds it), with nothing
 # uncommitted, once the tag is pushed. The tests are a step of their own, before the packages,
 # which are built without them. The release notes are the version's section of CHANGELOG.md.
 # Publishing the release starts the Pages workflow, which updates the dnf and apt repositories.
@@ -22,6 +22,30 @@ if [[ -n "$(git status --porcelain)" ]]; then
 fi
 if ! git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
   echo "Tag not on GitHub: git push origin $tag" >&2
+  exit 1
+fi
+
+# The release is the commit that adds the section of this version to CHANGELOG.md, merged on
+# main, and the tag is on it. A pull request merged after it is not in the release. A pull
+# request merged before it must have its line in the section, not under Unreleased.
+git fetch --quiet origin main
+if ! git merge-base --is-ancestor HEAD origin/main; then
+  echo "$tag is not on origin/main: merge the pull request of the release first" >&2
+  exit 1
+fi
+release_commit=$(git log --format=%H -S "## [$version]" -- CHANGELOG.md | tail --lines=1)
+if [[ $release_commit != "$(git rev-parse HEAD)" ]]; then
+  echo "$tag must be on the commit that adds \"## [$version]\" to CHANGELOG.md:" \
+    "${release_commit:-none}" >&2
+  exit 1
+fi
+unreleased=$(awk '
+  $0 == "## [Unreleased]" { found = 1; next }
+  found && /^## \[/ { exit }
+  found && NF { print }
+' CHANGELOG.md)
+if [[ -n $unreleased ]]; then
+  echo "CHANGELOG.md has changes under Unreleased: move them to [$version]" >&2
   exit 1
 fi
 
