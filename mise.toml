@@ -5,7 +5,7 @@
 # CI tests it with the python3 of each distribution (mise run check).
 [env]
 # The Fedora releases that get RPMs (`mise run package rpm`): the supported ones. Change it at
-# each Fedora release, with the test-install matrix of .github/workflows/ci.yml.
+# each Fedora release, with the package and test-install matrices of .github/workflows/ci.yml.
 FEDORA_RELEASES = "44 45"
 
 [tools]
