@@ -11,6 +11,12 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 
 ## [Unreleased]
 
+### Fixed
+
+- A file read to the end and then closed could lose its download: when the write to the disk
+  took longer than 10 seconds (a large file, a slow disk), the download was cancelled and its
+  content deleted. The next read downloaded it again.
+
 ## [0.2.3] - 2026-12-04
 
 ### Changed

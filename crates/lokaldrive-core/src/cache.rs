@@ -57,6 +57,9 @@ pub enum Content {
 /// Downloads and caches file contents.
 pub struct Downloads<R> {
     cancel_grace: Duration,
+    /// Tests: holds a download between its last byte and its commit.
+    #[cfg(test)]
+    commit_gate: Option<Arc<tokio::sync::Semaphore>>,
     dir: PathBuf,
     editors: Arc<Editors>,
     handle: Handle,
@@ -225,6 +228,8 @@ impl<R: RemoteDrive> Downloads<R> {
         }
         Ok(Self {
             cancel_grace: DEFAULT_CANCEL_GRACE,
+            #[cfg(test)]
+            commit_gate: None,
             dir,
             editors: Arc::default(),
             handle,
@@ -328,6 +333,7 @@ impl<R: RemoteDrive> Downloads<R> {
     async fn fetch(
         &self,
         node: &Node,
+        transfer: &Transfer,
         tx: &watch::Sender<Progress>,
         mut writer: File,
     ) -> Result<u64, String> {
@@ -344,6 +350,13 @@ impl<R: RemoteDrive> Downloads<R> {
             .download(&node.file_id, &mut sink)
             .await
             .map_err(|e| e.message)?;
+        // All the bytes are here: the readers can leave. Only the commit is left (`sync_data`
+        // can take seconds for a large file), and a cancel now would throw the content away.
+        transfer.keep.store(true, Ordering::SeqCst);
+        #[cfg(test)]
+        if let Some(gate) = &self.commit_gate {
+            let _permit = gate.acquire().await;
+        }
         // The rename must never expose a blob whose data is not on disk.
         writer.sync_data().map_err(|e| e.to_string())?;
         if let Some(expected) = &node.md5 {
@@ -377,7 +390,7 @@ impl<R: RemoteDrive> Downloads<R> {
         writer: File,
     ) {
         let result = tokio::select! {
-            result = self.fetch(&node, &tx, writer) => result,
+            result = self.fetch(&node, &transfer, &tx, writer) => result,
             () = transfer.cancel.notified() => Err(CANCELLED.to_owned()),
         };
         let mut inflight = self.inflight();
@@ -552,7 +565,8 @@ pub struct Transfer {
     handle: Handle,
     inflight: Weak<Inflight>,
     inode: Inode,
-    /// Downloaded for a pinned file: never cancelled for lack of readers.
+    /// Never cancelled for lack of readers: a pinned file, a settling file, or a download that
+    /// has all its bytes.
     keep: AtomicBool,
     part_path: PathBuf,
     progress: watch::Receiver<Progress>,
@@ -766,6 +780,19 @@ mod tests {
             let current = f.store.lock().unwrap().get(node.inode).unwrap().unwrap();
             assert!(!current.is_cached(), "{}", node.name);
         }
+    }
+
+    #[test]
+    fn a_download_with_all_its_bytes_survives_a_slow_commit() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let mut f = fixture(FakeDrive::default(), &[("a", b"aaaaaaaa")], 1 << 20);
+        Arc::get_mut(&mut f.downloads).unwrap().commit_gate = Some(Arc::clone(&gate));
+        // The reader gets all the bytes and leaves; the commit (`sync_data`) is still running
+        // after the grace period.
+        assert_eq!(f.read_all("a"), b"aaaaaaaa");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        gate.add_permits(1);
+        f.wait_done("a");
     }
 
     #[test]
