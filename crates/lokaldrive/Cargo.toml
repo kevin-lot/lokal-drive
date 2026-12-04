@@ -14,7 +14,7 @@ anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
 fuser = "0.19"
 futures-util = { version = "0.3", default-features = false }
-humantime = "2"
+jiff = "1"
 ksni = { version = "0.3", default-features = false, features = ["tokio"] }
 lokaldrive-core = { path = "../lokaldrive-core" }
 lokaldrive-fs = { path = "../lokaldrive-fs" }

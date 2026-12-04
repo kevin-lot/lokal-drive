@@ -12,7 +12,7 @@ workspace = true
 base64 = "0.23"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.4"
-humantime = "2"
+jiff = "1"
 keyring-core = "1"
 lokaldrive-core = { path = "../lokaldrive-core" }
 reqwest = { version = "0.13", default-features = false, features = ["form", "http2", "json", "query", "rustls", "stream"] }

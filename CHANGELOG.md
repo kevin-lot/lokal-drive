@@ -65,6 +65,9 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
   tries it again.
 - A change from Drive that could not be read (a broken field) stopped the whole page of changes,
   at each check. Such a change is now left out, with a warning in the log.
+- The durations of `config.toml` (`poll_interval`, `full_resync_interval`) are read by jiff
+  instead of humantime, an unmaintained library: `15s`, `1h 30m`, `24h`, `1d` and `1w` keep
+  their meaning; months and years, which have no fixed length, are now refused.
 - After a login, the icon in the system tray did not show: the service started before the
   tray of the desktop (on GNOME, the AppIndicator extension) and did not try again. The icon
   now waits for the tray and shows when it is ready.

@@ -160,8 +160,10 @@ fn ago(unix_secs: Option<u64>) -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let elapsed = std::time::Duration::from_secs(now.saturating_sub(secs));
-    format!("{} ago", humantime::format_duration(elapsed))
+    let elapsed = jiff::SignedDuration::from_secs(
+        i64::try_from(now.saturating_sub(secs)).unwrap_or(i64::MAX),
+    );
+    format!("{elapsed:#} ago")
 }
 
 async fn authenticated_client() -> Result<DriveClient> {
@@ -691,6 +693,20 @@ fn validated_client(client_id: &str, client_secret: &str) -> Result<ClientCreden
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn durations_ago_read_as_before() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        assert!(
+            ago(Some(now - 3723)).starts_with("1h 2m "),
+            "{}",
+            ago(Some(now - 3723))
+        );
+        assert_eq!(ago(None), "never");
+    }
 
     fn entry(mime: &str, name: &str, size: Option<u64>) -> DriveFile {
         DriveFile {

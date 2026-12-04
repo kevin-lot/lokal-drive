@@ -45,13 +45,12 @@ impl Config {
     }
 
     pub fn full_resync_interval(&self) -> Result<Duration> {
-        let interval =
-            humantime::parse_duration(&self.full_resync_interval).with_context(|| {
-                format!(
-                    "invalid full_resync_interval {:?}",
-                    self.full_resync_interval
-                )
-            })?;
+        let interval = parse_duration(&self.full_resync_interval).with_context(|| {
+            format!(
+                "invalid full_resync_interval {:?}",
+                self.full_resync_interval
+            )
+        })?;
         if interval < Duration::from_secs(3600) {
             bail!("full_resync_interval must be at least 1h");
         }
@@ -79,7 +78,7 @@ impl Config {
     }
 
     pub fn poll_interval(&self) -> Result<Duration> {
-        let interval = humantime::parse_duration(&self.poll_interval)
+        let interval = parse_duration(&self.poll_interval)
             .with_context(|| format!("invalid poll_interval {:?}", self.poll_interval))?;
         if interval < Duration::from_secs(5) {
             bail!("poll_interval must be at least 5s");
@@ -192,6 +191,14 @@ fn expand_home(path: &str) -> Result<PathBuf> {
     })
 }
 
+/// A duration of `config.toml` (`15s`, `1h 30m`, `1d`), with a day of 24 hours. Months and
+/// years have no fixed length: they are refused.
+fn parse_duration(text: &str) -> Result<Duration> {
+    let span: jiff::Span = text.trim().parse()?;
+    let duration = span.to_duration(jiff::SpanRelativeTo::days_are_24_hours())?;
+    Ok(Duration::try_from(duration)?)
+}
+
 /// 1024 for `KiB`, `MiB`…; 1000 for `K`, `M`…
 fn unit_base(binary: bool) -> u64 {
     if binary {
@@ -211,6 +218,30 @@ fn xdg(fallback: &str, var: &str) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn durations_keep_the_meaning_they_had() {
+        // The forms that humantime read, with the same values.
+        for (text, secs) in [
+            ("15s", 15),
+            ("10 sec", 10),
+            ("90 seconds", 90),
+            ("5m", 300),
+            ("5min", 300),
+            ("1h30m", 5400),
+            ("1h 30m", 5400),
+            ("24h", 86_400),
+            ("12 hours", 43_200),
+            ("1d", 86_400),
+            ("2 days", 172_800),
+            ("1w", 604_800),
+        ] {
+            assert_eq!(parse_duration(text).unwrap().as_secs(), secs, "{text}");
+        }
+        for text in ["1 month", "-5s", "soon", ""] {
+            assert!(parse_duration(text).is_err(), "{text}");
+        }
+    }
 
     #[test]
     fn missing_file_means_defaults() {

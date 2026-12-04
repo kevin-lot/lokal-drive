@@ -262,8 +262,8 @@ impl RemoteDrive for DriveClient {
                 async move {
                     let q = format!(
                         "trashed = false and modifiedTime >= '{}' and modifiedTime < '{}'",
-                        humantime::format_rfc3339_millis(window.from),
-                        humantime::format_rfc3339_millis(window.to),
+                        rfc3339_millis(window.from),
+                        rfc3339_millis(window.to),
                     );
                     let mut query = vec![
                         ("q", q.as_str()),
@@ -501,7 +501,8 @@ fn check_file_id(file_id: &str) -> Result<(), RemoteError> {
 /// Parses Drive's RFC 3339 timestamps (`2026-11-30T14:05:09.123Z`).
 fn parse_time(value: Option<&str>) -> SystemTime {
     value
-        .and_then(|v| humantime::parse_rfc3339(v).ok())
+        .and_then(|v| v.parse::<jiff::Timestamp>().ok())
+        .and_then(|t| SystemTime::try_from(t).ok())
         .unwrap_or(UNIX_EPOCH)
 }
 
@@ -520,6 +521,12 @@ fn read_change(value: serde_json::Value) -> Option<ApiChange> {
         }
         Ok(change) => Some(change),
     }
+}
+
+/// `time` as Drive's queries write it: RFC 3339 in UTC, with milliseconds.
+fn rfc3339_millis(time: SystemTime) -> String {
+    let timestamp = jiff::Timestamp::try_from(time).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
+    format!("{timestamp:.3}")
 }
 
 #[cfg(test)]
@@ -772,6 +779,9 @@ mod tests {
         assert_eq!(since.subsec_millis(), 123);
         assert_eq!(parse_time(Some("garbage")), UNIX_EPOCH);
         assert_eq!(parse_time(None), UNIX_EPOCH);
+        // The format of the queries, as humantime wrote it: always 3 decimals, `Z`.
+        assert_eq!(rfc3339_millis(t), "2026-11-30T14:05:09.123Z");
+        assert_eq!(rfc3339_millis(UNIX_EPOCH), "1970-01-01T00:00:00.000Z");
     }
 
     #[tokio::test]
