@@ -77,6 +77,15 @@ When an advisory has no fix, add it to `.cargo/audit.toml`, with the reason:
 ignore = ["RUSTSEC-YYYY-NNNN"]
 ```
 
+### Change the version of a tool
+
+The dependency agent updates the tools of `mise.toml` each Monday. To change a version by hand,
+change it in `mise.toml`, then write its checksums into `mise.lock`, and commit the two files:
+
+```bash
+mise lock --platform linux-x64
+```
+
 ### Update the container images
 
 Each container image is pinned by the digest of its index, with its date in a comment, in

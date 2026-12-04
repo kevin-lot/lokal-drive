@@ -71,6 +71,7 @@ tools:
     - "cargo update:*"
     - "mise install"
     - "mise latest:*"
+    - "mise lock --platform linux-x64"
     - "mise run audit"
     - "mise run check"
   edit:
@@ -87,8 +88,9 @@ Read CLAUDE.md first and follow it. Your branch is `deps/github-agentic-workflow
    - If there is none, run `git checkout -B deps/github-agentic-workflow origin/main`.
 2. For each tool in the [tools] of mise.toml, run `mise latest <tool>`. If this version is newer
    than the version in mise.toml, change it there (for rust, also `rust-version` in Cargo.toml:
-   major.minor only). Run `mise install`, then `mise run check` until it passes (new lints).
-   Commit each tool with the message "build(deps): <tool> <version>".
+   major.minor only). Run `mise lock --platform linux-x64` (the checksums of mise.lock), then
+   `mise install`, then `mise run check` until it passes (new lints). Commit each tool, with
+   mise.toml and mise.lock, with the message "build(deps): <tool> <version>".
 3. Run `cargo update`. If Cargo.lock changes, run `mise run check`. When it passes, commit with
    the message "build(deps): update the dependencies to their compatible versions".
 4. Run `cargo update --dry-run --verbose`. Each line "Unchanged <crate> … (available: …)" whose
