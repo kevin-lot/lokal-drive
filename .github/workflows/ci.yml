@@ -21,6 +21,28 @@ permissions:
   contents: read
 
 jobs:
+  # The RustSec advisories of the crates in Cargo.lock (mise run audit). A new vulnerability
+  # makes the CI red: update the crate, or accept the advisory in .cargo/audit.toml with the
+  # reason (docs/maintainer.md). The dependency agent looks for them each Monday.
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Installs cargo-audit and the Rust of mise.toml, and keeps them in its cache.
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+      # The RustSec database, a git clone: each run gets the last copy and fetches only the new
+      # advisories. The key changes at each run, so that the new copy is saved.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: advisory-db-${{ github.run_id }}
+          path: ~/.cargo/advisory-db
+          restore-keys: advisory-db-
+      - name: Audit
+        run: mise run audit
+    timeout-minutes: 10
+
   # Format, lint (clippy), tests (the extension too) on each target distribution,
   # with the Rust of mise.toml; nothing to ship.
   check:
@@ -68,6 +90,52 @@ jobs:
               apt-get --quiet=2 install --yes build-essential ca-certificates curl git \
                 libadwaita-1-dev libgtk-4-dev python3
 
+  # The installable packages, one job for each format and Fedora release. They start with the
+  # checks, not after them: ci-passed waits for all.
+  package:
+    name: package (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    steps:
+      # The whole history, tags included: the version is the last tag (git describe).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # Tasks only: the packages are built in a container, with the Rust of mise.toml.
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          install: false
+      # The Cargo cache of the build container (downloads, compiled crates), kept between runs.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: package-${{ matrix.name }}-${{ hashFiles('Cargo.lock', 'mise.toml') }}
+          path: .package-cache
+          restore-keys: package-${{ matrix.name }}-
+      - name: Package ${{ matrix.name }}
+        # Packages only: the check jobs run the tests.
+        env:
+          FEDORA: ${{ matrix.fedora }}
+          MISE_TASK_RUN_AUTO_INSTALL: false
+          PACKAGE_CACHE: .package-cache
+        run: mise run package ${{ matrix.format }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.name }}
+          path: packaging/out/*.${{ matrix.format }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # One job for each Fedora release: as FEDORA_RELEASES in mise.toml.
+        include:
+          - format: deb
+            name: deb
+          - fedora: 44
+            format: rpm
+            name: rpm-44
+          - fedora: 45
+            format: rpm
+            name: rpm-45
+
   # Real FUSE mounts and the whole daemon: needs /dev/fuse, available on the GitHub runner itself.
   test-fuse:
     runs-on: ubuntu-latest
@@ -92,40 +160,6 @@ jobs:
           restore-keys: cargo-test-fuse-
       - name: Mount tests
         run: mise run test-fuse
-
-  # The installable packages, built only once every check above passed.
-  package:
-    needs: [check, test-fuse]
-    runs-on: ubuntu-latest
-    steps:
-      # The whole history, tags included: the version is the last tag (git describe).
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      # Tasks only: the packages are built in a container, with the Rust of mise.toml.
-      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
-        with:
-          install: false
-      # The Cargo cache of the build container (downloads, compiled crates), kept between runs.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          key: package-${{ matrix.format }}-${{ hashFiles('Cargo.lock', 'mise.toml') }}
-          path: .package-cache
-          restore-keys: package-${{ matrix.format }}-
-      - name: Package ${{ matrix.format }}
-        # Packages only: the check jobs above ran the tests.
-        env:
-          MISE_TASK_RUN_AUTO_INSTALL: false
-          PACKAGE_CACHE: .package-cache
-        run: mise run package ${{ matrix.format }}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: package-${{ matrix.format }}
-          path: packaging/out/*.${{ matrix.format }}
-    strategy:
-      matrix:
-        format: [deb, rpm]
 
   # The dnf and apt repositories of the packages, signed with a throwaway key: the Pages
   # workflow builds the same with the real one, on each release.
@@ -196,3 +230,22 @@ jobs:
           - distro: fedora-45
             image: registry.fedoraproject.org/fedora:45@sha256:e61010c2e5b14f0805903f20f7f91d336c1a9fd9ecd064b9bc0821a4f2e968e3 # 2026-12-03
             setup: dnf --assumeyes --quiet install curl
+
+  # The only check that the ruleset of main needs. It fails when a job before it did not pass
+  # (failure, cancelled or skipped): so a new job needs no change of the ruleset. It runs
+  # always: a skipped required check would count as a pass.
+  ci-passed:
+    if: always()
+    needs: [audit, check, package, sign-repos, test-fuse, test-install]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: $RESULTS"
+          for result in $RESULTS; do
+            if [[ $result != success ]]; then
+              exit 1
+            fi
+          done

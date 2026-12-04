@@ -15,6 +15,8 @@
 #   CLEAN=1            delete the Cargo cache first: a build from zero.
 #   DEBIAN=13          build the deb packages on this Debian release. Its tag is not pinned:
 #                      for a test only.
+#   FEDORA=45          build the RPMs of this Fedora release only (the CI builds each release
+#                      in its own job). It must be one of FEDORA_RELEASES.
 #   FEDORA_RELEASES    the Fedora releases that get RPMs (from mise.toml).
 #   PACKAGE_CACHE=dir  keep the Cargo cache in dir/<format>, not in a volume (the CI saves this
 #                      folder between the runs).
@@ -81,7 +83,15 @@ rpm)
   rm --force "$out"/*.rpm
   # One set of RPMs for each Fedora release (`.fc45`): each links to the libraries of its
   # release.
-  for fedora in ${FEDORA_RELEASES:?}; do
+  releases=${FEDORA_RELEASES:?}
+  if [[ -n "${FEDORA:-}" ]]; then
+    if [[ " $releases " != *" $FEDORA "* ]]; then
+      echo "Fedora $FEDORA is not in FEDORA_RELEASES ($releases)" >&2
+      exit 1
+    fi
+    releases=$FEDORA
+  fi
+  for fedora in $releases; do
     base=${fedora_image[$fedora]:-}
     if [[ -z "$base" ]]; then
       echo "No pinned image for Fedora $fedora: add it to packaging/container/build-image.sh" >&2
