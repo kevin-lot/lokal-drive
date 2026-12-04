@@ -11,6 +11,9 @@ name: CI
 on:
   pull_request:
   push:
+    # main only: a tag or the branch of a pull request has commits that main or
+    # pull_request already checks.
+    branches: [main]
 
 # Read only, whatever the default of the repository: the jobs run the build scripts of the
 # crates.

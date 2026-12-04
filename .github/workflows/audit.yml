@@ -9,6 +9,9 @@ name: Audit
 on:
   pull_request:
   push:
+    # main only: a tag or the branch of a pull request has commits that main or
+    # pull_request already checks.
+    branches: [main]
   workflow_dispatch:
 
 permissions:
