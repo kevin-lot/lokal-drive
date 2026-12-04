@@ -31,7 +31,9 @@ from tracked files.
   its CI logs are public.
 - For each change that the user can see, add a line to CHANGELOG.md, under Unreleased.
 - Make a tag, a push or a release only when the user asks for it.
-- `main` accepts changes only through a pull request. The user (admin) can bypass this rule.
+- `main` accepts changes only through a pull request that passes the `ci-passed` check, with
+  its branch up to date. The user (admin) can bypass these rules.
+- Each job of the CI must be in the `needs` of `ci-passed` (`.github/workflows/ci.yml`).
 - Keep the test hooks (`LOKALDRIVE_TEST_GOOGLE`, `LOKALDRIVE_TEST_CALL_TIMEOUT_MS`) in debug
   builds only.
 - In GitHub Actions, use the official `actions/*` actions. The only other actions are those of
