@@ -11,7 +11,10 @@ set -o errexit -o nounset -o pipefail
 version=$1
 key=$2
 # The primary key of "Rust Language (Tag and Release Signing Key)". The key file must hold
-# this key: a change of the file alone does not change the key that is trusted.
+# this key: a change of the file alone does not change the key that is trusted. The key file
+# comes from https://static.rust-lang.org/rust-key.gpg.ascii. An independent source gives the
+# same fingerprint: SIGNING_KEY_ID in with-rust-key.sh of https://github.com/rust-lang/simpleinfra
+# (the script of the Rust infrastructure team that signs the releases).
 fingerprint=108F66205EAEB0AAA8DD5E1C85AB96E6FA1BE5FE
 name=rust-$version-x86_64-unknown-linux-gnu
 url=https://static.rust-lang.org/dist/$name.tar.xz
