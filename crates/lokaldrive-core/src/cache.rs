@@ -695,8 +695,9 @@ mod tests {
             }
         }
 
-        /// The download commits after its last byte (`sync_data`, then the store): on a busy CI
-        /// runner, this can take more than a second.
+        /// The download commits after its last byte (`sync_data`, then the store): a reader can
+        /// have all the bytes before the content is cached. The deadline only stops a test that
+        /// would wait for ever.
         fn wait_done(&self, name: &str) {
             let node = self.node(name);
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
