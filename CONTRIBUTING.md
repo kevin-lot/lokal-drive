@@ -65,13 +65,16 @@ does not accept uncommitted changes.
 
 ## Release
 
-1. In [CHANGELOG.md](CHANGELOG.md), move the *Unreleased* part below the new version.
-2. Commit.
-3. Tag, push and publish:
+1. On a branch, in [CHANGELOG.md](CHANGELOG.md), move the *Unreleased* part below the new
+   version.
+2. Commit, push and open a pull request. Merge it when the CI passes.
+3. On the updated `main`, tag, push the tag and publish:
 
    ```bash
+   git switch main
+   git pull --ff-only
    git tag --annotate --message "Lokal Drive 0.2.0" v0.2.0
-   git push origin main v0.2.0
+   git push origin v0.2.0
    mise run release
    ```
 
