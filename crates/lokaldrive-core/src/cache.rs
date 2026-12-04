@@ -681,9 +681,12 @@ mod tests {
             }
         }
 
+        /// The download commits after its last byte (`sync_data`, then the store): on a busy CI
+        /// runner, this can take more than a second.
         fn wait_done(&self, name: &str) {
             let node = self.node(name);
-            for _ in 0..200 {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while std::time::Instant::now() < deadline {
                 if self
                     .store
                     .lock()
