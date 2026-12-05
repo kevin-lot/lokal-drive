@@ -1,6 +1,5 @@
-//! Preferences changed from the window (D-Bus `Settings`, `SetSettings`): written to
-//! `config.toml`, keeping its comments and other keys. Limits and intervals apply at once; the
-//! folder and writing need a restart, since the folder is mounted again.
+//! Preferences from the window, written to `config.toml` with its comments and other keys.
+//! Limits and intervals apply at once. The folder and the writing need a restart, for a new mount.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

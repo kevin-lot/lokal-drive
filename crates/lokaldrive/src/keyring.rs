@@ -1,11 +1,5 @@
-//! Where the daemon finds the login, without ever starting a secret service itself.
-//!
-//! At login, the session starts its own secret service (oo7, GNOME Keyring, `KWallet`…) a
-//! moment after this daemon. Asking for it earlier makes D-Bus start whichever one installed an
-//! activation file, possibly not the session's: GNOME Keyring instead of oo7, with another
-//! keyring where the login is missing. So the daemon mounts at once with the local state, and
-//! reads the keyring only once the session's service has appeared, however long it takes.
-//! Machines without a desktop keep the login in a file, read at once.
+//! Finds the login for the daemon. It never starts a secret service, because D-Bus could start
+//! the wrong one. It waits for the service of the session, however long it takes.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};

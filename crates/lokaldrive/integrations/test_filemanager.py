@@ -1,6 +1,5 @@
-# Tests of the Nautilus/Nemo extension, without a file manager: a fake `gi` stands in for
-# nautilus-python, nemo-python and D-Bus. Run by `mise run check`:
-#   python3 -m unittest discover -s crates/lokaldrive/integrations
+# Tests of the extension without a file manager: a fake `gi` replaces the bindings and D-Bus.
+# `mise run check` runs them: python3 -m unittest discover -s crates/lokaldrive/integrations
 
 import importlib
 import os

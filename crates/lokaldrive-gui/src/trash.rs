@@ -225,8 +225,8 @@ impl TrashPage {
     }
 }
 
-/// "Folder · trashed on 20 November 2026" or "12 MB · modified on …" (My Drive does not give
-/// the trashing time).
+/// "Folder · trashed on 20 November 2026" or "12 MB · modified on …".
+/// My Drive does not give the time of the trashing.
 fn details(item: &TrashItem) -> String {
     let size = item.size.map(glib::format_size);
     let what = either(

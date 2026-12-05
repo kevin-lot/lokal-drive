@@ -1,8 +1,5 @@
-//! Checks the order of the Rust code, as CLAUDE.md asks ("Order"): the items of each file,
-//! `impl` block and module, the struct fields, the enum variants, the match arms and the
-//! function arguments. It only reports: it never changes the code.
-//!
-//! Usage: `cargo run --package order-check [FILE…]` (default: the `*.rs` files under `crates/`).
+//! Checks the order of the Rust code (CLAUDE.md, "Order"). It reports, and never changes the code.
+//! Usage: `cargo run --package order-check [FILE…]`. By default: the `*.rs` files under `crates/`.
 
 use std::collections::HashSet;
 use std::path::Path;

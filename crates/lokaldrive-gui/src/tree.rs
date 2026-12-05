@@ -1,9 +1,5 @@
-//! The whole Drive as a tree, with a "Keep on this device" box per item.
-//!
-//! Folders are listed by GTK from the mount, lazily, when expanded. The state of each visible
-//! row is read from the mount's extended attributes, off the main loop (a busy daemon answers
-//! late, and the window must not wait for it), and read again every few seconds so downloads
-//! in progress show up.
+//! The whole Drive as a tree, with a "Keep on this device" box for each item.
+//! Rows read their state from extended attributes off the main loop: a busy daemon is slow.
 
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
@@ -23,8 +19,8 @@ const REFRESH: Duration = Duration::from_secs(2);
 
 type Rows = Rc<Refresher>;
 
-/// One batch at a time: a request during a batch asks for exactly one more after it, however
-/// many came (a daemon that answers slowly must not pile up reads).
+/// One batch at a time: requests during a batch ask for one more batch, however many came.
+/// So a slow daemon does not get a pile of reads.
 #[derive(Default)]
 struct Batches {
     again: Cell<bool>,

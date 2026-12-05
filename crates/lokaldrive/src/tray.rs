@@ -1,6 +1,5 @@
-//! The icon in the system tray (`StatusNotifierItem`): shown by KDE, Cinnamon and others, and
-//! by GNOME with the `AppIndicator` extension. It belongs to the daemon, which always runs: a
-//! click opens the window; the menu opens the window or the folder, and tells the state.
+//! The icon in the system tray (`StatusNotifierItem`). GNOME shows it with `AppIndicator`.
+//! The daemon owns it because the daemon always runs: a click opens the window.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -185,9 +184,8 @@ impl ksni::Tray for Tray {
     }
 }
 
-/// Shows the icon and keeps it up to date. At login, the service often starts before the tray
-/// host of the desktop (on GNOME, the `AppIndicator` extension): the icon then waits for the host
-/// and shows when it comes. Other errors (no session bus) are only logged.
+/// Shows the icon and keeps it up to date. At login, the tray host often starts after the service:
+/// the icon then waits for the host. Other errors, for example no session bus, are only logged.
 pub async fn run(sources: Sources) {
     let tray = Tray {
         fr: french(),
