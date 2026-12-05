@@ -47,6 +47,16 @@ from tracked files.
 - Do not change `dependencies-github-agentic-workflow.lock.yml`. Change its source, the `.md`
   file, then run `gh aw compile dependencies-github-agentic-workflow`.
 
+## Memory
+
+The memory of this project is in `.memory/`, at the root of the main checkout. Git ignores it.
+
+@.memory/MEMORY.md
+
+- Write each memory about this project in `.memory/`, not in the memory of the session.
+- In a worktree, use the `.memory/` of the main checkout: `$(git rev-parse --git-common-dir)/..`.
+- Do not write a memory about this project in the memory of another project.
+
 ## Conventions
 
 - Keep clippy (pedantic) clean.
