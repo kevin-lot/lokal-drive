@@ -5,7 +5,8 @@
 set -o errexit -o nounset -o pipefail
 
 cd "$(dirname "$0")/.."
-out=packaging/out
+out_path=packaging/out
+notes_path="$out_path/release-notes.md"
 
 # Prints the section of <version> in CHANGELOG.md, without its title, up to the next version.
 changelog_section() {
@@ -18,14 +19,14 @@ changelog_section() {
   ' CHANGELOG.md
 }
 
-# Builds the packages, then creates the GitHub release of <tag> with <notes>.
+# Builds the packages, then creates the GitHub release of <tag> with the notes.
 publish() {
-  local notes=$1 packages tag=$2 version=${2#v}
+  local packages tag=$1 version=${1#v}
   mise run check
   mise run package rpm
   mise run package deb
-  mapfile -t packages < <(find "$out" -maxdepth 1 \( -name '*.rpm' -o -name '*.deb' \) | sort)
-  gh release create --latest --notes-file "$notes" --title "Lokal Drive $version" --verify-tag \
+  mapfile -t packages < <(find "$out_path" -maxdepth 1 \( -name '*.rpm' -o -name '*.deb' \) | sort)
+  gh release create --latest --notes-file "$notes_path" --title "Lokal Drive $version" --verify-tag \
     "$tag" "${packages[@]}"
 }
 
@@ -93,21 +94,28 @@ require_release_commit() {
   exit 1
 }
 
+# Writes the section of <version> in CHANGELOG.md to the notes file, or stops if it is empty.
+write_notes() {
+  local version=$1
+  mkdir --parents "$out_path"
+  changelog_section "$version" >"$notes_path"
+  if [[ -s "$notes_path" ]]; then
+    return
+  fi
+  echo "No section [$version] in CHANGELOG.md" >&2
+  exit 1
+}
+
 main() {
-  local notes="$out/release-notes.md" tag version
+  local tag version
   tag=$(release_tag)
   version=${tag#v}
   require_clean_tree
   require_pushed_tag "$tag"
   require_release_commit "$tag"
   require_empty_unreleased "$version"
-  mkdir --parents "$out"
-  changelog_section "$version" >"$notes"
-  if [[ ! -s "$notes" ]]; then
-    echo "No section [$version] in CHANGELOG.md" >&2
-    exit 1
-  fi
-  publish "$notes" "$tag"
+  write_notes "$version"
+  publish "$tag"
 }
 
 main "$@"
