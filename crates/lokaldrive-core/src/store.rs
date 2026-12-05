@@ -802,7 +802,7 @@ impl Store {
     }
 
     /// Atomic save (`rename(temp, target)`): `source` takes the place and the Drive ID of `target`.
-    /// So its content becomes a new version, with the history and the sharing of the file.
+    /// Its content becomes a new version of the file. A `source` on Drive goes to the trash.
     pub fn replace_content(&mut self, source: Inode, target: Inode) -> Result<()> {
         let tx = self.conn.transaction()?;
         let get = |inode: Inode| {

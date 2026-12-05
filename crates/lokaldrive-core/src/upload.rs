@@ -47,8 +47,8 @@ pub struct Uploader<R> {
 }
 
 impl<R: RemoteDrive> Uploader<R> {
-    /// Lets the next pass send up to `count` deletions over the safety limit, as the user saw them.
-    /// More deletions need a new confirmation (`lokaldrive resume --confirm`).
+    /// Lets the next pass send up to `count` deletions over the safety limit. `count` is the number
+    /// that the user saw: more deletions need a new confirmation (`lokaldrive resume --confirm`).
     pub fn confirm_deletions(&self, count: usize) {
         self.deletions_confirmed.store(count, Ordering::SeqCst);
         self.wake();
@@ -264,7 +264,7 @@ impl<R: RemoteDrive> Uploader<R> {
         Ok(())
     }
 
-    /// Time until the last pending write is idle. A cap stops a busy file from holding the others.
+    /// Time until the last pending write is idle. A cap stops a busy file from delaying the others.
     /// `None` when nothing waits for an upload.
     fn settle_delay(&self) -> Option<Duration> {
         let last_ms = self.store().last_pending_write().ok()??;

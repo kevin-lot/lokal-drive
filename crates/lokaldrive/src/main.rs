@@ -456,7 +456,7 @@ fn print_report(report: &install::Report) {
 }
 
 /// `text` that is safe to print in a terminal. A Drive name is text from other people.
-/// Its control characters could act on the terminal or hide the real extension: print escapes.
+/// Its control characters could act on the terminal or hide the extension. They become escapes.
 fn printable(text: &str) -> String {
     text.chars()
         .map(|c| match c {

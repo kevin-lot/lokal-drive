@@ -44,6 +44,18 @@ volume keeps the Cargo downloads and the compiled crates. These variables change
 | `REPO_URL` | `sign-repos` | The address of the website. By default: the GitHub Pages of the project. |
 | `TEST_KEY=1` | `sign-repos` | Signs with a throwaway key. The install test of the CI uses it. |
 
+`mise run sign-repos` makes the website of the repositories in `packaging/repo`. The Pages
+workflow publishes it at each release:
+
+| Path | Contents |
+|---|---|
+| `deb/` | The deb packages and their flat index. `InRelease` is signed. |
+| `index.html` | The home page (`packaging/github-pages/index.html`). |
+| `lokaldrive.asc` | The public signing key. |
+| `lokaldrive.repo` | The file for `/etc/yum.repos.d/`. |
+| `lokaldrive.sources` | The file for `/etc/apt/sources.list.d/`. It contains the key. |
+| `rpm/<release>/` | The RPMs of a Fedora release and their index, all signed. |
+
 ## From source
 
 You need the Rust of `mise.toml`, `fuse3`, GTK 4.14 or later and libadwaita 1.5 or later. You
@@ -71,7 +83,8 @@ as any other. The CI runs on it.
 ## Version
 
 The version is the last git tag `v<version>`. No file contains it. `mise run version` shows
-it. Three commits after `v0.1.0`, a build has the version `0.1.0-1.3.gabc1234`.
+it. On the tag `v0.1.0`, a build has the version `0.1.0-1`. Three commits after the tag, it has the
+version `0.1.0-1.3.gabc1234`.
 
 A local build with uncommitted changes also gets the time of the build:
 `0.1.0-1.3.gabc1234.dirty.202612021430`. Each new try then installs over the last one. The CI

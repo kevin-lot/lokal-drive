@@ -418,8 +418,8 @@ fn is_mounted(mountinfo: &str, path: &Path) -> bool {
     mount_type(mountinfo, path).is_some_and(|t| t.starts_with("fuse"))
 }
 
-/// Whether `path` is still a Lokal Drive mount, left by a daemon that died: we hold the D-Bus name.
-/// The mount table decides, because the root can still answer `stat` from the kernel cache.
+/// Whether `path` is still a Lokal Drive mount. The caller holds the D-Bus name, so a dead daemon
+/// left it. The mount table decides: the root can still answer `stat` from the kernel cache.
 fn left_by_dead_daemon(mountinfo: &str, path: &Path) -> bool {
     mount_type(mountinfo, path) == Some(LOKALDRIVE_FS_TYPE)
 }

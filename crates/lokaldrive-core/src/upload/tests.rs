@@ -220,6 +220,31 @@ async fn a_pending_local_rename_wins_over_a_remote_one() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_atomic_save_from_a_drive_file_trashes_the_source() {
+    let f = fixture().await;
+    f.cache(&["Documents", "a.txt"]).await;
+    let docs = f.inode(&["Documents"]);
+    let a = f.node(&["Documents", "a.txt"]);
+    let source = f.create(NodeKind::File, "b.txt", docs);
+    f.write(b"new content", source);
+    f.uploader.pass().await;
+    let b = f.node(&["Documents", "b.txt"]);
+    f.store
+        .lock()
+        .unwrap()
+        .replace_content(b.inode, a.inode)
+        .unwrap();
+
+    f.uploader.pass().await;
+    assert_eq!(f.drive.content(&a.file_id).unwrap(), b"new content");
+    assert!(
+        f.drive.item(&b.file_id).unwrap().trashed,
+        "the source goes to the Drive trash"
+    );
+    assert_eq!(f.remote_names(&f.docs_id), ["a.txt"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn atomic_saves_update_the_original_file() {
     let f = fixture().await;
     f.cache(&["Documents", "a.txt"]).await;

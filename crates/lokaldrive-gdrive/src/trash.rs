@@ -55,7 +55,7 @@ struct TrashState {
 
 impl DriveClient {
     /// Deletes an item of the trash for ever, without its 30 days. It cannot be undone.
-    /// Only for an item in the trash: `files.delete` would skip the deletion limit (`NotTrashed`).
+    /// It refuses an item outside the trash (`NotTrashed`): `files.delete` would skip the trash.
     pub async fn delete_forever(&self, file_id: &str) -> Result<()> {
         check_id(file_id)?;
         let state = self
