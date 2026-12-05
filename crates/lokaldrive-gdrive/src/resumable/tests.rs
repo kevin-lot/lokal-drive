@@ -179,6 +179,32 @@ async fn a_removed_file_forgets_its_session() {
 }
 
 #[tokio::test]
+async fn a_shorter_file_is_not_a_loss_of_the_network() {
+    let server = MockServer::start().await;
+    let (_dir, source) = source_file();
+    let drive = client(&server).await;
+    // Reads the request until the client stops: wiremock fails on an incomplete body.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let session = Url::parse(&format!(
+        "http://{}/session",
+        listener.local_addr().unwrap()
+    ))
+    .unwrap();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut sink = Vec::new();
+        let _ = tokio::io::AsyncReadExt::read_to_end(&mut stream, &mut sink).await;
+    });
+    // The snapshot says 2000 bytes, but the file has only 1000 now.
+    let result: Result<Progress<serde_json::Value>, RemoteError> =
+        drive.put_from(2000, 0, &session, &source).await;
+    let error = result.err().unwrap();
+    assert!(error.transient, "{error}");
+    assert!(error.message.contains("shorter"), "{error}");
+    assert!(drive.connectivity.is_online());
+}
+
+#[tokio::test]
 async fn an_expired_session_starts_a_new_session() {
     let server = MockServer::start().await;
     let (_dir, source) = source_file();

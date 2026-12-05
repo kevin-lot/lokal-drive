@@ -4,11 +4,15 @@
 use std::time::Duration;
 
 use tokio::sync::{Notify, watch};
+use tokio::time::Instant;
 
 /// The first wait after a pass with failures, while Drive can be reached.
 const FIRST_RETRY: Duration = Duration::from_secs(30);
 /// The longest wait: a failure that stays (Drive full, access refused) is tried again this often.
 const MAX_RETRY: Duration = Duration::from_mins(15);
+/// While offline, a request that a user waits for is tried again this often. Each try is also
+/// a probe of the network.
+const PROBE_STEP: Duration = Duration::from_secs(2);
 
 /// Online or offline. A request with an answer from Drive sets online. A request without an
 /// answer (no network, no DNS, a cut connection) sets offline.
@@ -51,25 +55,50 @@ impl Connectivity {
         }
     }
 
-    /// Waits before the next pass of a loop. After a pass without failures: a wake-up. After
-    /// failures while offline: the return of the network. Else: `delay`, or a wake-up.
-    pub async fn wait_for_retry(&self, delay: &mut RetryDelay, failed: bool, wake: &Notify) {
+    /// After a failed request that a user waits for: waits for the return of the network, or
+    /// for `PROBE_STEP`, but not after `deadline`. Returns whether a new try is worth it: only
+    /// when the failure set offline.
+    pub async fn wait_before_retry(&self, deadline: Instant) -> bool {
+        if self.is_online() || Instant::now() >= deadline {
+            return false;
+        }
+        let step = (Instant::now() + PROBE_STEP).min(deadline);
+        tokio::select! {
+            () = self.online() => {}
+            () = tokio::time::sleep_until(step) => {}
+        }
+        true
+    }
+
+    /// Waits before the next pass of a loop, and tells what ended the wait. After a pass
+    /// without failures: a wake-up. After failures: a wake-up, the return of the network, or
+    /// `delay` if Drive could be reached. A loss and a return of the network during the
+    /// pass or during the wait also end it.
+    pub async fn wait_for_retry(
+        &self,
+        delay: &mut RetryDelay,
+        failed: bool,
+        wake: &Notify,
+    ) -> Resume {
         if !failed {
             delay.reset();
             wake.notified().await;
-            return;
+            return Resume::WakeUp;
         }
-        if !self.is_online() {
-            tokio::select! {
-                () = self.online() => {}
-                () = wake.notified() => {}
+        // Subscribed before the check: a change after the check is not lost.
+        let changes = self.online.subscribe();
+        let wait = self.is_online().then(|| delay.next_wait());
+        let timer = async {
+            match wait {
+                // Offline: only the return of the network or a wake-up ends the wait.
+                None => std::future::pending().await,
+                Some(wait) => tokio::time::sleep(wait).await,
             }
-            return;
-        }
-        let wait = delay.next_wait();
+        };
         tokio::select! {
-            () = tokio::time::sleep(wait) => {}
-            () = wake.notified() => {}
+            () = back_online(changes) => Resume::Network,
+            () = timer => Resume::Delay,
+            () = wake.notified() => Resume::WakeUp,
         }
     }
 
@@ -87,6 +116,14 @@ impl Default for Connectivity {
             online: watch::Sender::new(true),
         }
     }
+}
+
+/// What ended a wait of [`Connectivity::wait_for_retry`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum Resume {
+    Delay,
+    Network,
+    WakeUp,
 }
 
 /// The wait after a pass with failures while Drive can be reached. It doubles after each pass
@@ -115,30 +152,43 @@ impl Default for RetryDelay {
     }
 }
 
+/// Waits until Drive is out of reach, then back. Out of reach now: only the return.
+async fn back_online(mut changes: watch::Receiver<bool>) {
+    // `Err`: the sender is gone, so the state does not change any more.
+    let lost = changes.wait_for(|online| !*online).await.is_ok();
+    if lost && changes.wait_for(|online| *online).await.is_ok() {
+        return;
+    }
+    std::future::pending::<()>().await;
+}
+
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
 
     #[tokio::test]
     async fn a_failed_pass_while_offline_waits_for_the_network() {
-        let connectivity = std::sync::Arc::new(Connectivity::default());
+        let connectivity = Arc::new(Connectivity::default());
         connectivity.set_offline();
-        let wake = std::sync::Arc::new(Notify::new());
+        let wake = Arc::new(Notify::new());
         let waiting = {
-            let connectivity = std::sync::Arc::clone(&connectivity);
-            let wake = std::sync::Arc::clone(&wake);
+            let connectivity = Arc::clone(&connectivity);
+            let wake = Arc::clone(&wake);
             tokio::spawn(async move {
                 let mut delay = RetryDelay::default();
-                connectivity.wait_for_retry(&mut delay, true, &wake).await;
+                connectivity.wait_for_retry(&mut delay, true, &wake).await
             })
         };
         tokio::task::yield_now().await;
         assert!(!waiting.is_finished());
         connectivity.set_online();
-        tokio::time::timeout(Duration::from_secs(5), waiting)
+        let resume = tokio::time::timeout(Duration::from_secs(5), waiting)
             .await
             .unwrap()
             .unwrap();
+        assert_eq!(resume, Resume::Network);
     }
 
     #[tokio::test]
@@ -147,8 +197,63 @@ mod tests {
         let wake = Notify::new();
         wake.notify_one();
         let mut delay = RetryDelay::default();
-        connectivity.wait_for_retry(&mut delay, true, &wake).await;
+        let resume = connectivity.wait_for_retry(&mut delay, true, &wake).await;
+        assert_eq!(resume, Resume::WakeUp);
         assert_eq!(delay.next_wait(), FIRST_RETRY * 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_pass_while_online_waits_for_its_delay() {
+        let connectivity = Connectivity::default();
+        let mut delay = RetryDelay::default();
+        let started = Instant::now();
+        let resume = connectivity
+            .wait_for_retry(&mut delay, true, &Notify::new())
+            .await;
+        assert_eq!(resume, Resume::Delay);
+        assert_eq!(started.elapsed(), FIRST_RETRY);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_loss_and_a_return_of_the_network_end_the_delay() {
+        let connectivity = Arc::new(Connectivity::default());
+        let waiting = {
+            let connectivity = Arc::clone(&connectivity);
+            tokio::spawn(async move {
+                let mut delay = RetryDelay::default();
+                delay.next_wait();
+                connectivity
+                    .wait_for_retry(&mut delay, true, &Notify::new())
+                    .await
+            })
+        };
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        connectivity.set_offline();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(!waiting.is_finished());
+        connectivity.set_online();
+        let started = Instant::now();
+        assert_eq!(waiting.await.unwrap(), Resume::Network);
+        assert!(started.elapsed() < FIRST_RETRY);
+    }
+
+    #[tokio::test]
+    async fn a_user_request_is_tried_again_only_while_offline() {
+        let connectivity = Connectivity::default();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        assert!(!connectivity.wait_before_retry(deadline).await);
+        connectivity.set_offline();
+        assert!(!connectivity.wait_before_retry(Instant::now()).await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_user_request_while_offline_is_tried_again_after_a_probe_step() {
+        let connectivity = Connectivity::default();
+        connectivity.set_offline();
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(15);
+        assert!(connectivity.wait_before_retry(deadline).await);
+        assert_eq!(started.elapsed(), PROBE_STEP);
     }
 
     #[tokio::test]
@@ -158,7 +263,8 @@ mod tests {
         wake.notify_one();
         let mut delay = RetryDelay::default();
         delay.next_wait();
-        connectivity.wait_for_retry(&mut delay, false, &wake).await;
+        let resume = connectivity.wait_for_retry(&mut delay, false, &wake).await;
+        assert_eq!(resume, Resume::WakeUp);
         assert_eq!(delay.next_wait(), FIRST_RETRY);
     }
 

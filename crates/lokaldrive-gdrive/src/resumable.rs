@@ -4,17 +4,20 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
+use futures_util::stream::{self, StreamExt as _};
 use lokaldrive_core::remote::RemoteError;
 use reqwest::Method;
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
+use tokio_util::io::ReaderStream;
 use url::Url;
 
-use crate::Error;
 use crate::drive::DriveClient;
+use crate::{Error, LocalRead};
 
 /// Drive keeps a session for one week: a session older than this is not tried again.
 const SESSION_LIFETIME: Duration = Duration::from_hours(6 * 24);
@@ -196,21 +199,26 @@ impl DriveClient {
         file.seek(std::io::SeekFrom::Start(offset))
             .await
             .map_err(|e| io(&e, source))?;
-        let rest = file.take(len - offset);
-        let body = reqwest::Body::wrap_stream(tokio_util::io::ReaderStream::new(rest));
         let range = format!("bytes {offset}-{}/{len}", len - 1);
-        let token = self.bearer().await?;
-        let response = self.observe(
-            self.http()
-                .put(session.clone())
-                .bearer_auth(token)
-                .header(reqwest::header::CONTENT_LENGTH, len - offset)
-                .header(reqwest::header::CONTENT_RANGE, range)
-                .body(body)
-                .send()
-                .await
-                .map_err(Error::from),
-        )?;
+        let response = self
+            .send_once(
+                |request| {
+                    request
+                        .header(reqwest::header::CONTENT_LENGTH, len - offset)
+                        .header(reqwest::header::CONTENT_RANGE, range)
+                        .body(file_body(file, len - offset))
+                },
+                Method::PUT,
+                session.clone(),
+            )
+            .await;
+        let response = match response {
+            Err(error) => match error.local_read() {
+                None => return Err(error.into()),
+                Some(local) => return Err(io(&local.0, source)),
+            },
+            Ok(response) => response,
+        };
         progress(response).await
     }
 
@@ -220,17 +228,17 @@ impl DriveClient {
         len: u64,
         session: &Url,
     ) -> Result<Progress<T>, RemoteError> {
-        let token = self.bearer().await?;
-        let response = self.observe(
-            self.http()
-                .put(session.clone())
-                .bearer_auth(token)
-                .header(reqwest::header::CONTENT_LENGTH, 0)
-                .header(reqwest::header::CONTENT_RANGE, format!("bytes */{len}"))
-                .send()
-                .await
-                .map_err(Error::from),
-        )?;
+        let response = self
+            .send_once(
+                |request| {
+                    request
+                        .header(reqwest::header::CONTENT_LENGTH, 0)
+                        .header(reqwest::header::CONTENT_RANGE, format!("bytes */{len}"))
+                },
+                Method::PUT,
+                session.clone(),
+            )
+            .await?;
         progress(response).await
     }
 
@@ -263,10 +271,38 @@ impl DriveClient {
     }
 }
 
-/// A file that is gone is worth a new try: the uploader then finds out what happened to it.
+/// The next `len` bytes of `file`. A read error, or a file shorter than `len`, is a
+/// [`LocalRead`]: an error of the file, not of the network.
+fn file_body(file: tokio::fs::File, len: u64) -> reqwest::Body {
+    let sent = Arc::new(AtomicU64::new(0));
+    let counted = Arc::clone(&sent);
+    let content = ReaderStream::new(file.take(len)).map(move |chunk| {
+        if let Ok(bytes) = &chunk {
+            counted.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        }
+        chunk.map_err(LocalRead)
+    });
+    // Checked after the last byte: the file became shorter after its snapshot.
+    let short = stream::once(async move {
+        (sent.load(Ordering::Relaxed) < len).then(|| {
+            LocalRead(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "the file became shorter during its upload",
+            ))
+        })
+    })
+    .filter_map(|error| std::future::ready(error.map(Err)));
+    reqwest::Body::wrap_stream(content.chain(short))
+}
+
+/// A file that is gone or shorter is worth a new try: the uploader then finds out what
+/// happened to it.
 fn io(error: &std::io::Error, source: &Path) -> RemoteError {
     let message = format!("{}: {error}", source.display());
-    if error.kind() == std::io::ErrorKind::NotFound {
+    if matches!(
+        error.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::UnexpectedEof
+    ) {
         return RemoteError::transient(message);
     }
     RemoteError::permanent(message)

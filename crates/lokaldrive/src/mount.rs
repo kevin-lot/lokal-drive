@@ -698,7 +698,6 @@ async fn unmount(mount_point: &Path, session: fuser::BackgroundSession) -> Resul
     Ok(())
 }
 
-/// Returns once `mount_point` is no longer mounted (checked every 2 seconds).
 /// Waits for the interval of the preferences while Drive answers. Offline: `OFFLINE_PROBE`.
 async fn wait_for_next_poll(ctx: &SyncLoop) {
     let connectivity = ctx.remote.connectivity();
@@ -714,6 +713,7 @@ async fn wait_for_next_poll(ctx: &SyncLoop) {
     }
 }
 
+/// Returns once `mount_point` is no longer mounted (checked every 2 seconds).
 async fn wait_for_unmount(mount_point: PathBuf) {
     let mut ticker = tokio::time::interval(Duration::from_secs(2));
     loop {

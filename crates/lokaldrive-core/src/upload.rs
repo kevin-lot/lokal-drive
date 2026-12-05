@@ -9,7 +9,7 @@ use futures_util::stream::{self, StreamExt as _};
 use tokio::sync::Notify;
 
 use crate::cache::Downloads;
-use crate::connectivity::RetryDelay;
+use crate::connectivity::{Resume, RetryDelay};
 use crate::naming;
 use crate::remote::{RemoteChange, RemoteDrive, RemoteError};
 use crate::store::{ApplyOutcome, Node, Store, StoreError};
@@ -124,11 +124,15 @@ impl<R: RemoteDrive> Uploader<R> {
                 tokio::time::sleep(wait).await;
                 continue;
             }
-            self.remote
+            let resume = self
+                .remote
                 .connectivity()
                 .wait_for_retry(&mut delay, failed, &self.wake)
                 .await;
-            tokio::time::sleep(self.settle_delay().unwrap_or(self.config.idle)).await;
+            // A wake-up comes with a write: wait for the end of the burst of writes.
+            if resume == Resume::WakeUp {
+                tokio::time::sleep(self.settle_delay().unwrap_or(self.config.idle)).await;
+            }
         }
     }
 

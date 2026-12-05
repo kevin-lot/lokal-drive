@@ -46,6 +46,39 @@ pub enum Error {
     Url(#[from] url::ParseError),
 }
 
+impl Error {
+    /// The error of the local file that the request sent, if the request failed for it.
+    pub(crate) fn local_read(&self) -> Option<&LocalRead> {
+        let mut source = match self {
+            Self::Http(e) => std::error::Error::source(e),
+            _ => None,
+        };
+        while let Some(error) = source {
+            if let Some(local) = error.downcast_ref::<LocalRead>() {
+                return Some(local);
+            }
+            source = error.source();
+        }
+        None
+    }
+
+    /// What the error says about the network. `None`: nothing, as for an error of a local file
+    /// that a request sends, or of the login.
+    pub(crate) fn reach(&self) -> Option<Reach> {
+        match self {
+            Self::Api { .. } => Some(Reach::Answer),
+            Self::Http(_) if self.local_read().is_some() => None,
+            // The answer came, but it cannot be read.
+            Self::Http(e) if e.is_decode() => Some(Reach::Answer),
+            // No answer, or the connection stopped during the answer.
+            Self::Http(e) if e.is_body() || e.is_connect() || e.is_request() || e.is_timeout() => {
+                Some(Reach::NoAnswer)
+            }
+            _ => None,
+        }
+    }
+}
+
 impl From<reqwest::Error> for Error {
     /// The message shows the URL without its query: the logs and the status show the message.
     /// The `upload_id` of a resumable upload is enough to upload to its session.
@@ -55,6 +88,20 @@ impl From<reqwest::Error> for Error {
         }
         Self::Http(error)
     }
+}
+
+/// An error of the local file that a request sends: not an error of the network.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct LocalRead(pub(crate) std::io::Error);
+
+/// What a failed request says about the network.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// Google answered: Drive can be reached.
+    Answer,
+    /// Google did not answer: Drive cannot be reached.
+    NoAnswer,
 }
 
 /// HTTP client shared by OAuth and Drive calls. The user agent carries no personal data.

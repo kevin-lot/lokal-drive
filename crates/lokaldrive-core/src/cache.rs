@@ -21,6 +21,9 @@ use crate::store::{Inode, Node, Store};
 pub const DEFAULT_CANCEL_GRACE: Duration = Duration::from_secs(10);
 
 const CANCELLED: &str = "download cancelled: no more readers";
+/// A read waits this long for the network before it fails: the application does not see a
+/// short loss of the network.
+const OFFLINE_WAIT: Duration = Duration::from_secs(15);
 
 /// Inodes open for writing, with their number of open files.
 type Editors = Mutex<HashMap<Inode, usize>>;
@@ -260,9 +263,18 @@ impl<R: RemoteDrive> Downloads<R> {
     /// Reads a byte range straight from Drive, bypassing the cache (FUSE worker threads only).
     /// Used to serve reads far ahead of a running download, such as seeking in a video.
     pub fn read_range_blocking(&self, len: u64, node: &Node, offset: u64) -> io::Result<Vec<u8>> {
-        self.handle
-            .block_on(self.remote.read_range(&node.file_id, len, offset))
-            .map_err(|e| io::Error::other(e.message))
+        self.handle.block_on(async {
+            let deadline = tokio::time::Instant::now() + OFFLINE_WAIT;
+            loop {
+                let error = match self.remote.read_range(&node.file_id, len, offset).await {
+                    Err(error) => error,
+                    Ok(data) => return Ok(data),
+                };
+                if !self.connectivity().wait_before_retry(deadline).await {
+                    return Err(io::Error::other(error.message));
+                }
+            }
+        })
     }
 
     /// Changes the cache budget; a smaller one deletes the oldest content at once.
@@ -338,10 +350,19 @@ impl<R: RemoteDrive> Downloads<R> {
             tx.send_replace(Progress::Running(written));
             Ok(())
         };
-        self.remote
-            .download(&node.file_id, &mut sink)
-            .await
-            .map_err(|e| e.message)?;
+        let deadline = tokio::time::Instant::now() + OFFLINE_WAIT;
+        loop {
+            let error = match self.remote.download(&node.file_id, &mut sink).await {
+                Err(error) => error,
+                Ok(()) => break,
+            };
+            // A reader waits, and a new try starts again from the first byte: only before it.
+            let retry =
+                transfer.readers.load(Ordering::SeqCst) > 0 && *tx.borrow() == Progress::Running(0);
+            if !retry || !self.connectivity().wait_before_retry(deadline).await {
+                return Err(error.message);
+            }
+        }
         // All the bytes are here, so the readers can leave.
         // A cancel during the commit (`sync_data` can take seconds) would lose the content.
         transfer.keep.store(true, Ordering::SeqCst);
@@ -810,6 +831,20 @@ mod tests {
     }
 
     #[test]
+    fn a_range_read_waits_for_the_network() {
+        let f = fixture(FakeDrive::default(), &[("a", b"data")], 1 << 20);
+        f.drive.fail_downloads(true);
+        let drive = Arc::clone(&f.drive);
+        let back = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drive.fail_downloads(false);
+        });
+        let data = f.downloads.read_range_blocking(2, &f.node("a"), 1).unwrap();
+        back.join().unwrap();
+        assert_eq!(data, b"at");
+    }
+
+    #[test]
     fn a_reader_coming_back_within_the_grace_period_keeps_the_download() {
         let (f, gate) = gated(&[("video", b"0123456789abcdef")]);
         let node = f.node("video");
@@ -941,7 +976,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_downloads_report_errors_and_can_be_retried() {
+    fn failed_downloads_wait_for_the_network_while_a_reader_waits() {
         let f = fixture(FakeDrive::default(), &[("a", b"data")], 1 << 20);
         f.drive.fail_downloads(true);
         let node = f.node("a");
@@ -949,8 +984,13 @@ mod tests {
             Content::Downloading { transfer, .. } => transfer,
             Content::Local(_) => panic!("expected a download"),
         };
-        assert!(transfer.wait_until(4).is_err());
-        f.drive.fail_downloads(false);
+        let drive = Arc::clone(&f.drive);
+        let back = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drive.fail_downloads(false);
+        });
+        transfer.wait_until(4).unwrap();
+        back.join().unwrap();
         assert_eq!(f.read_all("a"), b"data");
     }
 
