@@ -27,6 +27,8 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 - After a network failure, the upload of a large file (more than 5 MB) continues where it
   stopped, also after a long failure. Before, it started again from the first byte. A restart
   of Lokal Drive still starts the upload again from the first byte.
+- The systemd status shows "offline" only when Drive cannot be reached. Before, it also showed
+  "offline" when Drive answered with an error, for example after a revoked login.
 
 ## [0.2.4] - 2026-12-04
 
