@@ -1,8 +1,5 @@
-//! Lokal Drive's window: the whole Drive as a tree, to choose what stays on this device, and
-//! the status of the synchronisation.
-//!
-//! A plain client of the daemon: it reads the mounted folder and calls the daemon over D-Bus,
-//! so it can be closed at any time without stopping anything.
+//! The window of Lokal Drive: the Drive tree, to choose what stays here, and the sync status.
+//! It only reads the folder and calls the daemon over D-Bus, so closing it stops nothing.
 
 mod availability;
 mod daemon;

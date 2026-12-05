@@ -1,7 +1,5 @@
-//! Runtime check that this user can mount a FUSE filesystem and read through it.
-//!
-//! Used by `lokaldrive doctor`. It mounts a throwaway filesystem exposing one file served by
-//! the daemon, reads it back through the kernel, and unmounts.
+//! Checks that this user can mount a FUSE filesystem and read through it (`lokaldrive doctor`).
+//! It mounts a filesystem with one file, reads the file through the kernel, then unmounts.
 
 use std::ffi::OsStr;
 use std::io::{self, Read};

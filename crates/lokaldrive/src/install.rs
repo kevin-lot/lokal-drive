@@ -1,7 +1,5 @@
-//! `lokaldrive install` / `uninstall`: one systemd user unit, the handler that opens Google Docs
-//! link files, and the file manager integrations.
-//!
-//! Everything goes under the user's home (XDG directories): no root access is needed.
+//! `lokaldrive install` and `uninstall`: the systemd user unit, the handler of Google Docs links,
+//! and the file manager extensions. All goes under the home of the user: no root access is needed.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};

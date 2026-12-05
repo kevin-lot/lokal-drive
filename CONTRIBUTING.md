@@ -30,6 +30,32 @@ Before each commit, `mise run check` must pass. When you change the FUSE layer o
 | `lokaldrive-nautilus` | The Nautilus integration. On Fedora, dnf installs it with Nautilus. |
 | `lokaldrive-nemo` | The Nemo integration. On Fedora, dnf installs it with Nemo. |
 
+After the first build, a build is fast. Each image is built again only after a change, and a
+volume keeps the Cargo downloads and the compiled crates. These variables change the tasks:
+
+| Variable | Task | Effect |
+|---|---|---|
+| `CLEAN=1` | `package` | Deletes the Cargo cache first: a build from zero. |
+| `DEBIAN=13` | `package` | Builds the deb packages on this Debian release. Its tag is not pinned: use it for a test only. |
+| `FEDORA=45` | `package` | Builds the RPMs of this Fedora release only. It must be in `FEDORA_RELEASES`. |
+| `FEDORA_RELEASES` | `package` | The Fedora releases that get RPMs. It comes from `mise.toml`. |
+| `PACKAGE_CACHE=dir` | `package` | Keeps the Cargo cache in `dir/<format>`, not in a volume. The CI saves this folder. |
+| `REPO_SIGNING_KEY` | `sign-repos` | The armored secret GPG key, without a passphrase. It is a secret of the GitHub environment `signing`. |
+| `REPO_URL` | `sign-repos` | The address of the website. By default: the GitHub Pages of the project. |
+| `TEST_KEY=1` | `sign-repos` | Signs with a throwaway key. The install test of the CI uses it. |
+
+`mise run sign-repos` makes the website of the repositories in `packaging/repo`. The Pages
+workflow publishes it at each release:
+
+| Path | Contents |
+|---|---|
+| `deb/` | The deb packages and their flat index. `InRelease` is signed. |
+| `index.html` | The home page (`packaging/github-pages/index.html`). |
+| `lokaldrive.asc` | The public signing key. |
+| `lokaldrive.repo` | The file for `/etc/yum.repos.d/`. |
+| `lokaldrive.sources` | The file for `/etc/apt/sources.list.d/`. It contains the key. |
+| `rpm/<release>/` | The RPMs of a Fedora release and their index, all signed. |
+
 ## From source
 
 You need the Rust of `mise.toml`, `fuse3`, GTK 4.14 or later and libadwaita 1.5 or later. You
@@ -57,7 +83,8 @@ as any other. The CI runs on it.
 ## Version
 
 The version is the last git tag `v<version>`. No file contains it. `mise run version` shows
-it. Three commits after `v0.1.0`, a build has the version `0.1.0-1.3.gabc1234`.
+it. On the tag `v0.1.0`, a build has the version `0.1.0-1`. Three commits after the tag, it has the
+version `0.1.0-1.3.gabc1234`.
 
 A local build with uncommitted changes also gets the time of the build:
 `0.1.0-1.3.gabc1234.dirty.202612021430`. Each new try then installs over the last one. The CI

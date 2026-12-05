@@ -1,9 +1,5 @@
-//! The Lokal Drive filesystem.
-//!
-//! Metadata comes from the local store, so browsing never touches the network. File contents
-//! are downloaded on first open; reads only wait for the bytes they need. Performance relies on
-//! the kernel caches: long attribute/entry TTLs with explicit invalidation,
-//! `READDIRPLUS`, and `FOPEN_KEEP_CACHE` when a file is reopened with unchanged content.
+//! The Lokal Drive filesystem. Metadata comes from the store, so browsing never uses the network.
+//! Speed comes from the kernel caches: long TTLs, `READDIRPLUS` and `FOPEN_KEEP_CACHE`.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -73,8 +69,7 @@ pub struct Invalidator<R> {
 
 impl<R: RemoteDrive> Invalidator<R> {
     /// Applies the effects of remote changes: kernel invalidations and cache cleanup.
-    ///
-    /// Must not be called from a FUSE request handler (the kernel may wait on this daemon).
+    /// Do not call it from a FUSE request handler: the kernel can wait on this daemon.
     pub fn apply(&self, notifier: &Notifier, outcome: &ApplyOutcome) {
         for invalidation in &outcome.invalidations {
             let result = match invalidation {
@@ -180,9 +175,8 @@ impl<R: RemoteDrive> LokalFs<R> {
         }
     }
 
-    /// Visible children with their directory offsets. Offsets derive from inodes (children are
-    /// listed by inode), so a listing resumed after concurrent changes neither repeats nor
-    /// skips the entries that did not change.
+    /// Visible children with their directory offsets. An offset comes from the inode of the child.
+    /// So a listing that continues after changes does not repeat or skip the unchanged entries.
     fn entries(&self, dir: INodeNo) -> Result<Vec<(u64, Node)>, Errno> {
         let node = self.node(dir)?;
         if node.kind != NodeKind::Directory {
@@ -498,8 +492,8 @@ impl<R: RemoteDrive> LokalFs<R> {
         Ok(())
     }
 
-    /// Serves a read from a block fetched directly from Drive, keeping the block for the
-    /// following reads (the kernel reads a seek position in successive requests).
+    /// Serves a read from a block that comes directly from Drive, and keeps the block.
+    /// The kernel reads a seek position in successive requests: the next reads use the same block.
     fn read_ahead(
         &self,
         ahead: &Mutex<Option<(u64, Vec<u8>)>>,

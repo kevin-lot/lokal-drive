@@ -1,8 +1,5 @@
-//! Local metadata store: the whole My Drive tree in SQLite.
-//!
-//! The tree is a forest: the node with inode [`ROOT_INODE`] is "My Drive"; nodes whose parent is
-//! unknown or was removed are *detached* (no parent inode, no local name) and invisible until
-//! their parent shows up again. Inodes are never reused.
+//! Local metadata store: the whole My Drive tree in SQLite. An inode is never used again.
+//! A node without a known parent is detached: it has no local name, and it stays hidden.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
@@ -457,10 +454,8 @@ impl Store {
         Ok(outcome)
     }
 
-    /// Records the result of creating or uploading `inode` on Drive.
-    ///
-    /// `written_at` is the last write seen when the upload started: if the file was written
-    /// again since, it stays dirty and the next upload starts from what was just sent.
+    /// Records the result of the creation or the upload of `inode` on Drive.
+    /// If the file changed after `written_at`, it stays dirty for the next upload.
     pub fn finish_upload(
         &mut self,
         inode: Inode,
@@ -567,11 +562,8 @@ impl Store {
             .flatten())
     }
 
-    /// Loads the complete listing of My Drive and records where the change log resumes.
-    ///
-    /// Items unreachable from the root (shared with me, parent outside My Drive) are skipped.
-    /// Siblings are inserted by creation time then ID, so duplicate names are assigned
-    /// deterministically: the oldest item keeps the plain name.
+    /// Loads the full listing of My Drive, and the position where the change log starts.
+    /// The oldest item keeps the plain name, so the duplicate names are always the same.
     pub fn load_initial(
         &mut self,
         change_token: &str,
@@ -633,8 +625,7 @@ impl Store {
         Self::init(Connection::open_in_memory()?)
     }
 
-    /// Local path components from the root to `inode` (empty for the root), or `None` if the
-    /// node is detached from the visible tree.
+    /// Local path from the root to `inode`, empty for the root. `None` if the node is detached.
     pub fn path_of(&self, inode: Inode) -> Result<Option<Vec<String>>> {
         const MAX_DEPTH: usize = 4096;
         let mut components = Vec::new();
@@ -810,10 +801,8 @@ impl Store {
         Ok(())
     }
 
-    /// Atomic save (`rename(temp, target)`): `source` takes the place of `target`, as the kernel
-    /// sees it, and inherits its Drive identity (same file ID, so history and sharing are kept):
-    /// its content becomes a new version of that file. `target` disappears; the caller drops
-    /// its cached content. If `source` already existed on Drive, it is trashed there.
+    /// Atomic save (`rename(temp, target)`): `source` takes the place and the Drive ID of `target`.
+    /// Its content becomes a new version of the file. A `source` on Drive goes to the trash.
     pub fn replace_content(&mut self, source: Inode, target: Inode) -> Result<()> {
         let tx = self.conn.transaction()?;
         let get = |inode: Inode| {
@@ -880,9 +869,8 @@ impl Store {
         Ok(node)
     }
 
-    /// The differences between a complete listing and the store (`ResyncDifferences`). Only
-    /// they are applied, so unchanged items keep their inode and local name. They catch
-    /// anything the change log missed.
+    /// The differences between a full listing and the store: what the change log missed.
+    /// Only they are applied, so the other items keep their inode and their local name.
     pub fn resync_differences(
         &self,
         items: Vec<RemoteItem>,
@@ -965,9 +953,8 @@ impl Store {
         Ok(())
     }
 
-    /// Conflict: the local edits of `inode` become a new local-only file next to the original,
-    /// under `conflict_name` (made unique if needed). The caller then re-inserts the remote
-    /// original with [`Self::apply_remote`].
+    /// Conflict: the local edits of `inode` become a new local file named `conflict_name`.
+    /// The caller then adds the remote original again with [`Self::apply_remote`].
     pub fn split_conflict(&mut self, conflict_name: &str, inode: Inode) -> Result<ApplyOutcome> {
         let tx = self.conn.transaction()?;
         let node = tx
@@ -1299,15 +1286,8 @@ fn apply_change(
     }
 }
 
-/// Gives `inode` (already moved under `parent`, without local name) its local name.
-///
-/// - a free base name is taken as is;
-/// - a base name held by a *disambiguated* node (whose own base differs) is taken back from it,
-///   that node moving to its next free suffix: the genuine name wins;
-/// - otherwise the first free ` (n)` variant is used.
-///
-/// Suffixed names never reuse the base name of a sibling, so a disambiguated node can never
-/// occupy a name that another item genuinely has.
+/// Gives `inode` its name under `parent`, or the first free ` (n)` variant of it.
+/// A node with a ` (n)` name gives the plain name back to the node that really has it.
 fn assign_name(
     base: &str,
     inode: Inode,
@@ -1605,9 +1585,8 @@ fn is_visible(conn: &Connection, inode: Inode) -> Result<bool> {
     Ok(false)
 }
 
-/// Takes `top` and everything under it out of Drive: the topmost items that exist on Drive
-/// get a tombstone (the uploader moves them to the Drive trash, with their content), and the
-/// whole subtree becomes local and ignored. Contents cached here stay readable.
+/// Takes `top` and its subtree out of Drive: the uploader moves them to the Drive trash.
+/// The subtree becomes local and ignored. Its cached content stays readable.
 fn leave_drive(conn: &Connection, top: Inode) -> Result<()> {
     let subtree: Vec<(Inode, Option<Inode>, String, String, bool, bool)> = {
         let mut stmt = conn.prepare_cached(
@@ -1761,8 +1740,8 @@ fn now_secs() -> i64 {
     to_ns(SystemTime::now()) / 1_000_000_000
 }
 
-/// Non-trashed items reachable from the root, parents before children, siblings by creation
-/// time then ID (so duplicate names are assigned deterministically).
+/// The items reachable from the root and not in the trash, parents first.
+/// Siblings are sorted by creation time then ID, so the duplicate names are always the same.
 fn reachable_in_order(items: Vec<RemoteItem>, root_id: &str) -> Vec<RemoteItem> {
     let mut by_parent: HashMap<String, Vec<RemoteItem>> = HashMap::new();
     for item in items.into_iter().filter(|i| !i.trashed && i.id != root_id) {
@@ -1893,10 +1872,8 @@ fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-/// Back on Drive (restored from the Drive trash): its copy in the desktop trash
-/// (`.Trash-1000/files/…`) becomes the Drive item again, with what it holds and its cached
-/// contents, and its `.trashinfo` goes; the caller then moves it back to its Drive folder.
-/// Items made inside the desktop trash, never on Drive, go.
+/// An item restored from the Drive trash: its copy in the desktop trash becomes the Drive item.
+/// Its `.trashinfo` goes. The items made in the desktop trash, never on Drive, go too.
 fn take_back_from_desktop_trash(
     file_id: &str,
     outcome: &mut ApplyOutcome,
@@ -2069,9 +2046,8 @@ fn upsert(item: &RemoteItem, outcome: &mut ApplyOutcome, tx: &Transaction<'_>) -
         return Ok(());
     }
     let mut incoming = Incoming::new(item, tx)?;
-    // A folder moved into one of its own subfolders, whose move out has not come yet (Drive
-    // lists each item once, at its last change): it waits detached, and `adopt_orphans`
-    // attaches it when its parent comes. A loop would make the recursive queries run for ever.
+    // A folder moved into its own subfolder waits detached until `adopt_orphans` finds its parent.
+    // Drive lists each item once, at its last change. A loop would make the queries run for ever.
     if let (Some(old), Some(parent)) = (&existing, incoming.parent_inode)
         && inside(old.inode, tx, parent)?
     {

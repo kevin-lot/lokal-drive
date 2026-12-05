@@ -2,9 +2,8 @@
 #MISE description="Install the packages built last as root and check them: in a container or the CI only"
 set -o errexit -o nounset -o pipefail
 
-# Catches what only shows once installed: missing dependencies, files out of place, invalid
-# desktop files or service. Runs as root in a throwaway system (the CI uses the official
-# Fedora and Debian images), never on a workstation.
+# Finds what shows only after the install: dependencies, file places, desktop files, service.
+# It runs as root: only in a container or in the CI, never on a workstation.
 cd "$(dirname "$0")/.."
 if [[ ! -e /run/.containerenv && ! -e /.dockerenv && -z "${CI:-}" ]]; then
   echo "This installs packages as root: run it in a container or the CI" >&2
@@ -14,9 +13,7 @@ out=$(realpath packaging/out)
 # FROM_REPO=1: install from the repositories of `mise run sign-repos` (packaging/repo) instead, with
 # their own .repo and .sources files. The signatures are checked, as `dnf upgrade` does.
 repo=$(realpath --canonicalize-missing packaging/repo)
-# Prints the repository file <name>, with its web addresses changed to the local folder:
-#   baseurl=https://kevin-lot.github.io/lokal-drive/rpm/$releasever
-#   becomes baseurl=file:///…/packaging/repo/rpm/$releasever
+# Prints the repository file <name>, with its web addresses changed to the local folder.
 from_repo() {
   sed --regexp-extended \
     "s#^(baseurl|gpgkey|URIs)(=|: )https?://[^ ]*/(rpm/[^ ]*|deb/|lokaldrive.asc)\$#\\1\\2file://$repo/\\3#" \

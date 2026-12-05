@@ -1,7 +1,5 @@
 //! D-Bus control interface of the daemon, and its client side.
-//!
-//! The CLI, file manager extensions and the future GUI all go through this interface:
-//! none of them touches the daemon's state directly.
+//! The CLI, the window and the file manager extensions use it. None changes the state directly.
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};

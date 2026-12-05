@@ -1,25 +1,8 @@
 #!/usr/bin/env bash
 #MISE description="Build the rpm or deb packages in a container (podman or docker)"
 #USAGE arg "<format>" help="rpm (Fedora) or deb (Debian, Ubuntu)" { choices "deb" "rpm"; }
-#
-# Builds the packages in containers, into packaging/out. The computer needs no build tools.
-# Each image and the script that runs in it are in packaging/container
-# (build-deb, build-rpm).
-#
-# After the first build, a build is fast:
-# - the image of each format is built once, and again only after a change;
-# - Cargo keeps its downloads and the compiled crates in a volume
-#   (lokaldrive-build-<format>): only what changed compiles again.
-#
-# Environment:
-#   CLEAN=1            delete the Cargo cache first: a build from zero.
-#   DEBIAN=13          build the deb packages on this Debian release. Its tag is not pinned:
-#                      for a test only.
-#   FEDORA=45          build the RPMs of this Fedora release only (the CI builds each release
-#                      in its own job). It must be one of FEDORA_RELEASES.
-#   FEDORA_RELEASES    the Fedora releases that get RPMs (from mise.toml).
-#   PACKAGE_CACHE=dir  keep the Cargo cache in dir/<format>, not in a volume (the CI saves this
-#                      folder between the runs).
+# Builds the packages in containers (packaging/container), into packaging/out.
+# The images and a Cargo volume stay, so the next build is fast. Variables: CONTRIBUTING.md.
 set -o errexit -o nounset -o pipefail
 
 cd "$(dirname "$0")/.."

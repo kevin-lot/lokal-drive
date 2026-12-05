@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
-# Runs in the image of build-rpm.containerfile (mise-tasks/package). Builds the RPMs from the
-# tarball in /packaging/out, and puts them there.
-#
-# Environment:
-#   LOKALDRIVE_BUILD  the version of this build: <version>-<release>.
+# Runs in the image of build-rpm.containerfile: builds the RPMs from the tarball
+# in /packaging/out, into the same folder. LOKALDRIVE_BUILD is the version: <version>-<release>.
 set -o errexit -o nounset -o pipefail
 
 version=${LOKALDRIVE_BUILD%%-*}

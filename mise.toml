@@ -1,8 +1,5 @@
-# Tool versions for this project: `mise install` sets them up, here and in the CI
-# (.github/workflows/ci.yml). Tasks: `mise tasks` (scripts in mise-tasks/).
-# The packages are built in a container with this same Rust (mise run package).
-# No Python here: the Nautilus/Nemo extension runs in the Python of the file manager, so the
-# CI tests it with the python3 of each distribution (mise run check).
+# Tool versions for this project and the CI. Tasks: `mise tasks` (scripts in mise-tasks/).
+# No Python: the extension uses the Python of the file manager. The CI tests each distribution.
 [env]
 # The Fedora releases that get RPMs (`mise run package rpm`): the supported ones. Change it at
 # each Fedora release, with the package and test-install matrices of .github/workflows/ci.yml.

@@ -2,10 +2,8 @@
 #MISE description="Publish the tagged commit: build its packages and create its GitHub release"
 set -o errexit -o nounset -o pipefail
 
-# Runs on the release commit tagged v<version> (the version: no file holds it), with nothing
-# uncommitted, once the tag is pushed. The tests are a step of their own, before the packages,
-# which are built without them. The release notes are the version's section of CHANGELOG.md.
-# Publishing the release starts the Pages workflow, which updates the dnf and apt repositories.
+# Runs on the release commit tagged v<version>, after the push of the tag.
+# The notes come from CHANGELOG.md. The release starts the Pages workflow for the repositories.
 cd "$(dirname "$0")/.."
 tag=$(git describe --exact-match --match 'v*' --tags HEAD 2>/dev/null || true)
 if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -25,9 +23,8 @@ if ! git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
   exit 1
 fi
 
-# The release is the commit that adds the section of this version to CHANGELOG.md, merged on
-# main, and the tag is on it. A pull request merged after it is not in the release. A pull
-# request merged before it must have its line in the section, not under Unreleased.
+# The tag must be on the commit that adds the section of this version to CHANGELOG.md, on main.
+# So the section lists exactly the pull requests merged before the release.
 git fetch --quiet origin main
 if ! git merge-base --is-ancestor HEAD origin/main; then
   echo "$tag is not on origin/main: merge the pull request of the release first" >&2

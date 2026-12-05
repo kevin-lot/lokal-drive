@@ -1,7 +1,5 @@
-//! End-to-end tests: a real FUSE mount backed by the in-memory Drive. A test module
-//! (`#[cfg(test)]`): clippy.toml allows `expect()` and `unwrap()` in its helpers too.
-//!
-//! They need `/dev/fuse` and `fusermount3`: run with `cargo test -- --include-ignored`.
+//! End-to-end tests: a real FUSE mount on the in-memory Drive.
+//! They need `/dev/fuse` and `fusermount3`: run `cargo test -- --include-ignored`.
 
 use std::fs;
 use std::io::{ErrorKind, Read as _};
@@ -237,10 +235,8 @@ fn a_file_open_for_writing_keeps_its_content() {
 #[test]
 #[ignore = "mounts a FUSE filesystem"]
 fn a_truncation_by_path_wins_over_a_running_download() {
-    // A reader starts the download, held after its first chunk. Then the file is truncated by
-    // its path, truncate(2) without a file handle, and gets a new content before the download
-    // ends. Not the same as an open with O_TRUNC or ftruncate(2): these open the file first,
-    // and the open waits for the download.
+    // truncate(2) by path, without a file handle, while a reader holds the download at one chunk.
+    // O_TRUNC and ftruncate(2) open the file first, and the open waits for the download.
     let gate = Arc::new(tokio::sync::Semaphore::new(1));
     let mut drive = FakeDrive::default();
     drive.chunk_gate = Some(Arc::clone(&gate));

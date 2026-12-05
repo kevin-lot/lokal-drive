@@ -2,19 +2,8 @@
 #MISE description="Print this build's version, from the last git tag (packages and builds from source)"
 set -o errexit -o nounset -o pipefail
 
-# Prints the version of this build: <version>-<release>. This is the only place that
-# calculates it: `mise run package` and the build.rs of the programs (a build from source)
-# call it.
-#
-# <version>: the last git tag v<version> (no file holds the version), or 0.0.0 before the
-# first tag.
-# <release>:
-#   1                        on the tag;
-#   1.<commits>.g<commit>    after the tag: the number of commits since the tag, and the last
-#                            commit;
-#   ….dirty.<YYYYMMDDhhmm>   added when there are uncommitted changes, so that each test build
-#                            installs over the last one. Local builds only: the CI refuses it.
-# A later build always sorts after an earlier one for rpm and dpkg: it is an upgrade.
+# Prints the version of this build: <version>-<release> (CONTRIBUTING.md, "Version").
+# Only this script calculates it. A later build sorts after an earlier one for rpm and dpkg.
 cd "$(dirname "$0")/.."
 described=$(git describe --long --match 'v*' --tags 2>/dev/null || true)
 version=0.0.0

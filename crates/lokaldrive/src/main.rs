@@ -61,9 +61,8 @@ enum Command {
     },
     /// Connect a Google account (opens the browser).
     Login {
-        /// OAuth client ID of your own Google Cloud project ("Desktop app" type). Its secret
-        /// is asked for (hidden), or read from `LOKALDRIVE_CLIENT_SECRET`: never on the command
-        /// line, where other users of the computer could read it.
+        /// OAuth client ID of your Google Cloud project ("Desktop app" type). Its secret is asked
+        /// for, or read from `LOKALDRIVE_CLIENT_SECRET`, never from the command line.
         #[arg(long, env = "LOKALDRIVE_CLIENT_ID")]
         client_id: Option<String>,
     },
@@ -241,9 +240,8 @@ async fn doctor() -> Result<()> {
     Ok(())
 }
 
-/// A fake Google for the daemon's tests (`tests/daemon.rs`): its address in
-/// `LOKALDRIVE_TEST_GOOGLE`, the Drive API under `/drive/v3/`, tokens under `/token`. Debug
-/// builds only: in a release, this would send the login elsewhere.
+/// A fake Google for the tests of the daemon (`tests/daemon.rs`), at `LOKALDRIVE_TEST_GOOGLE`.
+/// Debug builds only: in a release, it would send the login to another server.
 #[cfg(debug_assertions)]
 fn fake_google() -> Result<Option<(url::Url, OAuthEndpoints)>> {
     let base = match std::env::var_os("LOKALDRIVE_TEST_GOOGLE") {
@@ -457,10 +455,8 @@ fn print_report(report: &install::Report) {
     }
 }
 
-/// `text` safe to print in a terminal. A name from Drive is someone else's text: its control
-/// characters could act on the terminal (`ESC ] 52` writes the clipboard on some terminals),
-/// and its direction controls could show `invoice\u{202e}fdp.exe` as `invoiceexe.pdf`. Both
-/// are printed as escapes.
+/// `text` that is safe to print in a terminal. A Drive name is text from other people.
+/// Its control characters could act on the terminal or hide the extension. They become escapes.
 fn printable(text: &str) -> String {
     text.chars()
         .map(|c| match c {

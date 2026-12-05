@@ -1,5 +1,4 @@
 //! OAuth 2.0 for installed applications: PKCE (S256) with a loopback redirect.
-//!
 //! See <https://developers.google.com/identity/protocols/oauth2/native-app>.
 
 use std::time::Duration;
@@ -162,11 +161,8 @@ pub fn random_token() -> Result<String> {
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
-/// Waits for the browser to hit the loopback redirect and returns the authorization code.
-///
-/// Anything else on the port is answered and ignored, so it cannot end the login: requests
-/// for other paths (e.g. `/favicon.ico`), a wrong `state` (another local program), and
-/// connections that stay silent.
+/// Waits for the browser on the loopback redirect, and returns the authorization code.
+/// Other requests on the port get an answer but cannot stop the login: other paths, wrong `state`.
 pub async fn receive_code(expected_state: &str, listener: &TcpListener) -> Result<String> {
     receive_code_within(expected_state, listener, REQUEST_TIMEOUT).await
 }

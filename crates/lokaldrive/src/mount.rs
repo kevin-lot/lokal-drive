@@ -351,9 +351,8 @@ fn clear_stale_mount(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// A complete listing when one is `due`, otherwise the change log.
-/// A full resync when it is due, else a poll of the changes. A full resync that fails is
-/// followed by a poll in the same cycle, and is not tried again before `FULL_RESYNC_RETRY`.
+/// A full resync when it is due, else a poll of the changes. A failed resync is followed
+/// by a poll in the same cycle, and is not tried again before `FULL_RESYNC_RETRY`.
 async fn fetch_changes(
     ctx: &SyncLoop,
     due: bool,
@@ -400,9 +399,8 @@ async fn first_listing(remote: &DriveClient, store: &Mutex<Store>) -> Result<()>
     Ok(listed?)
 }
 
-/// Whether a full resync is due: the last one is older than `interval` (or there is none),
-/// and a resync that failed is older than `FULL_RESYNC_RETRY`. A clock that went back is not
-/// a reason for a resync.
+/// Whether a full resync is due: the last one is older than `interval`, or there is none.
+/// A failed resync waits `FULL_RESYNC_RETRY`. A clock that went back does not start a resync.
 fn full_resync_due(
     failed_ago: Option<Duration>,
     interval: Duration,
@@ -420,10 +418,8 @@ fn is_mounted(mountinfo: &str, path: &Path) -> bool {
     mount_type(mountinfo, path).is_some_and(|t| t.starts_with("fuse"))
 }
 
-/// Whether `path` is still a Lokal Drive mount. The caller holds the D-Bus name, so no other
-/// daemon serves it: it was left by one that died (killed, crashed, stopped by the watchdog).
-/// Its root may still answer `stat` from the kernel's attribute cache (up to `KERNEL_TTL`),
-/// while listing it fails: the mount table decides, not the folder.
+/// Whether `path` is still a Lokal Drive mount. The caller holds the D-Bus name, so a dead daemon
+/// left it. The mount table decides: the root can still answer `stat` from the kernel cache.
 fn left_by_dead_daemon(mountinfo: &str, path: &Path) -> bool {
     mount_type(mountinfo, path) == Some(LOKALDRIVE_FS_TYPE)
 }

@@ -1,12 +1,5 @@
-# Lokal Drive extension for Nautilus (GNOME Files) and Nemo (Cinnamon Files).
-#
-# Adds, for items inside the Lokal Drive mount:
-#   - discreet grey emblems: kept, temporary, downloading, online (icons installed with it);
-#   - an "Availability" column (list view);
-#   - "Always keep on this device" (checkable) and "Free up space" in the context menu.
-# Requires nautilus-python or nemo-python: Python is the only scripting language both accept.
-# It only displays and forwards: states come from extended attributes, every decision is made
-# by the daemon (D-Bus `SetKept`, `SetPin`).
+# Lokal Drive extension for Nautilus and Nemo: emblems, an "Availability" column, menu items.
+# It only shows and forwards: states come from extended attributes, and the daemon decides.
 
 import os
 
@@ -14,8 +7,8 @@ import gi
 
 
 def _host():
-    """The file manager loading this extension: both may be installed side by side, with
-    both Python bindings, so the process name decides (`LOKALDRIVE_HOST` overrides it)."""
+    """The file manager that loads this extension. Both can be installed with their bindings,
+    so the process name decides. `LOKALDRIVE_HOST` overrides it."""
     override = os.environ.get("LOKALDRIVE_HOST")
     if override:
         return override

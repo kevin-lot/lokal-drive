@@ -1,9 +1,5 @@
-//! Local → remote synchronisation.
-//!
-//! The filesystem records local changes in the store (local-only items, dirty content, dirty
-//! names, tombstones); the uploader sends them to Drive. State-based rather than a log of
-//! operations: ten saves of a file are one upload, and replaying after an outage is just
-//! another pass.
+//! Sends the local changes to Drive. The filesystem records them in the store.
+//! The uploader sends a state, not a log of operations: ten saves of a file are one upload.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -51,9 +47,8 @@ pub struct Uploader<R> {
 }
 
 impl<R: RemoteDrive> Uploader<R> {
-    /// Lets the next pass send deletions beyond the safety limit (`lokaldrive resume --confirm`),
-    /// if they are not more than `count`: the number the user saw. More deletions that came
-    /// since stay paused and need a new confirmation.
+    /// Lets the next pass send up to `count` deletions over the safety limit. `count` is the number
+    /// that the user saw: more deletions need a new confirmation (`lokaldrive resume --confirm`).
     pub fn confirm_deletions(&self, count: usize) {
         self.deletions_confirmed.store(count, Ordering::SeqCst);
         self.wake();
@@ -112,9 +107,8 @@ impl<R: RemoteDrive> Uploader<R> {
             .clone()
     }
 
-    /// Runs passes forever: on every wake-up (after the idle delay, so a burst of writes is one
-    /// upload) and every `retry` to recover from failures. Kernel invalidations caused by
-    /// conflicts are handed to `on_outcome`.
+    /// Runs the passes for ever: after the idle delay of each wake-up, and each `retry`.
+    /// The kernel invalidations of the conflicts go to `on_outcome`.
     pub async fn run(self: Arc<Self>, on_outcome: impl Fn(ApplyOutcome), retry: Duration) {
         loop {
             let outcome = self.pass().await;
@@ -270,8 +264,8 @@ impl<R: RemoteDrive> Uploader<R> {
         Ok(())
     }
 
-    /// Time until the latest pending write is idle, capped so that a file written without
-    /// pause never holds back the others. `None` when nothing waits to be uploaded.
+    /// Time until the last pending write is idle. A cap stops a busy file from delaying the others.
+    /// `None` when nothing waits for an upload.
     fn settle_delay(&self) -> Option<Duration> {
         let last_ms = self.store().last_pending_write().ok()??;
         let last = SystemTime::UNIX_EPOCH + Duration::from_millis(u64::try_from(last_ms).ok()?);

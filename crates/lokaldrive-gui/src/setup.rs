@@ -1,6 +1,5 @@
-//! First-start assistant: the Google client, the sign-in in the browser, then the folder and
-//! writing. Each step runs the `lokaldrive` program (`login`, `setup`, `install`), so the window
-//! keeps no secret: the client secret only goes to `lokaldrive login`, through its environment.
+//! First-start assistant: the Google client, the sign-in, the folder. Each step runs `lokaldrive`.
+//! So the window keeps no secret: the client secret goes to `lokaldrive login` in its environment.
 
 use std::cell::RefCell;
 use std::path::PathBuf;

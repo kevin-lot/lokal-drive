@@ -73,9 +73,8 @@ fn a_bad_item_does_not_stop_the_other_changes() {
 
 #[test]
 fn a_folder_moved_into_its_own_subfolder_makes_no_loop() {
-    // Drive lists each item once, at its last change: "B moved out of A", "A moved into B",
-    // then "B renamed" come as A (in B), then B (at the top, renamed). A loop in the tree
-    // would make the recursive queries run for ever, under the store lock.
+    // Drive lists each item once, at its last change: A (in B) comes, then B (at the top).
+    // A loop in the tree would make the recursive queries run for ever, under the store lock.
     let mut store = loaded(vec![folder("a", "A", ROOT_ID, 1), folder("b", "B", "a", 2)]);
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -193,8 +192,8 @@ fn a_trashed_folder_takes_its_subtree_and_restoring_brings_it_back() {
     assert_eq!(listing(sub, &store), ["deep.pdf"]);
 }
 
-/// What Nautilus and Nemo do on "Move to Trash", then the item restored from the Drive trash
-/// (the window, or drive.google.com): it leaves the desktop trash, its note too.
+/// "Move to Trash" in Nautilus or Nemo, then a restore from the Drive trash.
+/// The item leaves the desktop trash, with its `.trashinfo` note.
 #[test]
 fn an_item_restored_on_drive_leaves_the_desktop_trash() {
     let mut store = loaded(vec![

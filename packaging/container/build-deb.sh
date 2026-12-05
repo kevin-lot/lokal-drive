@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
-# Runs in the image of build-deb.containerfile (mise-tasks/package). Builds the deb packages
-# from the tarball in /packaging/out, and puts them there.
-#
-# Environment:
-#   LOKALDRIVE_BUILD  the version of this build: <version>-<release>.
+# Runs in the image of build-deb.containerfile: builds the deb packages from the tarball
+# in /packaging/out, into the same folder. LOKALDRIVE_BUILD is the version: <version>-<release>.
 set -o errexit -o nounset -o pipefail
 
 version=${LOKALDRIVE_BUILD%%-*}

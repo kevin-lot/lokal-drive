@@ -9,15 +9,13 @@ use fuser::BackgroundSession;
 pub enum Unmounted {
     /// Nothing was using it: unmounted, and the filesystem is gone.
     Clean,
-    /// Files were still open (a video player, a shell in the folder): the folder was detached
-    /// lazily, so it is free at once for the next mount; those files fail once the daemon
-    /// has exited.
+    /// Files were still open, so the folder was detached lazily: the next mount can use it at once.
+    /// These files fail after the daemon stops.
     Detached,
 }
 
-/// Unmounts and waits for the filesystem to end. fuser always unmounts lazily, and reports
-/// `EBUSY` when the connection is still in use a few seconds later: the folder is already
-/// free then, so that is a normal stop, not an error.
+/// Unmounts and waits for the filesystem to end. fuser always unmounts lazily.
+/// `EBUSY` some seconds later is a normal stop: the folder is already free.
 pub fn unmount(session: BackgroundSession) -> io::Result<Unmounted> {
     match session.umount_and_join() {
         Ok(()) => Ok(Unmounted::Clean),
