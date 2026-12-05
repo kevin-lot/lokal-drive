@@ -20,6 +20,10 @@ mise run release                # publish the tagged commit on GitHub, with its 
 Before each commit, `mise run check` must pass. When you change the FUSE layer or the mount,
 `mise run test-fuse` must pass too.
 
+The decisions about the project, with their reasons, are in [docs/decisions](docs/decisions).
+For example, the layout of the tasks of `mise-tasks/`:
+[0001-shell-tasks.md](docs/decisions/0001-shell-tasks.md).
+
 ## Packages
 
 `mise run package` builds the packages in a container. It needs podman or docker.
