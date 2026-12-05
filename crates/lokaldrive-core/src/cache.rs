@@ -71,6 +71,12 @@ impl<R: RemoteDrive> Downloads<R> {
         self.dir.join(inode.to_string())
     }
 
+    /// Whether Drive can be reached, as the remote of the downloads found.
+    #[must_use]
+    pub fn connectivity(&self) -> &crate::connectivity::Connectivity {
+        self.remote.connectivity()
+    }
+
     /// Replaces the content of `inode` with an empty file: a truncation without a file handle.
     /// The running download is forgotten under the same lock, so it never replaces the new content.
     pub fn discard(&self, inode: Inode) -> io::Result<()> {

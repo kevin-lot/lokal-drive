@@ -4,6 +4,8 @@ use std::future::Future;
 use std::path::Path;
 use std::time::SystemTime;
 
+use crate::connectivity::Connectivity;
+
 pub const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
 pub const SHORTCUT_MIME: &str = "application/vnd.google-apps.shortcut";
 const GOOGLE_APPS_PREFIX: &str = "application/vnd.google-apps.";
@@ -93,6 +95,9 @@ pub trait RemoteDrive: Send + Sync + 'static {
         &self,
         page_token: &str,
     ) -> impl Future<Output = Result<ChangesPage, RemoteError>> + Send;
+
+    /// Whether Drive can be reached, as the last requests found.
+    fn connectivity(&self) -> &Connectivity;
 
     /// Streams the content of a binary file into `sink`.
     fn download(

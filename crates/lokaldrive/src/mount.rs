@@ -34,16 +34,14 @@ const FUSE_THREADS: usize = 8;
 const KERNEL_TTL: Duration = Duration::from_secs(3600);
 /// The type of Lokal Drive's mounts in `/proc/self/mountinfo` (FUSE, subtype `lokaldrive`).
 const LOKALDRIVE_FS_TYPE: &str = "fuse.lokaldrive";
+/// While Drive cannot be reached, the poll comes this often: when the network comes back, the
+/// uploads and the downloads start again soon, whatever the poll interval.
+const OFFLINE_PROBE: Duration = Duration::from_secs(10);
 const PINNED_DOWNLOADS: usize = 4;
-/// How often the pin keeper retries failed downloads (offline, quota…).
-const PIN_RETRY: Duration = Duration::from_secs(60);
 /// The quota is refreshed every this many polls.
 const QUOTA_EVERY: u32 = 20;
 /// A file is uploaded once it has not been written for this long.
 const UPLOAD_IDLE: Duration = Duration::from_secs(2);
-
-/// How often the uploader retries changes that failed (offline, quota…).
-const UPLOAD_RETRY: Duration = Duration::from_secs(60);
 
 /// The daemon side of the filesystem's requests.
 struct DaemonHooks {
@@ -236,7 +234,7 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
             uploader: parts.uploader.clone(),
         }))
         .abort_handle(),
-        tokio::spawn(Arc::clone(&parts.keeper).run(PIN_RETRY)).abort_handle(),
+        tokio::spawn(Arc::clone(&parts.keeper).run()).abort_handle(),
     ];
     tasks.extend(spawn_watchdog().map(|task| task.abort_handle()));
     tasks.extend(
@@ -559,34 +557,29 @@ fn prepare_mount_point(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Tracks connectivity, logging only transitions so an offline laptop does not flood the log.
-fn record(result: &Result<ApplyOutcome, SyncError>, state: &Mutex<SyncState>) {
+/// Keeps the result of a poll for the status. `Connectivity` logs the changes of the network.
+fn record(online: bool, result: &Result<ApplyOutcome, SyncError>, state: &Mutex<SyncState>) {
     let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+    state.online = online;
     if let Err(e) = result {
         record_failure(e, &mut state);
         return;
     }
-    if !state.online {
-        tracing::info!("back online");
-    }
-    state.online = true;
     state.last_sync = Some(SystemTime::now());
     state.last_error = None;
 }
 
-/// Offline (transient) or another failure, each logged once until it changes.
+/// Each failure is logged once until it changes: an offline laptop or a revoked login fails at
+/// every poll, and must not flood the log.
 fn record_failure(error: &SyncError, state: &mut SyncState) {
     let message = error.to_string();
-    if error.is_transient() {
-        if state.online {
-            tracing::warn!("offline, will retry: {message}");
-        }
-        state.online = false;
-        state.last_error = Some(message);
+    if state.last_error.as_deref() == Some(message.as_str()) {
         return;
     }
-    // Logged once: a revoked login fails every poll until `lokaldrive login`.
-    if state.last_error.as_deref() != Some(message.as_str()) {
+    if error.is_transient() {
+        tracing::warn!("sync failed, will retry: {message}");
+    }
+    if !error.is_transient() {
         tracing::error!("sync failed: {message}");
     }
     state.last_error = Some(message);
@@ -601,7 +594,6 @@ fn spawn_uploader(
     tokio::spawn(Arc::clone(uploader).run(
         // Conflict copies renamed local files: the kernel must forget the old names.
         move |outcome| invalidator.apply(&notifier, &outcome),
-        UPLOAD_RETRY,
     ))
     .abort_handle()
 }
@@ -626,8 +618,7 @@ async fn sync_loop(ctx: SyncLoop) -> Result<()> {
     let mut resync_failed_at: Option<Instant> = None;
     loop {
         if polls > 0 {
-            let secs = ctx.poll_interval_secs.load(Ordering::Relaxed);
-            tokio::time::sleep(Duration::from_secs(secs)).await;
+            wait_for_next_poll(&ctx).await;
         }
         if polls.is_multiple_of(QUOTA_EVERY) {
             match ctx.remote.quota().await {
@@ -651,7 +642,7 @@ async fn sync_loop(ctx: SyncLoop) -> Result<()> {
             SystemTime::now(),
         );
         let result = fetch_changes(&ctx, due, &mut resync_failed_at).await;
-        record(&result, &ctx.state);
+        record(ctx.remote.connectivity().is_online(), &result, &ctx.state);
         let pending = ctx
             .store
             .lock()
@@ -708,6 +699,21 @@ async fn unmount(mount_point: &Path, session: fuser::BackgroundSession) -> Resul
 }
 
 /// Returns once `mount_point` is no longer mounted (checked every 2 seconds).
+/// Waits for the interval of the preferences while Drive answers. Offline: `OFFLINE_PROBE`.
+async fn wait_for_next_poll(ctx: &SyncLoop) {
+    let connectivity = ctx.remote.connectivity();
+    if !connectivity.is_online() {
+        tokio::time::sleep(OFFLINE_PROBE).await;
+        return;
+    }
+    let interval = Duration::from_secs(ctx.poll_interval_secs.load(Ordering::Relaxed));
+    tokio::select! {
+        () = tokio::time::sleep(interval) => {}
+        // A request elsewhere found Drive out of reach: probe from now on.
+        () = connectivity.offline() => {}
+    }
+}
+
 async fn wait_for_unmount(mount_point: PathBuf) {
     let mut ticker = tokio::time::interval(Duration::from_secs(2));
     loop {

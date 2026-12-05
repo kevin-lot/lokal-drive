@@ -14,11 +14,16 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 ### Changed
 
 - The help of `lokaldrive login --client-id` is shorter.
+- When the network comes back, the uploads and the downloads of the kept files start again
+  after about 10 seconds. Before, they waited up to one minute.
+- An upload that fails for another reason (Drive full, server error) is tried again after
+  30 seconds, then after a longer time at each failure, up to 15 minutes.
 
 ### Fixed
 
 - After a network failure, the upload of a large file (more than 5 MB) continues where it
-  stopped. Before, it started again from the first byte.
+  stopped, also after a long failure. Before, it started again from the first byte. A restart
+  of Lokal Drive still starts the upload again from the first byte.
 
 ## [0.2.4] - 2026-12-04
 

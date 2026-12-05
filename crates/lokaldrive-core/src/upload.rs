@@ -9,6 +9,7 @@ use futures_util::stream::{self, StreamExt as _};
 use tokio::sync::Notify;
 
 use crate::cache::Downloads;
+use crate::connectivity::RetryDelay;
 use crate::naming;
 use crate::remote::{RemoteChange, RemoteDrive, RemoteError};
 use crate::store::{ApplyOutcome, Node, Store, StoreError};
@@ -107,28 +108,27 @@ impl<R: RemoteDrive> Uploader<R> {
             .clone()
     }
 
-    /// Runs the passes for ever: after the idle delay of each wake-up, and each `retry`.
-    /// The kernel invalidations of the conflicts go to `on_outcome`.
-    pub async fn run(self: Arc<Self>, on_outcome: impl Fn(ApplyOutcome), retry: Duration) {
+    /// Runs the passes for ever: after each wake-up, and after failures when a new try can
+    /// work. The kernel invalidations of the conflicts go to `on_outcome`.
+    pub async fn run(self: Arc<Self>, on_outcome: impl Fn(ApplyOutcome)) {
+        let mut delay = RetryDelay::default();
         loop {
             let outcome = self.pass().await;
             if outcome != ApplyOutcome::default() {
                 on_outcome(outcome);
             }
+            let failed = !self.report().failures.is_empty();
             // Files skipped for being written too recently: come back once the burst of
-            // writes is over, so they all leave together. Failures wait for `retry`.
-            if self.report().failures.is_empty()
-                && let Some(wait) = self.settle_delay()
-            {
+            // writes is over, so they all leave together.
+            if !failed && let Some(wait) = self.settle_delay() {
                 tokio::time::sleep(wait).await;
                 continue;
             }
-            tokio::select! {
-                () = self.wake.notified() => {
-                    tokio::time::sleep(self.settle_delay().unwrap_or(self.config.idle)).await;
-                }
-                () = tokio::time::sleep(retry) => {}
-            }
+            self.remote
+                .connectivity()
+                .wait_for_retry(&mut delay, failed, &self.wake)
+                .await;
+            tokio::time::sleep(self.settle_delay().unwrap_or(self.config.idle)).await;
         }
     }
 

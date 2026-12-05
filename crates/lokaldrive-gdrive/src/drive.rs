@@ -3,24 +3,24 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use lokaldrive_core::connectivity::Connectivity;
 use serde::Deserialize;
 use tokio::sync::Mutex;
 use url::Url;
 
 use crate::auth::{self, OAuthEndpoints};
 use crate::credentials::StoredCredentials;
+use crate::resumable::Sessions;
 use crate::{Error, Result};
 
 pub const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
-pub(crate) const MAX_ATTEMPTS: u32 = 6;
 /// Google's Drive API.
 const DRIVE_API: &str = "https://www.googleapis.com/drive/v3/";
 /// Renew access tokens slightly before Google expires them.
 const EXPIRY_MARGIN: Duration = Duration::from_secs(60);
 const FILE_FIELDS: &str = "id,name,mimeType,size,modifiedTime,md5Checksum";
 const GOOGLE_APPS_PREFIX: &str = "application/vnd.google-apps.";
-/// Attempts when the server cannot be reached at all.
-const MAX_CONNECT_ATTEMPTS: u32 = 2;
+const MAX_ATTEMPTS: u32 = 6;
 /// Google's access tokens last one hour: a longer lifetime is capped, so that the expiry time
 /// never overflows.
 const MAX_TOKEN_LIFETIME: Duration = Duration::from_secs(3600);
@@ -33,6 +33,8 @@ pub type CredentialSource =
 /// Authenticated Drive client. Cheap to share behind an `Arc`.
 pub struct DriveClient {
     api_base: Url,
+    /// Set after each request: an answer from Google means online, no answer means offline.
+    pub(crate) connectivity: Connectivity,
     /// Locked with `token`, always after it. `None` until `reload` provides them.
     credentials: Mutex<Option<StoredCredentials>>,
     endpoints: OAuthEndpoints,
@@ -40,6 +42,8 @@ pub struct DriveClient {
     initial_backoff: Duration,
     reload: Option<CredentialSource>,
     token: Mutex<Option<AccessToken>>,
+    /// The resumable uploads that a failure left open, for the next try.
+    pub(crate) upload_sessions: Sessions,
 }
 
 impl DriveClient {
@@ -91,12 +95,14 @@ impl DriveClient {
     ) -> Self {
         Self {
             api_base,
+            connectivity: Connectivity::default(),
             credentials: Mutex::new(None),
             endpoints,
             http,
             initial_backoff: Duration::from_millis(500),
             reload: Some(source),
             token: Mutex::new(None),
+            upload_sessions: Sessions::default(),
         }
     }
 
@@ -122,11 +128,6 @@ impl DriveClient {
 
     pub(crate) fn http(&self) -> &reqwest::Client {
         &self.http
-    }
-
-    /// The first wait before a retry. It doubles after each failure.
-    pub(crate) fn initial_backoff(&self) -> Duration {
-        self.initial_backoff
     }
 
     /// Forgets the access token: the next request gets a new one.
@@ -171,6 +172,19 @@ impl DriveClient {
             OAuthEndpoints::google()?,
             http,
         ))
+    }
+
+    /// Sets the connectivity from the result of a request, and returns the result. An answer
+    /// from Google, even an error, means online. No answer means offline.
+    pub(crate) fn observe<T>(&self, result: Result<T>) -> Result<T> {
+        match &result {
+            Err(Error::Api { .. }) | Ok(_) => self.connectivity.set_online(),
+            Err(Error::Http(e)) if !e.is_decode() && !e.is_status() => {
+                self.connectivity.set_offline();
+            }
+            Err(_) => {}
+        }
+        result
     }
 
     /// When Google revokes the login, reads the credentials again from `source`: once the user
@@ -254,6 +268,7 @@ impl DriveClient {
         .await
     }
 
+    /// Sends a request, retrying rate limits and server errors, and sets the connectivity.
     pub(crate) async fn send_with(
         &self,
         attach: impl Fn(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
@@ -261,43 +276,8 @@ impl DriveClient {
         query: &[(&str, &str)],
         url: Url,
     ) -> Result<reqwest::Response> {
-        let mut backoff = self.initial_backoff;
-        let mut attempt = 1;
-        loop {
-            let token = self.access_token().await?;
-            let request = self
-                .http
-                .request(method.clone(), url.clone())
-                .bearer_auth(token)
-                .query(query);
-            match attach(request).send().await {
-                Ok(r) if r.status().is_success() => return Ok(r),
-                Ok(r) => {
-                    let status = r.status().as_u16();
-                    let body: Option<ApiErrorBody> = r.json().await.ok();
-                    // Access token revoked or expired early: renew it once, and retry.
-                    let renew = status == 401 && attempt == 1;
-                    if renew {
-                        self.invalidate_token().await;
-                    }
-                    let give_up = !is_retryable(body.as_ref(), status) || attempt >= MAX_ATTEMPTS;
-                    if !renew && give_up {
-                        let message =
-                            body.map_or_else(|| format!("HTTP {status}"), |b| b.error.message);
-                        return Err(Error::Api { message, status });
-                    }
-                }
-                // Cannot connect at all (offline): retry once, then report it quickly. The
-                // keeper, the uploader and the poller try again on their own schedule.
-                Err(e) if e.is_connect() && attempt < MAX_CONNECT_ATTEMPTS => {}
-                Err(e) if e.is_timeout() && !e.is_connect() && attempt < MAX_ATTEMPTS => {}
-                Err(e) => return Err(e.into()),
-            }
-            tracing::debug!(attempt, ?backoff, "retrying Drive request");
-            tokio::time::sleep(jittered(backoff)).await;
-            backoff = backoff.saturating_mul(2);
-            attempt += 1;
-        }
+        let result = self.send_with_retries(attach, method, query, url).await;
+        self.observe(result)
     }
 
     /// Base URL of the media upload endpoints.
@@ -315,19 +295,15 @@ impl DriveClient {
     ) -> Self {
         Self {
             api_base,
+            connectivity: Connectivity::default(),
             credentials: Mutex::new(Some(credentials)),
             endpoints,
             http,
             initial_backoff: Duration::from_millis(500),
             reload: None,
             token: Mutex::new(None),
+            upload_sessions: Sessions::default(),
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_initial_backoff(mut self, backoff: Duration) -> Self {
-        self.initial_backoff = backoff;
-        self
     }
 
     async fn access_token(&self) -> Result<String> {
@@ -412,6 +388,57 @@ impl DriveClient {
             }
         }
     }
+
+    /// The retries of `send_with`: rate limits and server errors, and one token renewal.
+    async fn send_with_retries(
+        &self,
+        attach: impl Fn(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
+        method: reqwest::Method,
+        query: &[(&str, &str)],
+        url: Url,
+    ) -> Result<reqwest::Response> {
+        let mut backoff = self.initial_backoff;
+        let mut attempt = 1;
+        loop {
+            let token = self.access_token().await?;
+            let request = self
+                .http
+                .request(method.clone(), url.clone())
+                .bearer_auth(token)
+                .query(query);
+            match attach(request).send().await {
+                Ok(r) if r.status().is_success() => return Ok(r),
+                Ok(r) => {
+                    let status = r.status().as_u16();
+                    let body: Option<ApiErrorBody> = r.json().await.ok();
+                    // Access token revoked or expired early: renew it once, and retry.
+                    let renew = status == 401 && attempt == 1;
+                    if renew {
+                        self.invalidate_token().await;
+                    }
+                    let give_up = !is_retryable(body.as_ref(), status) || attempt >= MAX_ATTEMPTS;
+                    if !renew && give_up {
+                        let message =
+                            body.map_or_else(|| format!("HTTP {status}"), |b| b.error.message);
+                        return Err(Error::Api { message, status });
+                    }
+                }
+                // No answer: offline. The uploader, the keeper and the poll wait for the
+                // network (`Connectivity`), so a new try here would only delay them.
+                Err(e) => return Err(e.into()),
+            }
+            tracing::debug!(attempt, ?backoff, "retrying Drive request");
+            tokio::time::sleep(jittered(backoff)).await;
+            backoff = backoff.saturating_mul(2);
+            attempt += 1;
+        }
+    }
+
+    #[cfg(test)]
+    fn with_initial_backoff(mut self, backoff: Duration) -> Self {
+        self.initial_backoff = backoff;
+        self
+    }
 }
 
 /// Metadata of a Drive item, as returned by `files.list`.
@@ -479,13 +506,6 @@ pub(crate) fn de_opt_u64<'de, D: serde::Deserializer<'de>>(
         .transpose()
 }
 
-/// Adds up to 25 % random jitter so concurrent clients do not retry in lockstep.
-pub(crate) fn jittered(base: Duration) -> Duration {
-    let mut byte = [0u8; 1];
-    let _ = getrandom::fill(&mut byte);
-    base + base.mul_f64(f64::from(byte[0]) / 255.0 / 4.0)
-}
-
 /// Escapes a literal for the Drive query language.
 fn escape_query(value: &str) -> String {
     value.replace('\\', "\\\\").replace('\'', "\\'")
@@ -504,6 +524,13 @@ fn is_retryable(body: Option<&ApiErrorBody>, status: u16) -> bool {
         429 | 500 | 502 | 503 | 504 => true,
         _ => false,
     }
+}
+
+/// Adds up to 25 % random jitter so concurrent clients do not retry in lockstep.
+fn jittered(base: Duration) -> Duration {
+    let mut byte = [0u8; 1];
+    let _ = getrandom::fill(&mut byte);
+    base + base.mul_f64(f64::from(byte[0]) / 255.0 / 4.0)
 }
 
 #[cfg(test)]

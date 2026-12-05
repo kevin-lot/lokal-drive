@@ -1,13 +1,15 @@
 //! Keeps the pinned content on this device.
-//! The keeper downloads each missing pinned file: after a pin, after a change, and at intervals.
+//! The keeper downloads each missing pinned file: after a pin, after a change, and after the
+//! failures as `Connectivity::wait_for_retry` tells.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinSet;
 
 use crate::cache::{CacheError, Downloads};
+use crate::connectivity::RetryDelay;
 use crate::remote::RemoteDrive;
 use crate::store::{Inode, Pin, Store, StoreError};
 
@@ -106,14 +108,15 @@ impl<R: RemoteDrive> PinKeeper<R> {
             .clone()
     }
 
-    /// Runs passes forever: on every wake-up, and every `retry` to recover from failures.
-    pub async fn run(self: Arc<Self>, retry: Duration) {
+    /// Runs passes forever: on every wake-up, and after failures when a new try can work.
+    pub async fn run(self: Arc<Self>) {
+        let mut delay = RetryDelay::default();
         loop {
-            self.pass().await;
-            tokio::select! {
-                () = self.wake.notified() => {}
-                () = tokio::time::sleep(retry) => {}
-            }
+            let failed = !self.pass().await.failures.is_empty();
+            self.downloads
+                .connectivity()
+                .wait_for_retry(&mut delay, failed, &self.wake)
+                .await;
         }
     }
 
