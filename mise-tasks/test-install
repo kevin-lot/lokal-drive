@@ -148,7 +148,7 @@ require_container() {
 # shellcheck disable=SC2329 # called through check
 same_version() {
   local package=$1 program=$2
-  [[ $program != 0.0.0 && $package == "$program"* ]]
+  [[ -n $program && $program != 0.0.0 && $package == "$program"* ]]
 }
 
 main() {
