@@ -20,6 +20,8 @@ enum Progress<T> {
     Expired,
     /// Drive has this many bytes, from the start of the file.
     Received(u64),
+    /// The access token expired or was revoked: a long upload can outlive it.
+    Unauthorized,
 }
 
 /// The length and the time of the last change of the file. A resume needs the same file.
@@ -52,6 +54,7 @@ impl DriveClient {
         let snapshot = Snapshot::read(source).await?;
         let mut attempt = 1;
         let mut backoff = self.initial_backoff();
+        let mut renewed = false;
         // `None`: the failed request leaves the position unknown, so ask Drive first.
         let mut position = Some(0);
         loop {
@@ -79,12 +82,22 @@ impl DriveClient {
                 Ok(Progress::Received(_)) => {
                     RemoteError::transient("the upload session did not take more bytes")
                 }
+                // Renew the token once, as `send_with` does. The position is unknown again.
+                Ok(Progress::Unauthorized) if !renewed => {
+                    self.invalidate_token().await;
+                    renewed = true;
+                    position = None;
+                    continue;
+                }
+                Ok(Progress::Unauthorized) => {
+                    RemoteError::permanent("upload session: the new access token was refused")
+                }
                 Err(error) => error,
             };
             if !error.transient || attempt >= MAX_ATTEMPTS {
                 return Err(error);
             }
-            tracing::debug!(attempt, ?backoff, "resuming the upload");
+            tracing::debug!(attempt, ?backoff, %error, "retrying the upload session");
             tokio::time::sleep(jittered(backoff)).await;
             backoff = backoff.saturating_mul(2);
             attempt += 1;
@@ -164,6 +177,7 @@ async fn progress<T: DeserializeOwned>(
             let range = range.map(|value| value.to_str().unwrap_or_default());
             received_bytes(range).map(Progress::Received)
         }
+        401 => Ok(Progress::Unauthorized),
         404 | 410 => Ok(Progress::Expired),
         _ => {
             let message = response.text().await.unwrap_or_default();

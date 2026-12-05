@@ -13,9 +13,9 @@ use crate::{Error, Result};
 
 pub const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
 pub(crate) const MAX_ATTEMPTS: u32 = 6;
-/// Renew access tokens slightly before Google expires them.
 /// Google's Drive API.
 const DRIVE_API: &str = "https://www.googleapis.com/drive/v3/";
+/// Renew access tokens slightly before Google expires them.
 const EXPIRY_MARGIN: Duration = Duration::from_secs(60);
 const FILE_FIELDS: &str = "id,name,mimeType,size,modifiedTime,md5Checksum";
 const GOOGLE_APPS_PREFIX: &str = "application/vnd.google-apps.";
@@ -127,6 +127,11 @@ impl DriveClient {
     /// The first wait before a retry. It doubles after each failure.
     pub(crate) fn initial_backoff(&self) -> Duration {
         self.initial_backoff
+    }
+
+    /// Forgets the access token: the next request gets a new one.
+    pub(crate) async fn invalidate_token(&self) {
+        *self.token.lock().await = None;
     }
 
     /// Lists the non-trashed children of a folder (`"root"` for the top of My Drive),
@@ -370,10 +375,6 @@ impl DriveClient {
         let loaded = self.load().await?;
         *slot = Some(loaded.clone());
         Ok(loaded)
-    }
-
-    async fn invalidate_token(&self) {
-        *self.token.lock().await = None;
     }
 
     /// The credentials from the source; an error until they are there.
