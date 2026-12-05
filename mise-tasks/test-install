@@ -147,11 +147,12 @@ require_container() {
   exit 1
 }
 
-# Whether the program has the version of the package <version>-<release>. The RPM adds `.fc45`.
+# Whether the program has the version of its package, <version>-<release>.
+# The RPM adds the distribution after a dot: `.fc45`. A prefix alone would accept 1-1 for 1-10.
 # shellcheck disable=SC2329 # called through check
 same_version() {
   local package=$1 program=$2
-  [[ -n $program && $program != 0.0.0 && $package == "$program-"* ]]
+  [[ -n $program && $program != 0.0.0 && ($package == "$program" || $package == "$program."*) ]]
 }
 
 main() {
