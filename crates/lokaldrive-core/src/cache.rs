@@ -1,12 +1,5 @@
-//! Content cache: on-demand downloads, readable while in progress, and LRU eviction.
-//!
-//! Each file's content lives in `<dir>/<fileId>`. A download writes `<dir>/<fileId>.<n>.part`,
-//! verifies the md5 announced by Drive, then renames it into place. Readers open the part file
-//! as soon as the download starts and wait only for the bytes they need; since a rename keeps
-//! the inode, their descriptor stays valid once the download completes.
-//!
-//! A download started for a reader is cancelled shortly after its last reader goes away (a
-//! glance at a video must not fetch it whole). Downloads of pinned files are always completed.
+//! Content cache: downloads on demand, readable during the download, with LRU eviction.
+//! A download writes a `.part` file, checks its md5, then renames it: open readers keep the inode.
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
@@ -72,16 +65,14 @@ pub struct Downloads<R> {
 }
 
 impl<R: RemoteDrive> Downloads<R> {
-    /// Path of the local content of `inode`. Named by inode, which never changes (a local file
-    /// keeps it when it gets its Drive ID) and is never reused.
+    /// Path of the local content of `inode`. An inode never changes and is never used again.
     #[must_use]
     pub fn blob_path(&self, inode: Inode) -> PathBuf {
         self.dir.join(inode.to_string())
     }
 
-    /// Replaces the content of `inode` with an empty file, for a truncation without a file
-    /// handle. The caller records the local write first. A download still running for `inode`
-    /// is forgotten under the same lock: it never lands on the new content.
+    /// Replaces the content of `inode` with an empty file: a truncation without a file handle.
+    /// The running download is forgotten under the same lock, so it never replaces the new content.
     pub fn discard(&self, inode: Inode) -> io::Result<()> {
         let mut inflight = self.inflight();
         forget(&mut inflight, inode);
@@ -111,8 +102,7 @@ impl<R: RemoteDrive> Downloads<R> {
     }
 
     /// Keeps the content of `inode` while the returned value lives: a file open for writing.
-    /// Its content becomes local work only at the first write; until then, the eviction and
-    /// "free up space" would delete it under the open file.
+    /// Before the first write, the eviction could delete the content under the open file.
     #[must_use]
     pub fn edit(&self, inode: Inode) -> Edit {
         *lock(&self.editors).entry(inode).or_default() += 1;
@@ -143,9 +133,8 @@ impl<R: RemoteDrive> Downloads<R> {
         self.handle.block_on(self.ensure_cached(node))
     }
 
-    /// Deletes least recently used unpinned content until it fits in the cache budget.
-    /// Open files keep working: their descriptors outlive the unlink. Files open for writing
-    /// keep their content.
+    /// Deletes the least recently used content that is not pinned, until the cache fits its budget.
+    /// Open files keep working, because their descriptors outlive the unlink.
     pub fn evict(&self, keep: Inode) -> Result<(), CacheError> {
         let editing = self.editing();
         let store = self.store();
@@ -169,9 +158,8 @@ impl<R: RemoteDrive> Downloads<R> {
         Ok(())
     }
 
-    /// Deletes the cached content of `inode` and everything below it ("free up space").
-    /// Open files keep working: their descriptors outlive the unlink. Files open for writing
-    /// keep their content.
+    /// Deletes the cached content of `inode` and of all the items below it ("free up space").
+    /// Open files keep working, because their descriptors outlive the unlink.
     pub fn free(&self, inode: Inode) -> Result<(), CacheError> {
         let editing = self.editing();
         // The running downloads too: they would bring the content back.
@@ -277,10 +265,8 @@ impl<R: RemoteDrive> Downloads<R> {
         self.evict(0)
     }
 
-    /// Lets the running downloads of `inodes` finish, even without readers (FUSE worker
-    /// threads only). A reader can have all its bytes before its download is renamed into
-    /// place: content about to become local must wait for that. A failed download leaves
-    /// the content absent, as if it was never downloaded.
+    /// Lets the downloads of `inodes` finish without readers. Only FUSE worker threads call it.
+    /// A reader can have all its bytes before the rename. Content that becomes local waits for it.
     pub fn settle_blocking(&self, inodes: &[Inode]) {
         let running: Vec<Arc<Transfer>> = {
             let inflight = self.inflight();
@@ -350,8 +336,8 @@ impl<R: RemoteDrive> Downloads<R> {
             .download(&node.file_id, &mut sink)
             .await
             .map_err(|e| e.message)?;
-        // All the bytes are here: the readers can leave. Only the commit is left (`sync_data`
-        // can take seconds for a large file), and a cancel now would throw the content away.
+        // All the bytes are here, so the readers can leave.
+        // A cancel during the commit (`sync_data` can take seconds) would lose the content.
         transfer.keep.store(true, Ordering::SeqCst);
         #[cfg(test)]
         if let Some(gate) = &self.commit_gate {
@@ -580,9 +566,8 @@ impl Transfer {
         self.progress.borrow().clone()
     }
 
-    /// Blocks until bytes `[0, end)` are on disk, or the download ends.
-    ///
-    /// Must be called from a thread outside the async runtime (FUSE worker threads).
+    /// Blocks until bytes `[0, end)` are on disk, or until the download ends.
+    /// Call it only from a thread outside the async runtime: a FUSE worker thread.
     pub fn wait_until(&self, end: u64) -> io::Result<()> {
         let mut rx = self.progress.clone();
         let reached = self.handle.block_on(rx.wait_for(|p| match p {
@@ -622,9 +607,8 @@ impl Transfer {
     }
 }
 
-/// Forgets the transfer of `inode`: it never lands in place (`run`). Cancelled at once without
-/// readers; else it ends for them, and the last one leaving cancels it. A pinned download
-/// (`ensure_cached`) is cancelled too: it ends with an error.
+/// Forgets the transfer of `inode`, so that it never lands in place.
+/// Without readers, it stops at once. Else, the last reader that leaves stops it.
 fn forget(inflight: &mut HashMap<Inode, Arc<Transfer>>, inode: Inode) {
     let transfer = match inflight.remove(&inode) {
         None => return,
@@ -702,10 +686,8 @@ mod tests {
             }
         }
 
-        /// Waits until the content of `name` is cached. The download commits after its last byte
-        /// (`sync_data`, then the store): a reader can have all the bytes before the content is
-        /// cached. A download that ends without the cache stops the test at once, with its
-        /// reason. The deadline only stops a test that would wait for ever.
+        /// Waits until the content of `name` is cached. The commit comes after the last byte.
+        /// A download that ends without a cached content stops the test at once, with its reason.
         fn wait_done(&self, name: &str) {
             let node = self.node(name);
             let transfer = self

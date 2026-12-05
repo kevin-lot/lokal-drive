@@ -27,12 +27,8 @@ impl SyncError {
     }
 }
 
-/// Compares a complete listing with the store and applies the differences.
-///
-/// The change log is reliable but not infallible (missed pages, server-side glitches, a local
-/// state restored from a backup); this periodic pass makes any divergence temporary. The
-/// listing of a large drive takes minutes, without the store lock: each difference is checked
-/// with Drive first (`confirm`), so that the changes made meanwhile are not undone.
+/// Compares a full listing with the store, and applies the differences that the change log missed.
+/// The listing runs without the store lock, so `confirm` checks each difference with Drive first.
 pub async fn full_resync<R: RemoteDrive>(
     remote: &R,
     store: &Mutex<Store>,
@@ -56,9 +52,7 @@ pub async fn full_resync<R: RemoteDrive>(
 }
 
 /// Loads the whole of My Drive into an empty store.
-///
-/// The change-log position is taken *before* listing, so changes made during the listing are
-/// replayed by the next poll instead of being lost.
+/// The change log position comes first, so the next poll gets the changes made during the listing.
 pub async fn initial_sync<R: RemoteDrive>(
     remote: &R,
     store: &Mutex<Store>,
@@ -100,10 +94,8 @@ pub async fn poll_changes<R: RemoteDrive>(
     }
 }
 
-/// The differences of a full resync, as Drive has them now. A listed item that changed is
-/// read again. An item that the listing does not have stays only if Drive still has it in My
-/// Drive (created or moved there during the listing); the others are removed, with the items
-/// whose folder is outside My Drive.
+/// The differences of a full resync, as Drive has them now. A changed item is read again.
+/// An item that the listing does not have stays only if Drive still has it in My Drive.
 async fn confirm<R: RemoteDrive>(
     differences: ResyncDifferences,
     remote: &R,

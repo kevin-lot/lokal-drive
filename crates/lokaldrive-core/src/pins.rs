@@ -1,8 +1,5 @@
-//! Keeps pinned content on this device.
-//!
-//! The keeper downloads every pinned file whose current content is missing: after a pin, after
-//! remote changes (new or edited files in a pinned folder), and periodically to retry failures
-//! (offline, quota…).
+//! Keeps the pinned content on this device.
+//! The keeper downloads each missing pinned file: after a pin, after a change, and at intervals.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
@@ -160,8 +157,8 @@ impl<R: RemoteDrive> PinKeeper<R> {
     }
 }
 
-/// The setting that stops keeping an item: removing its own pin, unless its folder is kept
-/// too, in which case only freeing the item stops it from being kept.
+/// The setting that stops keeping an item: remove its own pin.
+/// If its folder is kept too, only "free up space" stops it.
 #[must_use]
 pub fn released(own: Pin, parent_kept: bool) -> Pin {
     if own == Pin::Pinned && !parent_kept {

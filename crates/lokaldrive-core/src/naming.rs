@@ -1,8 +1,5 @@
-//! Local names exposed in the filesystem.
-//!
-//! A local name is a *view* of the Drive name: it never changes the name on Drive. This module
-//! holds the pure parts (escaping, suffixing, truncation); the stateful rules (persistence,
-//! first come first served, "the genuine name wins") live in the store.
+//! Local names in the filesystem: a view of the Drive name, which they never change.
+//! This module has the pure rules. The store has the rules that need a state.
 
 /// Linux limit for one path component, in bytes.
 pub const MAX_NAME_BYTES: usize = 255;
@@ -20,9 +17,8 @@ const COMPOUND_EXTENSIONS: &[&str] = &[
 /// Longest tail treated as an extension; anything longer is part of the stem.
 const MAX_EXTENSION_BYTES: usize = 16;
 
-/// The local name a Drive item would get without any collision.
-///
-/// `extension` is appended for items exposed as link files (Google Docs…).
+/// The local name of a Drive item when no other item has it.
+/// `extension` is added to the items shown as link files, for example Google Docs.
 #[must_use]
 pub fn base_name(drive_name: &str, extension: Option<&str>) -> String {
     let escaped: String = match drive_name {

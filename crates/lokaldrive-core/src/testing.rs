@@ -81,9 +81,8 @@ impl FakeDrive {
         self.state().failing_uploads = fail;
     }
 
-    /// Current metadata of an item, trashed or not.
-    /// From now on, `list_all` returns the items of this moment: a listing that started now
-    /// and is still running while the drive changes.
+    /// From now on, `list_all` returns the items of this moment.
+    /// It acts as a listing that is still running while the drive changes.
     pub fn freeze_listing(&self) {
         let mut state = self.state();
         let listing = state
@@ -95,6 +94,7 @@ impl FakeDrive {
         state.frozen_listing = Some(listing);
     }
 
+    /// Current metadata of an item, in the trash or not.
     pub fn item(&self, id: &str) -> Option<RemoteItem> {
         self.state().items.get(id).cloned()
     }
