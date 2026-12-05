@@ -4,3 +4,8 @@ __pycache__/
 packaging/out/
 packaging/repo/
 /PLAN.md
+
+# Local files of each developer: settings, secrets, Claude memory
+*.local
+*.local.*
+.memory/
