@@ -56,10 +56,19 @@ impl<R: RemoteDrive> PinKeeper<R> {
 
     /// Downloads every pinned file whose current content is missing.
     pub async fn pass(&self) -> KeeperReport {
+        let mut report = KeeperReport {
+            last_pass: Some(SystemTime::now()),
+            ..KeeperReport::default()
+        };
         let missing = match self.store().pinned_missing() {
             Err(e) => {
                 tracing::error!("cannot list pinned files: {e}");
-                return self.report();
+                // A failure: the next pass comes after the retry delay, not only on a wake-up.
+                report.failed.add(false);
+                report
+                    .failures
+                    .push(("(local state)".to_owned(), e.to_string()));
+                return self.publish(report);
             }
             Ok(missing) => missing,
         };
@@ -77,10 +86,6 @@ impl<R: RemoteDrive> PinKeeper<R> {
                 (node.local_name.unwrap_or(node.name), result)
             });
         }
-        let mut report = KeeperReport {
-            last_pass: Some(SystemTime::now()),
-            ..KeeperReport::default()
-        };
         while let Some(joined) = tasks.join_next().await {
             match joined {
                 Ok((_, Ok(()))) => report.downloaded += 1,
@@ -92,7 +97,10 @@ impl<R: RemoteDrive> PinKeeper<R> {
                         report.failures.push((name, e.to_string()));
                     }
                 }
-                Err(e) => tracing::error!("pinned download task failed: {e}"),
+                Err(e) => {
+                    tracing::error!("pinned download task failed: {e}");
+                    report.failed.add(false);
+                }
             }
         }
         if !report.failures.is_empty() {
@@ -101,8 +109,7 @@ impl<R: RemoteDrive> PinKeeper<R> {
                 "some pinned files are not downloaded yet"
             );
         }
-        *self.report.lock().unwrap_or_else(PoisonError::into_inner) = report.clone();
-        report
+        self.publish(report)
     }
 
     #[must_use]
@@ -160,6 +167,12 @@ impl<R: RemoteDrive> PinKeeper<R> {
         self.wake.notify_one();
     }
 
+    /// Keeps `report` for `status` and for the next wait, and returns it.
+    fn publish(&self, report: KeeperReport) -> KeeperReport {
+        *self.report.lock().unwrap_or_else(PoisonError::into_inner) = report.clone();
+        report
+    }
+
     fn store(&self) -> MutexGuard<'_, Store> {
         self.store.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -208,6 +221,16 @@ mod tests {
                 .unwrap()
                 .inode
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_store_error_is_a_failure_of_the_pass() {
+        let f = fixture().await;
+        f.store.lock().unwrap().break_for_tests();
+        let report = f.keeper.pass().await;
+        assert_eq!(report.failed, PassFailures::Answered);
+        assert_eq!(report.failures[0].0, "(local state)");
+        assert_eq!(f.keeper.report(), report);
     }
 
     #[tokio::test(flavor = "multi_thread")]

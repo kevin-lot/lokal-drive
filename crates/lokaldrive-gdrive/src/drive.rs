@@ -540,7 +540,8 @@ fn is_retryable(body: Option<&ApiErrorBody>, status: u16) -> bool {
                 )
             })
         }),
-        429 | 500 | 502 | 503 | 504 => true,
+        // Each server error: a proxy in front of Drive can send any of them.
+        429 | 500..=599 => true,
         _ => false,
     }
 }

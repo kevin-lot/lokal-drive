@@ -205,6 +205,24 @@ async fn a_removed_file_forgets_its_session() {
 }
 
 #[tokio::test]
+async fn a_server_error_keeps_the_session() {
+    let server = MockServer::start().await;
+    let (_dir, source) = source_file();
+    let drive = client(&server).await;
+    mount_session(1, &server).await;
+    // Not in the usual list of server errors: a proxy can send it.
+    Mock::given(method("PUT"))
+        .and(header("Content-Range", "bytes 0-999/1000"))
+        .respond_with(ResponseTemplate::new(507))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let error = upload(&drive, &server, &source).await.unwrap_err();
+    assert!(error.transient, "{error}");
+    assert_eq!(open_sessions(&drive), 1);
+}
+
+#[tokio::test]
 async fn a_shorter_file_is_not_a_loss_of_the_network() {
     let server = MockServer::start().await;
     let (_dir, source) = source_file();
