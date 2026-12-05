@@ -375,6 +375,18 @@ async fn edits_on_both_sides_produce_a_conflict_copy() {
     assert_eq!(names.len(), 2);
 }
 
+/// Waits until `check` holds, for 5 s at most.
+async fn eventually(check: impl Fn() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !check() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "still not true after 5 s"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn files_being_written_wait_for_the_idle_delay() {
     let mut f = fixture().await;
@@ -597,6 +609,32 @@ async fn the_desktop_trash_sends_items_to_the_drive_trash_and_keeps_them_here() 
     // Emptying the desktop trash leaves Drive alone.
     f.store.lock().unwrap().delete_local(a.inode).unwrap();
     assert_eq!(f.pending().deletions, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_return_of_the_network_sends_the_waiting_changes() {
+    let f = fixture().await;
+    let docs = f.inode(&["Documents"]);
+    let new = f.create(NodeKind::File, "offline.txt", docs);
+    f.write(b"written offline", new);
+    f.drive.fail_uploads(true);
+    let uploader = Arc::new(Uploader::new(
+        UploaderConfig {
+            device: "laptop".to_owned(),
+            idle: Duration::ZERO,
+            max_delete: 2,
+        },
+        Arc::clone(&f.downloads),
+        Arc::clone(&f.drive),
+        Arc::clone(&f.store),
+    ));
+    let running = tokio::spawn(Arc::clone(&uploader).run(|_| {}));
+    eventually(|| !f.drive.connectivity().is_online()).await;
+    assert_eq!(f.pending().uploads, 1);
+    // No timer: the return of the network starts the next pass at once.
+    f.drive.fail_uploads(false);
+    eventually(|| f.pending().uploads == 0).await;
+    running.abort();
 }
 
 #[tokio::test(flavor = "multi_thread")]

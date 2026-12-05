@@ -9,6 +9,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use md5::{Digest, Md5};
 
+use crate::connectivity::Connectivity;
 use crate::remote::{
     ChangesPage, FOLDER_MIME, Quota, RemoteChange, RemoteDrive, RemoteError, RemoteItem, Sink,
 };
@@ -21,6 +22,8 @@ pub struct FakeDrive {
     pub chunk_gate: Option<Arc<tokio::sync::Semaphore>>,
     /// Bytes per download chunk.
     pub chunk_size: usize,
+    /// Offline after a simulated network error, online again when the errors stop.
+    connectivity: Connectivity,
     /// Changes returned per page, to exercise pagination.
     pub page_size: usize,
     state: Mutex<State>,
@@ -74,11 +77,17 @@ impl FakeDrive {
     /// Makes downloads fail (simulates network errors).
     pub fn fail_downloads(&self, fail: bool) {
         self.state().failing_downloads = fail;
+        if !fail {
+            self.connectivity.set_online();
+        }
     }
 
     /// Makes uploads and metadata writes fail (simulates network errors).
     pub fn fail_uploads(&self, fail: bool) {
         self.state().failing_uploads = fail;
+        if !fail {
+            self.connectivity.set_online();
+        }
     }
 
     /// From now on, `list_all` returns the items of this moment.
@@ -136,7 +145,7 @@ impl FakeDrive {
     fn check_writable(&self, op: String) -> Result<(), RemoteError> {
         let mut s = self.state();
         if s.failing_uploads {
-            return Err(RemoteError::transient("network unreachable"));
+            return Err(self.network_error());
         }
         s.writes.push(op);
         Ok(())
@@ -167,6 +176,12 @@ impl FakeDrive {
         s.record(id);
     }
 
+    /// A simulated network error: Drive cannot be reached.
+    fn network_error(&self) -> RemoteError {
+        self.connectivity.set_offline();
+        RemoteError::no_answer("network unreachable")
+    }
+
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -177,6 +192,7 @@ impl Default for FakeDrive {
         Self {
             chunk_gate: None,
             chunk_size: 4,
+            connectivity: Connectivity::default(),
             page_size: 2,
             state: Mutex::default(),
         }
@@ -205,6 +221,10 @@ impl RemoteDrive for FakeDrive {
         })
     }
 
+    fn connectivity(&self) -> &Connectivity {
+        &self.connectivity
+    }
+
     async fn create_folder(&self, name: &str, parent_id: &str) -> Result<RemoteItem, RemoteError> {
         self.check_writable(format!("mkdir:{name}"))?;
         let id = self.create_folder(name, parent_id);
@@ -215,7 +235,7 @@ impl RemoteDrive for FakeDrive {
         let data = {
             let s = self.state();
             if s.failing_downloads {
-                return Err(RemoteError::transient("network unreachable"));
+                return Err(self.network_error());
             }
             s.contents
                 .get(file_id)
@@ -267,7 +287,7 @@ impl RemoteDrive for FakeDrive {
     ) -> Result<Vec<u8>, RemoteError> {
         let s = self.state();
         if s.failing_downloads {
-            return Err(RemoteError::transient("network unreachable"));
+            return Err(self.network_error());
         }
         let data = s
             .contents

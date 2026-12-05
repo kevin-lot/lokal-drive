@@ -4,6 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use std::path::Path;
 
+use lokaldrive_core::connectivity::Connectivity;
 use lokaldrive_core::remote::{
     ChangesPage, FOLDER_MIME, Quota, RemoteChange, RemoteDrive, RemoteError, RemoteItem, Sink,
 };
@@ -11,8 +12,8 @@ use reqwest::Method;
 use serde::Deserialize;
 use url::Url;
 
-use crate::Error;
 use crate::drive::{DriveClient, de_opt_u64};
+use crate::{Error, Reach};
 
 /// Fields the sync engine needs for every item.
 const ITEM_FIELDS: &str = "id,name,mimeType,parents,size,modifiedTime,createdTime,md5Checksum,\
@@ -82,61 +83,6 @@ struct ShortcutDetails {
 }
 
 impl DriveClient {
-    /// Resumable upload: one request creates the session with the metadata, a second streams
-    /// the content (never loaded in memory).
-    async fn resumable_upload(
-        &self,
-        metadata: &serde_json::Value,
-        method: Method,
-        source: &Path,
-        url: Url,
-    ) -> Result<RemoteItem, RemoteError> {
-        let io = |e: std::io::Error| RemoteError::permanent(format!("{}: {e}", source.display()));
-        let size = tokio::fs::metadata(source).await.map_err(io)?.len();
-        let origin = url.origin();
-        let session = self
-            .send(
-                Some(metadata),
-                method,
-                &[("uploadType", "resumable"), ("fields", ITEM_FIELDS)],
-                url,
-            )
-            .await?;
-        let location = session
-            .headers()
-            .get(reqwest::header::LOCATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| Url::parse(v).ok())
-            .ok_or_else(|| RemoteError::permanent("upload session without location"))?;
-        // The token goes with the content to the session: only on the origin of the request
-        // that made it. The address itself is not shown: its `upload_id` is a credential.
-        if location.origin() != origin {
-            return Err(RemoteError::permanent(format!(
-                "upload session on another server: {}",
-                location.host_str().unwrap_or_default()
-            )));
-        }
-        let file = tokio::fs::File::open(source).await.map_err(io)?;
-        let body = reqwest::Body::wrap_stream(tokio_util::io::ReaderStream::new(file));
-        let token = self.bearer().await?;
-        let response = self
-            .http()
-            .put(location)
-            .bearer_auth(token)
-            .header(reqwest::header::CONTENT_LENGTH, size)
-            .body(body)
-            .send()
-            .await
-            .map_err(Error::from)?;
-        let status = response.status().as_u16();
-        if !response.status().is_success() {
-            let message = response.text().await.unwrap_or_default();
-            return Err(Error::Api { message, status }.into());
-        }
-        let item: ApiItem = response.json().await.map_err(Error::from)?;
-        Ok(item.into())
-    }
-
     /// Picks the cheapest upload: one multipart request for small files, a resumable session
     /// otherwise.
     async fn upload(
@@ -149,7 +95,10 @@ impl DriveClient {
         let io = |e: std::io::Error| RemoteError::permanent(format!("{}: {e}", source.display()));
         let size = tokio::fs::metadata(source).await.map_err(io)?.len();
         if size > MULTIPART_MAX {
-            return self.resumable_upload(metadata, method, source, url).await;
+            let item: ApiItem = self
+                .resumable_upload(ITEM_FIELDS, metadata, method, source, url)
+                .await?;
+            return Ok(item.into());
         }
         let content = tokio::fs::read(source).await.map_err(io)?;
         let boundary = format!("lokaldrive-{}", crate::auth::random_token()?);
@@ -213,6 +162,10 @@ impl RemoteDrive for DriveClient {
         })
     }
 
+    fn connectivity(&self) -> &Connectivity {
+        &self.connectivity
+    }
+
     async fn create_folder(&self, name: &str, parent_id: &str) -> Result<RemoteItem, RemoteError> {
         let metadata = serde_json::json!({
             "name": name, "mimeType": FOLDER_MIME, "parents": [parent_id]
@@ -236,7 +189,7 @@ impl RemoteDrive for DriveClient {
         let mut response = self
             .get(&format!("files/{file_id}"), &[("alt", "media")])
             .await?;
-        while let Some(chunk) = response.chunk().await.map_err(Error::from)? {
+        while let Some(chunk) = self.observe(response.chunk().await.map_err(Error::from))? {
             sink(&chunk).map_err(|e| RemoteError::permanent(format!("cache write: {e}")))?;
         }
         Ok(())
@@ -351,7 +304,7 @@ impl RemoteDrive for DriveClient {
         // Never more than asked: the whole file may come.
         let limit = usize::try_from(len).unwrap_or(usize::MAX);
         let mut data = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(Error::from)? {
+        while let Some(chunk) = self.observe(response.chunk().await.map_err(Error::from))? {
             let room = limit - data.len();
             data.extend_from_slice(&chunk[..chunk.len().min(room)]);
             if data.len() == limit {
@@ -451,13 +404,14 @@ impl RemoteDrive for DriveClient {
 impl From<Error> for RemoteError {
     fn from(error: Error) -> Self {
         let transient = match &error {
-            Error::Api { status, .. } => *status == 429 || *status >= 500,
+            Error::Api { retryable, .. } => *retryable,
             Error::Http(e) => e.is_timeout() || e.is_connect() || e.is_request() || e.is_body(),
             Error::Io(_) | Error::NotYetAvailable(_) => true,
             _ => false,
         };
         Self {
             message: error.to_string(),
+            no_answer: error.reach() == Some(Reach::NoAnswer),
             transient,
         }
     }

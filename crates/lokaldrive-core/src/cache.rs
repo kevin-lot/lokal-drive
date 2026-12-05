@@ -14,13 +14,17 @@ use md5::{Digest, Md5};
 use tokio::runtime::Handle;
 use tokio::sync::{Notify, watch};
 
-use crate::remote::RemoteDrive;
+use crate::remote::{RemoteDrive, RemoteError};
 use crate::store::{Inode, Node, Store};
 
 /// How long a download survives without readers (thumbnailers open and close files quickly).
 pub const DEFAULT_CANCEL_GRACE: Duration = Duration::from_secs(10);
 
+const ABANDONED: &str = "download abandoned";
 const CANCELLED: &str = "download cancelled: no more readers";
+/// A read waits this long for the network before it fails: the application does not see a
+/// short loss of the network.
+const OFFLINE_WAIT: Duration = Duration::from_secs(15);
 
 /// Inodes open for writing, with their number of open files.
 type Editors = Mutex<HashMap<Inode, usize>>;
@@ -30,7 +34,7 @@ type Inflight = Mutex<HashMap<Inode, Arc<Transfer>>>;
 #[derive(Debug, thiserror::Error)]
 pub enum CacheError {
     #[error("download failed: {0}")]
-    Download(String),
+    Download(RemoteError),
     #[error("cache I/O error: {0}")]
     Io(#[from] io::Error),
     #[error("this item has no downloadable content")]
@@ -69,6 +73,12 @@ impl<R: RemoteDrive> Downloads<R> {
     #[must_use]
     pub fn blob_path(&self, inode: Inode) -> PathBuf {
         self.dir.join(inode.to_string())
+    }
+
+    /// Whether Drive can be reached, as the remote of the downloads found.
+    #[must_use]
+    pub fn connectivity(&self) -> &crate::connectivity::Connectivity {
+        self.remote.connectivity()
     }
 
     /// Replaces the content of `inode` with an empty file: a truncation without a file handle.
@@ -121,9 +131,7 @@ impl<R: RemoteDrive> Downloads<R> {
             if self.cached_file(node)?.is_some() || self.local_now(node.inode)? {
                 return Ok(());
             }
-            let transfer = self.transfer(&mut inflight, key, node)?;
-            transfer.keep.store(true, Ordering::SeqCst);
-            transfer
+            self.transfer(&mut inflight, Join::Keep, key, node)?
         };
         transfer.finished().await.map_err(CacheError::Download)
     }
@@ -243,20 +251,31 @@ impl<R: RemoteDrive> Downloads<R> {
         if self.local_now(node.inode)? {
             return Ok(Content::Local(File::open(self.blob_path(node.inode))?));
         }
-        let transfer = self.transfer(&mut inflight, key, node)?;
+        // A `Reader` at once: its drop gives the count back if the part file does not open.
+        let transfer = Reader(self.transfer(&mut inflight, Join::Read, key, node)?);
         let file = File::open(&transfer.part_path)?;
-        Ok(Content::Downloading {
-            file,
-            transfer: transfer.reader(),
-        })
+        Ok(Content::Downloading { file, transfer })
     }
 
     /// Reads a byte range straight from Drive, bypassing the cache (FUSE worker threads only).
     /// Used to serve reads far ahead of a running download, such as seeking in a video.
     pub fn read_range_blocking(&self, len: u64, node: &Node, offset: u64) -> io::Result<Vec<u8>> {
-        self.handle
-            .block_on(self.remote.read_range(&node.file_id, len, offset))
-            .map_err(|e| io::Error::other(e.message))
+        self.handle.block_on(async {
+            let deadline = tokio::time::Instant::now() + OFFLINE_WAIT;
+            loop {
+                let error = match self.remote.read_range(&node.file_id, len, offset).await {
+                    Err(error) => error,
+                    Ok(data) => return Ok(data),
+                };
+                if !self
+                    .connectivity()
+                    .wait_before_retry(deadline, &error)
+                    .await
+                {
+                    return Err(io::Error::other(error.message));
+                }
+            }
+        })
     }
 
     /// Changes the cache budget; a smaller one deletes the oldest content at once.
@@ -322,7 +341,7 @@ impl<R: RemoteDrive> Downloads<R> {
         transfer: &Transfer,
         tx: &watch::Sender<Progress>,
         mut writer: File,
-    ) -> Result<u64, String> {
+    ) -> Result<u64, RemoteError> {
         let mut hasher = Md5::new();
         let mut written = 0u64;
         let mut sink = |chunk: &[u8]| -> io::Result<()> {
@@ -332,10 +351,24 @@ impl<R: RemoteDrive> Downloads<R> {
             tx.send_replace(Progress::Running(written));
             Ok(())
         };
-        self.remote
-            .download(&node.file_id, &mut sink)
-            .await
-            .map_err(|e| e.message)?;
+        let deadline = tokio::time::Instant::now() + OFFLINE_WAIT;
+        loop {
+            let error = match self.remote.download(&node.file_id, &mut sink).await {
+                Err(error) => error,
+                Ok(()) => break,
+            };
+            // A reader waits, and a new try starts again from the first byte: only before it.
+            let retry =
+                transfer.readers.load(Ordering::SeqCst) > 0 && *tx.borrow() == Progress::Running(0);
+            if !retry
+                || !self
+                    .connectivity()
+                    .wait_before_retry(deadline, &error)
+                    .await
+            {
+                return Err(error);
+            }
+        }
         // All the bytes are here, so the readers can leave.
         // A cancel during the commit (`sync_data` can take seconds) would lose the content.
         transfer.keep.store(true, Ordering::SeqCst);
@@ -344,13 +377,13 @@ impl<R: RemoteDrive> Downloads<R> {
             let _permit = gate.acquire().await;
         }
         // The rename must never expose a blob whose data is not on disk.
-        writer.sync_data().map_err(|e| e.to_string())?;
+        writer.sync_data().map_err(local)?;
         if let Some(expected) = &node.md5 {
             let actual = crate::hex(&hasher.finalize());
             if &actual != expected {
-                return Err(format!(
+                return Err(RemoteError::permanent(format!(
                     "checksum mismatch (expected {expected}, got {actual})"
-                ));
+                )));
             }
         }
         Ok(written)
@@ -377,7 +410,7 @@ impl<R: RemoteDrive> Downloads<R> {
     ) {
         let result = tokio::select! {
             result = self.fetch(&node, &transfer, &tx, writer) => result,
-            () = transfer.cancel.notified() => Err(CANCELLED.to_owned()),
+            () = transfer.cancel.notified() => Err(RemoteError::transient(CANCELLED)),
         };
         let mut inflight = self.inflight();
         // Forgotten (`discard`) or replaced by a newer version: the open files keep its bytes,
@@ -399,17 +432,17 @@ impl<R: RemoteDrive> Downloads<R> {
             (Ok(size), true) => {
                 let blob = self.blob_path(node.inode);
                 fs::rename(&transfer.part_path, &blob)
-                    .map_err(|e| e.to_string())
+                    .map_err(local)
                     .and_then(|()| {
                         self.store()
                             .set_cached(node.inode, &transfer.content_key, size)
-                            .map_err(|e| e.to_string())
+                            .map_err(local)
                     })
             }
         };
         drop(inflight);
         if let Err(e) = outcome {
-            log_failure(&e, node.local_name.as_deref().unwrap_or(&node.name));
+            log_failure(&e.message, node.local_name.as_deref().unwrap_or(&node.name));
             let _ = fs::remove_file(&transfer.part_path);
             tx.send_replace(Progress::Failed(e));
             return;
@@ -425,15 +458,19 @@ impl<R: RemoteDrive> Downloads<R> {
     }
 
     /// The running transfer for this content, or a new one.
+    /// The caller joins it as `join` says, before a new download starts: the download sees
+    /// its readers from its first request.
     fn transfer(
         self: &Arc<Self>,
         inflight: &mut HashMap<Inode, Arc<Transfer>>,
+        join: Join,
         key: String,
         node: &Node,
     ) -> io::Result<Arc<Transfer>> {
         if let Some(transfer) = inflight.get(&node.inode)
             && transfer.content_key == key
         {
+            transfer.join(join);
             return Ok(Arc::clone(transfer));
         }
         let n = self.next_part.fetch_add(1, Ordering::Relaxed);
@@ -455,6 +492,7 @@ impl<R: RemoteDrive> Downloads<R> {
             progress: rx,
             readers: AtomicUsize::new(0),
         });
+        transfer.join(join);
         inflight.insert(node.inode, Arc::clone(&transfer));
         let this = Arc::clone(self);
         let node = node.clone();
@@ -491,7 +529,7 @@ impl Drop for Edit {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Progress {
     Done,
-    Failed(String),
+    Failed(RemoteError),
     /// Bytes written to the part file so far.
     Running(u64),
 }
@@ -575,23 +613,23 @@ impl Transfer {
             Progress::Running(written) => *written >= end,
         }));
         let state = match reached {
-            Err(_) => Progress::Failed("download abandoned".to_owned()),
+            Err(_) => Progress::Failed(RemoteError::transient(ABANDONED)),
             Ok(state) => state.clone(),
         };
         match state {
-            Progress::Failed(e) => Err(io::Error::other(e)),
+            Progress::Failed(e) => Err(io::Error::other(e.message)),
             Progress::Running(_) | Progress::Done => Ok(()),
         }
     }
 
     /// Waits for the end of the download.
-    async fn finished(&self) -> Result<(), String> {
+    async fn finished(&self) -> Result<(), RemoteError> {
         let mut rx = self.progress.clone();
         let state = rx
             .wait_for(|p| !matches!(p, Progress::Running(_)))
             .await
             .map_or_else(
-                |_| Progress::Failed("download abandoned".to_owned()),
+                |_| Progress::Failed(RemoteError::transient(ABANDONED)),
                 |p| p.clone(),
             );
         match state {
@@ -601,10 +639,23 @@ impl Transfer {
         }
     }
 
-    fn reader(self: &Arc<Self>) -> Reader {
-        self.readers.fetch_add(1, Ordering::SeqCst);
-        Reader(Arc::clone(self))
+    fn join(&self, join: Join) {
+        match join {
+            Join::Keep => self.keep.store(true, Ordering::SeqCst),
+            Join::Read => {
+                self.readers.fetch_add(1, Ordering::SeqCst);
+            }
+        }
     }
+}
+
+/// How a caller joins a transfer.
+#[derive(Clone, Copy)]
+enum Join {
+    /// Downloads to the end, even without readers (pinned files).
+    Keep,
+    /// Reads during the download: a [`Reader`] gives the count back.
+    Read,
 }
 
 /// Forgets the transfer of `inode`, so that it never lands in place.
@@ -618,6 +669,11 @@ fn forget(inflight: &mut HashMap<Inode, Arc<Transfer>>, inode: Inode) {
     if transfer.readers.load(Ordering::SeqCst) == 0 {
         transfer.cancel.notify_one();
     }
+}
+
+/// An error of this device during a download: a new try does not help.
+fn local(error: impl std::fmt::Display) -> RemoteError {
+    RemoteError::permanent(error.to_string())
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -804,6 +860,20 @@ mod tests {
     }
 
     #[test]
+    fn a_range_read_waits_for_the_network() {
+        let f = fixture(FakeDrive::default(), &[("a", b"data")], 1 << 20);
+        f.drive.fail_downloads(true);
+        let drive = Arc::clone(&f.drive);
+        let back = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drive.fail_downloads(false);
+        });
+        let data = f.downloads.read_range_blocking(2, &f.node("a"), 1).unwrap();
+        back.join().unwrap();
+        assert_eq!(data, b"at");
+    }
+
+    #[test]
     fn a_reader_coming_back_within_the_grace_period_keeps_the_download() {
         let (f, gate) = gated(&[("video", b"0123456789abcdef")]);
         let node = f.node("video");
@@ -919,7 +989,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(200));
         gate.add_permits(10);
         f.runtime.block_on(async {
-            assert_eq!(observer.finished().await.unwrap_err(), CANCELLED);
+            assert_eq!(observer.finished().await.unwrap_err().message, CANCELLED);
         });
         assert!(
             !f.store
@@ -935,7 +1005,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_downloads_report_errors_and_can_be_retried() {
+    fn failed_downloads_wait_for_the_network_while_a_reader_waits() {
         let f = fixture(FakeDrive::default(), &[("a", b"data")], 1 << 20);
         f.drive.fail_downloads(true);
         let node = f.node("a");
@@ -943,8 +1013,13 @@ mod tests {
             Content::Downloading { transfer, .. } => transfer,
             Content::Local(_) => panic!("expected a download"),
         };
-        assert!(transfer.wait_until(4).is_err());
-        f.drive.fail_downloads(false);
+        let drive = Arc::clone(&f.drive);
+        let back = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drive.fail_downloads(false);
+        });
+        transfer.wait_until(4).unwrap();
+        back.join().unwrap();
         assert_eq!(f.read_all("a"), b"data");
     }
 

@@ -2,6 +2,7 @@
 //! Free of FUSE and HTTP, so it can be tested against an in-memory Drive.
 
 pub mod cache;
+pub mod connectivity;
 pub mod naming;
 pub mod pins;
 pub mod remote;

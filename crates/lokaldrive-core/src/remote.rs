@@ -4,6 +4,8 @@ use std::future::Future;
 use std::path::Path;
 use std::time::SystemTime;
 
+use crate::connectivity::Connectivity;
+
 pub const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
 pub const SHORTCUT_MIME: &str = "application/vnd.google-apps.shortcut";
 const GOOGLE_APPS_PREFIX: &str = "application/vnd.google-apps.";
@@ -94,6 +96,9 @@ pub trait RemoteDrive: Send + Sync + 'static {
         page_token: &str,
     ) -> impl Future<Output = Result<ChangesPage, RemoteError>> + Send;
 
+    /// Whether Drive can be reached, as the last requests found.
+    fn connectivity(&self) -> &Connectivity;
+
     /// Streams the content of a binary file into `sink`.
     fn download(
         &self,
@@ -150,18 +155,30 @@ pub trait RemoteDrive: Send + Sync + 'static {
     fn quota(&self) -> impl Future<Output = Result<Quota, RemoteError>> + Send;
 }
 
-#[derive(Debug, Clone, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{message}")]
 pub struct RemoteError {
     pub message: String,
+    /// Drive did not answer: the network failed. Also transient.
+    pub no_answer: bool,
     /// Worth retrying later (network down, quota…).
     pub transient: bool,
 }
 
 impl RemoteError {
+    /// The request got no answer from Drive.
+    pub fn no_answer(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            no_answer: true,
+            transient: true,
+        }
+    }
+
     pub fn permanent(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            no_answer: false,
             transient: false,
         }
     }
@@ -169,6 +186,7 @@ impl RemoteError {
     pub fn transient(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            no_answer: false,
             transient: true,
         }
     }

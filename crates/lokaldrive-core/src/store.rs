@@ -283,6 +283,14 @@ impl Store {
         )?)
     }
 
+    /// Makes each later query on the nodes fail, for the tests of the errors of the store.
+    #[cfg(test)]
+    pub(crate) fn break_for_tests(&self) {
+        let _ = self
+            .conn
+            .execute("ALTER TABLE nodes RENAME TO broken_nodes", []);
+    }
+
     /// Total bytes held by the content cache, pinned content included.
     pub fn cache_usage(&self) -> Result<u64> {
         Ok(self.conn.query_row(

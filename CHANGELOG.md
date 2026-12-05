@@ -14,6 +14,21 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 ### Changed
 
 - The help of `lokaldrive login --client-id` is shorter.
+- When the network comes back, the uploads and the downloads of the kept files start again
+  after about 10 seconds. Before, they waited up to one minute.
+- An upload that fails for another reason (Drive full, server error) is tried again after
+  30 seconds, then after a longer time at each failure, up to 15 minutes.
+- When the network is lost before the first data of a file that is not on this device, an
+  application that reads this file waits up to 15 seconds for the network. Then the read
+  fails. A loss of the network during the download still stops the read at once.
+
+### Fixed
+
+- After a network failure, the upload of a large file (more than 5 MB) continues where it
+  stopped, also after a long failure. Before, it started again from the first byte. A restart
+  of Lokal Drive still starts the upload again from the first byte.
+- The systemd status shows "offline" only when Drive cannot be reached. Before, it also showed
+  "offline" when Drive answered with an error, for example after a revoked login.
 
 ## [0.2.4] - 2026-12-04
 

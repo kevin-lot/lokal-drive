@@ -1,13 +1,15 @@
 //! Keeps the pinned content on this device.
-//! The keeper downloads each missing pinned file: after a pin, after a change, and at intervals.
+//! The keeper downloads each missing pinned file: after a pin, after a change, and after the
+//! failures as `Connectivity::wait_for_retry` tells.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinSet;
 
 use crate::cache::{CacheError, Downloads};
+use crate::connectivity::{PassFailures, RetryDelay};
 use crate::remote::RemoteDrive;
 use crate::store::{Inode, Pin, Store, StoreError};
 
@@ -18,6 +20,8 @@ const MAX_REPORTED_FAILURES: usize = 20;
 pub struct KeeperReport {
     /// Files downloaded by the last pass.
     pub downloaded: usize,
+    /// The kind of the failures of the last pass: it sets the wait before the next pass.
+    pub failed: PassFailures,
     /// `(name, error)` of files the last pass could not download.
     pub failures: Vec<(String, String)>,
     pub last_pass: Option<SystemTime>,
@@ -52,10 +56,19 @@ impl<R: RemoteDrive> PinKeeper<R> {
 
     /// Downloads every pinned file whose current content is missing.
     pub async fn pass(&self) -> KeeperReport {
+        let mut report = KeeperReport {
+            last_pass: Some(SystemTime::now()),
+            ..KeeperReport::default()
+        };
         let missing = match self.store().pinned_missing() {
             Err(e) => {
                 tracing::error!("cannot list pinned files: {e}");
-                return self.report();
+                // A failure: the next pass comes after the retry delay, not only on a wake-up.
+                report.failed.add(false);
+                report
+                    .failures
+                    .push(("(local state)".to_owned(), e.to_string()));
+                return self.publish(report);
             }
             Ok(missing) => missing,
         };
@@ -73,19 +86,21 @@ impl<R: RemoteDrive> PinKeeper<R> {
                 (node.local_name.unwrap_or(node.name), result)
             });
         }
-        let mut report = KeeperReport {
-            last_pass: Some(SystemTime::now()),
-            ..KeeperReport::default()
-        };
         while let Some(joined) = tasks.join_next().await {
             match joined {
                 Ok((_, Ok(()))) => report.downloaded += 1,
                 Ok((name, Err(e))) => {
+                    report
+                        .failed
+                        .add(matches!(&e, CacheError::Download(e) if e.no_answer));
                     if report.failures.len() < MAX_REPORTED_FAILURES {
                         report.failures.push((name, e.to_string()));
                     }
                 }
-                Err(e) => tracing::error!("pinned download task failed: {e}"),
+                Err(e) => {
+                    tracing::error!("pinned download task failed: {e}");
+                    report.failed.add(false);
+                }
             }
         }
         if !report.failures.is_empty() {
@@ -94,8 +109,7 @@ impl<R: RemoteDrive> PinKeeper<R> {
                 "some pinned files are not downloaded yet"
             );
         }
-        *self.report.lock().unwrap_or_else(PoisonError::into_inner) = report.clone();
-        report
+        self.publish(report)
     }
 
     #[must_use]
@@ -106,14 +120,15 @@ impl<R: RemoteDrive> PinKeeper<R> {
             .clone()
     }
 
-    /// Runs passes forever: on every wake-up, and every `retry` to recover from failures.
-    pub async fn run(self: Arc<Self>, retry: Duration) {
+    /// Runs passes forever: on every wake-up, and after failures when a new try can work.
+    pub async fn run(self: Arc<Self>) {
+        let mut delay = RetryDelay::default();
         loop {
-            self.pass().await;
-            tokio::select! {
-                () = self.wake.notified() => {}
-                () = tokio::time::sleep(retry) => {}
-            }
+            let failures = self.pass().await.failed;
+            self.downloads
+                .connectivity()
+                .wait_for_retry(&mut delay, failures, &self.wake)
+                .await;
         }
     }
 
@@ -150,6 +165,12 @@ impl<R: RemoteDrive> PinKeeper<R> {
     /// Requests a pass (after remote changes or a pin).
     pub fn wake(&self) {
         self.wake.notify_one();
+    }
+
+    /// Keeps `report` for `status` and for the next wait, and returns it.
+    fn publish(&self, report: KeeperReport) -> KeeperReport {
+        *self.report.lock().unwrap_or_else(PoisonError::into_inner) = report.clone();
+        report
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {
@@ -203,6 +224,16 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_store_error_is_a_failure_of_the_pass() {
+        let f = fixture().await;
+        f.store.lock().unwrap().break_for_tests();
+        let report = f.keeper.pass().await;
+        assert_eq!(report.failed, PassFailures::Answered);
+        assert_eq!(report.failures[0].0, "(local state)");
+        assert_eq!(f.keeper.report(), report);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn failures_are_reported_and_retried() {
         let f = fixture().await;
         f.drive.fail_downloads(true);
@@ -212,6 +243,7 @@ mod tests {
         let report = f.keeper.pass().await;
         assert_eq!(report.downloaded, 0);
         assert_eq!(report.failures.len(), 2);
+        assert_eq!(report.failed, PassFailures::NoAnswer);
         assert_eq!(f.keeper.report(), report);
 
         f.drive.fail_downloads(false);

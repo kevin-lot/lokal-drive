@@ -3,24 +3,24 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use lokaldrive_core::connectivity::Connectivity;
 use serde::Deserialize;
 use tokio::sync::Mutex;
 use url::Url;
 
 use crate::auth::{self, OAuthEndpoints};
 use crate::credentials::StoredCredentials;
-use crate::{Error, Result};
+use crate::resumable::Sessions;
+use crate::{Error, Reach, Result};
 
 pub const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
-/// Renew access tokens slightly before Google expires them.
 /// Google's Drive API.
 const DRIVE_API: &str = "https://www.googleapis.com/drive/v3/";
+/// Renew access tokens slightly before Google expires them.
 const EXPIRY_MARGIN: Duration = Duration::from_secs(60);
 const FILE_FIELDS: &str = "id,name,mimeType,size,modifiedTime,md5Checksum";
 const GOOGLE_APPS_PREFIX: &str = "application/vnd.google-apps.";
 const MAX_ATTEMPTS: u32 = 6;
-/// Attempts when the server cannot be reached at all.
-const MAX_CONNECT_ATTEMPTS: u32 = 2;
 /// Google's access tokens last one hour: a longer lifetime is capped, so that the expiry time
 /// never overflows.
 const MAX_TOKEN_LIFETIME: Duration = Duration::from_secs(3600);
@@ -33,6 +33,8 @@ pub type CredentialSource =
 /// Authenticated Drive client. Cheap to share behind an `Arc`.
 pub struct DriveClient {
     api_base: Url,
+    /// Set after each request: an answer from Google means online, no answer means offline.
+    pub(crate) connectivity: Connectivity,
     /// Locked with `token`, always after it. `None` until `reload` provides them.
     credentials: Mutex<Option<StoredCredentials>>,
     endpoints: OAuthEndpoints,
@@ -40,6 +42,8 @@ pub struct DriveClient {
     initial_backoff: Duration,
     reload: Option<CredentialSource>,
     token: Mutex<Option<AccessToken>>,
+    /// The resumable uploads that a failure left open, for the next try.
+    pub(crate) upload_sessions: Sessions,
 }
 
 impl DriveClient {
@@ -65,11 +69,6 @@ impl DriveClient {
         Ok(self.api_base.join(endpoint)?)
     }
 
-    /// A fresh access token, for requests built outside [`Self::send`] (upload bodies).
-    pub(crate) async fn bearer(&self) -> Result<String> {
-        self.access_token().await
-    }
-
     /// A client that reads its credentials from `source` when it first needs them, and again
     /// until it gets them: the daemon starts before the session's keyring is available.
     pub fn from_source(http: reqwest::Client, source: CredentialSource) -> Result<Self> {
@@ -91,12 +90,14 @@ impl DriveClient {
     ) -> Self {
         Self {
             api_base,
+            connectivity: Connectivity::default(),
             credentials: Mutex::new(None),
             endpoints,
             http,
             initial_backoff: Duration::from_millis(500),
             reload: Some(source),
             token: Mutex::new(None),
+            upload_sessions: Sessions::default(),
         }
     }
 
@@ -120,8 +121,9 @@ impl DriveClient {
         Ok(self.get(endpoint, query).await?.json().await?)
     }
 
-    pub(crate) fn http(&self) -> &reqwest::Client {
-        &self.http
+    /// Forgets the access token: the next request gets a new one.
+    pub(crate) async fn invalidate_token(&self) {
+        *self.token.lock().await = None;
     }
 
     /// Lists the non-trashed children of a folder (`"root"` for the top of My Drive),
@@ -161,6 +163,21 @@ impl DriveClient {
             OAuthEndpoints::google()?,
             http,
         ))
+    }
+
+    /// Sets the connectivity from the result of a request, and returns the result. An answer
+    /// from Google, even an error, means online. No answer means offline.
+    pub(crate) fn observe<T>(&self, result: Result<T>) -> Result<T> {
+        let reach = match &result {
+            Err(error) => error.reach(),
+            Ok(_) => Some(Reach::Answer),
+        };
+        match reach {
+            None => {}
+            Some(Reach::Answer) => self.connectivity.set_online(),
+            Some(Reach::NoAnswer) => self.connectivity.set_offline(),
+        }
+        result
     }
 
     /// When Google revokes the login, reads the credentials again from `source`: once the user
@@ -244,6 +261,20 @@ impl DriveClient {
         .await
     }
 
+    /// One try of a request, with a fresh access token. Each request to Drive goes through
+    /// here, so that each one sets the connectivity. The answer can have any status.
+    pub(crate) async fn send_once(
+        &self,
+        attach: impl FnOnce(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
+        method: reqwest::Method,
+        url: Url,
+    ) -> Result<reqwest::Response> {
+        let result = self.try_once(attach, method, url).await;
+        self.observe(result)
+    }
+
+    /// Sends a request, retrying rate limits and server errors, and one token renewal. A request
+    /// without an answer is not tried again: the callers wait for the network (`Connectivity`).
     pub(crate) async fn send_with(
         &self,
         attach: impl Fn(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
@@ -254,34 +285,34 @@ impl DriveClient {
         let mut backoff = self.initial_backoff;
         let mut attempt = 1;
         loop {
-            let token = self.access_token().await?;
-            let request = self
-                .http
-                .request(method.clone(), url.clone())
-                .bearer_auth(token)
-                .query(query);
-            match attach(request).send().await {
-                Ok(r) if r.status().is_success() => return Ok(r),
-                Ok(r) => {
-                    let status = r.status().as_u16();
-                    let body: Option<ApiErrorBody> = r.json().await.ok();
-                    // Access token revoked or expired early: renew it once, and retry.
-                    let renew = status == 401 && attempt == 1;
-                    if renew {
-                        self.invalidate_token().await;
-                    }
-                    let give_up = !is_retryable(body.as_ref(), status) || attempt >= MAX_ATTEMPTS;
-                    if !renew && give_up {
-                        let message =
-                            body.map_or_else(|| format!("HTTP {status}"), |b| b.error.message);
-                        return Err(Error::Api { message, status });
-                    }
+            let response = self
+                .send_once(
+                    |request| attach(request.query(query)),
+                    method.clone(),
+                    url.clone(),
+                )
+                .await?;
+            if response.status().is_success() {
+                return Ok(response);
+            }
+            let status = response.status().as_u16();
+            let error = api_error(response).await;
+            // Access token revoked or expired early: renew it once, and retry.
+            let renew = status == 401 && attempt == 1;
+            if renew {
+                self.invalidate_token().await;
+            }
+            // 501 and 505: the server does not take this request, so a try now gives the same
+            // answer. They stay retryable: the uploader tries again later.
+            let retry_now = matches!(
+                error,
+                Error::Api {
+                    retryable: true,
+                    ..
                 }
-                // Cannot connect at all (offline): retry once, then report it quickly. The
-                // keeper, the uploader and the poller try again on their own schedule.
-                Err(e) if e.is_connect() && attempt < MAX_CONNECT_ATTEMPTS => {}
-                Err(e) if e.is_timeout() && !e.is_connect() && attempt < MAX_ATTEMPTS => {}
-                Err(e) => return Err(e.into()),
+            ) && !matches!(status, 501 | 505);
+            if !renew && (!retry_now || attempt >= MAX_ATTEMPTS) {
+                return Err(error);
             }
             tracing::debug!(attempt, ?backoff, "retrying Drive request");
             tokio::time::sleep(jittered(backoff)).await;
@@ -305,12 +336,14 @@ impl DriveClient {
     ) -> Self {
         Self {
             api_base,
+            connectivity: Connectivity::default(),
             credentials: Mutex::new(Some(credentials)),
             endpoints,
             http,
             initial_backoff: Duration::from_millis(500),
             reload: None,
             token: Mutex::new(None),
+            upload_sessions: Sessions::default(),
         }
     }
 
@@ -361,10 +394,6 @@ impl DriveClient {
         Ok(loaded)
     }
 
-    async fn invalidate_token(&self) {
-        *self.token.lock().await = None;
-    }
-
     /// The credentials from the source; an error until they are there.
     async fn load(&self) -> Result<StoredCredentials> {
         let source = Arc::clone(self.reload.as_ref().ok_or(Error::NotLoggedIn)?);
@@ -399,6 +428,18 @@ impl DriveClient {
                 None
             }
         }
+    }
+
+    /// [`Self::send_once`] without the connectivity. The token request can fail too.
+    async fn try_once(
+        &self,
+        attach: impl FnOnce(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
+        method: reqwest::Method,
+        url: Url,
+    ) -> Result<reqwest::Response> {
+        let token = self.access_token().await?;
+        let request = self.http.request(method, url).bearer_auth(token);
+        Ok(attach(request).send().await?)
     }
 
     #[cfg(test)]
@@ -465,6 +506,19 @@ struct FileList {
     next_page_token: Option<String>,
 }
 
+/// The error of an error answer of Drive.
+pub(crate) async fn api_error(response: reqwest::Response) -> Error {
+    let status = response.status().as_u16();
+    let body: Option<ApiErrorBody> = response.json().await.ok();
+    let retryable = is_retryable(body.as_ref(), status);
+    let message = body.map_or_else(|| format!("HTTP {status}"), |b| b.error.message);
+    Error::Api {
+        message,
+        retryable,
+        status,
+    }
+}
+
 pub(crate) fn de_opt_u64<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Option<u64>, D::Error> {
@@ -488,7 +542,8 @@ fn is_retryable(body: Option<&ApiErrorBody>, status: u16) -> bool {
                 )
             })
         }),
-        429 | 500 | 502 | 503 | 504 => true,
+        // Each server error: a proxy in front of Drive can send any of them.
+        429 | 500..=599 => true,
         _ => false,
     }
 }
@@ -549,6 +604,17 @@ mod tests {
         );
         // Adding that lifetime to the time of now would overflow (a panic).
         assert_eq!(client.access_token().await.unwrap(), "at");
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_token_server_sets_offline() {
+        let server = MockServer::start().await;
+        let mut client = client_for(&server).await;
+        // Nothing listens on port 9 (discard) of localhost: connection refused at once.
+        client.endpoints.token = Url::parse("http://127.0.0.1:9/token").unwrap();
+        *client.token.lock().await = None;
+        client.list_children("root").await.unwrap_err();
+        assert!(!client.connectivity.is_online());
     }
 
     async fn client_for(server: &MockServer) -> DriveClient {
@@ -621,6 +687,27 @@ mod tests {
         assert!(waiting.contains("waiting for the keyring"), "{waiting}");
         ready.store(true, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(client.access_token().await.unwrap(), "at");
+    }
+
+    #[tokio::test]
+    async fn does_not_retry_a_request_that_the_server_does_not_take() {
+        let server = MockServer::start().await;
+        let client = client_for(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/drive/v3/files"))
+            .respond_with(ResponseTemplate::new(501))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let err = client.list_children("root").await.unwrap_err();
+        assert!(matches!(
+            err,
+            Error::Api {
+                retryable: true,
+                status: 501,
+                ..
+            }
+        ));
     }
 
     #[tokio::test]
@@ -806,6 +893,7 @@ mod tests {
         let started = Instant::now();
         let err = client.list_children("root").await.unwrap_err();
         assert!(matches!(err, Error::Http(ref e) if e.is_connect()), "{err}");
+        assert!(!client.connectivity.is_online());
         assert!(
             started.elapsed() < Duration::from_secs(2),
             "{:?}",
