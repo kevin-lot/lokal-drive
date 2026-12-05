@@ -7,6 +7,8 @@ set -o errexit -o nounset -o pipefail
 actionlint
 # The scripts: the tasks, and the scripts that run in the build containers.
 shellcheck mise-tasks/* packaging/container/*.sh
+# Their format, with the options of .editorconfig.
+shfmt --diff mise-tasks/* packaging/container/*.sh
 cargo fmt --all --check
 # The order of the Rust code (CLAUDE.md, "Order"): items, fields, variants, match arms.
 cargo run --locked --package order-check --quiet

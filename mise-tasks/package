@@ -6,74 +6,41 @@
 set -o errexit -o nounset -o pipefail
 
 cd "$(dirname "$0")/.."
+# Gives `build_image`, `$engine` (podman or docker), `$debian_image` and `$fedora_image`.
 # shellcheck source=packaging/container/build-image.sh
 source packaging/container/build-image.sh
 
 out=packaging/out
-# The Rust version of mise.toml. A new version makes new images.
-rust=$(mise config get --file mise.toml tools.rust.version)
 # The version of this build, from the last git tag: <version>-<release>.
 build=$(mise-tasks/version)
-version=${build%%-*}
-if [[ -n "${DEBIAN:-}" ]]; then
-  debian_image=docker.io/library/debian:$DEBIAN
-fi
+# The Rust version of mise.toml. A new version makes new images.
+rust=$(mise config get --file mise.toml tools.rust.version)
+
+# Builds the deb packages, on the Debian release of DEBIAN when it is set.
+build_deb() {
+  local base=$debian_image image
+  if [[ -n "${DEBIAN:-}" ]]; then
+    base=docker.io/library/debian:$DEBIAN
+  fi
+  rm --force "$out"/*.deb
+  image=$(build_image build-deb BASE="$base" RUST="$rust")
+  build_in deb "$image" build-deb.sh
+}
 
 # Runs packaging/container/<script> in <image>, with the Cargo cache <cache>.
 build_in() {
-  local cache=$1 image=$2 script=$3
+  local cache=$1 image=$2 script=$3 volume
+  volume=$(cargo_cache "$cache")
   "$engine" run --env CARGO_HOME=/cache/cargo --env CARGO_TARGET_DIR=/cache/target \
-    --env LOKALDRIVE_BUILD="$build" --rm --volume "$(cargo_cache "$cache"):/cache:Z" \
+    --env LOKALDRIVE_BUILD="$build" --rm --volume "$volume:/cache:Z" \
     --volume "$PWD/packaging:/packaging:Z" "$image" bash "/packaging/container/$script"
 }
 
-# Prints the Cargo cache <name>: a folder of PACKAGE_CACHE, else a volume. CLEAN=1 empties it.
-cargo_cache() {
-  local name=$1
-  if [[ -n "${PACKAGE_CACHE:-}" ]]; then
-    local dir="$PACKAGE_CACHE/$name"
-    if [[ -n "${CLEAN:-}" ]]; then
-      rm --force --recursive "$dir"
-    fi
-    mkdir --parents "$dir"
-    realpath "$dir"
-    return
-  fi
-  local volume="lokaldrive-build-$name"
-  if [[ -n "${CLEAN:-}" ]]; then
-    "$engine" volume rm --force "$volume" >/dev/null 2>&1 || true
-  fi
-  echo "$volume"
-}
-
-echo "Building $build" >&2
-mkdir --parents "$out"
-
-# The sources: the working tree (committed or not), without the build outputs. First delete
-# the tarballs of other versions: the build would also unpack them.
-rm --force "$out"/lokaldrive-*.tar.gz
-tar --create --exclude=./.package-cache --exclude=./packaging/out --exclude=./packaging/repo \
-  --exclude=./target --exclude=.git --file "$out/lokaldrive-$version.tar.gz" --gzip \
-  --transform "s,^\.,lokaldrive-$version," .
-
-case "${usage_format:?}" in
-deb)
-  rm --force "$out"/*.deb
-  image=$(build_image build-deb BASE="$debian_image" RUST="$rust")
-  build_in deb "$image" build-deb.sh
-  ;;
-rpm)
+# Builds one set of RPMs for each Fedora release: each links to the libraries of its release.
+build_rpm() {
+  local base fedora image releases
+  releases=$(fedora_releases)
   rm --force "$out"/*.rpm
-  # One set of RPMs for each Fedora release (`.fc45`): each links to the libraries of its
-  # release.
-  releases=${FEDORA_RELEASES:?}
-  if [[ -n "${FEDORA:-}" ]]; then
-    if [[ " $releases " != *" $FEDORA "* ]]; then
-      echo "Fedora $FEDORA is not in FEDORA_RELEASES ($releases)" >&2
-      exit 1
-    fi
-    releases=$FEDORA
-  fi
   for fedora in $releases; do
     base=${fedora_image[$fedora]:-}
     if [[ -z "$base" ]]; then
@@ -83,10 +50,83 @@ rpm)
     image=$(build_image build-rpm BASE="$base" RUST="$rust")
     build_in "rpm-$fedora" "$image" build-rpm.sh
   done
-  ;;
-*)
-  echo "Unknown format: $usage_format (rpm or deb)" >&2
-  exit 2
-  ;;
-esac
-ls --format=single-column "$out"
+}
+
+# Prints the Cargo cache <name>: a folder of PACKAGE_CACHE, else a volume. CLEAN=1 empties it.
+cargo_cache() {
+  local name=$1 dir volume
+  if [[ -n "${PACKAGE_CACHE:-}" ]]; then
+    dir="$PACKAGE_CACHE/$name"
+    if [[ -n "${CLEAN:-}" ]]; then
+      rm --force --recursive "$dir"
+    fi
+    mkdir --parents "$dir"
+    realpath "$dir"
+    return
+  fi
+  volume="lokaldrive-build-$name"
+  if [[ -n "${CLEAN:-}" ]]; then
+    "$engine" volume rm --force "$volume" >/dev/null 2>&1 || true
+  fi
+  echo "$volume"
+}
+
+# Prints the Fedora releases to build: FEDORA when it is set, else FEDORA_RELEASES.
+fedora_releases() {
+  local releases=${FEDORA_RELEASES:?}
+  if [[ -z "${FEDORA:-}" ]]; then
+    echo "$releases"
+    return
+  fi
+  # shellcheck disable=SC2086 # the releases are separate words
+  if ! in_list "$FEDORA" $releases; then
+    echo "Fedora $FEDORA is not in FEDORA_RELEASES ($releases)" >&2
+    exit 1
+  fi
+  echo "$FEDORA"
+}
+
+# Whether <word> is one of the words that follow.
+in_list() {
+  local item word=$1
+  shift
+  for item in "$@"; do
+    if [[ $item == "$word" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Packs the working tree, committed or not, without the build outputs: the sources of the build.
+pack_sources() {
+  local version=${build%%-*}
+  # The tarballs of other versions go first: the build would unpack them too.
+  rm --force "$out"/lokaldrive-*.tar.gz
+  tar --create --exclude=./.package-cache --exclude=./packaging/out --exclude=./packaging/repo \
+    --exclude=./target --exclude=.git --file "$out/lokaldrive-$version.tar.gz" --gzip \
+    --transform "s,^\.,lokaldrive-$version," .
+}
+
+main() {
+  # The <format> argument, from mise (#USAGE).
+  local format=${usage_format:?}
+  echo "Building $build" >&2
+  mkdir --parents "$out"
+  pack_sources
+  case "$format" in
+  deb)
+    build_deb
+    ;;
+  rpm)
+    build_rpm
+    ;;
+  *)
+    echo "Unknown format: $format (rpm or deb)" >&2
+    exit 2
+    ;;
+  esac
+  ls --format=single-column "$out"
+}
+
+main "$@"
