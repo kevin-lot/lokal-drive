@@ -94,6 +94,8 @@ impl DriveClient {
                 }
                 Err(error) => error,
             };
+            // Not MAX_CONNECT_ATTEMPTS, as in `send_with`: a Wi-Fi link often comes back after
+            // 5 to 30 s. The 6 attempts wait about 15 s, so the upload can continue.
             if !error.transient || attempt >= MAX_ATTEMPTS {
                 return Err(error);
             }
