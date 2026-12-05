@@ -404,7 +404,7 @@ impl RemoteDrive for DriveClient {
 impl From<Error> for RemoteError {
     fn from(error: Error) -> Self {
         let transient = match &error {
-            Error::Api { status, .. } => *status == 429 || *status >= 500,
+            Error::Api { retryable, .. } => *retryable,
             Error::Http(e) => e.is_timeout() || e.is_connect() || e.is_request() || e.is_body(),
             Error::Io(_) | Error::NotYetAvailable(_) => true,
             _ => false,

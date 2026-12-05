@@ -18,8 +18,9 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
   after about 10 seconds. Before, they waited up to one minute.
 - An upload that fails for another reason (Drive full, server error) is tried again after
   30 seconds, then after a longer time at each failure, up to 15 minutes.
-- When the network is lost, an application that reads a file that is not on this device waits
-  up to 15 seconds for the network. Then the read fails.
+- When the network is lost before the first data of a file that is not on this device, an
+  application that reads this file waits up to 15 seconds for the network. Then the read
+  fails. A loss of the network during the download still stops the read at once.
 
 ### Fixed
 

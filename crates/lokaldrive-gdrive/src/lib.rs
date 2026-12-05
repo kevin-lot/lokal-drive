@@ -23,7 +23,12 @@ pub enum Error {
     #[error("ambiguous path: {count} items named {name:?} in the same folder")]
     Ambiguous { count: usize, name: String },
     #[error("Google API error {status}: {message}")]
-    Api { message: String, status: u16 },
+    Api {
+        message: String,
+        /// Drive asks for a new try later: a rate limit or a server error.
+        retryable: bool,
+        status: u16,
+    },
     #[error("credential store error: {0}")]
     Credentials(String),
     /// Without the query of its URL (`From<reqwest::Error>`).

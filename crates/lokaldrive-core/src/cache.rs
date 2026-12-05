@@ -14,12 +14,13 @@ use md5::{Digest, Md5};
 use tokio::runtime::Handle;
 use tokio::sync::{Notify, watch};
 
-use crate::remote::RemoteDrive;
+use crate::remote::{RemoteDrive, RemoteError};
 use crate::store::{Inode, Node, Store};
 
 /// How long a download survives without readers (thumbnailers open and close files quickly).
 pub const DEFAULT_CANCEL_GRACE: Duration = Duration::from_secs(10);
 
+const ABANDONED: &str = "download abandoned";
 const CANCELLED: &str = "download cancelled: no more readers";
 /// A read waits this long for the network before it fails: the application does not see a
 /// short loss of the network.
@@ -33,7 +34,7 @@ type Inflight = Mutex<HashMap<Inode, Arc<Transfer>>>;
 #[derive(Debug, thiserror::Error)]
 pub enum CacheError {
     #[error("download failed: {0}")]
-    Download(String),
+    Download(RemoteError),
     #[error("cache I/O error: {0}")]
     Io(#[from] io::Error),
     #[error("this item has no downloadable content")]
@@ -340,7 +341,7 @@ impl<R: RemoteDrive> Downloads<R> {
         transfer: &Transfer,
         tx: &watch::Sender<Progress>,
         mut writer: File,
-    ) -> Result<u64, String> {
+    ) -> Result<u64, RemoteError> {
         let mut hasher = Md5::new();
         let mut written = 0u64;
         let mut sink = |chunk: &[u8]| -> io::Result<()> {
@@ -365,7 +366,7 @@ impl<R: RemoteDrive> Downloads<R> {
                     .wait_before_retry(deadline, &error)
                     .await
             {
-                return Err(error.message);
+                return Err(error);
             }
         }
         // All the bytes are here, so the readers can leave.
@@ -376,13 +377,13 @@ impl<R: RemoteDrive> Downloads<R> {
             let _permit = gate.acquire().await;
         }
         // The rename must never expose a blob whose data is not on disk.
-        writer.sync_data().map_err(|e| e.to_string())?;
+        writer.sync_data().map_err(local)?;
         if let Some(expected) = &node.md5 {
             let actual = crate::hex(&hasher.finalize());
             if &actual != expected {
-                return Err(format!(
+                return Err(RemoteError::permanent(format!(
                     "checksum mismatch (expected {expected}, got {actual})"
-                ));
+                )));
             }
         }
         Ok(written)
@@ -409,7 +410,7 @@ impl<R: RemoteDrive> Downloads<R> {
     ) {
         let result = tokio::select! {
             result = self.fetch(&node, &transfer, &tx, writer) => result,
-            () = transfer.cancel.notified() => Err(CANCELLED.to_owned()),
+            () = transfer.cancel.notified() => Err(RemoteError::transient(CANCELLED)),
         };
         let mut inflight = self.inflight();
         // Forgotten (`discard`) or replaced by a newer version: the open files keep its bytes,
@@ -431,17 +432,17 @@ impl<R: RemoteDrive> Downloads<R> {
             (Ok(size), true) => {
                 let blob = self.blob_path(node.inode);
                 fs::rename(&transfer.part_path, &blob)
-                    .map_err(|e| e.to_string())
+                    .map_err(local)
                     .and_then(|()| {
                         self.store()
                             .set_cached(node.inode, &transfer.content_key, size)
-                            .map_err(|e| e.to_string())
+                            .map_err(local)
                     })
             }
         };
         drop(inflight);
         if let Err(e) = outcome {
-            log_failure(&e, node.local_name.as_deref().unwrap_or(&node.name));
+            log_failure(&e.message, node.local_name.as_deref().unwrap_or(&node.name));
             let _ = fs::remove_file(&transfer.part_path);
             tx.send_replace(Progress::Failed(e));
             return;
@@ -528,7 +529,7 @@ impl Drop for Edit {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Progress {
     Done,
-    Failed(String),
+    Failed(RemoteError),
     /// Bytes written to the part file so far.
     Running(u64),
 }
@@ -612,23 +613,23 @@ impl Transfer {
             Progress::Running(written) => *written >= end,
         }));
         let state = match reached {
-            Err(_) => Progress::Failed("download abandoned".to_owned()),
+            Err(_) => Progress::Failed(RemoteError::transient(ABANDONED)),
             Ok(state) => state.clone(),
         };
         match state {
-            Progress::Failed(e) => Err(io::Error::other(e)),
+            Progress::Failed(e) => Err(io::Error::other(e.message)),
             Progress::Running(_) | Progress::Done => Ok(()),
         }
     }
 
     /// Waits for the end of the download.
-    async fn finished(&self) -> Result<(), String> {
+    async fn finished(&self) -> Result<(), RemoteError> {
         let mut rx = self.progress.clone();
         let state = rx
             .wait_for(|p| !matches!(p, Progress::Running(_)))
             .await
             .map_or_else(
-                |_| Progress::Failed("download abandoned".to_owned()),
+                |_| Progress::Failed(RemoteError::transient(ABANDONED)),
                 |p| p.clone(),
             );
         match state {
@@ -668,6 +669,11 @@ fn forget(inflight: &mut HashMap<Inode, Arc<Transfer>>, inode: Inode) {
     if transfer.readers.load(Ordering::SeqCst) == 0 {
         transfer.cancel.notify_one();
     }
+}
+
+/// An error of this device during a download: a new try does not help.
+fn local(error: impl std::fmt::Display) -> RemoteError {
+    RemoteError::permanent(error.to_string())
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -983,7 +989,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(200));
         gate.add_permits(10);
         f.runtime.block_on(async {
-            assert_eq!(observer.finished().await.unwrap_err(), CANCELLED);
+            assert_eq!(observer.finished().await.unwrap_err().message, CANCELLED);
         });
         assert!(
             !f.store

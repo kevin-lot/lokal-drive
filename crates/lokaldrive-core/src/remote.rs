@@ -155,7 +155,7 @@ pub trait RemoteDrive: Send + Sync + 'static {
     fn quota(&self) -> impl Future<Output = Result<Quota, RemoteError>> + Send;
 }
 
-#[derive(Debug, Clone, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{message}")]
 pub struct RemoteError {
     pub message: String,

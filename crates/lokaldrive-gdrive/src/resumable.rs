@@ -1,6 +1,5 @@
-//! Resumable uploads. Drive gives each upload a session address, and keeps the bytes it got
-//! there for one week. After a failure, the next try asks Drive where the upload stopped and
-//! sends only the rest. The sessions stay in memory only: an address is enough to write the file.
+//! Resumable uploads. After a failure, the next try asks Drive where the upload stopped, and
+//! sends only the rest. The session addresses stay in memory: an address can write the file.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -16,7 +15,7 @@ use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
 use tokio_util::io::ReaderStream;
 use url::Url;
 
-use crate::drive::DriveClient;
+use crate::drive::{DriveClient, api_error};
 use crate::{Error, LocalRead};
 
 /// Drive keeps a session for one week: a session older than this is not tried again.
@@ -101,8 +100,7 @@ impl Snapshot {
 }
 
 impl DriveClient {
-    /// Sends `source` in one try: on the session that a failure left open for this upload, else
-    /// on a new session. A failure worth a new try leaves the session open for the next try.
+    /// Sends `source` in one try, on the session that a failure left open or on a new one.
     /// `fields`: the fields of the made file in the answer.
     pub(crate) async fn resumable_upload<T: DeserializeOwned>(
         &self,
@@ -323,10 +321,7 @@ async fn progress<T: DeserializeOwned>(
         }
         401 => Ok(Progress::Unauthorized),
         404 | 410 => Ok(Progress::Expired),
-        _ => {
-            let message = response.text().await.unwrap_or_default();
-            Err(Error::Api { message, status }.into())
-        }
+        _ => Err(api_error(response).await.into()),
     }
 }
 

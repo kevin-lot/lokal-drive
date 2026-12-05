@@ -9,7 +9,7 @@ use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinSet;
 
 use crate::cache::{CacheError, Downloads};
-use crate::connectivity::RetryDelay;
+use crate::connectivity::{PassFailures, RetryDelay};
 use crate::remote::RemoteDrive;
 use crate::store::{Inode, Pin, Store, StoreError};
 
@@ -20,6 +20,8 @@ const MAX_REPORTED_FAILURES: usize = 20;
 pub struct KeeperReport {
     /// Files downloaded by the last pass.
     pub downloaded: usize,
+    /// The kind of the failures of the last pass: it sets the wait before the next pass.
+    pub failed: PassFailures,
     /// `(name, error)` of files the last pass could not download.
     pub failures: Vec<(String, String)>,
     pub last_pass: Option<SystemTime>,
@@ -83,6 +85,9 @@ impl<R: RemoteDrive> PinKeeper<R> {
             match joined {
                 Ok((_, Ok(()))) => report.downloaded += 1,
                 Ok((name, Err(e))) => {
+                    report
+                        .failed
+                        .add(matches!(&e, CacheError::Download(e) if e.no_answer));
                     if report.failures.len() < MAX_REPORTED_FAILURES {
                         report.failures.push((name, e.to_string()));
                     }
@@ -112,11 +117,10 @@ impl<R: RemoteDrive> PinKeeper<R> {
     pub async fn run(self: Arc<Self>) {
         let mut delay = RetryDelay::default();
         loop {
-            let mark = self.downloads.connectivity().mark();
-            let failed = !self.pass().await.failures.is_empty();
+            let failures = self.pass().await.failed;
             self.downloads
                 .connectivity()
-                .wait_for_retry(&mut delay, failed, mark, &self.wake)
+                .wait_for_retry(&mut delay, failures, &self.wake)
                 .await;
         }
     }
@@ -216,6 +220,7 @@ mod tests {
         let report = f.keeper.pass().await;
         assert_eq!(report.downloaded, 0);
         assert_eq!(report.failures.len(), 2);
+        assert_eq!(report.failed, PassFailures::NoAnswer);
         assert_eq!(f.keeper.report(), report);
 
         f.drive.fail_downloads(false);

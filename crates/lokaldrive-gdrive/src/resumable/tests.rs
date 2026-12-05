@@ -113,6 +113,32 @@ async fn a_failure_leaves_the_session_for_the_next_try() {
 }
 
 #[tokio::test]
+async fn a_rate_limit_keeps_the_session() {
+    let server = MockServer::start().await;
+    let (_dir, source) = source_file();
+    let drive = client(&server).await;
+    mount_session(1, &server).await;
+    Mock::given(method("PUT"))
+        .and(header("Content-Range", "bytes 0-999/1000"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(serde_json::json!({
+            "error": {
+                "errors": [{"reason": "userRateLimitExceeded"}],
+                "message": "User Rate Limit Exceeded"
+            }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let error = upload(&drive, &server, &source).await.unwrap_err();
+    assert!(error.transient, "{error}");
+    assert!(
+        error.message.contains("User Rate Limit Exceeded"),
+        "{error}"
+    );
+    assert_eq!(open_sessions(&drive), 1);
+}
+
+#[tokio::test]
 async fn a_refused_token_keeps_the_session() {
     let server = MockServer::start().await;
     let (_dir, source) = source_file();

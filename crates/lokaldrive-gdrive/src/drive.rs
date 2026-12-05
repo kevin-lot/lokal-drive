@@ -296,16 +296,21 @@ impl DriveClient {
                 return Ok(response);
             }
             let status = response.status().as_u16();
-            let body: Option<ApiErrorBody> = response.json().await.ok();
+            let error = api_error(response).await;
             // Access token revoked or expired early: renew it once, and retry.
             let renew = status == 401 && attempt == 1;
             if renew {
                 self.invalidate_token().await;
             }
-            let give_up = !is_retryable(body.as_ref(), status) || attempt >= MAX_ATTEMPTS;
-            if !renew && give_up {
-                let message = body.map_or_else(|| format!("HTTP {status}"), |b| b.error.message);
-                return Err(Error::Api { message, status });
+            let retryable = matches!(
+                error,
+                Error::Api {
+                    retryable: true,
+                    ..
+                }
+            );
+            if !renew && (!retryable || attempt >= MAX_ATTEMPTS) {
+                return Err(error);
             }
             tracing::debug!(attempt, ?backoff, "retrying Drive request");
             tokio::time::sleep(jittered(backoff)).await;
@@ -497,6 +502,19 @@ struct FileList {
     #[serde(default)]
     files: Vec<DriveFile>,
     next_page_token: Option<String>,
+}
+
+/// The error of an error answer of Drive.
+pub(crate) async fn api_error(response: reqwest::Response) -> Error {
+    let status = response.status().as_u16();
+    let body: Option<ApiErrorBody> = response.json().await.ok();
+    let retryable = is_retryable(body.as_ref(), status);
+    let message = body.map_or_else(|| format!("HTTP {status}"), |b| b.error.message);
+    Error::Api {
+        message,
+        retryable,
+        status,
+    }
 }
 
 pub(crate) fn de_opt_u64<'de, D: serde::Deserializer<'de>>(

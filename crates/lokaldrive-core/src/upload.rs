@@ -9,7 +9,7 @@ use futures_util::stream::{self, StreamExt as _};
 use tokio::sync::Notify;
 
 use crate::cache::Downloads;
-use crate::connectivity::{Resume, RetryDelay};
+use crate::connectivity::{PassFailures, Resume, RetryDelay};
 use crate::naming;
 use crate::remote::{RemoteChange, RemoteDrive, RemoteError};
 use crate::store::{ApplyOutcome, Node, Store, StoreError};
@@ -27,6 +27,8 @@ pub struct UploadReport {
     pub conflicts: Vec<String>,
     /// Local deletions held back by the safety limit, awaiting confirmation.
     pub deletions_paused: Option<usize>,
+    /// The kind of the failures of the last pass: it sets the wait before the next pass.
+    pub failed: PassFailures,
     /// `(name, error)` of items the last pass could not send.
     pub failures: Vec<(String, String)>,
     pub last_pass: Option<SystemTime>,
@@ -84,6 +86,7 @@ impl<R: RemoteDrive> Uploader<R> {
         let mut outcome = ApplyOutcome::default();
         if let Err(e) = self.send_all(&mut outcome, &mut report).await {
             tracing::error!("upload pass failed: {e}");
+            report.failed.add(false);
             report
                 .failures
                 .push(("(local state)".to_owned(), e.to_string()));
@@ -113,22 +116,23 @@ impl<R: RemoteDrive> Uploader<R> {
     pub async fn run(self: Arc<Self>, on_outcome: impl Fn(ApplyOutcome)) {
         let mut delay = RetryDelay::default();
         loop {
-            let mark = self.remote.connectivity().mark();
             let outcome = self.pass().await;
             if outcome != ApplyOutcome::default() {
                 on_outcome(outcome);
             }
-            let failed = !self.report().failures.is_empty();
+            let failures = self.report().failed;
             // Files skipped for being written too recently: come back once the burst of
             // writes is over, so they all leave together.
-            if !failed && let Some(wait) = self.settle_delay() {
+            if failures == PassFailures::Clean
+                && let Some(wait) = self.settle_delay()
+            {
                 tokio::time::sleep(wait).await;
                 continue;
             }
             let resume = self
                 .remote
                 .connectivity()
-                .wait_for_retry(&mut delay, failed, mark, &self.wake)
+                .wait_for_retry(&mut delay, failures, &self.wake)
                 .await;
             // A wake-up comes with a write: wait for the end of the burst of writes.
             if resume == Resume::WakeUp {
@@ -260,6 +264,7 @@ impl<R: RemoteDrive> Uploader<R> {
             .await;
         for (tombstone, result) in results {
             if let Err(e) = result {
+                report.failed.add(e.no_answer);
                 report.failures.push((tombstone.name, e.to_string()));
                 continue;
             }
@@ -430,6 +435,9 @@ fn merge(from: ApplyOutcome, into: &mut ApplyOutcome) {
 fn record(error: &SendError, node: &Node, report: &mut UploadReport) {
     let name = node.local_name.clone().unwrap_or_else(|| node.name.clone());
     tracing::debug!(name, "not sent: {error}");
+    report
+        .failed
+        .add(matches!(error, SendError::Remote(e) if e.no_answer));
     report.failures.push((name, error.to_string()));
 }
 

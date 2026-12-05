@@ -10,9 +10,8 @@ use crate::remote::RemoteError;
 
 /// The first wait after a pass with failures, while Drive can be reached.
 const FIRST_RETRY: Duration = Duration::from_secs(30);
-/// The wait after a pass that lost the network and found it again: its failures came from the
-/// network, so the delay does not grow. Not 0: a server that stays out of reach while the others
-/// answer must not make a loop without a wait.
+/// The wait after a pass with a failure without answer, when Drive answers again. Not 0: a
+/// server out of reach while the others answer must not make a loop without a wait.
 const LOST_RETRY: Duration = Duration::from_secs(10);
 /// The longest wait: a failure that stays (Drive full, access refused) is tried again this often.
 const MAX_RETRY: Duration = Duration::from_mins(15);
@@ -24,22 +23,13 @@ const PROBE_STEP: Duration = Duration::from_secs(2);
 /// answer (no network, no DNS, a cut connection) sets offline.
 #[derive(Debug)]
 pub struct Connectivity {
-    state: watch::Sender<State>,
+    online: watch::Sender<bool>,
 }
 
 impl Connectivity {
     #[must_use]
     pub fn is_online(&self) -> bool {
-        self.state.borrow().online
-    }
-
-    /// The count of the losses of the network now. Taken before a pass: after the pass,
-    /// [`Self::wait_for_retry`] sees whether the pass lost the network.
-    #[must_use]
-    pub fn mark(&self) -> Mark {
-        Mark {
-            losses: self.state.borrow().losses,
-        }
+        *self.online.borrow()
     }
 
     /// Waits until a request finds Drive out of reach. Returns at once when it is.
@@ -53,31 +43,25 @@ impl Connectivity {
     }
 
     pub fn set_offline(&self) {
-        let lost = self.state.send_if_modified(|state| {
-            if !state.online {
-                return false;
-            }
-            state.losses += 1;
-            state.online = false;
-            true
-        });
-        if lost {
+        if self
+            .online
+            .send_if_modified(|online| std::mem::replace(online, false))
+        {
             tracing::warn!("Drive cannot be reached: offline");
         }
     }
 
     pub fn set_online(&self) {
         if self
-            .state
-            .send_if_modified(|state| !std::mem::replace(&mut state.online, true))
+            .online
+            .send_if_modified(|online| !std::mem::replace(online, true))
         {
             tracing::info!("back online");
         }
     }
 
-    /// After `error` on a request that a user waits for: waits for the return of the network,
-    /// or for `PROBE_STEP`, but not after `deadline`. Returns whether a new try is worth it:
-    /// only when Drive did not answer.
+    /// After `error` on a request that a user waits for: waits for the network, at most
+    /// `PROBE_STEP` and until `deadline`. Returns whether a new try is worth it.
     pub async fn wait_before_retry(&self, deadline: Instant, error: &RemoteError) -> bool {
         if !error.no_answer || Instant::now() >= deadline {
             return false;
@@ -90,31 +74,28 @@ impl Connectivity {
         true
     }
 
-    /// Waits before the next pass of a loop, and tells what ended the wait. `mark`: taken
-    /// before the pass. After a pass without failures: a wake-up. After failures:
-    /// - offline: the return of the network, or a wake-up;
-    /// - the pass lost the network and found it again: `LOST_RETRY`, or a wake-up;
-    /// - else: `delay`, a loss and a return of the network, or a wake-up.
+    /// Waits before the next pass of a loop, as `failures` and the network tell. A wake-up and
+    /// a return of the network also end the wait. Returns what ended it.
     pub async fn wait_for_retry(
         &self,
         delay: &mut RetryDelay,
-        failed: bool,
-        mark: Mark,
+        failures: PassFailures,
         wake: &Notify,
     ) -> Resume {
-        if !failed {
-            delay.reset();
-            wake.notified().await;
-            return Resume::WakeUp;
-        }
         // Subscribed before the check: a change after the check is not lost.
-        let changes = self.state.subscribe();
-        let state = *changes.borrow();
-        let wait = match (state.online, state.losses == mark.losses) {
+        let changes = self.online.subscribe();
+        let online = *changes.borrow();
+        let wait = match (failures, online) {
+            (PassFailures::Answered, true) => Some(delay.next_wait()),
+            (PassFailures::Clean, _) => {
+                delay.reset();
+                wake.notified().await;
+                return Resume::WakeUp;
+            }
+            // The network failed, and Drive answers again: the delay does not grow.
+            (PassFailures::NoAnswer, true) => Some(LOST_RETRY),
             // Only the return of the network or a wake-up ends the wait.
-            (false, _) => None,
-            (true, false) => Some(LOST_RETRY),
-            (true, true) => Some(delay.next_wait()),
+            (_, false) => None,
         };
         let timer = async {
             match wait {
@@ -130,9 +111,9 @@ impl Connectivity {
     }
 
     async fn wait_for(&self, online: bool) {
-        let mut receiver = self.state.subscribe();
+        let mut receiver = self.online.subscribe();
         // `Err`: the sender is gone, so the state does not change any more.
-        let _ = receiver.wait_for(|state| state.online == online).await;
+        let _ = receiver.wait_for(|state| *state == online).await;
     }
 }
 
@@ -140,18 +121,33 @@ impl Default for Connectivity {
     /// Online until a request says otherwise.
     fn default() -> Self {
         Self {
-            state: watch::Sender::new(State {
-                losses: 0,
-                online: true,
-            }),
+            online: watch::Sender::new(true),
         }
     }
 }
 
-/// The count of the losses of the network at a moment: see [`Connectivity::mark`].
-#[derive(Clone, Copy, Debug)]
-pub struct Mark {
-    losses: u64,
+/// The failures of a pass, for [`Connectivity::wait_for_retry`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PassFailures {
+    /// Each failure had an answer from Drive, or came from this device.
+    Answered,
+    #[default]
+    Clean,
+    /// At least one request got no answer from Drive.
+    NoAnswer,
+}
+
+impl PassFailures {
+    /// Adds a failure. `no_answer`: Drive did not answer its request.
+    pub fn add(&mut self, no_answer: bool) {
+        if no_answer {
+            *self = Self::NoAnswer;
+            return;
+        }
+        if *self == Self::Clean {
+            *self = Self::Answered;
+        }
+    }
 }
 
 /// What ended a wait of [`Connectivity::wait_for_retry`].
@@ -188,18 +184,11 @@ impl Default for RetryDelay {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-struct State {
-    /// The count of the changes from online to offline.
-    losses: u64,
-    online: bool,
-}
-
 /// Waits until Drive is out of reach, then back. Out of reach now: only the return.
-async fn back_online(mut changes: watch::Receiver<State>) {
+async fn back_online(mut changes: watch::Receiver<bool>) {
     // `Err`: the sender is gone, so the state does not change any more.
-    let lost = changes.wait_for(|state| !state.online).await.is_ok();
-    if lost && changes.wait_for(|state| state.online).await.is_ok() {
+    let lost = changes.wait_for(|online| !*online).await.is_ok();
+    if lost && changes.wait_for(|online| *online).await.is_ok() {
         return;
     }
     std::future::pending::<()>().await;
@@ -214,7 +203,6 @@ mod tests {
     #[tokio::test]
     async fn a_failed_pass_while_offline_waits_for_the_network() {
         let connectivity = Arc::new(Connectivity::default());
-        let mark = connectivity.mark();
         connectivity.set_offline();
         let wake = Arc::new(Notify::new());
         let waiting = {
@@ -223,7 +211,7 @@ mod tests {
             tokio::spawn(async move {
                 let mut delay = RetryDelay::default();
                 connectivity
-                    .wait_for_retry(&mut delay, true, mark, &wake)
+                    .wait_for_retry(&mut delay, PassFailures::NoAnswer, &wake)
                     .await
             })
         };
@@ -244,7 +232,7 @@ mod tests {
         wake.notify_one();
         let mut delay = RetryDelay::default();
         let resume = connectivity
-            .wait_for_retry(&mut delay, true, connectivity.mark(), &wake)
+            .wait_for_retry(&mut delay, PassFailures::Answered, &wake)
             .await;
         assert_eq!(resume, Resume::WakeUp);
         assert_eq!(delay.next_wait(), FIRST_RETRY * 2);
@@ -256,10 +244,34 @@ mod tests {
         let mut delay = RetryDelay::default();
         let started = Instant::now();
         let resume = connectivity
-            .wait_for_retry(&mut delay, true, connectivity.mark(), &Notify::new())
+            .wait_for_retry(&mut delay, PassFailures::Answered, &Notify::new())
             .await;
         assert_eq!(resume, Resume::Delay);
         assert_eq!(started.elapsed(), FIRST_RETRY);
+    }
+
+    #[test]
+    fn a_failure_without_answer_marks_the_whole_pass() {
+        let mut failures = PassFailures::default();
+        failures.add(false);
+        assert_eq!(failures, PassFailures::Answered);
+        failures.add(true);
+        failures.add(false);
+        assert_eq!(failures, PassFailures::NoAnswer);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failure_without_answer_when_drive_answers_again_keeps_the_delay() {
+        let connectivity = Connectivity::default();
+        let mut delay = RetryDelay::default();
+        delay.next_wait();
+        let started = Instant::now();
+        let resume = connectivity
+            .wait_for_retry(&mut delay, PassFailures::NoAnswer, &Notify::new())
+            .await;
+        assert_eq!(resume, Resume::Delay);
+        assert_eq!(started.elapsed(), LOST_RETRY);
+        assert_eq!(delay.next_wait(), FIRST_RETRY * 2);
     }
 
     #[tokio::test(start_paused = true)]
@@ -270,7 +282,7 @@ mod tests {
             tokio::spawn(async move {
                 let mut delay = RetryDelay::default();
                 connectivity
-                    .wait_for_retry(&mut delay, true, connectivity.mark(), &Notify::new())
+                    .wait_for_retry(&mut delay, PassFailures::Answered, &Notify::new())
                     .await
             })
         };
@@ -283,23 +295,6 @@ mod tests {
         assert_eq!(waiting.await.unwrap(), Resume::Network);
         // The paused clock moves only when every task waits for a timer: the delay did not end.
         assert_eq!(returned.elapsed(), Duration::ZERO);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_pass_that_lost_the_network_waits_without_a_longer_delay() {
-        let connectivity = Connectivity::default();
-        let mark = connectivity.mark();
-        connectivity.set_offline();
-        connectivity.set_online();
-        let mut delay = RetryDelay::default();
-        delay.next_wait();
-        let started = Instant::now();
-        let resume = connectivity
-            .wait_for_retry(&mut delay, true, mark, &Notify::new())
-            .await;
-        assert_eq!(resume, Resume::Delay);
-        assert_eq!(started.elapsed(), LOST_RETRY);
-        assert_eq!(delay.next_wait(), FIRST_RETRY * 2);
     }
 
     #[tokio::test]
@@ -337,7 +332,7 @@ mod tests {
         let mut delay = RetryDelay::default();
         delay.next_wait();
         let resume = connectivity
-            .wait_for_retry(&mut delay, false, connectivity.mark(), &wake)
+            .wait_for_retry(&mut delay, PassFailures::Clean, &wake)
             .await;
         assert_eq!(resume, Resume::WakeUp);
         assert_eq!(delay.next_wait(), FIRST_RETRY);
