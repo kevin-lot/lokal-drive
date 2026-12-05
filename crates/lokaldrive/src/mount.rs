@@ -423,6 +423,14 @@ fn left_by_dead_daemon(mountinfo: &str, path: &Path) -> bool {
 }
 
 /// Whether a sync error means Google revoked the login (expired in Testing mode, or removed).
+/// The state of the network in the systemd status. An error answer of Drive is not offline.
+fn link_status(online: bool) -> &'static str {
+    if online {
+        return "online";
+    }
+    "offline"
+}
+
 fn login_expired(error: &str) -> bool {
     error.contains("invalid_grant")
 }
@@ -642,14 +650,15 @@ async fn sync_loop(ctx: SyncLoop) -> Result<()> {
             SystemTime::now(),
         );
         let result = fetch_changes(&ctx, due, &mut resync_failed_at).await;
-        record(ctx.remote.connectivity().is_online(), &result, &ctx.state);
+        let online = ctx.remote.connectivity().is_online();
+        record(online, &result, &ctx.state);
         let pending = ctx
             .store
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .pending_stats()?;
         let waiting = pending.folders + pending.uploads + pending.renames + pending.deletions;
-        let link = result.as_ref().map_or("offline", |_| "online");
+        let link = link_status(online);
         systemd(&[sd_notify::NotifyState::Status(&format!(
             "{link}, {waiting} local changes to send"
         ))]);
@@ -775,6 +784,12 @@ mod tests {
             &covered,
             Path::new("/home/u/GoogleDrive")
         ));
+    }
+
+    #[test]
+    fn an_error_answer_of_drive_is_not_offline_in_the_status() {
+        assert_eq!(link_status(true), "online");
+        assert_eq!(link_status(false), "offline");
     }
 
     #[test]
