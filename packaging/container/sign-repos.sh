@@ -1,11 +1,6 @@
 #!/usr/bin/env bash
-# Runs in the image of sign-repos.containerfile (mise-tasks/sign-repos). Makes the signed
-# repositories in /packaging/repo from the packages in /packaging/out.
-#
-# Environment:
-#   REPO_SIGNING_KEY  the armored secret GPG key, without passphrase;
-#   TEST_KEY=1        sign with a throwaway key instead;
-#   URL               where the website is served.
+# Runs in the image of sign-repos.containerfile: makes the signed repositories in /packaging/repo.
+# Variables: REPO_SIGNING_KEY and TEST_KEY (CONTRIBUTING.md), and URL, the address of the website.
 set -o errexit -o nounset -o pipefail
 
 out=/packaging/out

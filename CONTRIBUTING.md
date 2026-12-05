@@ -30,6 +30,20 @@ Before each commit, `mise run check` must pass. When you change the FUSE layer o
 | `lokaldrive-nautilus` | The Nautilus integration. On Fedora, dnf installs it with Nautilus. |
 | `lokaldrive-nemo` | The Nemo integration. On Fedora, dnf installs it with Nemo. |
 
+After the first build, a build is fast. Each image is built again only after a change, and a
+volume keeps the Cargo downloads and the compiled crates. These variables change the tasks:
+
+| Variable | Task | Effect |
+|---|---|---|
+| `CLEAN=1` | `package` | Deletes the Cargo cache first: a build from zero. |
+| `DEBIAN=13` | `package` | Builds the deb packages on this Debian release. Its tag is not pinned: use it for a test only. |
+| `FEDORA=45` | `package` | Builds the RPMs of this Fedora release only. It must be in `FEDORA_RELEASES`. |
+| `FEDORA_RELEASES` | `package` | The Fedora releases that get RPMs. It comes from `mise.toml`. |
+| `PACKAGE_CACHE=dir` | `package` | Keeps the Cargo cache in `dir/<format>`, not in a volume. The CI saves this folder. |
+| `REPO_SIGNING_KEY` | `sign-repos` | The armored secret GPG key, without a passphrase. It is a secret of the GitHub environment `signing`. |
+| `REPO_URL` | `sign-repos` | The address of the website. By default: the GitHub Pages of the project. |
+| `TEST_KEY=1` | `sign-repos` | Signs with a throwaway key. The install test of the CI uses it. |
+
 ## From source
 
 You need the Rust of `mise.toml`, `fuse3`, GTK 4.14 or later and libadwaita 1.5 or later. You

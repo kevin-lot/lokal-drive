@@ -1,20 +1,12 @@
 #!/usr/bin/env bash
-# Runs in the build of the images build-deb and build-rpm (their containerfiles). Installs
-# Rust <version> (rustc, cargo and the standard library) from its tarball on
-# static.rust-lang.org. Before it uses the tarball, it checks the signature with the Rust
-# signing key (rust-key.asc, in this folder). There is no rustup and no script from the
-# network: nothing runs before the check.
-#
-#   install-rust.sh <version> <key file>
+# Installs Rust <version> from its signed tarball, in the build of the images.
+# Usage: install-rust.sh <version> <key file>. Nothing runs before the signature check.
 set -o errexit -o nounset -o pipefail
 
 version=$1
 key=$2
-# The primary key of "Rust Language (Tag and Release Signing Key)". Only this key is trusted:
-# a change of the key file alone does not change it. The key file comes from
-# https://static.rust-lang.org/rust-key.gpg.ascii. An independent source gives the same
-# fingerprint: SIGNING_KEY_ID in with-rust-key.sh of https://github.com/rust-lang/simpleinfra,
-# the script of the Rust infrastructure team that signs the release tags with this key.
+# The primary Rust signing key. Only this key is trusted, whatever the key file holds.
+# Second source of the fingerprint: SIGNING_KEY_ID in with-rust-key.sh of rust-lang/simpleinfra.
 fingerprint=108F66205EAEB0AAA8DD5E1C85AB96E6FA1BE5FE
 name=rust-$version-x86_64-unknown-linux-gnu
 url=https://static.rust-lang.org/dist/$name.tar.xz

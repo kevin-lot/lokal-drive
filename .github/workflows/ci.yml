@@ -230,9 +230,8 @@ jobs:
             image: registry.fedoraproject.org/fedora:45@sha256:e61010c2e5b14f0805903f20f7f91d336c1a9fd9ecd064b9bc0821a4f2e968e3 # 2026-12-03
             setup: dnf --assumeyes --quiet install curl
 
-  # The only check that the ruleset of main needs. It fails when a job before it did not pass
-  # (failure, cancelled or skipped): so a new job needs no change of the ruleset. It runs
-  # always: a skipped required check would count as a pass.
+  # The only check that the ruleset of main needs, so a new job needs no change of the ruleset.
+  # It always runs and fails if a job did not pass: a skipped required check counts as a pass.
   ci-passed:
     if: always()
     needs: [audit, check, package, sign-repos, test-fuse, test-install]
