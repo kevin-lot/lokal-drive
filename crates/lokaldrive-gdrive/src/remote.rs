@@ -91,8 +91,6 @@ impl DriveClient {
         source: &Path,
         url: Url,
     ) -> Result<RemoteItem, RemoteError> {
-        let io = |e: std::io::Error| RemoteError::permanent(format!("{}: {e}", source.display()));
-        let size = tokio::fs::metadata(source).await.map_err(io)?.len();
         let origin = url.origin();
         let session = self
             .send(
@@ -116,24 +114,7 @@ impl DriveClient {
                 location.host_str().unwrap_or_default()
             )));
         }
-        let file = tokio::fs::File::open(source).await.map_err(io)?;
-        let body = reqwest::Body::wrap_stream(tokio_util::io::ReaderStream::new(file));
-        let token = self.bearer().await?;
-        let response = self
-            .http()
-            .put(location)
-            .bearer_auth(token)
-            .header(reqwest::header::CONTENT_LENGTH, size)
-            .body(body)
-            .send()
-            .await
-            .map_err(Error::from)?;
-        let status = response.status().as_u16();
-        if !response.status().is_success() {
-            let message = response.text().await.unwrap_or_default();
-            return Err(Error::Api { message, status }.into());
-        }
-        let item: ApiItem = response.json().await.map_err(Error::from)?;
+        let item: ApiItem = self.send_content(&location, source).await?;
         Ok(item.into())
     }
 

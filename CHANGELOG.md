@@ -15,6 +15,11 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 
 - The help of `lokaldrive login --client-id` is shorter.
 
+### Fixed
+
+- After a network failure, the upload of a large file (more than 5 MB) continues where it
+  stopped. Before, it started again from the first byte.
+
 ## [0.2.4] - 2026-12-04
 
 ### Fixed

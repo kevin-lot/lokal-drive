@@ -8,6 +8,8 @@ pub mod listing;
 pub mod remote;
 pub mod trash;
 
+mod resumable;
+
 pub use auth::{ClientCredentials, OAuthEndpoints};
 pub use credentials::{CredentialStore, StoredCredentials};
 pub use drive::{CredentialSource, DriveClient, DriveFile};

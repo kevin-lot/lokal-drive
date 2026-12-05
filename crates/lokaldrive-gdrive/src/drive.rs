@@ -12,13 +12,13 @@ use crate::credentials::StoredCredentials;
 use crate::{Error, Result};
 
 pub const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
+pub(crate) const MAX_ATTEMPTS: u32 = 6;
 /// Renew access tokens slightly before Google expires them.
 /// Google's Drive API.
 const DRIVE_API: &str = "https://www.googleapis.com/drive/v3/";
 const EXPIRY_MARGIN: Duration = Duration::from_secs(60);
 const FILE_FIELDS: &str = "id,name,mimeType,size,modifiedTime,md5Checksum";
 const GOOGLE_APPS_PREFIX: &str = "application/vnd.google-apps.";
-const MAX_ATTEMPTS: u32 = 6;
 /// Attempts when the server cannot be reached at all.
 const MAX_CONNECT_ATTEMPTS: u32 = 2;
 /// Google's access tokens last one hour: a longer lifetime is capped, so that the expiry time
@@ -122,6 +122,11 @@ impl DriveClient {
 
     pub(crate) fn http(&self) -> &reqwest::Client {
         &self.http
+    }
+
+    /// The first wait before a retry. It doubles after each failure.
+    pub(crate) fn initial_backoff(&self) -> Duration {
+        self.initial_backoff
     }
 
     /// Lists the non-trashed children of a folder (`"root"` for the top of My Drive),
@@ -314,6 +319,12 @@ impl DriveClient {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_initial_backoff(mut self, backoff: Duration) -> Self {
+        self.initial_backoff = backoff;
+        self
+    }
+
     async fn access_token(&self) -> Result<String> {
         let mut token = self.token.lock().await;
         if let Some(t) = token.as_ref()
@@ -400,12 +411,6 @@ impl DriveClient {
             }
         }
     }
-
-    #[cfg(test)]
-    fn with_initial_backoff(mut self, backoff: Duration) -> Self {
-        self.initial_backoff = backoff;
-        self
-    }
 }
 
 /// Metadata of a Drive item, as returned by `files.list`.
@@ -473,6 +478,13 @@ pub(crate) fn de_opt_u64<'de, D: serde::Deserializer<'de>>(
         .transpose()
 }
 
+/// Adds up to 25 % random jitter so concurrent clients do not retry in lockstep.
+pub(crate) fn jittered(base: Duration) -> Duration {
+    let mut byte = [0u8; 1];
+    let _ = getrandom::fill(&mut byte);
+    base + base.mul_f64(f64::from(byte[0]) / 255.0 / 4.0)
+}
+
 /// Escapes a literal for the Drive query language.
 fn escape_query(value: &str) -> String {
     value.replace('\\', "\\\\").replace('\'', "\\'")
@@ -491,13 +503,6 @@ fn is_retryable(body: Option<&ApiErrorBody>, status: u16) -> bool {
         429 | 500 | 502 | 503 | 504 => true,
         _ => false,
     }
-}
-
-/// Adds up to 25 % random jitter so concurrent clients do not retry in lockstep.
-fn jittered(base: Duration) -> Duration {
-    let mut byte = [0u8; 1];
-    let _ = getrandom::fill(&mut byte);
-    base + base.mul_f64(f64::from(byte[0]) / 255.0 / 4.0)
 }
 
 #[cfg(test)]
