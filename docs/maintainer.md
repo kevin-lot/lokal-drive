@@ -85,14 +85,15 @@ id = "RUSTSEC-YYYY-NNNN"
 reason = "<crate>, no fixed version. <Why it does not touch Lokal Drive.>"
 ```
 
-In `.cargo/audit.toml`, add the ID to the `ignore` list (one ID on each line).
+In `.cargo/audit.toml`, add the ID to the `ignore` list.
 
 The audit fails again, so that you look at the advisory again:
 
 - After the `effectiveUntil` date. Look for a new version of the crates that need the crate
   of the advisory (`cargo tree --invert <crate>`). If there is none, give a new date.
-- When the advisory no longer applies (osv-scanner: "unused ignores"): the update is done.
-  Remove the ID from the two files.
+- When osv-scanner did not filter the advisory: it no longer applies, because the update is
+  done. Remove the ID from the two files. (If the advisory still applies, a new osv-scanner
+  prints another text: change the check in `mise-tasks/audit`.)
 - When the two files do not have the same IDs.
 
 ### Change the version of a tool

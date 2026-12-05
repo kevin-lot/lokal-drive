@@ -4,9 +4,9 @@ set -o errexit -o nounset -o pipefail
 
 # The accepted advisories: the same list in the two files, each one with its reason and the
 # date of its next review in osv-scanner.toml (docs/maintainer.md, "Accept a security
-# advisory").
-cargo_ids=$(grep --extended-regexp --only-matching '^ *"[A-Z]+-[^"]+"' .cargo/audit.toml | tr --delete ' "' | sort)
-osv_ids=$(grep --extended-regexp '^id = ' osv-scanner.toml | cut --delimiter='"' --fields=2 | sort)
+# advisory"). The IDs are the quoted texts of each file, without its comments.
+cargo_ids=$(sed 's/#.*//' .cargo/audit.toml | { grep --extended-regexp --only-matching '"[A-Z]+-[^"]+"' || true; } | tr --delete '"' | sort)
+osv_ids=$(sed 's/#.*//' osv-scanner.toml | { grep --extended-regexp '^ *id *=' || true; } | { grep --extended-regexp --only-matching '"[^"]+"' || true; } | tr --delete '"' | sort)
 if [[ $cargo_ids != "$osv_ids" ]]; then
   echo "The accepted advisories are not the same in .cargo/audit.toml and osv-scanner.toml" >&2
   diff <(echo "$cargo_ids") <(echo "$osv_ids") >&2 || true
@@ -25,8 +25,15 @@ echo "$output"
 if [[ $status -ne 0 ]]; then
   exit "$status"
 fi
-# An accepted advisory that no longer applies: the crate was updated, so the migration is done.
-if grep --quiet 'has unused ignores' <<<"$output"; then
-  echo "Remove the unused advisories above from osv-scanner.toml and .cargo/audit.toml" >&2
-  exit 1
-fi
+# Each accepted advisory must still apply: osv-scanner prints "<ID> has been filtered out". A
+# missing line means that the crate was updated (the migration is done: remove the ID from the
+# two files), or that a new osv-scanner prints another text (change this check). Both make the
+# audit fail, so that the check never stops without a sign.
+stale=0
+for id in $osv_ids; do
+  if ! grep --fixed-strings --quiet "$id has been filtered out" <<<"$output"; then
+    echo "$id is accepted, but osv-scanner did not filter it: remove it from osv-scanner.toml and .cargo/audit.toml if it no longer applies" >&2
+    stale=1
+  fi
+done
+exit "$stale"
