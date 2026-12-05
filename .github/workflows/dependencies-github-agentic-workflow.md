@@ -109,6 +109,9 @@ Read CLAUDE.md first and follow it. Your branch is `deps/github-agentic-workflow
 5. Run `mise run audit`. For each vulnerability that has a fixed version, update the crate
    (`cargo update --package <crate> --precise <version>`, or its Cargo.toml), run
    `mise run check` and commit with the message "fix(deps): <crate> <version> (<advisory ID>)".
+   If `mise run audit` says that accepted advisories are unused, remove their IDs from
+   osv-scanner.toml and .cargo/audit.toml, and commit with the message
+   "fix(deps): remove the accepted advisories that no longer apply".
 6. If you made no commit, stop: propose nothing.
 7. Write a text that lists each update, each dependency that you had to leave out, with the
    reason, and each advisory that has no fix.

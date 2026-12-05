@@ -2,11 +2,31 @@
 #MISE description="Look for the advisories of the crates in Cargo.lock: RustSec, then OSV (the CI and the dependency agents run it too)"
 set -o errexit -o nounset -o pipefail
 
+# The accepted advisories: the same list in the two files, each one with its reason and the
+# date of its next review in osv-scanner.toml (docs/maintainer.md, "Accept a security
+# advisory").
+cargo_ids=$(grep --extended-regexp --only-matching '^ *"[A-Z]+-[^"]+"' .cargo/audit.toml | tr --delete ' "' | sort)
+osv_ids=$(grep --extended-regexp '^id = ' osv-scanner.toml | cut --delimiter='"' --fields=2 | sort)
+if [[ $cargo_ids != "$osv_ids" ]]; then
+  echo "The accepted advisories are not the same in .cargo/audit.toml and osv-scanner.toml" >&2
+  diff <(echo "$cargo_ids") <(echo "$osv_ids") >&2 || true
+  exit 1
+fi
+
 # cargo audit fails on a vulnerability; the other advisories (unmaintained, yanked) are
-# warnings. To accept a vulnerability that has no fix, add its ID to .cargo/audit.toml with the
-# reason (docs/maintainer.md, "Accept a security advisory").
+# warnings.
 cargo audit
 # osv-scanner reads the OSV database: RustSec, the GitHub advisories, and the lockfiles of the
 # other ecosystems if the repository gets some. It fails on each advisory, unmaintained
-# included: accept one in osv-scanner.toml, with the reason.
-osv-scanner scan source --config osv-scanner.toml --recursive .
+# included, and on an accepted advisory after its `effectiveUntil` date.
+status=0
+output=$(osv-scanner scan source --config osv-scanner.toml --recursive . 2>&1) || status=$?
+echo "$output"
+if [[ $status -ne 0 ]]; then
+  exit "$status"
+fi
+# An accepted advisory that no longer applies: the crate was updated, so the migration is done.
+if grep --quiet 'has unused ignores' <<<"$output"; then
+  echo "Remove the unused advisories above from osv-scanner.toml and .cargo/audit.toml" >&2
+  exit 1
+fi

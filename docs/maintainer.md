@@ -71,25 +71,29 @@ Change `FEDORA_RELEASES` in `mise.toml` and the `test-install` matrix in
 
 ### Accept a security advisory
 
-`mise run audit` runs two tools. Accept an advisory that has no fix in the file of each tool
-that reports it, with the reason.
+`mise run audit` runs two tools. `cargo audit` fails on a vulnerability only. `osv-scanner`
+fails on each advisory, also when the crate is only unmaintained. When an advisory has no fix,
+accept it in the two files, with the same ID.
 
-`cargo audit` fails on a vulnerability only. Add it to `.cargo/audit.toml`:
-
-```toml
-[advisories]
-# RUSTSEC-YYYY-NNNN: <crate>, no fixed version. <Why it does not touch Lokal Drive.>
-ignore = ["RUSTSEC-YYYY-NNNN"]
-```
-
-`osv-scanner` fails on each advisory, also when the crate is only unmaintained. Add it to
-`osv-scanner.toml`:
+In `osv-scanner.toml`, give the reason and the date of the next review (about three months
+later):
 
 ```toml
 [[IgnoredVulns]]
+effectiveUntil = YYYY-MM-DD
 id = "RUSTSEC-YYYY-NNNN"
 reason = "<crate>, no fixed version. <Why it does not touch Lokal Drive.>"
 ```
+
+In `.cargo/audit.toml`, add the ID to the `ignore` list (one ID on each line).
+
+The audit fails again, so that you look at the advisory again:
+
+- After the `effectiveUntil` date. Look for a new version of the crates that need the crate
+  of the advisory (`cargo tree --invert <crate>`). If there is none, give a new date.
+- When the advisory no longer applies (osv-scanner: "unused ignores"): the update is done.
+  Remove the ID from the two files.
+- When the two files do not have the same IDs.
 
 ### Change the version of a tool
 
