@@ -5,11 +5,14 @@
 set -o errexit -o nounset -o pipefail
 
 cd "$(dirname "$0")/.."
-# FROM_REPO=1: install from the repositories of `mise run sign-repos`, as `dnf upgrade` does.
-from_repo=${FROM_REPO:-}
-repo=$(realpath --canonicalize-missing packaging/repo)
+# Set in the CI: then the task runs outside a container too.
+ci=${CI:-}
 # `check` sets it to 1: all the checks run, then the task fails.
 failed=0
+# FROM_REPO=1: install from the repositories of `mise run sign-repos`, as `dnf upgrade` does.
+from_repo=${FROM_REPO:-}
+out_path=packaging/out
+repo_path=$(realpath --canonicalize-missing packaging/repo)
 
 # Adds the repository files of packaging/repo (FROM_REPO=1), with local addresses.
 add_repositories() {
@@ -84,7 +87,7 @@ install_packages() {
   fi
   mapfile -t packages < <(package_files "$format")
   if ((${#packages[@]} != 3)); then
-    echo "Expected 3 packages, found ${#packages[@]}: mise run package $format" >&2
+    echo "Expected 3 packages in $out_path, found ${#packages[@]}: mise run package $format" >&2
     exit 1
   fi
   "${install[@]}" desktop-file-utils python3 systemd "${packages[@]}" >/dev/null
@@ -102,8 +105,8 @@ local_repository_file() {
   local name=$1
   # baseurl=https://…/rpm/$releasever becomes baseurl=file://<repo>/rpm/$releasever.
   sed --regexp-extended \
-    "s#^(baseurl|gpgkey|URIs)(=|: )https?://[^ ]*/(rpm/[^ ]*|deb/|lokaldrive.asc)\$#\\1\\2file://$repo/\\3#" \
-    "$repo/$name"
+    "s#^(baseurl|gpgkey|URIs)(=|: )https?://[^ ]*/(rpm/[^ ]*|deb/|lokaldrive.asc)\$#\\1\\2file://$repo_path/\\3#" \
+    "$repo_path/$name"
 }
 
 # Prints the packages to install: the files of packaging/out, or their names (FROM_REPO=1).
@@ -113,7 +116,7 @@ package_files() {
     printf '%s\n' lokaldrive lokaldrive-nautilus lokaldrive-nemo
     return
   fi
-  find "$(realpath packaging/out)" -maxdepth 1 -name "*.$format" | sort
+  find "$(realpath "$out_path")" -maxdepth 1 -name "*.$format" | sort
 }
 
 # Prints the package format of this system: rpm when dnf is there, else deb.
@@ -137,18 +140,18 @@ package_version() {
 
 # Stops unless this runs in a container or in the CI.
 require_container() {
-  if [[ -e /run/.containerenv || -e /.dockerenv || -n "${CI:-}" ]]; then
+  if [[ -e /run/.containerenv || -e /.dockerenv || -n $ci ]]; then
     return
   fi
   echo "This installs packages as root: run it in a container or the CI" >&2
   exit 1
 }
 
-# Whether the program has the version of its package. The RPM adds the distribution: `.fc45`.
+# Whether the program has the version of the package <version>-<release>. The RPM adds `.fc45`.
 # shellcheck disable=SC2329 # called through check
 same_version() {
   local package=$1 program=$2
-  [[ -n $program && $program != 0.0.0 && $package == "$program"* ]]
+  [[ -n $program && $program != 0.0.0 && $package == "$program-"* ]]
 }
 
 main() {
