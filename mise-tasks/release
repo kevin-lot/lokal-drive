@@ -1,68 +1,121 @@
 #!/usr/bin/env bash
 #MISE description="Publish the tagged commit: build its packages and create its GitHub release"
-set -o errexit -o nounset -o pipefail
-
 # Runs on the release commit tagged v<version>, after the push of the tag.
 # The notes come from CHANGELOG.md. The release starts the Pages workflow for the repositories.
-cd "$(dirname "$0")/.."
-tag=$(git describe --exact-match --match 'v*' --tags HEAD 2>/dev/null || true)
-if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "No tag v<major>.<minor>.<patch> on this commit: git tag --annotate v1.2.3 --message 'Lokal Drive 1.2.3'" >&2
-  exit 1
-fi
-version=${tag#v}
-out=packaging/out
-notes="$out/release-notes.md"
+set -o errexit -o nounset -o pipefail
 
-if [[ -n "$(git status --porcelain)" ]]; then
+cd "$(dirname "$0")/.."
+out_path=packaging/out
+notes_path="$out_path/release-notes.md"
+
+# Prints the section of <version> in CHANGELOG.md, without its title, up to the next version.
+changelog_section() {
+  local version=$1
+  # `awk -v`: mawk has no long form.
+  awk -v title="## [$version]" '
+    index($0, title) == 1 { found = 1; next }
+    found && /^## \[/ { exit }
+    found { print }
+  ' CHANGELOG.md
+}
+
+# Builds the packages, then creates the GitHub release of <tag> with the notes.
+publish() {
+  local packages tag=$1 version=${1#v}
+  mise run check
+  mise run package rpm
+  mise run package deb
+  mapfile -t packages < <(find "$out_path" -maxdepth 1 \( -name '*.rpm' -o -name '*.deb' \) | sort)
+  gh release create --latest --notes-file "$notes_path" --title "Lokal Drive $version" --verify-tag \
+    "$tag" "${packages[@]}"
+}
+
+# Prints the tag v<major>.<minor>.<patch> of this commit, or stops.
+release_tag() {
+  local tag
+  tag=$(git describe --exact-match --match 'v*' --tags HEAD 2>/dev/null || true)
+  if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "No tag v<major>.<minor>.<patch> on this commit:" \
+      "git tag --annotate v1.2.3 --message 'Lokal Drive 1.2.3'" >&2
+    exit 1
+  fi
+  echo "$tag"
+}
+
+# Stops if there are uncommitted changes.
+require_clean_tree() {
+  if [[ -z "$(git status --porcelain)" ]]; then
+    return
+  fi
   echo "Uncommitted changes: commit them first" >&2
   exit 1
-fi
-if ! git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+}
+
+# Stops if CHANGELOG.md has changes under Unreleased: they belong to <version>.
+require_empty_unreleased() {
+  local unreleased version=$1
+  unreleased=$(awk '
+    $0 == "## [Unreleased]" { found = 1; next }
+    found && /^## \[/ { exit }
+    found && NF { print }
+  ' CHANGELOG.md)
+  if [[ -z $unreleased ]]; then
+    return
+  fi
+  echo "CHANGELOG.md has changes under Unreleased: move them to [$version]" >&2
+  exit 1
+}
+
+# Stops unless <tag> is on GitHub.
+require_pushed_tag() {
+  local tag=$1
+  if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+    return
+  fi
   echo "Tag not on GitHub: git push origin $tag" >&2
   exit 1
-fi
+}
 
-# The tag must be on the commit that adds the section of this version to CHANGELOG.md, on main.
+# Stops unless <tag> is on the commit that adds its section to CHANGELOG.md, on main.
 # So the section lists exactly the pull requests merged before the release.
-git fetch --quiet origin main
-if ! git merge-base --is-ancestor HEAD origin/main; then
-  echo "$tag is not on origin/main: merge the pull request of the release first" >&2
-  exit 1
-fi
-release_commit=$(git log --format=%H -S "## [$version]" -- CHANGELOG.md | tail --lines=1)
-if [[ $release_commit != "$(git rev-parse HEAD)" ]]; then
+require_release_commit() {
+  local release_commit tag=$1 version=${1#v}
+  git fetch --quiet origin main
+  if ! git merge-base --is-ancestor HEAD origin/main; then
+    echo "$tag is not on origin/main: merge the pull request of the release first" >&2
+    exit 1
+  fi
+  release_commit=$(git log --format=%H -S "## [$version]" -- CHANGELOG.md | tail --lines=1)
+  if [[ $release_commit == "$(git rev-parse HEAD)" ]]; then
+    return
+  fi
   echo "$tag must be on the commit that adds \"## [$version]\" to CHANGELOG.md:" \
     "${release_commit:-none}" >&2
   exit 1
-fi
-unreleased=$(awk '
-  $0 == "## [Unreleased]" { found = 1; next }
-  found && /^## \[/ { exit }
-  found && NF { print }
-' CHANGELOG.md)
-if [[ -n $unreleased ]]; then
-  echo "CHANGELOG.md has changes under Unreleased: move them to [$version]" >&2
-  exit 1
-fi
+}
 
-mkdir --parents "$out"
-# The section of this version, without its title, up to the next version. `awk -v`: mawk has
-# no long form.
-awk -v title="## [$version]" '
-  index($0, title) == 1 { found = 1; next }
-  found && /^## \[/ { exit }
-  found { print }
-' CHANGELOG.md >"$notes"
-if [[ ! -s "$notes" ]]; then
+# Writes the section of <version> in CHANGELOG.md to the notes file, or stops if it is empty.
+write_notes() {
+  local version=$1
+  mkdir --parents "$out_path"
+  changelog_section "$version" >"$notes_path"
+  if [[ -s "$notes_path" ]]; then
+    return
+  fi
   echo "No section [$version] in CHANGELOG.md" >&2
   exit 1
-fi
+}
 
-mise run check
-mise run package rpm
-mise run package deb
-mapfile -t packages < <(find "$out" -maxdepth 1 \( -name '*.rpm' -o -name '*.deb' \) | sort)
+main() {
+  local tag version
+  tag=$(release_tag)
+  version=${tag#v}
+  require_clean_tree
+  require_pushed_tag "$tag"
+  require_release_commit "$tag"
+  require_empty_unreleased "$version"
+  write_notes "$version"
+  publish "$tag"
+}
 
-gh release create --latest --notes-file "$notes" --title "Lokal Drive $version" --verify-tag \
-  "$tag" "${packages[@]}"
+main "$@"

@@ -6,7 +6,7 @@
 `mise-tasks/`. The CI runs the same tasks.
 
 ```bash
-mise install                    # Rust, actionlint, cargo-audit, osv-scanner, shellcheck
+mise install                    # Rust, actionlint, cargo-audit, osv-scanner, shellcheck, shfmt
 mise run check                  # workflows, shell, format, order, clippy, tests
 mise run test-fuse              # real FUSE mounts and the full daemon (needs fuse3, dbus)
 mise run audit                  # the RustSec and OSV advisories of the crates in Cargo.lock
