@@ -1,55 +1,30 @@
 #!/usr/bin/env bash
 #MISE description="Install the packages built last as root and check them: in a container or the CI only"
-set -o errexit -o nounset -o pipefail
-
 # Finds what shows only after the install: dependencies, file places, desktop files, service.
 # It runs as root: only in a container or in the CI, never on a workstation.
+set -o errexit -o nounset -o pipefail
+
 cd "$(dirname "$0")/.."
-if [[ ! -e /run/.containerenv && ! -e /.dockerenv && -z "${CI:-}" ]]; then
-  echo "This installs packages as root: run it in a container or the CI" >&2
-  exit 1
-fi
-out=$(realpath packaging/out)
-# FROM_REPO=1: install from the repositories of `mise run sign-repos` (packaging/repo) instead, with
-# their own .repo and .sources files. The signatures are checked, as `dnf upgrade` does.
+# FROM_REPO=1: install from the repositories of `mise run sign-repos`, as `dnf upgrade` does.
+from_repo=${FROM_REPO:-}
 repo=$(realpath --canonicalize-missing packaging/repo)
-# Prints the repository file <name>, with its web addresses changed to the local folder.
-from_repo() {
-  sed --regexp-extended \
-    "s#^(baseurl|gpgkey|URIs)(=|: )https?://[^ ]*/(rpm/[^ ]*|deb/|lokaldrive.asc)\$#\\1\\2file://$repo/\\3#" \
-    "$repo/$1"
+# `check` sets it to 1: all the checks run, then the task fails.
+failed=0
+
+# Adds the repository files of packaging/repo (FROM_REPO=1), with local addresses.
+add_repositories() {
+  local format=$1
+  if [[ -z $from_repo ]]; then
+    return
+  fi
+  if [[ $format == rpm ]]; then
+    local_repository_file lokaldrive.repo >/etc/yum.repos.d/lokaldrive.repo
+    return
+  fi
+  local_repository_file lokaldrive.sources >/etc/apt/sources.list.d/lokaldrive.sources
 }
 
-# Debian and Ubuntu by default, Fedora when dnf is there.
-format=deb
-install=(env DEBIAN_FRONTEND=noninteractive apt-get --quiet=2 install --yes)
-if [[ -x /usr/bin/dnf ]]; then
-  format=rpm
-  install=(dnf --assumeyes --quiet install)
-fi
-# The repository files, then the package lists (FROM_REPO=1).
-if [[ -n "${FROM_REPO:-}" && $format == rpm ]]; then
-  from_repo lokaldrive.repo >/etc/yum.repos.d/lokaldrive.repo
-fi
-if [[ -n "${FROM_REPO:-}" && $format == deb ]]; then
-  from_repo lokaldrive.sources >/etc/apt/sources.list.d/lokaldrive.sources
-fi
-if [[ $format == deb ]]; then
-  apt-get --quiet=2 update
-fi
-# The checking tools, then the packages with their dependencies (the file manager bindings
-# included), as a user would get them.
-mapfile -t packages < <(find "$out" -maxdepth 1 -name "*.$format" | sort)
-if [[ -n "${FROM_REPO:-}" ]]; then
-  packages=(lokaldrive lokaldrive-nautilus lokaldrive-nemo)
-fi
-if ((${#packages[@]} != 3)); then
-  echo "Expected 3 packages in $out, found ${#packages[@]}: mise run package $format" >&2
-  exit 1
-fi
-"${install[@]}" desktop-file-utils python3 systemd "${packages[@]}" >/dev/null
-
-failed=0
+# Runs the command after <what>, then prints "ok" or "FAILED" with <what>.
 check() {
   local what=$1
   shift
@@ -60,42 +35,130 @@ check() {
   echo "FAILED: $what" >&2
   failed=1
 }
-# shellcheck disable=SC2329 # called through check
-libraries_found() {
-  ! ldd "$1" | grep --quiet "not found"
-}
-# shellcheck disable=SC2329 # called through check
-for_this_fedora() {
-  [[ $package == *".fc$(rpm --eval '%{fedora}')" ]]
-}
-# shellcheck disable=SC2329 # called through check
-same_version() {
-  [[ $program != 0.0.0 && ${package#"$program"} != "$package" ]]
+
+# Checks the installed files: version, libraries, desktop files, service, extensions, emblems.
+check_install() {
+  local format=$1 package program
+  package=$(package_version "$format")
+  program=$(lokaldrive --version | cut --delimiter=' ' --fields=2)
+  check "lokaldrive $program, from the package $package" same_version "$package" "$program"
+  if [[ $format == rpm ]]; then
+    check "the RPM of this Fedora release" for_this_fedora "$package"
+  fi
+  check "libraries of lokaldrive" libraries_found /usr/bin/lokaldrive
+  check "libraries of lokaldrive-gui" libraries_found /usr/bin/lokaldrive-gui
+  check "desktop files" desktop-file-validate /usr/share/applications/lokaldrive-open.desktop \
+    /usr/share/applications/org.lokaldrive.LokalDrive.desktop
+  check "systemd user service" systemd-analyze verify /usr/lib/systemd/user/lokaldrive.service
+  check "file manager extensions" python3 -m py_compile \
+    /usr/share/nautilus-python/extensions/lokaldrive.py \
+    /usr/share/nemo-python/extensions/lokaldrive.py
+  check "emblems" emblems_installed 4
 }
 
-# The program tells the version of its package (the RPM's adds the distribution, `.fc45`).
-program=$(lokaldrive --version | cut --delimiter=' ' --fields=2)
+# Whether <count> emblems of Lokal Drive are installed.
+# shellcheck disable=SC2329 # called through check
+emblems_installed() {
+  local count=$1 found
+  found=$(find /usr/share/icons/hicolor/scalable/emblems -name 'emblem-lokaldrive-*.svg' \
+    | wc --lines)
+  ((found == count))
+}
+
+# Whether <package> is built for this Fedora release: it ends with `.fc45` on Fedora 45.
+# shellcheck disable=SC2329 # called through check
+for_this_fedora() {
+  local package=$1
+  [[ $package == *".fc$(rpm --eval '%{fedora}')" ]]
+}
+
+# Installs the checking tools and the 3 packages, with their dependencies, as a user gets them.
+install_packages() {
+  local format=$1 install packages
+  install=(env DEBIAN_FRONTEND=noninteractive apt-get --quiet=2 install --yes)
+  if [[ $format == rpm ]]; then
+    install=(dnf --assumeyes --quiet install)
+  fi
+  if [[ $format == deb ]]; then
+    apt-get --quiet=2 update
+  fi
+  mapfile -t packages < <(package_files "$format")
+  if ((${#packages[@]} != 3)); then
+    echo "Expected 3 packages, found ${#packages[@]}: mise run package $format" >&2
+    exit 1
+  fi
+  "${install[@]}" desktop-file-utils python3 systemd "${packages[@]}" >/dev/null
+}
+
+# Whether all the libraries of <program> are found.
+# shellcheck disable=SC2329 # called through check
+libraries_found() {
+  local program=$1
+  ! ldd "$program" | grep --quiet "not found"
+}
+
+# Prints the repository file <name> of packaging/repo, with file:// addresses to this folder.
+local_repository_file() {
+  local name=$1
+  # baseurl=https://…/rpm/$releasever becomes baseurl=file://<repo>/rpm/$releasever.
+  sed --regexp-extended \
+    "s#^(baseurl|gpgkey|URIs)(=|: )https?://[^ ]*/(rpm/[^ ]*|deb/|lokaldrive.asc)\$#\\1\\2file://$repo/\\3#" \
+    "$repo/$name"
+}
+
+# Prints the packages to install: the files of packaging/out, or their names (FROM_REPO=1).
+package_files() {
+  local format=$1
+  if [[ -n $from_repo ]]; then
+    printf '%s\n' lokaldrive lokaldrive-nautilus lokaldrive-nemo
+    return
+  fi
+  find "$(realpath packaging/out)" -maxdepth 1 -name "*.$format" | sort
+}
+
+# Prints the package format of this system: rpm when dnf is there, else deb.
+package_format() {
+  if [[ -x /usr/bin/dnf ]]; then
+    echo rpm
+    return
+  fi
+  echo deb
+}
+
+# Prints the version of the installed package: <version>-<release>.
 package_version() {
+  local format=$1
   if [[ $format == rpm ]]; then
     rpm --query --queryformat='%{VERSION}-%{RELEASE}' lokaldrive
     return
   fi
   dpkg-query --show --showformat='${Version}' lokaldrive
 }
-package=$(package_version)
-check "lokaldrive $program, from the package $package" same_version
-if [[ $format == rpm ]]; then
-  check "the RPM of this Fedora release" for_this_fedora
-fi
-check "libraries of lokaldrive" libraries_found /usr/bin/lokaldrive
-check "libraries of lokaldrive-gui" libraries_found /usr/bin/lokaldrive-gui
-check "desktop files" desktop-file-validate /usr/share/applications/lokaldrive-open.desktop \
-  /usr/share/applications/org.lokaldrive.LokalDrive.desktop
-check "systemd user service" systemd-analyze verify /usr/lib/systemd/user/lokaldrive.service
-check "file manager extensions" python3 -m py_compile \
-  /usr/share/nautilus-python/extensions/lokaldrive.py \
-  /usr/share/nemo-python/extensions/lokaldrive.py
-emblems=$(find /usr/share/icons/hicolor/scalable/emblems \
-  -name 'emblem-lokaldrive-*.svg' | wc --lines)
-check "emblems" test "$emblems" -eq 4
-exit "$failed"
+
+# Stops unless this runs in a container or in the CI.
+require_container() {
+  if [[ -e /run/.containerenv || -e /.dockerenv || -n "${CI:-}" ]]; then
+    return
+  fi
+  echo "This installs packages as root: run it in a container or the CI" >&2
+  exit 1
+}
+
+# Whether the program has the version of its package. The RPM adds the distribution: `.fc45`.
+# shellcheck disable=SC2329 # called through check
+same_version() {
+  local package=$1 program=$2
+  [[ -n $program && $program != 0.0.0 && $package == "$program"* ]]
+}
+
+main() {
+  local format
+  require_container
+  format=$(package_format)
+  add_repositories "$format"
+  install_packages "$format"
+  check_install "$format"
+  exit "$failed"
+}
+
+main "$@"
