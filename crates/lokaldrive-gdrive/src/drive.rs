@@ -302,14 +302,16 @@ impl DriveClient {
             if renew {
                 self.invalidate_token().await;
             }
-            let retryable = matches!(
+            // 501 and 505: the server does not take this request, so a try now gives the same
+            // answer. They stay retryable: the uploader tries again later.
+            let retry_now = matches!(
                 error,
                 Error::Api {
                     retryable: true,
                     ..
                 }
-            );
-            if !renew && (!retryable || attempt >= MAX_ATTEMPTS) {
+            ) && !matches!(status, 501 | 505);
+            if !renew && (!retry_now || attempt >= MAX_ATTEMPTS) {
                 return Err(error);
             }
             tracing::debug!(attempt, ?backoff, "retrying Drive request");
@@ -685,6 +687,27 @@ mod tests {
         assert!(waiting.contains("waiting for the keyring"), "{waiting}");
         ready.store(true, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(client.access_token().await.unwrap(), "at");
+    }
+
+    #[tokio::test]
+    async fn does_not_retry_a_request_that_the_server_does_not_take() {
+        let server = MockServer::start().await;
+        let client = client_for(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/drive/v3/files"))
+            .respond_with(ResponseTemplate::new(501))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let err = client.list_children("root").await.unwrap_err();
+        assert!(matches!(
+            err,
+            Error::Api {
+                retryable: true,
+                status: 501,
+                ..
+            }
+        ));
     }
 
     #[tokio::test]
