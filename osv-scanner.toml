@@ -1,0 +1,17 @@
+# The advisories that osv-scanner accepts. .cargo/audit.toml has the same IDs. After its
+# effectiveUntil date, an advisory makes the audit fail again (docs/maintainer.md).
+
+[[IgnoredVulns]]
+effectiveUntil = 2027-03-05
+id = "RUSTSEC-2026-0370"
+reason = "zvariant 5 is unmaintained, not vulnerable. ksni and secret-service need it through zbus 5. There is no fix until they use zbus 6."
+
+[[IgnoredVulns]]
+effectiveUntil = 2027-03-05
+id = "RUSTSEC-2026-0371"
+reason = "zbus_names 4 is unmaintained, not vulnerable. ksni and secret-service need it through zbus 5. There is no fix until they use zbus 6."
+
+[[IgnoredVulns]]
+effectiveUntil = 2027-03-05
+id = "RUSTSEC-2026-0372"
+reason = "zvariant_derive 5 is unmaintained, not vulnerable. ksni and secret-service need it through zbus 5. There is no fix until they use zbus 6."

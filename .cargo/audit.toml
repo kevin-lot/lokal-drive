@@ -1,0 +1,8 @@
+# The advisories that cargo audit accepts. osv-scanner.toml has the same IDs, with the reasons
+# and the review dates.
+[advisories]
+ignore = [
+  "RUSTSEC-2026-0370",
+  "RUSTSEC-2026-0371",
+  "RUSTSEC-2026-0372",
+]

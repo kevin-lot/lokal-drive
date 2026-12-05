@@ -1,8 +1,32 @@
 #!/usr/bin/env bash
-#MISE description="Look for the RustSec advisories of the crates in Cargo.lock (the CI and the dependency agents run it too)"
+#MISE description="Look for the RustSec and OSV advisories of the crates in Cargo.lock (the CI and the dependency agent run it too)"
 set -o errexit -o nounset -o pipefail
 
-# Fails on a vulnerability; the other advisories (unmaintained, yanked) are warnings. To accept a
-# vulnerability that has no fix, add its ID to .cargo/audit.toml with the reason
-# (docs/maintainer.md, "Accept a security advisory").
+# The two files must accept the same advisories (docs/maintainer.md).
+cargo_ids=$(sed 's/#.*//' .cargo/audit.toml | { grep --extended-regexp --only-matching '"[A-Z]+-[^"]+"' || true; } | tr --delete '"' | sort)
+osv_ids=$(sed 's/#.*//' osv-scanner.toml | { grep --extended-regexp '^ *id *=' || true; } | { grep --extended-regexp --only-matching '"[^"]+"' || true; } | tr --delete '"' | sort)
+if [[ $cargo_ids != "$osv_ids" ]]; then
+  echo "The accepted advisories are not the same in .cargo/audit.toml and osv-scanner.toml" >&2
+  diff <(echo "$cargo_ids") <(echo "$osv_ids") >&2 || true
+  exit 1
+fi
+
+# cargo audit fails on a vulnerability. An unmaintained crate is only a warning.
 cargo audit
+# osv-scanner also fails on an unmaintained crate, and on an accepted advisory after its date.
+status=0
+output=$(osv-scanner scan source --config osv-scanner.toml --recursive . 2>&1) || status=$?
+echo "$output"
+if [[ $status -ne 0 ]]; then
+  exit "$status"
+fi
+# Fail closed: without a line "<ID> has been filtered out", the advisory no longer applies, or
+# osv-scanner changed its text.
+stale=0
+for id in $osv_ids; do
+  if ! grep --fixed-strings --quiet "$id has been filtered out" <<<"$output"; then
+    echo "osv-scanner did not filter the accepted advisory $id. If it no longer applies, remove it from osv-scanner.toml and .cargo/audit.toml." >&2
+    stale=1
+  fi
+done
+exit "$stale"
