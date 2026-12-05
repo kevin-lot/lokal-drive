@@ -1,11 +1,5 @@
-//! Parallel listing of a whole Drive.
-//!
-//! The API only paginates sequentially (each page token comes from the previous page): a
-//! large Drive takes minutes to list. The listing is therefore split into windows of
-//! `modifiedTime`, each listed in time order. When a window has more than one page, the last
-//! item of its first page tells how far that page went, and the rest of the window is split
-//! in two halves listed in parallel. Dense periods (a folder of thousands of files uploaded in
-//! one day) are split as finely as needed; items read twice at a boundary are deduplicated.
+//! Parallel listing of a whole Drive: the API pages one after the other, which takes minutes.
+//! Windows of `modifiedTime` with more pages are split in two halves, listed in parallel.
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -42,8 +36,8 @@ where
     F: Fn(Window) -> Fut,
     Fut: Future<Output = Result<Page, E>>,
 {
-    // Start with as many equal windows as requests in flight, from the epoch (clients may
-    // set old modification times) to slightly in the future (clock skew).
+    // As many equal windows as requests in flight. Clients can set old modification times,
+    // so they start at the epoch. They end a little in the future, for clock skew.
     let end = now + Duration::from_hours(24);
     let span = end.duration_since(UNIX_EPOCH).unwrap_or_default();
     let parallel = parallel.max(1);

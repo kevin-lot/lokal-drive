@@ -1,7 +1,5 @@
-//! Persistent storage of the OAuth client and refresh token.
-//!
-//! The Secret Service (GNOME Keyring, `KWallet`, `KeePassXC`) is preferred. When none is reachable,
-//! a `0600` JSON file under the user's config directory is used instead.
+//! Stores the OAuth client and the refresh token.
+//! The Secret Service comes first. Without it, a `0600` JSON file in the config directory is used.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
@@ -47,9 +45,8 @@ impl CredentialStore {
         }
     }
 
-    /// Uses the Secret Service when reachable, otherwise the given file.
-    ///
-    /// Blocking (D-Bus round trips): call from a blocking context.
+    /// Uses the Secret Service when it is available, else the given file.
+    /// It blocks on D-Bus calls: call it from a blocking context.
     #[must_use]
     pub fn detect(fallback_file: PathBuf) -> Self {
         match Self::keyring() {
@@ -121,9 +118,8 @@ impl std::fmt::Debug for CredentialStore {
     }
 }
 
-/// The keyring entry, released on a thread of its own: its D-Bus connection blocks when
-/// dropped, which panics when the last owner is an async task ("Cannot start a runtime from
-/// within a runtime").
+/// The keyring entry, released on its own thread. Its D-Bus connection blocks when it is dropped.
+/// In an async task, that block panics: "Cannot start a runtime from within a runtime".
 pub struct KeyringEntry(Option<Entry>);
 
 impl KeyringEntry {
@@ -171,8 +167,8 @@ fn warn_if_readable_by_others(path: &Path) {
     }
 }
 
-/// Writes `data` atomically to a file only the owner can read, in a folder only the owner can
-/// enter when this creates it.
+/// Writes `data` atomically to a file that only the owner can read.
+/// A folder that this creates is open to the owner only.
 fn write_private(data: &[u8], path: &Path) -> Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     fs::DirBuilder::new()

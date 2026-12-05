@@ -1,7 +1,5 @@
-//! The Drive trash, for the window's Trash tab: list, restore, delete for good, empty.
-//!
-//! Items are listed only when they were trashed themselves: the content of a trashed folder
-//! comes back (or goes) with it, as on drive.google.com.
+//! The Drive trash, for the Trash tab of the window: list, restore, delete for ever, empty.
+//! Only the items trashed themselves are listed: the content of a folder goes and comes with it.
 
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
@@ -56,9 +54,8 @@ struct TrashState {
 }
 
 impl DriveClient {
-    /// Deletes an item of the trash for good, skipping its 30 days. Irreversible. Only an item
-    /// in the trash: `files.delete` erases any item, which would skip the trash and the safety
-    /// limit of deletions (`NotTrashed`).
+    /// Deletes an item of the trash for ever, without its 30 days. It cannot be undone.
+    /// Only for an item in the trash: `files.delete` would skip the deletion limit (`NotTrashed`).
     pub async fn delete_forever(&self, file_id: &str) -> Result<()> {
         check_id(file_id)?;
         let state = self

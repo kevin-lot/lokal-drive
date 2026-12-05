@@ -45,8 +45,8 @@ pub enum Error {
 }
 
 impl From<reqwest::Error> for Error {
-    /// The message shows the URL without its query: the `upload_id` of a resumable upload is
-    /// enough to upload to its session, and the message goes to the logs and the status.
+    /// The message shows the URL without its query: the logs and the status show the message.
+    /// The `upload_id` of a resumable upload is enough to upload to its session.
     fn from(mut error: reqwest::Error) -> Self {
         if let Some(url) = error.url_mut() {
             url.set_query(None);
@@ -77,8 +77,8 @@ fn client_with(read_timeout: std::time::Duration, version: &str) -> Result<reqwe
         .build()?)
 }
 
-/// Why a redirect to `next` is refused: a step from `https` to `http` (the content would come
-/// in clear text), or more than 10 redirects (as the default policy of reqwest).
+/// Why a redirect to `next` is refused: `https` to `http` sends the content in clear text.
+/// More than 10 redirects is refused too, as in the default policy of reqwest.
 fn redirect_refusal(next: &url::Url, previous: &[url::Url]) -> Option<&'static str> {
     if previous.len() >= 10 {
         return Some("too many redirects");
