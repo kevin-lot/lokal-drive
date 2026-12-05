@@ -179,7 +179,7 @@ impl FakeDrive {
     /// A simulated network error: Drive cannot be reached.
     fn network_error(&self) -> RemoteError {
         self.connectivity.set_offline();
-        RemoteError::transient("network unreachable")
+        RemoteError::no_answer("network unreachable")
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {

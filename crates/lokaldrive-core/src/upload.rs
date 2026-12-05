@@ -113,6 +113,7 @@ impl<R: RemoteDrive> Uploader<R> {
     pub async fn run(self: Arc<Self>, on_outcome: impl Fn(ApplyOutcome)) {
         let mut delay = RetryDelay::default();
         loop {
+            let mark = self.remote.connectivity().mark();
             let outcome = self.pass().await;
             if outcome != ApplyOutcome::default() {
                 on_outcome(outcome);
@@ -127,7 +128,7 @@ impl<R: RemoteDrive> Uploader<R> {
             let resume = self
                 .remote
                 .connectivity()
-                .wait_for_retry(&mut delay, failed, &self.wake)
+                .wait_for_retry(&mut delay, failed, mark, &self.wake)
                 .await;
             // A wake-up comes with a write: wait for the end of the burst of writes.
             if resume == Resume::WakeUp {

@@ -130,9 +130,7 @@ impl<R: RemoteDrive> Downloads<R> {
             if self.cached_file(node)?.is_some() || self.local_now(node.inode)? {
                 return Ok(());
             }
-            let transfer = self.transfer(&mut inflight, key, node)?;
-            transfer.keep.store(true, Ordering::SeqCst);
-            transfer
+            self.transfer(&mut inflight, Join::Keep, key, node)?
         };
         transfer.finished().await.map_err(CacheError::Download)
     }
@@ -252,12 +250,10 @@ impl<R: RemoteDrive> Downloads<R> {
         if self.local_now(node.inode)? {
             return Ok(Content::Local(File::open(self.blob_path(node.inode))?));
         }
-        let transfer = self.transfer(&mut inflight, key, node)?;
+        // A `Reader` at once: its drop gives the count back if the part file does not open.
+        let transfer = Reader(self.transfer(&mut inflight, Join::Read, key, node)?);
         let file = File::open(&transfer.part_path)?;
-        Ok(Content::Downloading {
-            file,
-            transfer: transfer.reader(),
-        })
+        Ok(Content::Downloading { file, transfer })
     }
 
     /// Reads a byte range straight from Drive, bypassing the cache (FUSE worker threads only).
@@ -270,7 +266,11 @@ impl<R: RemoteDrive> Downloads<R> {
                     Err(error) => error,
                     Ok(data) => return Ok(data),
                 };
-                if !self.connectivity().wait_before_retry(deadline).await {
+                if !self
+                    .connectivity()
+                    .wait_before_retry(deadline, &error)
+                    .await
+                {
                     return Err(io::Error::other(error.message));
                 }
             }
@@ -359,7 +359,12 @@ impl<R: RemoteDrive> Downloads<R> {
             // A reader waits, and a new try starts again from the first byte: only before it.
             let retry =
                 transfer.readers.load(Ordering::SeqCst) > 0 && *tx.borrow() == Progress::Running(0);
-            if !retry || !self.connectivity().wait_before_retry(deadline).await {
+            if !retry
+                || !self
+                    .connectivity()
+                    .wait_before_retry(deadline, &error)
+                    .await
+            {
                 return Err(error.message);
             }
         }
@@ -452,15 +457,19 @@ impl<R: RemoteDrive> Downloads<R> {
     }
 
     /// The running transfer for this content, or a new one.
+    /// The caller joins it as `join` says, before a new download starts: the download sees
+    /// its readers from its first request.
     fn transfer(
         self: &Arc<Self>,
         inflight: &mut HashMap<Inode, Arc<Transfer>>,
+        join: Join,
         key: String,
         node: &Node,
     ) -> io::Result<Arc<Transfer>> {
         if let Some(transfer) = inflight.get(&node.inode)
             && transfer.content_key == key
         {
+            transfer.join(join);
             return Ok(Arc::clone(transfer));
         }
         let n = self.next_part.fetch_add(1, Ordering::Relaxed);
@@ -482,6 +491,7 @@ impl<R: RemoteDrive> Downloads<R> {
             progress: rx,
             readers: AtomicUsize::new(0),
         });
+        transfer.join(join);
         inflight.insert(node.inode, Arc::clone(&transfer));
         let this = Arc::clone(self);
         let node = node.clone();
@@ -628,10 +638,23 @@ impl Transfer {
         }
     }
 
-    fn reader(self: &Arc<Self>) -> Reader {
-        self.readers.fetch_add(1, Ordering::SeqCst);
-        Reader(Arc::clone(self))
+    fn join(&self, join: Join) {
+        match join {
+            Join::Keep => self.keep.store(true, Ordering::SeqCst),
+            Join::Read => {
+                self.readers.fetch_add(1, Ordering::SeqCst);
+            }
+        }
     }
+}
+
+/// How a caller joins a transfer.
+#[derive(Clone, Copy)]
+enum Join {
+    /// Downloads to the end, even without readers (pinned files).
+    Keep,
+    /// Reads during the download: a [`Reader`] gives the count back.
+    Read,
 }
 
 /// Forgets the transfer of `inode`, so that it never lands in place.

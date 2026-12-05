@@ -159,14 +159,26 @@ pub trait RemoteDrive: Send + Sync + 'static {
 #[error("{message}")]
 pub struct RemoteError {
     pub message: String,
+    /// Drive did not answer: the network failed. Also transient.
+    pub no_answer: bool,
     /// Worth retrying later (network down, quota…).
     pub transient: bool,
 }
 
 impl RemoteError {
+    /// The request got no answer from Drive.
+    pub fn no_answer(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            no_answer: true,
+            transient: true,
+        }
+    }
+
     pub fn permanent(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            no_answer: false,
             transient: false,
         }
     }
@@ -174,6 +186,7 @@ impl RemoteError {
     pub fn transient(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            no_answer: false,
             transient: true,
         }
     }

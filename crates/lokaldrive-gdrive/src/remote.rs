@@ -12,8 +12,8 @@ use reqwest::Method;
 use serde::Deserialize;
 use url::Url;
 
-use crate::Error;
 use crate::drive::{DriveClient, de_opt_u64};
+use crate::{Error, Reach};
 
 /// Fields the sync engine needs for every item.
 const ITEM_FIELDS: &str = "id,name,mimeType,parents,size,modifiedTime,createdTime,md5Checksum,\
@@ -411,6 +411,7 @@ impl From<Error> for RemoteError {
         };
         Self {
             message: error.to_string(),
+            no_answer: error.reach() == Some(Reach::NoAnswer),
             transient,
         }
     }

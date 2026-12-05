@@ -112,10 +112,11 @@ impl<R: RemoteDrive> PinKeeper<R> {
     pub async fn run(self: Arc<Self>) {
         let mut delay = RetryDelay::default();
         loop {
+            let mark = self.downloads.connectivity().mark();
             let failed = !self.pass().await.failures.is_empty();
             self.downloads
                 .connectivity()
-                .wait_for_retry(&mut delay, failed, &self.wake)
+                .wait_for_retry(&mut delay, failed, mark, &self.wake)
                 .await;
         }
     }
