@@ -21,8 +21,11 @@ Before each commit, `mise run check` must pass. When you change the FUSE layer o
 `mise run test-fuse` must pass too.
 
 The decisions about the project, with their reasons, are in [docs/decisions](docs/decisions).
-For example, the layout of the tasks of `mise-tasks/`:
-[0001-shell-tasks.md](docs/decisions/0001-shell-tasks.md).
+For example:
+
+- the layout of the tasks of `mise-tasks/`: [0001-shell-tasks.md](docs/decisions/0001-shell-tasks.md);
+- the state of the network and the waits after failures:
+  [0002-connectivity.md](docs/decisions/0002-connectivity.md).
 
 ## Packages
 
