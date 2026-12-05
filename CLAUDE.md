@@ -22,9 +22,10 @@ from tracked files.
   swapped arguments of the same type.
 - When you change the FUSE layer or the mount, make sure that `mise run test-fuse` passes.
 - Run `mise run test-install` only in a container or in the CI.
-- `mise run audit` (RustSec) is the `audit` job of the CI, apart from `check`. A new
+- `mise run audit` (RustSec, then OSV) is the `audit` job of the CI, apart from `check`. A new
   vulnerability makes the CI red: update the crate, or accept the advisory (next rule).
-- Accept an advisory without a fix only in `.cargo/audit.toml`, with the reason.
+- Accept an advisory without a fix only in `.cargo/audit.toml` (cargo audit) and
+  `osv-scanner.toml` (osv-scanner), with the reason.
 - Do not run `mise run install`: it needs sudo. The user runs it.
 - Never show or commit these secrets: the Google login (`credentials.json`, the keyring
   entry), the OAuth client secret and the signing key (`REPO_SIGNING_KEY`). The repository and

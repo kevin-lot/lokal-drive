@@ -1,0 +1,14 @@
+# The advisories that osv-scanner accepts (mise run audit). Accept an advisory only when it has
+# no fix, with the reason (docs/maintainer.md, "Accept a security advisory").
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0370"
+reason = "zvariant 5 is unmaintained, not vulnerable. zbus 5 needs it (ksni, secret-service): no fix until they move to zbus 6. cargo audit shows it as a warning."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0371"
+reason = "zbus_names 4 is unmaintained, not vulnerable. zbus 5 needs it (ksni, secret-service): no fix until they move to zbus 6. cargo audit shows it as a warning."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0372"
+reason = "zvariant_derive 5 is unmaintained, not vulnerable. zbus 5 needs it (ksni, secret-service): no fix until they move to zbus 6. cargo audit shows it as a warning."

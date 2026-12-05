@@ -13,6 +13,8 @@ FEDORA_RELEASES = "44 45"
 actionlint = "1.7.12"
 # The RustSec advisories of the crates in Cargo.lock (mise run audit).
 cargo-audit = "0.23.0"
+# The OSV advisories of Cargo.lock and of the other lockfiles (mise run audit).
+osv-scanner = "2.7.1"
 rust = { version = "1.100.1", components = "clippy,rustfmt", profile = "minimal" }
 shellcheck = "0.11.0"
 # Security lint of the GitHub workflows (docs/security-audit.md).

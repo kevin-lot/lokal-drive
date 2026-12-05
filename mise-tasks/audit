@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-#MISE description="Look for the RustSec advisories of the crates in Cargo.lock (the CI and the dependency agents run it too)"
+#MISE description="Look for the advisories of the crates in Cargo.lock: RustSec, then OSV (the CI and the dependency agents run it too)"
 set -o errexit -o nounset -o pipefail
 
-# Fails on a vulnerability; the other advisories (unmaintained, yanked) are warnings. To accept a
-# vulnerability that has no fix, add its ID to .cargo/audit.toml with the reason
-# (docs/maintainer.md, "Accept a security advisory").
+# cargo audit fails on a vulnerability; the other advisories (unmaintained, yanked) are
+# warnings. To accept a vulnerability that has no fix, add its ID to .cargo/audit.toml with the
+# reason (docs/maintainer.md, "Accept a security advisory").
 cargo audit
+# osv-scanner reads the OSV database: RustSec, the GitHub advisories, and the lockfiles of the
+# other ecosystems if the repository gets some. It fails on each advisory, unmaintained
+# included: accept one in osv-scanner.toml, with the reason.
+osv-scanner scan source --config osv-scanner.toml --recursive .

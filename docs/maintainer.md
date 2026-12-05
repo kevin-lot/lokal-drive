@@ -71,12 +71,24 @@ Change `FEDORA_RELEASES` in `mise.toml` and the `test-install` matrix in
 
 ### Accept a security advisory
 
-When an advisory has no fix, add it to `.cargo/audit.toml`, with the reason:
+`mise run audit` runs two tools. Accept an advisory that has no fix in the file of each tool
+that reports it, with the reason.
+
+`cargo audit` fails on a vulnerability only. Add it to `.cargo/audit.toml`:
 
 ```toml
 [advisories]
 # RUSTSEC-YYYY-NNNN: <crate>, no fixed version. <Why it does not touch Lokal Drive.>
 ignore = ["RUSTSEC-YYYY-NNNN"]
+```
+
+`osv-scanner` fails on each advisory, also when the crate is only unmaintained. Add it to
+`osv-scanner.toml`:
+
+```toml
+[[IgnoredVulns]]
+id = "RUSTSEC-YYYY-NNNN"
+reason = "<crate>, no fixed version. <Why it does not touch Lokal Drive.>"
 ```
 
 ### Change the version of a tool

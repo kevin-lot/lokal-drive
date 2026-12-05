@@ -19,6 +19,8 @@ network:
   allowed:
     # The releases of the mise tools (mise latest).
     - api.github.com
+    # The OSV advisories (mise run audit).
+    - api.osv.dev
     - defaults
     # The RustSec advisories (mise run audit) and the downloads of the mise tools.
     - github
@@ -106,7 +108,7 @@ Read CLAUDE.md first and follow it. Your branch is `deps/github-agentic-workflow
      next one.
 5. Run `mise run audit`. For each vulnerability that has a fixed version, update the crate
    (`cargo update --package <crate> --precise <version>`, or its Cargo.toml), run
-   `mise run check` and commit with the message "fix(deps): <crate> <version> (<RUSTSEC ID>)".
+   `mise run check` and commit with the message "fix(deps): <crate> <version> (<advisory ID>)".
 6. If you made no commit, stop: propose nothing.
 7. Write a text that lists each update, each dependency that you had to leave out, with the
    reason, and each advisory that has no fix.
