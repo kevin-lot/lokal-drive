@@ -71,30 +71,34 @@ Change `FEDORA_RELEASES` in `mise.toml` and the `test-install` matrix in
 
 ### Accept a security advisory
 
-`mise run audit` runs two tools. `cargo audit` fails on a vulnerability only. `osv-scanner`
-fails on each advisory, also when the crate is only unmaintained. When an advisory has no fix,
-accept it in the two files, with the same ID.
+`mise run audit` runs two tools:
 
-In `osv-scanner.toml`, give the reason and the date of the next review (about three months
-later):
+- `cargo audit` fails on a vulnerability.
+- `osv-scanner` fails on each advisory, also for an unmaintained crate.
+
+When an advisory has no fix, accept it in the two files, with the same ID.
+
+In `osv-scanner.toml`, give the reason and the date of the next review. Use a date about three
+months later:
 
 ```toml
 [[IgnoredVulns]]
 effectiveUntil = YYYY-MM-DD
 id = "RUSTSEC-YYYY-NNNN"
-reason = "<crate>, no fixed version. <Why it does not touch Lokal Drive.>"
+reason = "<crate> has no fixed version. <Why it does not touch Lokal Drive.>"
 ```
 
 In `.cargo/audit.toml`, add the ID to the `ignore` list.
 
-The audit fails again, so that you look at the advisory again:
+The audit fails again in these cases:
 
-- After the `effectiveUntil` date. Look for a new version of the crates that need the crate
-  of the advisory (`cargo tree --invert <crate>`). If there is none, give a new date.
-- When osv-scanner did not filter the advisory: it no longer applies, because the update is
-  done. Remove the ID from the two files. (If the advisory still applies, a new osv-scanner
-  prints another text: change the check in `mise-tasks/audit`.)
-- When the two files do not have the same IDs.
+- osv-scanner did not filter the advisory. Usually, the update is done and the advisory no
+  longer applies. Remove the ID from the two files. If the advisory still applies, osv-scanner
+  changed its text. Change the check in `mise-tasks/audit`.
+- The `effectiveUntil` date is past. Find the crates that need the crate of the advisory
+  (`cargo tree --invert <crate>`). Look for a new version of these crates. If there is none,
+  give a new date.
+- The two files do not have the same IDs.
 
 ### Change the version of a tool
 

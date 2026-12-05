@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
-#MISE description="Look for the advisories of the crates in Cargo.lock: RustSec, then OSV (the CI and the dependency agents run it too)"
+#MISE description="Look for the RustSec and OSV advisories of the crates in Cargo.lock (the CI and the dependency agent run it too)"
 set -o errexit -o nounset -o pipefail
 
-# The accepted advisories: the same list in the two files, each one with its reason and the
-# date of its next review in osv-scanner.toml (docs/maintainer.md, "Accept a security
-# advisory"). The IDs are the quoted texts of each file, without its comments.
+# The two files must accept the same advisories (docs/maintainer.md).
 cargo_ids=$(sed 's/#.*//' .cargo/audit.toml | { grep --extended-regexp --only-matching '"[A-Z]+-[^"]+"' || true; } | tr --delete '"' | sort)
 osv_ids=$(sed 's/#.*//' osv-scanner.toml | { grep --extended-regexp '^ *id *=' || true; } | { grep --extended-regexp --only-matching '"[^"]+"' || true; } | tr --delete '"' | sort)
 if [[ $cargo_ids != "$osv_ids" ]]; then
@@ -13,26 +11,21 @@ if [[ $cargo_ids != "$osv_ids" ]]; then
   exit 1
 fi
 
-# cargo audit fails on a vulnerability; the other advisories (unmaintained, yanked) are
-# warnings.
+# cargo audit fails on a vulnerability. An unmaintained crate is only a warning.
 cargo audit
-# osv-scanner reads the OSV database: RustSec, the GitHub advisories, and the lockfiles of the
-# other ecosystems if the repository gets some. It fails on each advisory, unmaintained
-# included, and on an accepted advisory after its `effectiveUntil` date.
+# osv-scanner also fails on an unmaintained crate, and on an accepted advisory after its date.
 status=0
 output=$(osv-scanner scan source --config osv-scanner.toml --recursive . 2>&1) || status=$?
 echo "$output"
 if [[ $status -ne 0 ]]; then
   exit "$status"
 fi
-# Each accepted advisory must still apply: osv-scanner prints "<ID> has been filtered out". A
-# missing line means that the crate was updated (the migration is done: remove the ID from the
-# two files), or that a new osv-scanner prints another text (change this check). Both make the
-# audit fail, so that the check never stops without a sign.
+# Fail closed: without a line "<ID> has been filtered out", the advisory no longer applies, or
+# osv-scanner changed its text.
 stale=0
 for id in $osv_ids; do
   if ! grep --fixed-strings --quiet "$id has been filtered out" <<<"$output"; then
-    echo "$id is accepted, but osv-scanner did not filter it: remove it from osv-scanner.toml and .cargo/audit.toml if it no longer applies" >&2
+    echo "osv-scanner did not filter the accepted advisory $id. If it no longer applies, remove it from osv-scanner.toml and .cargo/audit.toml." >&2
     stale=1
   fi
 done

@@ -109,14 +109,14 @@ Read CLAUDE.md first and follow it. Your branch is `deps/github-agentic-workflow
 5. Run `mise run audit`. For each vulnerability that has a fixed version, update the crate
    (`cargo update --package <crate> --precise <version>`, or its Cargo.toml), run
    `mise run check` and commit with the message "fix(deps): <crate> <version> (<advisory ID>)".
-   If `mise run audit` says that an accepted advisory was not filtered and it no longer
-   applies, remove its ID from osv-scanner.toml and .cargo/audit.toml, and commit with the
-   message "fix(deps): remove the accepted advisories that no longer apply". Never add an
-   accepted advisory and never change an `effectiveUntil` date: the maintainer decides.
+   If `mise run audit` says that osv-scanner did not filter an accepted advisory, look at it.
+   If it no longer applies, remove its ID from osv-scanner.toml and .cargo/audit.toml. Commit
+   with the message "fix(deps): remove the accepted advisories that no longer apply". Do not
+   add an accepted advisory. Do not change an `effectiveUntil` date.
 6. If you made no commit, stop: propose nothing.
 7. Write a text that lists each update, each dependency that you had to leave out, with the
-   reason, and each advisory that has no fix. Put first, under the title "Advisories to
-   review", each accepted advisory whose `effectiveUntil` date is past.
+   reason, and each advisory that has no fix. If the `effectiveUntil` date of an accepted
+   advisory is past, start the text with the title "Advisories to review" and list them.
    - If the pull request of step 1 is open, push your commits to it, and add the text to the end
      of its body.
    - Else, create a pull request from the branch `deps/github-agentic-workflow`, with the text

@@ -21,17 +21,15 @@ permissions:
   contents: read
 
 jobs:
-  # The RustSec and OSV advisories of the crates in Cargo.lock (mise run audit). A new
-  # advisory makes the CI red: update the crate, or accept the advisory in .cargo/audit.toml and
-  # osv-scanner.toml with the reason (docs/maintainer.md). The dependency agent looks for them
-  # each Monday.
+  # The RustSec and OSV advisories of Cargo.lock (mise run audit). A new advisory makes the CI
+  # red: update the crate, or accept the advisory (docs/maintainer.md).
   audit:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Installs cargo-audit, osv-scanner and the Rust of mise.toml, and keeps them in its cache.
+      # Installs the tools of mise.toml, and keeps them in its cache.
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
       # The RustSec database, a git clone: each run gets the last copy and fetches only the new
       # advisories. The key changes at each run, so that the new copy is saved.

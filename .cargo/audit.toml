@@ -1,6 +1,5 @@
-# The advisories that cargo audit accepts (mise run audit). The list is the same as in
-# osv-scanner.toml, which gives the reason and the date of the next review of each one
-# (docs/maintainer.md, "Accept a security advisory").
+# The advisories that cargo audit accepts. osv-scanner.toml has the same IDs, with the reasons
+# and the review dates.
 [advisories]
 ignore = [
   "RUSTSEC-2026-0370",
