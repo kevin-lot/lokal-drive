@@ -1,5 +1,5 @@
 # The advisories that osv-scanner accepts. .cargo/audit.toml has the same IDs. After its
-# effectiveUntil date, an advisory makes the audit fail again (docs/maintainer.md).
+# effectiveUntil date, an advisory makes the audit fail again.
 
 [[IgnoredVulns]]
 effectiveUntil = 2027-03-05

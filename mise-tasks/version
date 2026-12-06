@@ -2,7 +2,7 @@
 #MISE description="Print this build's version, from the last git tag (packages and builds from source)"
 set -o errexit -o nounset -o pipefail
 
-# Prints the version of this build: <version>-<release> (CONTRIBUTING.md, "Version").
+# Prints the version of this build: <version>-<release>.
 # Only this script calculates it. A later build sorts after an earlier one for rpm and dpkg.
 cd "$(dirname "$0")/.."
 described=$(git describe --long --match 'v*' --tags 2>/dev/null || true)
