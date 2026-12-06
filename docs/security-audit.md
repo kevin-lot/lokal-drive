@@ -112,8 +112,7 @@ After the fixes: 57 findings, 55 suppressed. Left: `adhoc-packages` (generated b
 - f257fc4: `permissions: contents: read` in `ci.yml` (finding 1).
 - 92eaeec: `persist-credentials: false` on the 7 checkouts (zizmor `artipacked`).
 - e9f5e78: `cache: false` on the `jdx/mise-action` of the `sign` job (zizmor `cache-poisoning`).
-- 21cf6ed: the signing image pinned by digest, and its update in `docs/maintainer.md`
-  (finding 5).
+- 21cf6ed: the signing image pinned by digest (finding 5).
 - 753fe42: the images that build the packages and the images of the CI pinned by digest
   (findings 6 and 2).
 - 75a9430: `mise.lock` (finding 3).
@@ -240,19 +239,14 @@ None.
 
 | Domain | Fixes | Notes |
 |---|---|---|
-| 1. CI and supply chain | f257fc4, 92eaeec, e9f5e78, 21cf6ed, 753fe42, 75a9430 | `GH_AW_CI_TRIGGER_TOKEN` (info) |
+| 1. CI and supply chain | f257fc4, 92eaeec, e9f5e78, 21cf6ed, 753fe42, 75a9430 | a token of the dependency agent (info) |
 | 2. Isolation of errors | fda5bcb, 716692a | `sync_loop` has no test of its own |
 | 3. Data from Drive | a270485, 162bd48, 731e467 | none |
 | 4. Regression check | none | none |
 
 ## Left
 
-- **For the user**: the `ANTHROPIC_API_KEY` secret and, if wanted, `GH_AW_CI_TRIGGER_TOKEN`
-  (`docs/maintainer.md`). Make the token fine-grained: this repository only, *Contents: Read
-  and write* only.
 - **Waiting for others**: `cargo audit` warns that `zvariant`, `zvariant_derive` and
   `zbus_names` (zbus 5) are unmaintained. `ksni` 0.3.8, its latest version, still needs zbus 5,
   and so does `zbus-secret-service-keyring-store` 1.0.1 (through `secret-service` 5; version 6
   uses zbus 6). The warning for `humantime` is gone: jiff took its place (8dd4a88).
-- **From time to time**: the digests of the container images, and the tools of `mise.lock`
-  (`docs/maintainer.md`).

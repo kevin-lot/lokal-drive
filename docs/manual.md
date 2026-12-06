@@ -39,6 +39,8 @@ key is in the `.sources` file. To see its fingerprint:
 curl --fail --location --show-error --silent https://kevin-lot.github.io/lokal-drive/lokaldrive.asc | gpg --show-keys
 ```
 
+To build the packages or to install from source, see [development.md](development.md).
+
 ## Start
 
 1. Create your Google OAuth client: see [google-cloud-setup.md](google-cloud-setup.md).
