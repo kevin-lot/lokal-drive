@@ -538,6 +538,21 @@ impl<R: RemoteDrive> LokalFs<R> {
             .errno()
     }
 
+    /// Asks the daemon to change the pin of `ino`, and answers the request.
+    fn set_pin(&self, ino: INodeNo, pin: Pin, reply: ReplyEmpty) {
+        match self
+            .node(ino)
+            .map(|node| self.hooks.set_pin(node.inode, pin))
+        {
+            Ok(Ok(())) => reply.ok(),
+            Ok(Err(e)) => {
+                tracing::warn!("cannot change pin: {e}");
+                reply.error(Errno::EIO);
+            }
+            Err(e) => reply.error(e),
+        }
+    }
+
     /// A move to the desktop trash makes the contents local: downloads still running under
     /// `src` must land first, or the trash copies would have no content.
     fn settle_before_trash(&self, newparent: INodeNo, src: &Node) -> Result<(), Errno> {
@@ -942,14 +957,7 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         if name.to_str() != Some(XATTR_PIN) {
             return reply.error(Errno::NO_XATTR);
         }
-        match self
-            .node(ino)
-            .map(|node| self.hooks.set_pin(node.inode, Pin::Inherit))
-        {
-            Ok(Ok(())) => reply.ok(),
-            Ok(Err(_)) => reply.error(Errno::EIO),
-            Err(e) => reply.error(e),
-        }
+        self.set_pin(ino, Pin::Inherit, reply);
     }
 
     fn rename(
@@ -1034,17 +1042,7 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
             None => return reply.error(Errno::EINVAL),
             Some(pin) => pin,
         };
-        match self
-            .node(ino)
-            .map(|node| self.hooks.set_pin(node.inode, pin))
-        {
-            Ok(Ok(())) => reply.ok(),
-            Ok(Err(e)) => {
-                tracing::warn!("cannot change pin: {e}");
-                reply.error(Errno::EIO);
-            }
-            Err(e) => reply.error(e),
-        }
+        self.set_pin(ino, pin, reply);
     }
 
     fn statfs(&self, _req: &Request, _ino: INodeNo, reply: ReplyStatfs) {
