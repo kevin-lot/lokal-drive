@@ -254,10 +254,7 @@ impl Store {
         new_change_token: &str,
     ) -> Result<ApplyOutcome> {
         let tx = self.conn.transaction()?;
-        let db = Db {
-            conn: &tx,
-            journal: &self.journal,
-        };
+        let db = Db::new(&tx, &self.journal);
         if root_file_id(&db)?.is_none() {
             return Err(StoreError::NotInitialised);
         }
@@ -286,10 +283,7 @@ impl Store {
     /// Applies changes learnt outside the change log (upload results, conflict resolution).
     pub fn apply_remote(&mut self, changes: &[RemoteChange]) -> Result<ApplyOutcome> {
         let tx = self.conn.transaction()?;
-        let db = Db {
-            conn: &tx,
-            journal: &self.journal,
-        };
+        let db = Db::new(&tx, &self.journal);
         let mut outcome = ApplyOutcome::default();
         for change in changes {
             apply_change(change, &db, &mut outcome)?;
@@ -392,10 +386,7 @@ impl Store {
         parent: Inode,
     ) -> Result<Node> {
         let tx = self.conn.transaction()?;
-        let db = Db {
-            conn: &tx,
-            journal: &self.journal,
-        };
+        let db = Db::new(&tx, &self.journal);
         let parent_file_id = visible_directory(&db, parent)?;
         if name_taken(&db, local_name, parent)? {
             return Err(StoreError::NameTaken);
@@ -436,10 +427,7 @@ impl Store {
     /// them to the Drive trash. Folders must be empty.
     pub fn delete_local(&mut self, inode: Inode) -> Result<Node> {
         let tx = self.conn.transaction()?;
-        let db = Db {
-            conn: &tx,
-            journal: &self.journal,
-        };
+        let db = Db::new(&tx, &self.journal);
         let node = tx
             .query_row(
                 &format!("SELECT {NODE_COLUMNS} FROM nodes WHERE inode = ?1"),
@@ -509,10 +497,7 @@ impl Store {
         written_at: Option<i64>,
     ) -> Result<()> {
         let tx = self.conn.transaction()?;
-        let db = Db {
-            conn: &tx,
-            journal: &self.journal,
-        };
+        let db = Db::new(&tx, &self.journal);
         let (old_id, last_write, name, parent_file_id, kind): (String, Option<i64>, String, Option<String>, i64) =
             tx.query_row(
                 "SELECT file_id, last_write, name, parent_file_id, kind FROM nodes WHERE inode = ?1",
@@ -621,10 +606,7 @@ impl Store {
         root_id: &str,
     ) -> Result<()> {
         let tx = self.conn.transaction()?;
-        let db = Db {
-            conn: &tx,
-            journal: &self.journal,
-        };
+        let db = Db::new(&tx, &self.journal);
         ensure_root(&db, root_id)?;
         let mut outcome = ApplyOutcome::default();
         for item in reachable_in_order(items, root_id) {
@@ -820,10 +802,7 @@ impl Store {
     /// Renames and/or moves an item to a free name typed locally.
     pub fn rename_local(&mut self, inode: Inode, new_name: &str, new_parent: Inode) -> Result<()> {
         let tx = self.conn.transaction()?;
-        let db = Db {
-            conn: &tx,
-            journal: &self.journal,
-        };
+        let db = Db::new(&tx, &self.journal);
         let parent_file_id = visible_directory(&db, new_parent)?;
         if !is_visible(&db, inode)? || inode == ROOT_INODE {
             return Err(StoreError::UnknownNode(inode));
@@ -868,10 +847,7 @@ impl Store {
     /// Its content becomes a new version of the file. A `source` on Drive goes to the trash.
     pub fn replace_content(&mut self, source: Inode, target: Inode) -> Result<()> {
         let tx = self.conn.transaction()?;
-        let db = Db {
-            conn: &tx,
-            journal: &self.journal,
-        };
+        let db = Db::new(&tx, &self.journal);
         let get = |inode: Inode| {
             tx.query_row(
                 &format!("SELECT {NODE_COLUMNS} FROM nodes WHERE inode = ?1"),
@@ -999,10 +975,7 @@ impl Store {
     /// or freeing a folder applies to everything it contains.
     pub fn set_pin(&mut self, inode: Inode, pin: Pin) -> Result<()> {
         let tx = self.conn.transaction()?;
-        let db = Db {
-            conn: &tx,
-            journal: &self.journal,
-        };
+        let db = Db::new(&tx, &self.journal);
         if !is_visible(&db, inode)? {
             return Err(StoreError::UnknownNode(inode));
         }
@@ -1028,10 +1001,7 @@ impl Store {
     /// The caller then adds the remote original again with [`Self::apply_remote`].
     pub fn split_conflict(&mut self, conflict_name: &str, inode: Inode) -> Result<ApplyOutcome> {
         let tx = self.conn.transaction()?;
-        let db = Db {
-            conn: &tx,
-            journal: &self.journal,
-        };
+        let db = Db::new(&tx, &self.journal);
         let node = tx
             .query_row(
                 &format!("SELECT {NODE_COLUMNS} FROM nodes WHERE inode = ?1"),
@@ -1108,10 +1078,7 @@ impl Store {
     }
 
     fn db(&self) -> Db<'_> {
-        Db {
-            conn: &self.conn,
-            journal: &self.journal,
-        }
+        Db::new(&self.conn, &self.journal)
     }
 
     fn init(conn: Connection) -> Result<Self> {
@@ -1282,7 +1249,12 @@ struct Db<'a> {
     journal: &'a Journal,
 }
 
-impl Db<'_> {
+impl<'a> Db<'a> {
+    /// Takes the parts of a `Store`, not the `Store`: a transaction borrows its connection.
+    fn new(conn: &'a Connection, journal: &'a Journal) -> Self {
+        Self { conn, journal }
+    }
+
     /// The only way to write to the table `nodes`: the journal gets the inodes of the rows.
     fn write_nodes(&self, sql: &str, values: impl rusqlite::Params) -> Result<usize> {
         let mut stmt = self

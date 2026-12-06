@@ -235,6 +235,24 @@ fn a_file_open_for_writing_keeps_its_content() {
 
 #[test]
 #[ignore = "mounts a FUSE filesystem"]
+fn a_folder_with_only_hidden_shortcuts_is_empty() {
+    // A shortcut to an item outside the Drive is not shown: the folder looks empty.
+    let drive = FakeDrive::default();
+    let old = drive.create_folder("Old", ROOT_ID);
+    drive.create_shortcut("Hors de Mon Drive", &old, "not-in-my-drive");
+    let target = drive.create_folder("Target", ROOT_ID);
+    drive.create_shortcut("Hors de Mon Drive", &target, "not-in-my-drive");
+    drive.create_folder("New", ROOT_ID);
+    let m = Mounted::writable(drive);
+    assert_eq!(m.ls("Old"), Vec::<String>::new());
+
+    fs::remove_dir(m.path("Old")).unwrap();
+    fs::rename(m.path("New"), m.path("Target")).unwrap();
+    assert_eq!(m.ls(""), ["Target"]);
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
 fn a_truncation_by_path_wins_over_a_running_download() {
     // truncate(2) by path, without a file handle, while a reader holds the download at one chunk.
     // O_TRUNC and ftruncate(2) open the file first, and the open waits for the download.

@@ -133,33 +133,15 @@ class LokalDriveExtension(
         except GLib.Error as error:
             print(f"Lokal Drive: no session bus: {error.message}")
             return
-        bus.signal_subscribe(
-            BUS_NAME,
-            INTERFACE,
-            "StatesChanged",
-            OBJECT_PATH,
-            None,
-            Gio.DBusSignalFlags.NONE,
-            self._states_changed,
+        signals = (
+            (BUS_NAME, INTERFACE, "StatesChanged", OBJECT_PATH, None, self._states_changed),
+            (BUS_NAME, INTERFACE, "StatusChanged", OBJECT_PATH, None, self._status_changed),
+            (DBUS_INTERFACE, DBUS_INTERFACE, "NameOwnerChanged", DBUS_PATH, BUS_NAME, self._owner_changed),
         )
-        bus.signal_subscribe(
-            BUS_NAME,
-            INTERFACE,
-            "StatusChanged",
-            OBJECT_PATH,
-            None,
-            Gio.DBusSignalFlags.NONE,
-            self._status_changed,
-        )
-        bus.signal_subscribe(
-            DBUS_INTERFACE,
-            DBUS_INTERFACE,
-            "NameOwnerChanged",
-            DBUS_PATH,
-            BUS_NAME,
-            Gio.DBusSignalFlags.NONE,
-            self._owner_changed,
-        )
+        for sender, interface, member, path, arg0, callback in signals:
+            bus.signal_subscribe(
+                sender, interface, member, path, arg0, Gio.DBusSignalFlags.NONE, callback
+            )
 
     def get_columns(self):
         return [
