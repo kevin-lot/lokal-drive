@@ -290,6 +290,47 @@ fn a_new_remote_folder_wakes_the_folder_watchers() {
 
 #[test]
 #[ignore = "mounts a FUSE filesystem"]
+fn a_read_only_mount_shows_new_remote_items() {
+    let drive = FakeDrive::default();
+    let docs = drive.create_folder("Documents", ROOT_ID);
+    let m = Mounted::new(drive);
+    assert_eq!(m.ls("Documents"), Vec::<String>::new());
+
+    m.drive.create_file(b"new", "new.txt", &docs);
+    m.sync();
+    assert_eq!(m.ls("Documents"), ["new.txt"]);
+    assert_eq!(read(&m.path("Documents/new.txt")), b"new");
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_remote_move_into_a_new_folder_wakes_the_folder_watchers() {
+    let drive = FakeDrive::default();
+    let docs = drive.create_folder("Documents", ROOT_ID);
+    let photo = drive.create_file(b"jpg", "a.jpg", &docs);
+    let m = Mounted::writable(drive);
+    assert_eq!(m.ls("Documents"), ["a.jpg"]);
+    let inotify = Inotify::init(InitFlags::IN_NONBLOCK).unwrap();
+    inotify
+        .add_watch(&m.path("Documents"), AddWatchFlags::IN_ALL_EVENTS)
+        .unwrap();
+
+    let photos = m.drive.create_folder("Photos", &docs);
+    m.drive.move_to(&photo, &photos);
+    m.sync();
+    assert_eq!(m.ls("Documents"), ["Photos"]);
+    assert_eq!(m.ls("Documents/Photos"), ["a.jpg"]);
+    assert_eq!(
+        name_events(2, &inotify),
+        [
+            ("create", "Photos".to_owned()),
+            ("moved_from", "a.jpg".to_owned()),
+        ]
+    );
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
 fn a_remote_removal_wakes_the_folder_watchers() {
     let drive = FakeDrive::default();
     let docs = drive.create_folder("Documents", ROOT_ID);
@@ -349,6 +390,43 @@ fn a_remote_rename_wakes_the_folder_watchers() {
     assert_eq!(read(&m.path("Documents/b.txt")), b"a");
     assert_eq!(read(&m.path("Other/c.txt")), b"c");
     assert_eq!(m.hooks.changes.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_replay_after_the_unmount_writes_nothing_on_the_disk() {
+    let mut m = Mounted::writable(FakeDrive::default());
+    assert_eq!(m.ls(""), Vec::<String>::new());
+    m.drive.create_folder("famille", ROOT_ID);
+    let session = m.session.take().unwrap();
+    crate::unmount(session).unwrap();
+
+    // The poll ends after the unmount: the folder under the mount point must stay empty.
+    m.sync();
+    assert_eq!(fs::read_dir(&m.mount_point).unwrap().count(), 0);
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_swap_of_two_remote_names_keeps_both_items() {
+    let drive = FakeDrive::default();
+    let docs = drive.create_folder("Documents", ROOT_ID);
+    let a = drive.create_file(b"a", "a.txt", &docs);
+    let b = drive.create_file(b"b", "b.txt", &docs);
+    let m = Mounted::writable(drive);
+    assert_eq!(m.ls("Documents"), ["a.txt", "b.txt"]);
+
+    m.drive.rename(&a, "b.txt");
+    m.drive.rename(&b, "a.txt");
+    m.sync();
+    // The store may give a free name such as "b (2).txt". No name must stay hidden.
+    let names = m.ls("Documents");
+    let mut contents: Vec<Vec<u8>> = names
+        .iter()
+        .map(|name| read(&m.path(&format!("Documents/{name}"))))
+        .collect();
+    contents.sort();
+    assert_eq!(contents, [b"a".to_vec(), b"b".to_vec()]);
 }
 
 #[test]

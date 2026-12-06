@@ -39,7 +39,8 @@ the inotify event, as for a change by the user.
 - For each folder that the kernel listed, the filesystem keeps the names that it gave: name,
   inode and kind.
 - Only a listed folder can show in a window. Thus the daemon replays only in these folders.
-- The filesystem keeps 1000 folders at most.
+- The filesystem keeps 1000 folders and 200,000 names at most. Above, it forgets the folder
+  that the kernel listed first. A crawler, for example Tracker, can list many folders.
 - A lookup, a creation, a rename and a removal by the user keep these names up to date.
 
 ### The plan
@@ -57,10 +58,14 @@ After each change from Drive, the daemon compares the names of each changed fold
 1. Before the kernel invalidations, the filesystem hides each new name. A cached entry would
    stop the system call.
 2. The filesystem keeps each old name as a ghost. Only the replay sees a ghost.
-3. One thread makes the system calls, one pass at a time.
-4. The filesystem knows this thread by its ID: FUSE gives the thread ID in each request.
-5. To this thread, the filesystem answers with the item that exists. It changes nothing on Drive.
-6. After each system call, the name is no longer hidden, and the ghost goes away. This is also
+3. One thread makes the system calls, one pass at a time. The new items come first: a move can
+   go into a new folder.
+4. The thread opens the root of the mount, and checks that it is still this FUSE filesystem.
+   All the system calls start from this root. After an unmount, the path leads to the disk under
+   it, and the replay must not write there.
+5. The filesystem knows this thread by its ID: FUSE gives the thread ID in each request.
+6. To this thread, the filesystem answers with the item that exists. It changes nothing on Drive.
+7. After each system call, the name is no longer hidden, and the ghost goes away. This is also
    true after a failure.
 
 ## Other options

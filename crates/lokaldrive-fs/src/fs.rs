@@ -97,7 +97,9 @@ impl<R: RemoteDrive> Invalidator<R> {
         }
         self.shared.downloads.drop_blobs(&outcome.dropped_blobs);
         if !changes.is_empty() {
-            self.shared.reveal.replay(&changes);
+            self.shared
+                .reveal
+                .replay(&changes, &self.shared.mount_point);
         }
     }
 
@@ -151,7 +153,7 @@ impl<R: RemoteDrive> Invalidator<R> {
         }
         let mut paths = HashMap::new();
         let mut moved = HashSet::new();
-        let mut changes = Vec::new();
+        let mut departures = Vec::new();
         for (name, folder, known) in removed {
             let from = match self.place(name, folder, &mut paths) {
                 None => continue,
@@ -162,13 +164,15 @@ impl<R: RemoteDrive> Invalidator<R> {
                 .and_then(|node| self.shared.visible(node))
                 .and_then(|node| self.place(node.local_name?, node.parent_inode?, &mut paths));
             match to {
-                None => changes.push(Change::Remove { from, known }),
+                None => departures.push(Change::Remove { from, known }),
                 Some(to) => {
                     moved.insert(known.inode);
-                    changes.push(Change::Move { from, known, to });
+                    departures.push(Change::Move { from, known, to });
                 }
             }
         }
+        // The new folders first: a move can go into one of them.
+        let mut changes = Vec::new();
         for (name, folder, item) in added {
             if moved.contains(&item.node.inode) {
                 continue;
@@ -180,10 +184,11 @@ impl<R: RemoteDrive> Invalidator<R> {
                 });
             }
         }
+        changes.extend(departures);
         changes
     }
 
-    /// `name` in `parent`, with its path through the mount.
+    /// `name` in `parent`, with its path from the root of the mount.
     fn place(
         &self,
         name: String,
@@ -194,10 +199,7 @@ impl<R: RemoteDrive> Invalidator<R> {
             .entry(parent)
             .or_insert_with(|| {
                 let path = self.shared.store().path_of(parent).ok()??;
-                Some(
-                    path.iter()
-                        .fold(self.shared.mount_point.clone(), |p, c| p.join(c)),
-                )
+                Some(path.iter().collect::<PathBuf>())
             })
             .clone()?;
         let path = folder.join(&name);
