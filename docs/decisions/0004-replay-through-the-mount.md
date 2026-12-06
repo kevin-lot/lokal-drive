@@ -1,0 +1,84 @@
+# 0004. The daemon replays the changes of names through the mount
+
+- Date: 2026-12-06
+- Status: proposed
+- Pull request: none yet
+
+## Context
+
+A program that shows a folder watches it with inotify. Nautilus, Nemo, the file chooser of GTK
+and the editors do this. They add, remove or rename an item only on an inotify event.
+
+The kernel makes inotify events only for system calls in the folder. A FUSE notification makes
+no event. We read the code of the kernel (`fs/fuse/dir.c`) to make sure:
+
+| Notification | inotify event |
+| --- | --- |
+| `inval_entry` | None |
+| `inval_inode` | None |
+| `delete` | None |
+| A new entry | No notification exists |
+
+Decision [0003](0003-change-signals.md) shows a new state of a file at once. But a change of a
+name on Drive did not show in an open folder:
+
+- A new item showed only after a reload of the folder (F5).
+- A removed item stayed in the folder.
+- A renamed item kept its old name.
+
+The extension of the file managers cannot fix this. Its API refreshes a file that it shows. It
+cannot add a file to the folder, or remove one.
+
+## Decision
+
+The daemon replays each change of a name as a system call in the mount. The kernel then sends
+the inotify event, as for a change by the user.
+
+### The names that the kernel knows
+
+- For each folder that the kernel listed, the filesystem keeps the names that it gave: name,
+  inode and kind.
+- Only a listed folder can show in a window. Thus the daemon replays only in these folders.
+- The filesystem keeps 1000 folders at most.
+- A lookup, a creation, a rename and a removal by the user keep these names up to date.
+
+### The plan
+
+After each change from Drive, the daemon compares the names of each changed folder:
+
+| Name that the kernel knows | Item in the store | Change | System call |
+| --- | --- | --- | --- |
+| No | Yes | Create | `mkdir`, `mknod` or `symlink` |
+| Yes | At another name or folder | Move | `rename` |
+| Yes | No, or not visible | Remove | `unlink` or `rmdir` |
+
+### The replay
+
+1. Before the kernel invalidations, the filesystem hides each new name. A cached entry would
+   stop the system call.
+2. The filesystem keeps each old name as a ghost. Only the replay sees a ghost.
+3. One thread makes the system calls, one pass at a time.
+4. The filesystem knows this thread by its ID: FUSE gives the thread ID in each request.
+5. To this thread, the filesystem answers with the item that exists. It changes nothing on Drive.
+6. After each system call, the name is no longer hidden, and the ghost goes away. This is also
+   true after a failure.
+
+## Other options
+
+| Option | Why we did not choose it |
+| --- | --- |
+| A reload of the window from the extension (the action of F5) | The name of this action is internal to Nautilus and to Nemo. It can change in each version. The extension must use GTK, which its API does not give. A reload of the full view can stop a rename by the user. Other programs get nothing. |
+| An event from the kernel on a FUSE notification | The kernel does not send one. |
+| One `StatesChanged` signal for the new names | The extension cannot add a file to the folder. |
+
+## Consequences
+
+- A change of a name on Drive shows at once in an open folder, in each program that watches it.
+- A read-only mount gets no replay: the kernel refuses the system calls with `EROFS`. There,
+  a new item still needs a reload of the folder.
+- An exchange of two names in one folder can fail. Then the folder shows the change after a
+  reload.
+- A new request handler that changes names must check `Reveal::is_revealer` first. The replay
+  must not change Drive.
+- The tests use inotify: `a_new_remote_folder_wakes_the_folder_watchers`,
+  `a_remote_removal_wakes_the_folder_watchers` and `a_remote_rename_wakes_the_folder_watchers`.

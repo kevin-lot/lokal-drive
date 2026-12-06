@@ -1,10 +1,10 @@
-//! Shows the items that are new on Drive in the folders that a program watches.
-//! A FUSE notification makes no inotify event. Thus the daemon creates each new name through the
-//! mount: the kernel then sends `IN_CREATE` to Nautilus, Nemo and the other watchers.
+//! Shows the changes of Drive in the folders that a program watches.
+//! A FUSE notification makes no inotify event. Thus the daemon replays each change of a name
+//! through the mount. The kernel then sends the inotify event to Nautilus, Nemo and the others.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -14,16 +14,54 @@ use nix::sys::stat::{Mode, SFlag, mknod};
 /// The folders whose names are kept. A folder above this number is forgotten: no reveal in it.
 const KNOWN_FOLDERS_MAX: usize = 1000;
 
+/// A change of a name, and the system call that the kernel reports to inotify.
+pub(crate) enum Change {
+    /// A new item: `mkdir`, `mknod` or `symlink`. Its name is hidden until then.
+    Create { item: Box<NewItem>, to: Place },
+    /// An item with a new name or folder: `rename`. The old name is a ghost until then.
+    Move {
+        from: Place,
+        known: Known,
+        to: Place,
+    },
+    /// An item that went away: `unlink` or `rmdir`. Its name is a ghost until then.
+    Remove { from: Place, known: Known },
+}
+
+/// A name as the kernel knows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Known {
+    pub(crate) inode: Inode,
+    pub(crate) kind: NodeKind,
+}
+
+impl Known {
+    #[must_use]
+    pub(crate) fn of(node: &Node) -> Self {
+        Self {
+            inode: node.inode,
+            kind: node.kind,
+        }
+    }
+}
+
 /// A new item, and the target of its link when it is a shortcut.
 pub(crate) struct NewItem {
     pub(crate) link: Option<String>,
     pub(crate) node: Node,
 }
 
-/// The names that the kernel knows, and the new names that wait for their reveal.
+/// A name in a folder, and its path through the mount.
+pub(crate) struct Place {
+    pub(crate) name: String,
+    pub(crate) parent: Inode,
+    pub(crate) path: PathBuf,
+}
+
+/// The names that the kernel knows, and the changes that wait for their replay.
 #[derive(Default)]
 pub(crate) struct Reveal {
-    /// One pass at a time: the filesystem must know which thread reveals.
+    /// One pass at a time: the filesystem must know which thread replays.
     pass: Mutex<()>,
     /// The thread ID of the pass that runs, or 0.
     revealer: AtomicU32,
@@ -31,34 +69,42 @@ pub(crate) struct Reveal {
 }
 
 impl Reveal {
-    /// The new children of `parent` that the kernel does not know. They stay hidden until
-    /// [`Self::reveal`] creates them. Only for a folder that the kernel listed.
-    pub(crate) fn hide_new(&self, children: Vec<NewItem>, parent: Inode) -> Vec<NewItem> {
-        let mut state = self.state();
-        let State { hidden, known } = &mut *state;
-        let names = match known.get(&parent) {
-            None => return Vec::new(),
-            Some(names) => names,
-        };
-        let new: Vec<NewItem> = children
-            .into_iter()
-            .filter(|item| !names.contains(name(&item.node)))
-            .collect();
-        for item in &new {
-            hidden.insert((parent, name(&item.node).to_owned()));
+    /// The kernel no longer knows `name` in `parent`.
+    pub(crate) fn forget(&self, name: &str, parent: Inode) {
+        if let Some(names) = self.state().known.get_mut(&parent) {
+            names.remove(name);
         }
-        new
     }
 
-    /// Whether the name waits for its reveal. Nobody sees it before: a cached entry would stop
-    /// the creation through the mount.
+    /// The old name of a removed or moved item: only the pass sees it, to replay the change.
+    pub(crate) fn ghost(&self, name: &str, parent: Inode) -> Option<Known> {
+        self.state().ghosts.get(&(parent, name.to_owned())).copied()
+    }
+
+    /// The pass replayed the change of this old name: it goes away.
+    pub(crate) fn gone(&self, name: &str, parent: Inode) {
+        let mut state = self.state();
+        let key = (parent, name.to_owned());
+        state.ghosts.remove(&key);
+        if let Some(names) = state.known.get_mut(&parent) {
+            names.remove(&key.1);
+        }
+    }
+
+    /// Whether the name waits for its replay. Nobody sees it before: a cached entry would stop
+    /// the system call through the mount.
     pub(crate) fn hides(&self, name: &str, parent: Inode) -> bool {
         self.state().hidden.contains(&(parent, name.to_owned()))
     }
 
-    /// Whether this request comes from the pass that reveals.
+    /// Whether this request comes from the pass that replays.
     pub(crate) fn is_revealer(&self, pid: u32) -> bool {
         pid != 0 && pid == self.revealer.load(Ordering::Acquire)
+    }
+
+    /// The names of `parent` that the kernel knows, if it listed `parent`.
+    pub(crate) fn known(&self, parent: Inode) -> Option<HashMap<String, Known>> {
+        self.state().known.get(&parent).cloned()
     }
 
     /// Whether the kernel listed `parent`: only then a program can watch it.
@@ -67,14 +113,14 @@ impl Reveal {
     }
 
     /// The kernel knows `name` in `parent`. Only kept for a folder that the kernel listed.
-    pub(crate) fn learn(&self, name: &str, parent: Inode) {
+    pub(crate) fn learn(&self, known: Known, name: &str, parent: Inode) {
         if let Some(names) = self.state().known.get_mut(&parent) {
-            names.insert(name.to_owned());
+            names.insert(name.to_owned(), known);
         }
     }
 
     /// The kernel listed `parent`: it knows these names, and only these.
-    pub(crate) fn listed(&self, names: HashSet<String>, parent: Inode) {
+    pub(crate) fn listed(&self, names: HashMap<String, Known>, parent: Inode) {
         let mut state = self.state();
         if state.known.len() >= KNOWN_FOLDERS_MAX && !state.known.contains_key(&parent) {
             return;
@@ -82,30 +128,59 @@ impl Reveal {
         state.known.insert(parent, names);
     }
 
-    /// Creates each item through the mount, in the folder at `dir_path`.
-    /// The filesystem answers with the existing item: [`Self::shown`].
-    pub(crate) fn reveal(&self, dir_path: &Path, items: &[NewItem], parent: Inode) {
+    /// Hides the new names and keeps the old names as ghosts, until [`Self::replay`].
+    pub(crate) fn prepare(&self, changes: &[Change]) {
+        let mut state = self.state();
+        for change in changes {
+            match change {
+                Change::Create { to, .. } => {
+                    state.hidden.insert((to.parent, to.name.clone()));
+                }
+                Change::Move { from, known, to } => {
+                    state
+                        .ghosts
+                        .insert((from.parent, from.name.clone()), *known);
+                    state.hidden.insert((to.parent, to.name.clone()));
+                }
+                Change::Remove { from, known } => {
+                    state
+                        .ghosts
+                        .insert((from.parent, from.name.clone()), *known);
+                }
+            }
+        }
+    }
+
+    /// Replays each change through the mount. The filesystem answers the requests of this
+    /// thread from the hidden names and the ghosts, and changes nothing on Drive.
+    pub(crate) fn replay(&self, changes: &[Change]) {
         let _pass = self.pass.lock().unwrap_or_else(PoisonError::into_inner);
         let tid = u32::try_from(nix::unistd::gettid().as_raw()).unwrap_or(0);
         self.revealer.store(tid, Ordering::Release);
-        for item in items {
-            let name = name(&item.node);
-            if let Err(e) = create(item, &dir_path.join(name)) {
-                tracing::debug!(name, "reveal through the mount failed: {e}");
+        for change in changes {
+            if let Err(e) = system_call(change) {
+                tracing::debug!("replay through the mount failed: {e}");
             }
-            // Also after a failure: a hidden name must not stay hidden.
-            self.shown(name, parent);
+            // Also after a failure: no name must stay hidden, and no ghost must stay.
+            match change {
+                Change::Create { to, .. } => self.shown(None, &to.name, to.parent),
+                Change::Move { from, known, to } => {
+                    self.gone(&from.name, from.parent);
+                    self.shown(Some(*known), &to.name, to.parent);
+                }
+                Change::Remove { from, .. } => self.gone(&from.name, from.parent),
+            }
         }
         self.revealer.store(0, Ordering::Release);
     }
 
-    /// The name is revealed: everybody sees it.
-    pub(crate) fn shown(&self, name: &str, parent: Inode) {
+    /// The name is replayed: everybody sees it.
+    pub(crate) fn shown(&self, known: Option<Known>, name: &str, parent: Inode) {
         let mut state = self.state();
         let key = (parent, name.to_owned());
         state.hidden.remove(&key);
-        if let Some(names) = state.known.get_mut(&parent) {
-            names.insert(key.1);
+        if let (Some(names), Some(known)) = (state.known.get_mut(&parent), known) {
+            names.insert(key.1, known);
         }
     }
 
@@ -116,11 +191,11 @@ impl Reveal {
 
 #[derive(Default)]
 struct State {
+    ghosts: HashMap<(Inode, String), Known>,
     hidden: HashSet<(Inode, String)>,
-    known: HashMap<Inode, HashSet<String>>,
+    known: HashMap<Inode, HashMap<String, Known>>,
 }
 
-/// The system call that the kernel reports to inotify as a new name.
 fn create(item: &NewItem, path: &Path) -> io::Result<()> {
     match item.node.kind {
         NodeKind::Directory => std::fs::create_dir(path),
@@ -134,6 +209,16 @@ fn create(item: &NewItem, path: &Path) -> io::Result<()> {
     }
 }
 
-fn name(node: &Node) -> &str {
-    node.local_name.as_deref().unwrap_or_default()
+/// The system call that the kernel reports to inotify for `change`.
+fn system_call(change: &Change) -> io::Result<()> {
+    match change {
+        Change::Create { item, to } => create(item, &to.path),
+        Change::Move { from, to, .. } => std::fs::rename(&from.path, &to.path),
+        Change::Remove { from, known } => match known.kind {
+            NodeKind::Directory => std::fs::remove_dir(&from.path),
+            NodeKind::File | NodeKind::GoogleDoc | NodeKind::Shortcut => {
+                std::fs::remove_file(&from.path)
+            }
+        },
+    }
 }

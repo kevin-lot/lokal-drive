@@ -271,23 +271,14 @@ fn a_new_remote_folder_wakes_the_folder_watchers() {
     m.drive.create_shortcut("raccourci", &docs, &famille);
     m.sync();
     assert_eq!(m.ls("Documents"), ["famille", "notes.txt", "raccourci"]);
-    let mut created = Vec::new();
-    for _ in 0..50 {
-        if let Ok(events) = inotify.read_events() {
-            created.extend(
-                events
-                    .into_iter()
-                    .filter(|e| e.mask.contains(AddWatchFlags::IN_CREATE))
-                    .filter_map(|e| e.name),
-            );
-        }
-        if created.len() == 3 {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    created.sort();
-    assert_eq!(created, ["famille", "notes.txt", "raccourci"]);
+    assert_eq!(
+        name_events(3, &inotify),
+        [
+            ("create", "famille".to_owned()),
+            ("create", "notes.txt".to_owned()),
+            ("create", "raccourci".to_owned()),
+        ]
+    );
     // The reveal changes nothing on Drive.
     assert_eq!(m.hooks.changes.load(Ordering::SeqCst), 0);
     assert_eq!(read(&m.path("Documents/notes.txt")), b"hello");
@@ -295,6 +286,69 @@ fn a_new_remote_folder_wakes_the_folder_watchers() {
         fs::read_link(m.path("Documents/raccourci")).unwrap(),
         PathBuf::from("famille")
     );
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_remote_removal_wakes_the_folder_watchers() {
+    let drive = FakeDrive::default();
+    let docs = drive.create_folder("Documents", ROOT_ID);
+    let a = drive.create_file(b"a", "a.txt", &docs);
+    let old = drive.create_folder("Old", &docs);
+    drive.create_file(b"b", "b.txt", &old);
+    let m = Mounted::writable(drive);
+    assert_eq!(m.ls("Documents"), ["Old", "a.txt"]);
+    let inotify = Inotify::init(InitFlags::IN_NONBLOCK).unwrap();
+    inotify
+        .add_watch(&m.path("Documents"), AddWatchFlags::IN_ALL_EVENTS)
+        .unwrap();
+
+    m.drive.delete(&a);
+    m.drive.trash(&old);
+    m.sync();
+    assert_eq!(m.ls("Documents"), Vec::<String>::new());
+    assert_eq!(
+        name_events(2, &inotify),
+        [("delete", "Old".to_owned()), ("delete", "a.txt".to_owned())]
+    );
+    assert_eq!(m.hooks.changes.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_remote_rename_wakes_the_folder_watchers() {
+    let drive = FakeDrive::default();
+    let docs = drive.create_folder("Documents", ROOT_ID);
+    let a = drive.create_file(b"a", "a.txt", &docs);
+    let c = drive.create_file(b"c", "c.txt", &docs);
+    let other = drive.create_folder("Other", ROOT_ID);
+    let m = Mounted::writable(drive);
+    assert_eq!(m.ls("Documents"), ["a.txt", "c.txt"]);
+    assert_eq!(m.ls("Other"), Vec::<String>::new());
+    let inotify = Inotify::init(InitFlags::IN_NONBLOCK).unwrap();
+    for folder in ["Documents", "Other"] {
+        inotify
+            .add_watch(&m.path(folder), AddWatchFlags::IN_ALL_EVENTS)
+            .unwrap();
+    }
+
+    m.drive.rename(&a, "b.txt");
+    m.drive.move_to(&c, &other);
+    m.sync();
+    assert_eq!(m.ls("Documents"), ["b.txt"]);
+    assert_eq!(m.ls("Other"), ["c.txt"]);
+    assert_eq!(
+        name_events(4, &inotify),
+        [
+            ("moved_from", "a.txt".to_owned()),
+            ("moved_from", "c.txt".to_owned()),
+            ("moved_to", "b.txt".to_owned()),
+            ("moved_to", "c.txt".to_owned()),
+        ]
+    );
+    assert_eq!(read(&m.path("Documents/b.txt")), b"a");
+    assert_eq!(read(&m.path("Other/c.txt")), b"c");
+    assert_eq!(m.hooks.changes.load(Ordering::SeqCst), 0);
 }
 
 #[test]
@@ -474,6 +528,32 @@ fn mounted_at(path: &Path) -> bool {
     table
         .lines()
         .any(|line| line.split(' ').nth(4) == Some(path.to_str().unwrap()))
+}
+
+/// The first `count` name events of `inotify`, sorted: what a folder watcher sees.
+fn name_events(count: usize, inotify: &Inotify) -> Vec<(&'static str, String)> {
+    let mut seen = Vec::new();
+    for _ in 0..100 {
+        for event in inotify.read_events().unwrap_or_default() {
+            let kind = [
+                (AddWatchFlags::IN_CREATE, "create"),
+                (AddWatchFlags::IN_DELETE, "delete"),
+                (AddWatchFlags::IN_MOVED_FROM, "moved_from"),
+                (AddWatchFlags::IN_MOVED_TO, "moved_to"),
+            ]
+            .into_iter()
+            .find(|(flag, _)| event.mask.contains(*flag));
+            if let (Some((_, kind)), Some(name)) = (kind, event.name) {
+                seen.push((kind, name.to_string_lossy().into_owned()));
+            }
+        }
+        if seen.len() >= count {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    seen.sort();
+    seen
 }
 
 #[test]

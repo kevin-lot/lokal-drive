@@ -13,9 +13,9 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 
 ### Fixed
 
-- A new file or folder on Drive shows at once in an open folder of Nautilus, Nemo or another
-  program that watches it. Before, it showed only after a reload (F5). The mount must be
-  read-write.
+- A new, removed or renamed item on Drive shows at once in an open folder of Nautilus, Nemo or
+  another program that watches it. Before, it showed only after a reload (F5). The mount must
+  be read-write.
 
 ## [0.2.6] - 2026-12-06
 
