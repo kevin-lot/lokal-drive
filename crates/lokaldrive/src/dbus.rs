@@ -230,11 +230,7 @@ impl Api {
 
     /// Current state of the daemon, as JSON (see `Status`).
     fn status(&self) -> fdo::Result<String> {
-        if !self.mounted.load(Ordering::Acquire) {
-            return Err(fdo::Error::Failed(
-                "the folder is not mounted yet".to_owned(),
-            ));
-        }
+        refused_before_mount(&self.mounted)?;
         self.status_json().map_err(failed)
     }
 
@@ -378,6 +374,16 @@ fn inside_mount<'a>(path: &'a Path, real: &Path, typed: &Path) -> Option<&'a Pat
         .ok()
 }
 
+/// Before the mount, a client that reads the status would see an empty folder.
+fn refused_before_mount(mounted: &AtomicBool) -> fdo::Result<()> {
+    if !mounted.load(Ordering::Acquire) {
+        return Err(fdo::Error::Failed(
+            "the folder is not mounted yet".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 fn unix_secs(time: SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -414,5 +420,14 @@ mod tests {
         assert_eq!(normalise(Path::new("/../x")).unwrap(), "/x");
         let relative = normalise(Path::new("x")).unwrap();
         assert!(relative.starts_with('/') && relative.ends_with("/x"));
+    }
+
+    #[test]
+    fn the_status_is_refused_until_the_mount() {
+        let mounted = AtomicBool::new(false);
+        let refused = refused_before_mount(&mounted).unwrap_err();
+        assert!(refused.to_string().contains("not mounted yet"), "{refused}");
+        mounted.store(true, Ordering::Release);
+        assert!(refused_before_mount(&mounted).is_ok());
     }
 }
