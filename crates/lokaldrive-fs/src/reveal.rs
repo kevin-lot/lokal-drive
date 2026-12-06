@@ -6,7 +6,7 @@ use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use lokaldrive_core::{Inode, Node, NodeKind, ROOT_INODE};
 use nix::fcntl::{OFlag, open, renameat};
@@ -120,6 +120,8 @@ pub(crate) struct Place {
 /// The names that the kernel knows, and the changes that wait for their replay.
 #[derive(Default)]
 pub(crate) struct Reveal {
+    /// The device of the mount, from the first replay. Each FUSE mount has its own device.
+    device: OnceLock<u64>,
     /// One pass at a time: the filesystem must know which thread replays.
     pass: Mutex<()>,
     /// The thread ID of the pass that runs, or 0.
@@ -231,7 +233,8 @@ impl Reveal {
         for change in changes {
             // A root for each call: an open root keeps the mount busy, and an eject then fails.
             if !self.stopped.load(Ordering::Acquire)
-                && let Err(e) = open_mount(mount_point).and_then(|root| system_call(change, &root))
+                && let Err(e) = open_mount(&self.device, mount_point)
+                    .and_then(|root| system_call(change, &root))
             {
                 tracing::debug!("replay through the mount failed: {e}");
             }
@@ -412,12 +415,13 @@ fn depth(path: &Path) -> usize {
 }
 
 /// The root of the mount, only while it is this FUSE filesystem. After an unmount, the path
-/// leads to the disk under it: the replay must not write there.
-fn open_mount(mount_point: &Path) -> nix::Result<OwnedFd> {
+/// leads to the disk under it, or to another FUSE filesystem: the replay must not write there.
+fn open_mount(device: &OnceLock<u64>, mount_point: &Path) -> nix::Result<OwnedFd> {
     let flags = OFlag::O_CLOEXEC | OFlag::O_DIRECTORY | OFlag::O_PATH;
     let root = open(mount_point, flags, Mode::empty())?;
     let fuse = fstatfs(&root)?.filesystem_type() == FUSE_SUPER_MAGIC;
-    if !fuse || fstat(&root)?.st_ino != ROOT_INODE {
+    let stat = fstat(&root)?;
+    if !fuse || stat.st_ino != ROOT_INODE || *device.get_or_init(|| stat.st_dev) != stat.st_dev {
         return Err(nix::Error::ENOTCONN);
     }
     Ok(root)

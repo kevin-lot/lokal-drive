@@ -47,38 +47,8 @@ impl Mounted {
         Self::with_mode(drive, false)
     }
 
-    fn path(&self, relative: &str) -> PathBuf {
-        self.mount_point.join(relative)
-    }
-
-    /// One pass of the uploader, then one poll (as the daemon would do).
-    fn push(&self) {
-        let outcome = self.runtime.block_on(self.uploader.pass());
-        self.invalidator.apply(&self.notifier, &outcome);
-        assert_eq!(
-            self.uploader.report().failures,
-            Vec::<(String, String)>::new()
-        );
-        self.sync();
-    }
-
-    fn remote_child(&self, name: &str, parent: &str) -> Option<lokaldrive_core::RemoteItem> {
-        self.drive
-            .children(parent)
-            .into_iter()
-            .find(|i| i.name == name)
-    }
-
-    /// One polling cycle of the daemon.
-    fn sync(&self) {
-        let outcome = self
-            .runtime
-            .block_on(poll_changes(&*self.drive, &self.store))
-            .unwrap();
-        self.invalidator.apply(&self.notifier, &outcome);
-    }
-
-    fn with_mode(drive: FakeDrive, writable: bool) -> Self {
+    /// A mount at `mount_point`, or at a new folder.
+    fn on(drive: FakeDrive, mount_point: Option<PathBuf>, writable: bool) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -116,8 +86,11 @@ impl Mounted {
             changes: AtomicUsize::new(0),
             store: Arc::clone(&store),
         });
-        let mount_point = dir.path().join("mnt");
-        fs::create_dir(&mount_point).unwrap();
+        let mount_point = mount_point.unwrap_or_else(|| {
+            let new = dir.path().join("mnt");
+            fs::create_dir(&new).unwrap();
+            new
+        });
         let fs = LokalFs::new(
             Arc::clone(&downloads),
             Arc::clone(&hooks) as Arc<dyn Hooks>,
@@ -154,6 +127,41 @@ impl Mounted {
             store,
             uploader,
         }
+    }
+
+    fn path(&self, relative: &str) -> PathBuf {
+        self.mount_point.join(relative)
+    }
+
+    /// One pass of the uploader, then one poll (as the daemon would do).
+    fn push(&self) {
+        let outcome = self.runtime.block_on(self.uploader.pass());
+        self.invalidator.apply(&self.notifier, &outcome);
+        assert_eq!(
+            self.uploader.report().failures,
+            Vec::<(String, String)>::new()
+        );
+        self.sync();
+    }
+
+    fn remote_child(&self, name: &str, parent: &str) -> Option<lokaldrive_core::RemoteItem> {
+        self.drive
+            .children(parent)
+            .into_iter()
+            .find(|i| i.name == name)
+    }
+
+    /// One polling cycle of the daemon.
+    fn sync(&self) {
+        let outcome = self
+            .runtime
+            .block_on(poll_changes(&*self.drive, &self.store))
+            .unwrap();
+        self.invalidator.apply(&self.notifier, &outcome);
+    }
+
+    fn with_mode(drive: FakeDrive, writable: bool) -> Self {
+        Self::on(drive, None, writable)
     }
 
     fn writable(drive: FakeDrive) -> Self {
@@ -480,6 +488,25 @@ fn a_remote_replacement_by_the_same_name_wakes_the_folder_watchers() {
     );
     assert_eq!(read(&m.path("Documents/a.txt")), b"new");
     assert_eq!(m.hooks.changes.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_replay_after_a_new_mount_writes_nothing_in_it() {
+    // After an eject, another FUSE filesystem can take the mount point.
+    let mut m = Mounted::writable(FakeDrive::default());
+    assert_eq!(m.ls(""), Vec::<String>::new());
+    m.drive.create_folder("first", ROOT_ID);
+    m.sync();
+    assert_eq!(m.ls(""), ["first"]);
+    m.drive.create_folder("famille", ROOT_ID);
+    crate::unmount(m.session.take().unwrap()).unwrap();
+    let other = Mounted::on(FakeDrive::default(), Some(m.mount_point.clone()), true);
+    assert_eq!(other.ls(""), Vec::<String>::new());
+
+    m.sync();
+    assert_eq!(other.ls(""), Vec::<String>::new());
+    assert_eq!(other.hooks.changes.load(Ordering::SeqCst), 0);
 }
 
 #[test]

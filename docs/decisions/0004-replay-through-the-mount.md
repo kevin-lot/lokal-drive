@@ -67,17 +67,19 @@ After each change from Drive, the daemon compares the names of each changed fold
      a new `a.txt` comes.
    - A removed folder comes after the items that leave it.
    - When the rules make a cycle, the creations and the moves come first, and the removals last.
-5. For each system call, the thread opens the root of the mount. It checks that the root is
-   still this FUSE filesystem. The system call starts from this root, then the thread closes it.
-   An open root keeps the mount busy, and an eject by the user then fails. After an unmount, the path leads to the disk under
-   it, and the replay must not write there.
+5. For each system call, the thread opens the root of the mount:
+   - It checks that the root is still this FUSE filesystem, with the device of the first replay.
+     After an unmount, the path leads to the disk under it or to another filesystem. The replay
+     must not write there.
+   - The system call starts from this root. Then the thread closes the root.
+   - An open root keeps the mount busy. Thus an eject by the user fails only during one call.
 6. The filesystem knows this thread by its ID: FUSE gives the thread ID in each request.
 7. To this thread, the filesystem answers with the item that exists. A request of this thread
    never changes Drive. A name that is not hidden and not a ghost gives an error.
 8. After each system call, the name is no longer hidden, and the ghost goes away. This is also
    true after a failure.
-9. Before the unmount, the daemon stops the replay and waits for the pass. An open pass keeps the
-   mount busy.
+9. Before the unmount, the daemon stops the replay and waits for the pass. A system call of the
+   pass keeps the mount busy.
 
 ## Other options
 
@@ -92,8 +94,9 @@ After each change from Drive, the daemon compares the names of each changed fold
 - A change of a name on Drive shows at once in an open folder, in each program that watches it.
 - A read-only mount gets no replay: the kernel refuses the system calls with `EROFS`. There,
   a new item still needs a reload of the folder.
-- An exchange of two names in one folder can fail. Then the folder shows the change after a
-  reload.
+- A cycle of names can fail. Examples: an exchange of two names, or a folder that a new folder
+  with the same name replaces, with items that move into the new folder. Then the folder shows
+  the change after a reload.
 - A new request handler that changes names must check `Reveal::is_revealer` first. The replay
   must not change Drive.
 - The tests of the mount use inotify (`mount_tests.rs`). They cover the creations, the moves,
