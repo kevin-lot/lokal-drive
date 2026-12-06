@@ -1,5 +1,7 @@
 use std::time::SystemTime;
 
+use futures_util::FutureExt as _;
+
 use super::*;
 use crate::remote::NodeKind;
 use crate::store::{Inode, ROOT_INODE};
@@ -8,6 +10,7 @@ use crate::testing::{FakeDrive, ROOT_ID};
 
 struct Fixture {
     _dir: tempfile::TempDir,
+    changed: Arc<Notify>,
     docs_id: String,
     downloads: Arc<Downloads<FakeDrive>>,
     drive: Arc<FakeDrive>,
@@ -217,6 +220,24 @@ async fn a_pending_local_rename_wins_over_a_remote_one() {
     assert_eq!(f.node(&["Documents", "local.txt"]).inode, a.inode);
     f.uploader.pass().await;
     assert_eq!(f.drive.item(&a.file_id).unwrap().name, "local.txt");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sent_deletion_wakes_the_events_task() {
+    let f = fixture().await;
+    let docs = f.inode(&["Documents"]);
+    let inode = f.create(NodeKind::File, "gone.txt", docs);
+    f.write(b"gone", inode);
+    f.uploader.pass().await;
+    f.store.lock().unwrap().delete_local(inode).unwrap();
+    let woken = || f.changed.notified().now_or_never().is_some();
+    let _ = woken();
+
+    f.uploader.pass().await;
+    assert_eq!(f.pending().deletions, 0);
+    assert!(woken(), "the count of pending deletions changed");
+    f.uploader.pass().await;
+    assert!(!woken(), "nothing sent: nothing new to show");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -433,7 +454,9 @@ async fn fixture() -> Fixture {
         )
         .unwrap(),
     );
+    let changed = Arc::new(Notify::new());
     let uploader = Uploader::new(
+        Arc::clone(&changed),
         UploaderConfig {
             device: "laptop".to_owned(),
             idle: Duration::ZERO,
@@ -445,6 +468,7 @@ async fn fixture() -> Fixture {
     );
     Fixture {
         _dir: dir,
+        changed,
         docs_id,
         downloads,
         drive,
@@ -530,10 +554,15 @@ async fn offline_changes_wait_and_are_sent_later() {
     f.uploader.pass().await;
     assert_eq!(f.uploader.report().failures.len(), 1);
     assert_eq!(f.pending().uploads, 1);
+    let woken = || f.changed.notified().now_or_never().is_some();
+    assert!(woken(), "a new failure is shown");
+    f.uploader.pass().await;
+    assert!(!woken(), "the same failure: nothing new to show");
 
     f.drive.fail_uploads(false);
     f.uploader.pass().await;
     assert_eq!(f.uploader.report().failures, []);
+    assert!(woken(), "the failure is gone");
     assert_eq!(f.pending().uploads, 0);
     let node = f.node(&["Documents", "offline.txt"]);
     assert_eq!(f.drive.content(&node.file_id).unwrap(), b"written offline");
@@ -619,6 +648,7 @@ async fn the_return_of_the_network_sends_the_waiting_changes() {
     f.write(b"written offline", new);
     f.drive.fail_uploads(true);
     let uploader = Arc::new(Uploader::new(
+        Arc::default(),
         UploaderConfig {
             device: "laptop".to_owned(),
             idle: Duration::ZERO,

@@ -1,0 +1,312 @@
+//! The change events of the daemon. The file managers and the window get D-Bus signals. The
+//! tray and the notifications get an internal signal. Nothing polls.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use lokaldrive_core::{Inode, Store};
+use tokio::sync::{Notify, watch};
+use tokio::time::Instant;
+use zbus::object_server::InterfaceRef;
+
+use crate::dbus::Api;
+
+/// The changes of this period make one signal: a pin of a large folder writes many rows.
+const BATCH: Duration = Duration::from_millis(500);
+/// The files read with one lock of the store: FUSE waits for one chunk at most.
+const CHUNK: usize = 500;
+/// The paths in one `StatesChanged`: a pin of the root must not make a message of megabytes.
+const PATHS_PER_SIGNAL: usize = 1000;
+/// The files that `Shown` keeps at most. Past it, it forgets them: each is then sent once more.
+const SHOWN_MAX: usize = 100_000;
+/// The shortest time between two reads of the status: each read scans the whole store.
+const STATUS_EVERY: Duration = Duration::from_secs(2);
+
+/// What the events task follows, and where it sends.
+pub struct Events {
+    pub api: InterfaceRef<Api>,
+    /// Woken by the store, the uploader, the keeper, the poll and the preferences.
+    pub changed: Arc<Notify>,
+    pub mount_point: PathBuf,
+    pub online: watch::Receiver<bool>,
+    pub store: Arc<Mutex<Store>>,
+    /// For the tray and the notifications.
+    pub updated: watch::Sender<()>,
+}
+
+impl Events {
+    /// Sends the events until the daemon stops.
+    pub async fn run(mut self) {
+        let mut shown = Shown::default();
+        let mut sent_status = String::new();
+        // The folder is mounted now: the clients that wait for a start get the status at once.
+        self.send_status(&mut sent_status).await;
+        let mut clock = StatusClock::new(Instant::now());
+        loop {
+            let due = clock.due;
+            let woken = tokio::select! {
+                () = self.changed.notified() => Wake::Changed,
+                changed = self.online.changed() => match changed {
+                    Err(_) => return,
+                    Ok(()) => Wake::Changed,
+                },
+                () = until(due) => Wake::StatusDue,
+            };
+            if woken == Wake::StatusDue {
+                self.send_status(&mut sent_status).await;
+                clock.sent(Instant::now());
+                continue;
+            }
+            tokio::time::sleep(BATCH).await;
+            self.send_states(&mut shown).await;
+            clock.changed(Instant::now());
+        }
+    }
+
+    async fn send_states(&self, shown: &mut Shown) {
+        let paths = read_changes(&self.mount_point, shown, &self.store).await;
+        let emitter = self.api.signal_emitter();
+        for signal in paths.chunks(PATHS_PER_SIGNAL) {
+            if let Err(e) = Api::states_changed(emitter, signal.to_vec()).await {
+                tracing::warn!("cannot send StatesChanged: {e}");
+            }
+        }
+    }
+
+    /// Sends the status if it changed, and wakes the tray and the notifications.
+    async fn send_status(&self, sent_status: &mut String) {
+        let status = self.api.get().await.status_json();
+        match status {
+            Err(e) => tracing::warn!("cannot read the status: {e}"),
+            Ok(status) if status == *sent_status => {}
+            Ok(status) => {
+                let emitter = self.api.signal_emitter();
+                if let Err(e) = Api::status_changed(emitter, &status).await {
+                    tracing::warn!("cannot send StatusChanged: {e}");
+                }
+                *sent_status = status;
+            }
+        }
+        self.updated.send_replace(());
+    }
+}
+
+/// The last availability sent for each file, up to `SHOWN_MAX`. A file not in the map is sent
+/// once: a signal too many costs one read of an attribute.
+#[derive(Default)]
+struct Shown(HashMap<Inode, &'static str>);
+
+impl Shown {
+    /// The absolute paths of the files of `inodes` whose availability changed since the last call.
+    /// A file that cannot be read is skipped: a new try could fail at each batch.
+    fn changed_paths(
+        &mut self,
+        inodes: &[Inode],
+        mount_point: &Path,
+        store: &Store,
+    ) -> Vec<String> {
+        let mut paths = Vec::new();
+        for &inode in inodes {
+            let node = match store.get(inode) {
+                Err(e) => {
+                    tracing::warn!("cannot read the changed file {inode}: {e}");
+                    continue;
+                }
+                Ok(None) => {
+                    self.0.remove(&inode);
+                    continue;
+                }
+                Ok(Some(node)) => node,
+            };
+            let availability = node.availability();
+            if self.0.len() >= SHOWN_MAX && !self.0.contains_key(&inode) {
+                self.0.clear();
+            }
+            if self.0.insert(inode, availability) == Some(availability) {
+                continue;
+            }
+            // A file out of the tree (the trash of the desktop) has no path to send.
+            let components = match store.path_of(inode) {
+                Err(e) => {
+                    tracing::warn!("cannot read the path of the changed file {inode}: {e}");
+                    continue;
+                }
+                Ok(None) => continue,
+                Ok(Some(components)) => components,
+            };
+            let mut path = mount_point.to_path_buf();
+            path.extend(components);
+            match path.into_os_string().into_string() {
+                Err(path) => tracing::debug!("not valid UTF-8: {}", path.display()),
+                Ok(path) => paths.push(path),
+            }
+        }
+        paths
+    }
+}
+
+/// When the status is read next. A change asks for it, at most once in `STATUS_EVERY`.
+struct StatusClock {
+    due: Option<Instant>,
+    last: Instant,
+}
+
+impl StatusClock {
+    fn changed(&mut self, now: Instant) {
+        self.due
+            .get_or_insert_with(|| (self.last + STATUS_EVERY).max(now));
+    }
+
+    fn new(now: Instant) -> Self {
+        Self {
+            due: None,
+            last: now,
+        }
+    }
+
+    fn sent(&mut self, now: Instant) {
+        self.due = None;
+        self.last = now;
+    }
+}
+
+/// What woke the events task.
+#[derive(PartialEq, Eq)]
+enum Wake {
+    Changed,
+    StatusDue,
+}
+
+/// The paths of the files of the journal whose state changed. The store is locked for one
+/// chunk at a time: FUSE waits for one chunk at most.
+async fn read_changes(mount_point: &Path, shown: &mut Shown, store: &Mutex<Store>) -> Vec<String> {
+    let lock = || store.lock().unwrap_or_else(PoisonError::into_inner);
+    let inodes = lock().take_changed();
+    let mut paths = Vec::new();
+    for chunk in inodes.chunks(CHUNK) {
+        paths.extend(shown.changed_paths(chunk, mount_point, &lock()));
+        tokio::task::yield_now().await;
+    }
+    paths
+}
+
+/// Waits until `due`, or for ever without it.
+async fn until(due: Option<Instant>) {
+    match due {
+        None => std::future::pending().await,
+        Some(due) => tokio::time::sleep_until(due).await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lokaldrive_core::Pin;
+    use lokaldrive_core::remote::FOLDER_MIME;
+    use lokaldrive_core::testing::{ROOT_ID, item};
+
+    #[test]
+    fn a_full_map_of_shown_files_starts_again() {
+        let mut store = Store::open_in_memory().unwrap();
+        let items = vec![item("f", "text/plain", "a.txt", ROOT_ID, 1)];
+        store.load_initial("t0", items, ROOT_ID).unwrap();
+        let file = store.get_by_file_id("f").unwrap().unwrap().inode;
+        let mut shown = Shown(
+            (0..SHOWN_MAX as Inode)
+                .map(|i| (i + 1_000_000, "online"))
+                .collect(),
+        );
+
+        let paths = shown.changed_paths(&[file], Path::new("/d"), &store);
+        assert_eq!(paths, ["/d/a.txt"]);
+        assert_eq!(shown.0.len(), 1, "the old files are forgotten");
+    }
+
+    #[tokio::test]
+    async fn a_large_batch_is_read_in_chunks_and_sent_in_several_signals() {
+        let count = CHUNK * 2 + 1;
+        let mut items = vec![item("d", FOLDER_MIME, "Docs", ROOT_ID, 1)];
+        items.extend((0..count).map(|i| {
+            let id = format!("f{i}");
+            item(&id, "text/plain", &format!("{id}.txt"), "d", 2)
+        }));
+        let mut store = Store::open_in_memory().unwrap();
+        store.load_initial("t0", items, ROOT_ID).unwrap();
+        let folder = store.get_by_file_id("d").unwrap().unwrap().inode;
+        store.take_changed();
+        store.set_pin(folder, Pin::Pinned).unwrap();
+        let store = Mutex::new(store);
+
+        let paths = read_changes(Path::new("/d"), &mut Shown::default(), &store).await;
+        assert_eq!(
+            paths.len(),
+            count + 1,
+            "the folder and each file, over 3 chunks"
+        );
+        let signals: Vec<usize> = paths.chunks(PATHS_PER_SIGNAL).map(<[_]>::len).collect();
+        assert_eq!(signals, [PATHS_PER_SIGNAL, count + 1 - PATHS_PER_SIGNAL]);
+        assert_eq!(store.lock().unwrap().take_changed(), [0u64; 0]);
+    }
+
+    #[test]
+    fn a_status_is_read_at_once_then_at_most_every_status_every() {
+        let start = Instant::now();
+        let mut clock = StatusClock::new(start);
+        let later = start + STATUS_EVERY * 2;
+        clock.changed(later);
+        assert_eq!(clock.due, Some(later), "the last read is old: at once");
+        clock.sent(later);
+        clock.changed(later + BATCH);
+        assert_eq!(clock.due, Some(later + STATUS_EVERY));
+        clock.changed(later + BATCH * 2);
+        assert_eq!(
+            clock.due,
+            Some(later + STATUS_EVERY),
+            "one read for many changes"
+        );
+    }
+
+    #[test]
+    fn only_the_files_whose_availability_changed_are_sent() {
+        let mut store = Store::open_in_memory().unwrap();
+        let items = vec![
+            item("d", FOLDER_MIME, "Docs", ROOT_ID, 1),
+            item("f", "text/plain", "a.txt", "d", 2),
+        ];
+        store.load_initial("t0", items, ROOT_ID).unwrap();
+        let inode = |id: &str| store.get_by_file_id(id).unwrap().unwrap().inode;
+        let (folder, file) = (inode("d"), inode("f"));
+        store.take_changed();
+        let mount_point = Path::new("/home/u/Drive");
+        let mut shown = Shown::default();
+
+        store.set_pin(folder, Pin::Pinned).unwrap();
+        let mut paths = shown.changed_paths(&store.take_changed(), mount_point, &store);
+        paths.sort();
+        assert_eq!(paths, ["/home/u/Drive/Docs", "/home/u/Drive/Docs/a.txt"]);
+
+        store
+            .set_modified(file, std::time::SystemTime::now())
+            .unwrap();
+        let paths = shown.changed_paths(&store.take_changed(), mount_point, &store);
+        assert!(paths.is_empty(), "the state is the same: {paths:?}");
+
+        let key = store.get(file).unwrap().unwrap().content_key().unwrap();
+        store.set_cached(file, &key, 3).unwrap();
+        let paths = shown.changed_paths(&store.take_changed(), mount_point, &store);
+        assert_eq!(paths, ["/home/u/Drive/Docs/a.txt"]);
+
+        let gone = 9999;
+        store.clear_cached(file).unwrap();
+        let mut changed = vec![gone];
+        changed.extend(store.take_changed());
+        let paths = shown.changed_paths(&changed, mount_point, &store);
+        assert_eq!(
+            paths,
+            ["/home/u/Drive/Docs/a.txt"],
+            "a missing file stops nothing"
+        );
+    }
+}

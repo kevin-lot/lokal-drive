@@ -17,7 +17,7 @@ use crate::config::{self, Config};
 pub struct Live {
     pub config_path: PathBuf,
     pub downloads: Arc<Downloads<DriveClient>>,
-    /// Where the running daemon is mounted.
+    /// Where the running daemon is mounted, as the config writes it.
     pub mount_point: PathBuf,
     pub poll_interval_secs: Arc<AtomicU64>,
     pub thumbnail_max_bytes: Arc<AtomicU64>,
@@ -98,7 +98,12 @@ fn check_mount_point(new: &Path, running: &Path) -> Result<()> {
     if !new.is_absolute() {
         bail!("{} is not an absolute path", new.display());
     }
-    if new.starts_with(running) {
+    // The window can give the path of the config or the real path.
+    let (real_new, real_running) = (config::real_path(new), config::real_path(running));
+    if real_new == real_running {
+        return Ok(());
+    }
+    if new.starts_with(running) || real_new.starts_with(&real_running) {
         bail!("the folder cannot be inside the Drive folder itself");
     }
     if new.exists() {
@@ -269,5 +274,12 @@ mod tests {
         std::fs::create_dir(&full).unwrap();
         std::fs::write(full.join("x"), b"x").unwrap();
         assert!(check_mount_point(&full, &running).is_err());
+
+        // Through a symbolic link: the same folder, and a folder inside it.
+        std::fs::create_dir(&running).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+        assert!(check_mount_point(&link.join("Drive"), &running).is_ok());
+        assert!(check_mount_point(&link.join("Drive/sub"), &running).is_err());
     }
 }

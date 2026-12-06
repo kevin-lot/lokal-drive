@@ -9,6 +9,7 @@ mod tests {
     use std::process::{Child, Command, Output, Stdio};
     use std::time::{Duration, Instant};
 
+    use futures_util::StreamExt as _;
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -36,6 +37,22 @@ mod tests {
                     .status();
             }
         }
+    }
+
+    /// The signals of the daemon on the bus at `address`.
+    async fn daemon_signals(address: &str) -> zbus::MessageStream {
+        let bus = zbus::connection::Builder::address(address)
+            .build()
+            .await
+            .unwrap();
+        let rule = zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .interface("org.lokaldrive.Daemon1")
+            .build()
+            .unwrap();
+        zbus::MessageStream::for_match_rule(rule, &bus, None)
+            .await
+            .unwrap()
     }
 
     /// Google, as far as the daemon goes at start: a token, the root, one file in it, no change.
@@ -101,6 +118,19 @@ mod tests {
         })
     }
 
+    /// The member and the body of the next signal of the daemon.
+    async fn next_signal(signals: &mut zbus::MessageStream) -> (String, zbus::message::Body) {
+        let message = tokio::time::timeout(Duration::from_secs(20), signals.next())
+            .await
+            .expect("no signal of the daemon")
+            .unwrap()
+            .unwrap();
+        (
+            message.header().member().unwrap().to_string(),
+            message.body(),
+        )
+    }
+
     /// Runs `command` to the end, failing after `limit`: a stuck D-Bus call must fail the test,
     /// not hang it.
     fn run(command: &mut Command, limit: Duration) -> Output {
@@ -162,10 +192,15 @@ mod tests {
     async fn the_daemon_mounts_answers_and_stops_cleanly() {
         let google = fake_google().await;
         let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let mount_point: PathBuf = dir.path().join("Drive");
+        let real_dir = std::fs::canonicalize(dir.path()).unwrap();
+        let home = real_dir.join("home");
+        let mount_point: PathBuf = real_dir.join("Drive");
         std::fs::create_dir_all(home.join("config/lokaldrive")).unwrap();
         std::fs::create_dir(&mount_point).unwrap();
+        // The daemon gets the folder through a symbolic link, and works with its real path.
+        let link = real_dir.join("link");
+        std::os::unix::fs::symlink(&real_dir, &link).unwrap();
+        let typed_mount_point = link.join("Drive");
         // No keyring on the private bus: the login is read from the file.
         std::fs::write(
             home.join("config/lokaldrive/credentials.json"),
@@ -176,9 +211,11 @@ mod tests {
         let google_url = google.uri();
 
         let _unmount = Unmount(mount_point.clone());
+        // Before the start: the first status comes without a request.
+        let mut signals = daemon_signals(&address).await;
         let daemon = lokaldrive(&address, &google_url, &home)
             .arg("mount")
-            .arg(&mount_point)
+            .arg(&typed_mount_point)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -186,12 +223,18 @@ mod tests {
         let mut daemon = Process(daemon);
         tokio::task::block_in_place(|| {
             wait_for(&mut daemon, || mounted(&mount_point), "the mount");
+            let runtime = tokio::runtime::Handle::current();
+            let (member, _) = runtime.block_on(next_signal(&mut signals));
+            assert_eq!(
+                member, "StatusChanged",
+                "the first signal says that the folder is ready"
+            );
 
             // The folder serves Drive's content.
             let content = std::fs::read_to_string(mount_point.join("hello.txt")).unwrap();
             assert_eq!(content, "hello");
 
-            // The D-Bus interface answers.
+            // The D-Bus interface answers, with the real path.
             let status = run(
                 lokaldrive(&address, &google_url, &home).arg("status"),
                 Duration::from_secs(20),
@@ -199,6 +242,18 @@ mod tests {
             assert!(status.status.success(), "{}", text(&status));
             let shown = text(&status);
             assert!(shown.contains(&*mount_point.to_string_lossy()), "{shown}");
+
+            // A change sends the real path of the file and the new status, without a request.
+            // The path through the link works too.
+            let pin = run(
+                lokaldrive(&address, &google_url, &home)
+                    .arg("pin")
+                    .arg(typed_mount_point.join("hello.txt")),
+                Duration::from_secs(20),
+            );
+            assert!(pin.status.success(), "{}", text(&pin));
+            let hello = mount_point.join("hello.txt").display().to_string();
+            runtime.block_on(wait_for_pin_signals(&hello, &mut signals));
 
             // A daemon that does not answer (here: frozen) gives a clear error, not a hang.
             signal("STOP", &daemon);
@@ -240,6 +295,26 @@ mod tests {
             }
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Waits for `StatesChanged` with `hello` and a status with one kept file.
+    async fn wait_for_pin_signals(hello: &str, signals: &mut zbus::MessageStream) {
+        let (mut path_sent, mut status_sent) = (false, false);
+        while !(path_sent && status_sent) {
+            let (member, body) = next_signal(signals).await;
+            match member.as_str() {
+                "StatesChanged" => {
+                    let paths = body.deserialize::<Vec<String>>().unwrap();
+                    path_sent |= paths.iter().any(|path| path == hello);
+                }
+                "StatusChanged" => {
+                    let status: serde_json::Value =
+                        serde_json::from_str(body.deserialize::<&str>().unwrap()).unwrap();
+                    status_sent |= status["pinned_files"] == 1;
+                }
+                other => panic!("unknown signal {other}"),
+            }
         }
     }
 }

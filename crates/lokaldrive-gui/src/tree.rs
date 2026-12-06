@@ -1,21 +1,21 @@
 //! The whole Drive as a tree, with a "Keep on this device" box for each item.
 //! Rows read their state from extended attributes off the main loop: a busy daemon is slow.
+//! They read it again when the daemon signals a change of their file.
 
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
-use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::{gio, glib, pango};
 
 use crate::availability::{Availability, tr};
-use crate::daemon::Daemon;
+use crate::daemon::{Daemon, Event};
 
 const ATTRIBUTES: &str = "standard::name,standard::display-name,standard::symbolic-icon,\
                           standard::type,standard::size,standard::is-hidden";
-const REFRESH: Duration = Duration::from_secs(2);
 
 type Rows = Rc<Refresher>;
 
@@ -48,11 +48,36 @@ impl Batches {
     }
 }
 
+/// The rows that an event makes read again.
+#[derive(Default)]
+struct Follower {
+    /// A new daemon mounts after it takes its name: its first status says that it is ready.
+    restarted: bool,
+}
+
+impl Follower {
+    fn wanted(&mut self, event: Event) -> Option<Wanted> {
+        match event {
+            Event::Failed => None,
+            // The folder is gone: each state too.
+            Event::Running(false) => Some(Wanted::All),
+            Event::Running(true) => {
+                self.restarted = true;
+                None
+            }
+            Event::States(paths) => Some(Wanted::Paths(paths.into_iter().collect())),
+            Event::Status(_) => std::mem::take(&mut self.restarted).then_some(Wanted::All),
+        }
+    }
+}
+
 /// Reads the state of the rows on screen in batches, on a worker thread.
 #[derive(Default)]
 struct Refresher {
     batches: Batches,
     rows: RefCell<Vec<Weak<Row>>>,
+    /// The rows that the next batch reads.
+    wanted: RefCell<Wanted>,
 }
 
 impl Refresher {
@@ -62,6 +87,7 @@ impl Refresher {
 
     async fn read_batch(&self) {
         self.rows.borrow_mut().retain(|row| row.strong_count() > 0);
+        let wanted = self.wanted.take();
         let targets: Vec<(Rc<Row>, PathBuf)> = self
             .rows
             .borrow()
@@ -69,7 +95,7 @@ impl Refresher {
             .filter_map(Weak::upgrade)
             .filter_map(|row| {
                 let path = row.path.borrow().clone()?;
-                Some((row, path))
+                wanted.contains(&path).then_some((row, path))
             })
             .collect();
         let paths: Vec<PathBuf> = targets.iter().map(|(_, path)| path.clone()).collect();
@@ -88,7 +114,8 @@ impl Refresher {
         }
     }
 
-    fn request(self: &Rc<Self>) {
+    fn request(self: &Rc<Self>, wanted: Wanted) {
+        self.wanted.borrow_mut().add(wanted);
         if self.batches.request() {
             glib::spawn_future_local(Rc::clone(self).run());
         }
@@ -180,11 +207,11 @@ impl Row {
             rows,
             async move {
                 let target = path.to_string_lossy().into_owned();
+                // When it works, the daemon signals the new states, also of the children.
                 if let Err(e) = daemon.set_kept(kept, vec![target]).await {
                     toasts.add_toast(adw::Toast::new(&e));
+                    rows.request(Wanted::Paths(HashSet::from([path])));
                 }
-                // Children of a folder change too.
-                rows.request();
             }
         ));
     }
@@ -297,7 +324,9 @@ impl Row {
             rows,
             move |_| {
                 row.bind();
-                rows.request();
+                if let Some(path) = row.path.borrow().clone() {
+                    rows.request(Wanted::Paths(HashSet::from([path])));
+                }
             }
         ));
         row
@@ -359,6 +388,37 @@ impl Row {
     }
 }
 
+/// The rows to read.
+#[derive(Debug, PartialEq, Eq)]
+enum Wanted {
+    /// After a start or a stop of the daemon: each state can be different.
+    All,
+    Paths(HashSet<PathBuf>),
+}
+
+impl Wanted {
+    fn add(&mut self, other: Self) {
+        match (self, other) {
+            (Self::All, _) => {}
+            (wanted, Self::All) => *wanted = Self::All,
+            (Self::Paths(paths), Self::Paths(more)) => paths.extend(more),
+        }
+    }
+
+    fn contains(&self, path: &Path) -> bool {
+        match self {
+            Self::All => true,
+            Self::Paths(paths) => paths.contains(path),
+        }
+    }
+}
+
+impl Default for Wanted {
+    fn default() -> Self {
+        Self::Paths(HashSet::new())
+    }
+}
+
 /// What a row follows of its folder: being expanded, and its listing still loading.
 struct Watch {
     expanded: glib::SignalHandlerId,
@@ -400,31 +460,33 @@ pub fn view(daemon: &Daemon, mount: &Path, toasts: &adw::ToastOverlay) -> gtk::W
         }
     ));
 
-    glib::timeout_add_local(
-        REFRESH,
-        glib::clone!(
-            #[weak]
-            toasts,
-            #[upgrade_or]
-            glib::ControlFlow::Break,
-            move || {
-                let _ = &toasts; // stops with the window
-                rows.request();
-                glib::ControlFlow::Continue
+    let mut events = daemon.events();
+    let shown_rows = Rc::downgrade(&rows);
+    let follow = glib::spawn_future_local(async move {
+        let mut follower = Follower::default();
+        while let Some(event) = events.next().await {
+            let rows = match shown_rows.upgrade() {
+                None => return,
+                Some(rows) => rows,
+            };
+            if let Some(wanted) = follower.wanted(event) {
+                rows.request(wanted);
             }
-        ),
-    );
+        }
+    });
 
     let list = gtk::ListView::builder()
         .model(&gtk::NoSelection::new(Some(tree)))
         .factory(&factory)
         .css_classes(["navigation-sidebar"])
         .build();
-    gtk::ScrolledWindow::builder()
+    let view = gtk::ScrolledWindow::builder()
         .child(&list)
         .vexpand(true)
-        .build()
-        .upcast()
+        .build();
+    // A tree rebuilt for a new folder: the old one stops its D-Bus subscriptions at once.
+    view.connect_destroy(move |_| follow.abort());
+    view.upcast()
 }
 
 /// Folders first, then names in a case-insensitive order.
@@ -497,6 +559,45 @@ fn listing(tree_row: &gtk::TreeListRow) -> Option<gtk::DirectoryList> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_daemon_makes_all_rows_read_again_once_it_is_ready() {
+        let mut follower = Follower::default();
+        let status = || Event::Status(Box::default());
+        assert_eq!(
+            follower.wanted(status()),
+            None,
+            "a status alone changes no row"
+        );
+        assert_eq!(
+            follower.wanted(Event::Running(true)),
+            None,
+            "not mounted yet"
+        );
+        assert_eq!(follower.wanted(status()), Some(Wanted::All));
+        assert_eq!(follower.wanted(status()), None, "only the first status");
+        assert_eq!(follower.wanted(Event::Running(false)), Some(Wanted::All));
+        let path = PathBuf::from("/home/u/Drive/a.txt");
+        assert_eq!(
+            follower.wanted(Event::States(vec![path.clone()])),
+            Some(Wanted::Paths(HashSet::from([path])))
+        );
+    }
+
+    #[test]
+    fn a_signal_reads_its_files_again_and_a_restart_reads_all() {
+        let path = |name: &str| PathBuf::from(format!("/home/u/Drive/{name}"));
+        let mut wanted = Wanted::default();
+        assert!(!wanted.contains(&path("a.txt")), "nothing until a change");
+        wanted.add(Wanted::Paths(HashSet::from([path("a.txt")])));
+        wanted.add(Wanted::Paths(HashSet::from([path("b.txt")])));
+        assert!(wanted.contains(&path("a.txt")) && wanted.contains(&path("b.txt")));
+        assert!(!wanted.contains(&path("c.txt")));
+        wanted.add(Wanted::All);
+        wanted.add(Wanted::Paths(HashSet::from([path("a.txt")])));
+        assert_eq!(wanted, Wanted::All);
+        assert!(wanted.contains(&path("c.txt")));
+    }
 
     #[test]
     fn detail_is_empty_until_the_state_is_read() {

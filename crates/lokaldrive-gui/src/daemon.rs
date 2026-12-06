@@ -1,12 +1,57 @@
 //! Client of the daemon's D-Bus interface (`org.lokaldrive.Daemon1`).
+//! The window follows the signals of the daemon, of the bus and of systemd: it does not poll.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use futures_channel::mpsc;
+use futures_util::StreamExt as _;
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use serde::{Deserialize, Serialize};
 
 const BUS_NAME: &str = "org.lokaldrive.Daemon";
+const DBUS: &str = "org.freedesktop.DBus";
 const INTERFACE: &str = "org.lokaldrive.Daemon1";
 const OBJECT_PATH: &str = "/org/lokaldrive/Daemon";
+/// The signals that the window follows.
+const SIGNALS: [Signal; 4] = [
+    Signal {
+        arg0: Some(BUS_NAME),
+        interface: DBUS,
+        member: "NameOwnerChanged",
+        path: "/org/freedesktop/DBus",
+        read: owner_changed,
+        sender: DBUS,
+    },
+    Signal {
+        arg0: Some("org.freedesktop.systemd1.Unit"),
+        interface: "org.freedesktop.DBus.Properties",
+        member: "PropertiesChanged",
+        path: UNIT_PATH,
+        read: unit_changed,
+        sender: SYSTEMD,
+    },
+    Signal {
+        arg0: None,
+        interface: INTERFACE,
+        member: "StatesChanged",
+        path: OBJECT_PATH,
+        read: states_changed,
+        sender: BUS_NAME,
+    },
+    Signal {
+        arg0: None,
+        interface: INTERFACE,
+        member: "StatusChanged",
+        path: OBJECT_PATH,
+        read: status_changed,
+        sender: BUS_NAME,
+    },
+];
+const SYSTEMD: &str = "org.freedesktop.systemd1";
+/// The object of `lokaldrive.service` in the user's systemd.
+const UNIT_PATH: &str = "/org/freedesktop/systemd1/unit/lokaldrive_2eservice";
 
 /// What needs the user: shown on top of the status page, and counted on its tab.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -64,6 +109,60 @@ impl Daemon {
     /// Irreversible: confirmed by the user first.
     pub async fn empty_trash(&self) -> Result<(), String> {
         self.call("EmptyTrash", None, None, 120_000).await.map(drop)
+    }
+
+    /// Follows the daemon from now on. Subscribe first, then read the state: no change is lost.
+    #[must_use]
+    pub fn events(&self) -> Events {
+        let (sender, receiver) = mpsc::unbounded();
+        let subscriptions = SIGNALS
+            .iter()
+            .map(|signal| {
+                let sender = sender.clone();
+                let read = signal.read;
+                self.bus.subscribe_to_signal(
+                    Some(signal.sender),
+                    Some(signal.interface),
+                    Some(signal.member),
+                    Some(signal.path),
+                    signal.arg0,
+                    gio::DBusSignalFlags::NONE,
+                    move |emitted| {
+                        if let Some(event) = read(emitted.parameters) {
+                            // A closed receiver also drops this subscription.
+                            let _ = sender.unbounded_send(event);
+                        }
+                    },
+                )
+            })
+            .collect();
+        Events {
+            _subscriptions: subscriptions,
+            receiver,
+        }
+    }
+
+    /// Asks systemd to send (`true`) or to stop the changes of its units. It sends them only to
+    /// subscribers.
+    pub async fn follow_service(&self, follow: bool) {
+        let method = if follow { "Subscribe" } else { "Unsubscribe" };
+        let answer = self
+            .bus
+            .call_future(
+                Some(SYSTEMD),
+                "/org/freedesktop/systemd1",
+                "org.freedesktop.systemd1.Manager",
+                method,
+                None,
+                None,
+                gio::DBusCallFlags::NONE,
+                10_000,
+            )
+            .await;
+        // Without systemd, nothing tells the failures of a start.
+        if let Err(e) = answer {
+            eprintln!("systemd {method}: {}", readable(e.message()));
+        }
     }
 
     pub async fn restore(&self, ids: Vec<String>) -> Result<(), String> {
@@ -175,6 +274,37 @@ impl Daemon {
                 timeout_ms,
             )
             .await
+    }
+}
+
+/// A change that the window follows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// systemd gave up on the service, or waits to restart it after a failure.
+    Failed,
+    /// The daemon came on the bus (`true`) or left it (`false`).
+    Running(bool),
+    /// The files whose state changed.
+    States(Vec<PathBuf>),
+    /// The new status of the daemon.
+    Status(Box<Status>),
+}
+
+/// The changes, in the order of the bus. The subscriptions stop when this is dropped.
+pub struct Events {
+    _subscriptions: Vec<gio::SignalSubscription>,
+    receiver: mpsc::UnboundedReceiver<Event>,
+}
+
+impl Events {
+    /// Forgets the changes received so far.
+    pub fn clear(&mut self) {
+        while self.receiver.try_recv().is_ok() {}
+    }
+
+    /// The next change. `None` if the connection to the bus closed.
+    pub async fn next(&mut self) -> Option<Event> {
+        self.receiver.next().await
     }
 }
 
@@ -294,6 +424,22 @@ pub struct TrashItem {
     pub trashed_time: Option<String>,
 }
 
+/// A signal on the bus, and how to read it.
+struct Signal {
+    arg0: Option<&'static str>,
+    interface: &'static str,
+    member: &'static str,
+    path: &'static str,
+    read: fn(&glib::Variant) -> Option<Event>,
+    sender: &'static str,
+}
+
+/// `NameOwnerChanged(name, old owner, new owner)`: an empty owner means that the daemon left.
+fn owner_changed(parameters: &glib::Variant) -> Option<Event> {
+    let (_, _, owner) = parameters.get::<(String, String, String)>()?;
+    Some(Event::Running(!owner.is_empty()))
+}
+
 /// Drops the `GDBus.Error:org.freedesktop.DBus.Error.Failed: ` prefix of remote errors.
 fn readable(message: &str) -> &str {
     message
@@ -302,9 +448,61 @@ fn readable(message: &str) -> &str {
         .map_or(message, |(_, text)| text)
 }
 
+/// `StatesChanged(paths)`.
+fn states_changed(parameters: &glib::Variant) -> Option<Event> {
+    let (paths,) = parameters.get::<(Vec<String>,)>()?;
+    Some(Event::States(
+        paths.into_iter().map(PathBuf::from).collect(),
+    ))
+}
+
+/// `StatusChanged(status)`, as JSON.
+fn status_changed(parameters: &glib::Variant) -> Option<Event> {
+    let (json,) = parameters.get::<(String,)>()?;
+    serde_json::from_str(&json)
+        .ok()
+        .map(|status| Event::Status(Box::new(status)))
+}
+
+/// `PropertiesChanged` of the unit: only a failure is an event.
+fn unit_changed(parameters: &glib::Variant) -> Option<Event> {
+    let (_, changed, _) =
+        parameters.get::<(String, HashMap<String, glib::Variant>, Vec<String>)>()?;
+    let text = |name: &str| changed.get(name).and_then(glib::Variant::get::<String>);
+    unit_failed(text("ActiveState").as_deref(), text("SubState").as_deref())
+        .then_some(Event::Failed)
+}
+
+/// Whether systemd gave up on the service, or waits to restart it after a failure.
+fn unit_failed(active: Option<&str>, sub: Option<&str>) -> bool {
+    active == Some("failed") || sub == Some("auto-restart")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_crashing_or_given_up_service_is_a_failure() {
+        let unit = |active: &str, sub: &str| {
+            let changed = HashMap::from([
+                ("ActiveState".to_owned(), active.to_variant()),
+                ("SubState".to_owned(), sub.to_variant()),
+            ]);
+            unit_changed(
+                &(
+                    "org.freedesktop.systemd1.Unit",
+                    changed,
+                    Vec::<String>::new(),
+                )
+                    .to_variant(),
+            )
+        };
+        assert_eq!(unit("failed", "failed"), Some(Event::Failed));
+        assert_eq!(unit("activating", "auto-restart"), Some(Event::Failed));
+        assert_eq!(unit("activating", "start"), None);
+        assert_eq!(unit("active", "running"), None);
+    }
 
     #[test]
     fn a_timeout_means_not_responding_anything_else_stopped() {
@@ -337,6 +535,25 @@ mod tests {
             "/x: no such item"
         );
         assert_eq!(readable("Timeout was reached"), "Timeout was reached");
+    }
+
+    #[test]
+    fn signals_of_the_daemon_and_of_the_bus_become_events() {
+        let owner = |new: &str| owner_changed(&(BUS_NAME, ":1.1", new).to_variant());
+        assert_eq!(owner(":1.2"), Some(Event::Running(true)));
+        assert_eq!(owner(""), Some(Event::Running(false)));
+        let paths = vec!["/home/u/Drive/a.txt".to_owned()];
+        assert_eq!(
+            states_changed(&(paths,).to_variant()),
+            Some(Event::States(vec![PathBuf::from("/home/u/Drive/a.txt")]))
+        );
+        let json = r#"{"mount_point": "/home/u/Drive", "online": true}"#;
+        let status = match status_changed(&(json,).to_variant()) {
+            Some(Event::Status(status)) => status,
+            other => panic!("{other:?}"),
+        };
+        assert!(status.online);
+        assert_eq!(status_changed(&("not json",).to_variant()), None);
     }
 
     #[test]

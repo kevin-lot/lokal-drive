@@ -183,6 +183,25 @@ pub fn parse_size(text: &str) -> Result<u64> {
     Ok((value * multiplier as f64) as u64)
 }
 
+/// `path` without symbolic links. The end that does not exist yet, or a dead mount at the end,
+/// stays as it is: only the existing start resolves.
+pub fn real_path(path: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut existing = path;
+    loop {
+        if let Ok(real) = std::fs::canonicalize(existing) {
+            return rest.iter().rev().fold(real, |real, name| real.join(name));
+        }
+        match (existing.parent(), existing.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name);
+                existing = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
 fn expand_home(path: &str) -> Result<PathBuf> {
     Ok(match path.strip_prefix("~/") {
         Some(rest) => home()?.join(rest),
@@ -278,6 +297,19 @@ mod tests {
         );
         std::fs::write(&path, "mount_pont = \"typo\"\n").unwrap();
         assert!(Config::load(&path).is_err(), "unknown keys are rejected");
+    }
+
+    #[test]
+    fn real_paths_resolve_links_and_keep_the_missing_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir(real.join("home")).unwrap();
+        std::os::unix::fs::symlink(real.join("home"), real.join("link")).unwrap();
+        assert_eq!(
+            real_path(&real.join("link/new/Drive")),
+            real.join("home/new/Drive")
+        );
+        assert_eq!(real_path(&real.join("home")), real.join("home"));
     }
 
     #[test]
