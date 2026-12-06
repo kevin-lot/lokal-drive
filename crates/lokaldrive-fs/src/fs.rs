@@ -702,17 +702,9 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
     }
 
     fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
-        let name = match name.to_str() {
-            None => return reply.error(Errno::ENOENT),
-            Some(name) => name,
-        };
-        let found = self.store().lookup(name, parent.0);
-        match found.map(|node| node.and_then(|n| self.visible(n))) {
-            Ok(Some(node)) => {
-                reply.entry(&self.ttl(&node), &self.attr(&node), fuser::Generation(0));
-            }
-            Ok(None) => reply.error(Errno::ENOENT),
-            Err(e) => reply.error(internal(&e)),
+        match self.child(name, parent) {
+            Err(e) => reply.error(e),
+            Ok(node) => reply.entry(&self.ttl(&node), &self.attr(&node), fuser::Generation(0)),
         }
     }
 
