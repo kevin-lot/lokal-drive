@@ -69,7 +69,7 @@ After each change from Drive, the daemon compares the names of each changed fold
    - When the rules make a cycle, the creations and the moves come first, and the removals last.
 5. For each system call, the thread opens the root of the mount:
    - It checks that the root is still this FUSE filesystem. The daemon keeps its device after
-     the mount.
+     the mount. Without this device, the replay makes no system call.
      After an unmount, the path leads to the disk under it or to another filesystem. The replay
      must not write there.
    - The system call starts from this root. Then the thread closes the root.

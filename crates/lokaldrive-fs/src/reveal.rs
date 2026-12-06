@@ -206,8 +206,11 @@ impl Reveal {
 
     /// Keeps the device of the mount: the replay then writes only in this mount.
     pub(crate) fn mounted(&self, mount_point: &Path) {
-        if let Err(e) = open_mount(&self.device, mount_point) {
-            tracing::warn!("no replay through the mount: {e}");
+        match fuse_root(mount_point) {
+            Err(e) => tracing::warn!("no replay through the mount: {e}"),
+            Ok((_, device)) => {
+                self.device.get_or_init(|| device);
+            }
         }
     }
 
@@ -240,7 +243,7 @@ impl Reveal {
         for change in changes {
             // A root for each call: an open root keeps the mount busy, and an eject then fails.
             if !self.stopped.load(Ordering::Acquire)
-                && let Err(e) = open_mount(&self.device, mount_point)
+                && let Err(e) = open_mount(self.device.get().copied(), mount_point)
                     .and_then(|root| system_call(change, &root))
             {
                 tracing::debug!("replay through the mount failed: {e}");
@@ -421,14 +424,23 @@ fn depth(path: &Path) -> usize {
     path.components().count()
 }
 
-/// The root of the mount, only while it is this FUSE filesystem. After an unmount, the path
-/// leads to the disk under it, or to another FUSE filesystem: the replay must not write there.
-fn open_mount(device: &OnceLock<u64>, mount_point: &Path) -> nix::Result<OwnedFd> {
+/// The root at `mount_point` and its device, if it is the root of a FUSE filesystem.
+fn fuse_root(mount_point: &Path) -> nix::Result<(OwnedFd, u64)> {
     let flags = OFlag::O_CLOEXEC | OFlag::O_DIRECTORY | OFlag::O_PATH;
     let root = open(mount_point, flags, Mode::empty())?;
     let fuse = fstatfs(&root)?.filesystem_type() == FUSE_SUPER_MAGIC;
     let stat = fstat(&root)?;
-    if !fuse || stat.st_ino != ROOT_INODE || *device.get_or_init(|| stat.st_dev) != stat.st_dev {
+    if !fuse || stat.st_ino != ROOT_INODE {
+        return Err(nix::Error::ENOTCONN);
+    }
+    Ok((root, stat.st_dev))
+}
+
+/// The root of the mount, only while it is this FUSE filesystem. After an unmount, the path
+/// leads to the disk under it, or to another FUSE filesystem: the replay must not write there.
+fn open_mount(device: Option<u64>, mount_point: &Path) -> nix::Result<OwnedFd> {
+    let (root, found) = fuse_root(mount_point)?;
+    if device != Some(found) {
         return Err(nix::Error::ENOTCONN);
     }
     Ok(root)
