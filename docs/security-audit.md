@@ -17,7 +17,7 @@ it, or facts for the settings.
 | FUSE and files | 8289ecf (cache and state open to other users) |
 | Network | 7f265f5 (transfers stopped after 2 minutes), bc86f7b (a byte range that the server ignored) |
 | Local files and install | none |
-| Build and CI | cf5392a (git commands of the agent), 9bd439f (actions pinned by SHA), 8d34554 (the `signing` environment), 3b88a70 (one agent, GAW, read only); rulesets on `main` and on the `v*` tags (GitHub settings) |
+| Build and CI | cf5392a (git commands of the agent), 9bd439f (actions pinned by SHA), 8d34554 (the secrets of the signing), 3b88a70 (one agent, GAW, read only); protection of `main` and of the tags (GitHub settings) |
 | Robustness | 15905f1 (a config key that is not a table), 71ddfc7 (token lifetime) |
 
 ## Audit 2 (2026-12-04)
@@ -71,17 +71,17 @@ machine, the network.
    no file pinned their checksums. `mise.lock` now pins the version, URL and SHA-256 of the 4
    tools of mise.toml for linux-x64 (Rust: rustup checks its own manifest), and the dependency
    agent refreshes it.
-4. **The token of the dependency agent** (info). GAW uses it only to push an empty commit to
-   the branch of its pull request. The agent never sees it. Its scope is in the maintainer
-   notes, which are not public.
+4. **The token of the dependency agent** (info). A token with too many rights can change the
+   protected branch. GAW uses it only to push an empty commit to the branch of its pull
+   request. The agent never sees it. Its scope is in the maintainer notes, which are not
+   public.
 
 5. **The signing key goes into a container pinned by tag** (low, fixed in 21cf6ed). `mise-tasks/repo`
    signs the repositories in a container built `FROM docker.io/library/debian:stable`, and
-   gives it `REPO_SIGNING_KEY` (`--env`). The packages of that image come from the Debian
-   archive, which apt checks; the tag of Docker Hub is one more party to trust. A compromised
-   image would get the key. Proof: a fact (`mise-tasks/repo`, the recipe and `--env
-   REPO_SIGNING_KEY`). zizmor does not see it: the image is in a script. Fix: pin the image by
-   its digest in `mise-tasks/repo`, and change the digest by hand from time to time.
+   gives it the signing key. The packages of that image come from the Debian archive, which
+   apt checks; the tag of Docker Hub is one more party to trust. A compromised image would get
+   the key. Proof: a fact (`mise-tasks/repo` and its recipe). zizmor does not see it: the
+   image is in a script. Fix: pin the image by its digest in `mise-tasks/repo`.
 
 6. **The packages are built in images pinned by tag** (low, fixed in 753fe42). Found after
    the report of this domain: finding 2 was read only for the CI, but `mise-tasks/package`
