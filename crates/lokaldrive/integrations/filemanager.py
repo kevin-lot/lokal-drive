@@ -1,5 +1,6 @@
 # Lokal Drive extension for Nautilus and Nemo: emblems, an "Availability" column, menu items.
 # It only shows and forwards: states come from extended attributes, and the daemon decides.
+# The daemon signals the changed files: the extension reads their state again.
 
 import os
 
@@ -51,8 +52,12 @@ FileManager = _file_manager()
 from gi.repository import Gio, GLib, GObject  # noqa: E402
 
 BUS_NAME = "org.lokaldrive.Daemon"
+DBUS_INTERFACE = "org.freedesktop.DBus"
+DBUS_PATH = "/org/freedesktop/DBus"
 INTERFACE = "org.lokaldrive.Daemon1"
 OBJECT_PATH = "/org/lokaldrive/Daemon"
+# The shown paths are checked again when there are more than this.
+PRUNE_AT = 4096
 XATTR_STATE = "user.lokaldrive.state"
 
 EMBLEMS = {
@@ -113,6 +118,47 @@ class LokalDriveExtension(
     FileManager.InfoProvider,
     FileManager.MenuProvider,
 ):
+    def __init__(self):
+        super().__init__()
+        # Paths whose state this extension gave, for a restart of the daemon.
+        self._shown = set()
+        self._prune_at = PRUNE_AT
+        # A new daemon mounts after it takes its name: its first status says that it is ready.
+        self._restarted = False
+        # Subscribe before the first read of a state: no change can come between them.
+        try:
+            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        except GLib.Error as error:
+            print(f"Lokal Drive: no session bus: {error.message}")
+            return
+        bus.signal_subscribe(
+            BUS_NAME,
+            INTERFACE,
+            "StatesChanged",
+            OBJECT_PATH,
+            None,
+            Gio.DBusSignalFlags.NONE,
+            self._states_changed,
+        )
+        bus.signal_subscribe(
+            BUS_NAME,
+            INTERFACE,
+            "StatusChanged",
+            OBJECT_PATH,
+            None,
+            Gio.DBusSignalFlags.NONE,
+            self._status_changed,
+        )
+        bus.signal_subscribe(
+            DBUS_INTERFACE,
+            DBUS_INTERFACE,
+            "NameOwnerChanged",
+            DBUS_PATH,
+            BUS_NAME,
+            Gio.DBusSignalFlags.NONE,
+            self._owner_changed,
+        )
+
     def get_columns(self):
         return [
             FileManager.Column(
@@ -124,7 +170,10 @@ class LokalDriveExtension(
         ]
 
     def update_file_info(self, file):
-        state = _state(_path(file))
+        path = _path(file)
+        state = _state(path)
+        if state is not None:
+            self._remember(path)
         if state in _TEXT:
             file.add_string_attribute("lokaldrive_availability", _(state))
         if state in EMBLEMS:
@@ -169,3 +218,40 @@ class LokalDriveExtension(
             None,
             done,
         )
+
+    def _invalidate(self, paths):
+        """Makes the file manager read the state of `paths` again, if it shows them."""
+        for path in paths:
+            file = FileManager.FileInfo.lookup(Gio.File.new_for_path(path))
+            if file is None:
+                self._shown.discard(path)
+                continue
+            file.invalidate_extension_info()
+
+    def _owner_changed(self, _bus, _sender, _path, _interface, _signal, parameters):
+        _, _, owner = parameters.unpack()
+        if owner:
+            self._restarted = True
+            return
+        # The daemon stopped: the folder is gone, each state too.
+        self._invalidate(list(self._shown))
+
+    def _remember(self, path):
+        self._shown.add(path)
+        if len(self._shown) <= self._prune_at:
+            return
+        forgotten = [
+            p for p in self._shown if FileManager.FileInfo.lookup(Gio.File.new_for_path(p)) is None
+        ]
+        self._shown.difference_update(forgotten)
+        self._prune_at = max(PRUNE_AT, 2 * len(self._shown))
+
+    def _states_changed(self, _bus, _sender, _path, _interface, _signal, parameters):
+        (paths,) = parameters.unpack()
+        self._invalidate(paths)
+
+    def _status_changed(self, _bus, _sender, _path, _interface, _signal, _parameters):
+        if not self._restarted:
+            return
+        self._restarted = False
+        self._invalidate(list(self._shown))

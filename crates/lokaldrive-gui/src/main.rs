@@ -10,20 +10,20 @@ mod status;
 mod trash;
 mod tree;
 
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
 use std::time::Duration;
 
 use adw::prelude::*;
-use gtk::{gio, glib};
+use futures_channel::oneshot;
+use gtk::glib;
 
 use crate::availability::tr;
-use crate::daemon::{Daemon, Status, StatusError};
+use crate::daemon::{Daemon, Event, Events, Status, StatusError};
 
 const APP_ID: &str = "org.lokaldrive.LokalDrive";
-const STATUS_INTERVAL: Duration = Duration::from_secs(5);
 /// A status slower than this shows "not responding" while the call goes on.
 const STATUS_SLOW: Duration = Duration::from_secs(3);
 /// Shown under the sidebar's title: the version, from the last git tag (`LOKALDRIVE_BUILD`,
@@ -181,18 +181,21 @@ fn error_page(message: &str) -> adw::StatusPage {
         .build()
 }
 
-fn failed_page(retry: &Rc<Cell<bool>>) -> adw::StatusPage {
+/// The page of a failed start. The receiver ends when the user asks to try again.
+fn failed_page() -> (adw::StatusPage, oneshot::Receiver<()>) {
     let button = gtk::Button::builder()
         .label(tr("Try again", "Réessayer"))
         .halign(gtk::Align::Center)
         .css_classes(["pill", "suggested-action"])
         .build();
-    button.connect_clicked(glib::clone!(
-        #[strong]
-        retry,
-        move |_| retry.set(true)
-    ));
-    adw::StatusPage::builder()
+    let (sender, retry) = oneshot::channel();
+    let sender = RefCell::new(Some(sender));
+    button.connect_clicked(move |_| {
+        if let Some(sender) = sender.take() {
+            let _ = sender.send(());
+        }
+    });
+    let page = adw::StatusPage::builder()
         .icon_name("dialog-warning-symbolic")
         .title(tr(
             "Lokal Drive could not start",
@@ -205,13 +208,8 @@ fn failed_page(retry: &Rc<Cell<bool>>) -> adw::StatusPage {
              Détails : <tt>journalctl --user -u lokaldrive</tt>",
         ))
         .child(&button)
-        .build()
-}
-
-/// Parses `systemctl show --property=ActiveState,SubState`.
-fn failed_state(show: &str) -> bool {
-    show.lines()
-        .any(|line| line == "ActiveState=failed" || line == "SubState=auto-restart")
+        .build();
+    (page, retry)
 }
 
 fn main() -> glib::ExitCode {
@@ -225,22 +223,28 @@ fn main() -> glib::ExitCode {
     app.run()
 }
 
-/// The daemon's next status, every few seconds, saying meanwhile when it is silent or
-/// stopped. `None` once the window is closed.
-async fn next_status(daemon: &Daemon, ui: &Ui) -> Option<Status> {
+/// The daemon's next status, from its signals. Says meanwhile when it stops. `None` once the
+/// window is closed or the bus is gone.
+async fn next_status(daemon: &Daemon, events: &mut Events, ui: &Ui) -> Option<Status> {
     loop {
-        glib::timeout_future(STATUS_INTERVAL).await;
+        let event = events.next().await?;
         ui.window.root()?; // closed
-        match status_or_silence(daemon, ui).await {
-            Ok(status) => return Some(status),
-            Err(StatusError::NotResponding) => show_not_responding(ui),
-            Err(StatusError::Stopped(_)) => show_stopped(ui),
+        match event {
+            Event::Failed | Event::States(_) => {}
+            Event::Running(false) => show_stopped(ui),
+            // A new daemon: its first status can come before this subscription saw it.
+            Event::Running(true) => match status_or_silence(daemon, ui).await {
+                Err(StatusError::NotResponding) => show_not_responding(ui),
+                Err(StatusError::Stopped(_)) => show_stopped(ui),
+                Ok(status) => return Some(status),
+            },
+            Event::Status(status) => return Some(*status),
         }
     }
 }
 
 /// The daemon's status, after starting it (and the first-start assistant) when needed.
-async fn running_status(daemon: &Daemon, ui: &Ui) -> Status {
+async fn running_status(daemon: &Daemon, events: &mut Events, ui: &Ui) -> Status {
     if let Ok(status) = daemon.status().await {
         return status;
     }
@@ -248,30 +252,7 @@ async fn running_status(daemon: &Daemon, ui: &Ui) -> Status {
     if !setup::logged_in().await {
         setup::run(&ui.toasts, &ui.toolbar, &ui.window).await;
     }
-    start_daemon(daemon, ui).await
-}
-
-/// Whether systemd gave up on the service, or waits to restart it after a failure. Asked
-/// without blocking the window: systemd can be slow to answer (a busy machine, a resume).
-async fn service_failed() -> bool {
-    let process = match gio::Subprocess::newv(
-        &[
-            "systemctl".as_ref(),
-            "--user".as_ref(),
-            "show".as_ref(),
-            "--property=ActiveState,SubState".as_ref(),
-            "lokaldrive".as_ref(),
-        ],
-        gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE,
-    ) {
-        Err(_) => return false,
-        Ok(process) => process,
-    };
-    let out = match process.communicate_utf8_future(None).await {
-        Ok((Some(out), _)) => out,
-        _ => return false,
-    };
-    failed_state(&out)
+    start_daemon(daemon, events, ui).await
 }
 
 fn show_not_responding(ui: &Ui) {
@@ -313,7 +294,11 @@ async fn start(ui: Ui) {
     if std::env::var_os("LOKALDRIVE_SHOW_SETUP").is_some() {
         setup::run(&ui.toasts, &ui.toolbar, &ui.window).await;
     }
-    let status = running_status(&daemon, &ui).await;
+    // Before the first read of the status: no change is lost.
+    let mut events = daemon.events();
+    // Once for this connection: systemd refuses a second subscription.
+    daemon.follow_service().await;
+    let status = running_status(&daemon, &mut events, &ui).await;
     // The tree is rebuilt when the folder moves (preferences, then a restart).
     let drive = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let mut mount = PathBuf::from(&status.mount_point);
@@ -367,7 +352,7 @@ async fn start(ui: Ui) {
         show_status(&status, &ui);
         page.update(&status);
         ui.sidebar.set_badge(status.attention().count(), "status");
-        let next = match next_status(&daemon, &ui).await {
+        let next = match next_status(&daemon, &mut events, &ui).await {
             None => return,
             Some(next) => next,
         };
@@ -377,23 +362,20 @@ async fn start(ui: Ui) {
 
 /// Opening the window means wanting Lokal Drive: starts the service (stopped, or ejected
 /// from the file manager) and waits for it, offering to retry when it fails.
-async fn start_daemon(daemon: &Daemon, ui: &Ui) -> Status {
+async fn start_daemon(daemon: &Daemon, events: &mut Events, ui: &Ui) -> Status {
     loop {
         ui.toolbar.set_content(Some(&starting_page()));
+        // A failure of the last try must not end this one.
+        events.clear();
         run_lokaldrive("start");
-        loop {
-            glib::timeout_future(Duration::from_secs(2)).await;
-            if let Ok(status) = daemon.status().await {
-                return status;
-            }
-            if service_failed().await {
-                break;
-            }
+        if let Some(status) = wait_for_start(daemon, events).await {
+            return status;
         }
-        let retry = Rc::new(Cell::new(false));
-        ui.toolbar.set_content(Some(&failed_page(&retry)));
-        while !retry.get() {
-            glib::timeout_future(Duration::from_millis(300)).await;
+        let (page, retry) = failed_page();
+        ui.toolbar.set_content(Some(&page));
+        // A closed window drops the button: then nothing more to do.
+        if retry.await.is_err() {
+            std::future::pending::<()>().await;
         }
     }
 }
@@ -427,19 +409,30 @@ async fn status_or_silence(daemon: &Daemon, ui: &Ui) -> Result<Status, StatusErr
     call.await
 }
 
+/// The status of the started daemon, or `None` when systemd says that the start failed.
+async fn wait_for_start(daemon: &Daemon, events: &mut Events) -> Option<Status> {
+    // The daemon can be on the bus before the subscription.
+    if let Ok(status) = daemon.status().await {
+        return Some(status);
+    }
+    loop {
+        match events.next().await? {
+            Event::Failed => return None,
+            Event::Running(false) | Event::States(_) => {}
+            // On the bus while its first listing goes on: the status comes after it.
+            Event::Running(true) => {
+                if let Ok(status) = daemon.status().await {
+                    return Some(status);
+                }
+            }
+            Event::Status(status) => return Some(*status),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_crashing_or_given_up_service_counts_as_failed() {
-        assert!(failed_state("ActiveState=failed\nSubState=failed\n"));
-        assert!(failed_state(
-            "ActiveState=activating\nSubState=auto-restart\n"
-        ));
-        assert!(!failed_state("ActiveState=activating\nSubState=start\n"));
-        assert!(!failed_state("ActiveState=active\nSubState=running\n"));
-    }
 
     #[test]
     fn an_expired_login_comes_first_with_its_button() {

@@ -49,10 +49,11 @@ class FakeFile:
 
 
 class FakeBus:
-    """Records D-Bus calls and answers them at once."""
+    """Records D-Bus calls and answers them at once. Sends the signals that a test gives."""
 
     def __init__(self):
         self.calls = []
+        self.subscriptions = []
 
     def call(self, bus, path, interface, method, parameters, *rest):
         self.calls.append((bus, path, interface, method, parameters))
@@ -61,6 +62,16 @@ class FakeBus:
 
     def call_finish(self, _result):
         return None
+
+    def emit(self, member, *arguments):
+        """Sends the signal `member` to its subscribers, as the bus would."""
+        parameters = types.SimpleNamespace(unpack=lambda: arguments)
+        for _, interface, name, path, _, _, callback in self.subscriptions:
+            if name == member:
+                callback(self, ":1.1", path, interface, member, parameters)
+
+    def signal_subscribe(self, *subscription):
+        self.subscriptions.append(subscription)
 
 
 def fake_gi(host_namespace, available):
@@ -75,9 +86,12 @@ def fake_gi(host_namespace, available):
 
     gi.require_version = require_version
     gi.required = required
+    # The files that the file manager shows, by path.
+    gi.shown = {}
     host = types.SimpleNamespace(
         Column=lambda **kwargs: kwargs,
         ColumnProvider=type("ColumnProvider", (), {}),
+        FileInfo=types.SimpleNamespace(lookup=gi.shown.get),
         InfoProvider=type("InfoProvider", (), {}),
         MenuItem=FakeMenuItem,
         MenuProvider=type("MenuProvider", (), {}),
@@ -87,13 +101,15 @@ def fake_gi(host_namespace, available):
     repository.Gio = types.SimpleNamespace(
         BusType=types.SimpleNamespace(SESSION="session"),
         DBusCallFlags=types.SimpleNamespace(NONE=0),
+        DBusSignalFlags=types.SimpleNamespace(NONE=0),
+        File=types.SimpleNamespace(new_for_path=lambda path: path),
         bus_get_sync=lambda *_: bus,
     )
     repository.GLib = types.SimpleNamespace(
         Error=type("Error", (Exception,), {}),
         Variant=lambda signature, value: (signature, value),
     )
-    repository.GObject = types.SimpleNamespace(GObject=type("GObject", (), {}))
+    repository.GObject = types.SimpleNamespace(GObject=type("GObject", (), {"__init__": object.__init__}))
     setattr(repository, host_namespace, host)
     gi.repository = repository
     return gi, bus
@@ -236,6 +252,87 @@ class Menu(unittest.TestCase):
             ("org.lokaldrive.Daemon", "/org/lokaldrive/Daemon", "org.lokaldrive.Daemon1"),
         )
         self.assertTrue(all(f.invalidated for f in files))
+
+
+class Refresh(unittest.TestCase):
+    def setUp(self):
+        self.module, self.bus, self.gi = load()
+        self.extension = self.module.LokalDriveExtension()
+
+    def show(self, *paths):
+        """The file manager shows `paths`, and the extension gives their state."""
+        files = [FakeFile(path) for path in paths]
+        with states({path: "online" for path in paths}):
+            for file in files:
+                self.gi.shown[file.path] = file
+                self.extension.update_file_info(file)
+        return files
+
+    def test_a_change_refreshes_only_the_files_shown_and_changed(self):
+        a, b = self.show("/drive/a.txt", "/drive/b.txt")
+        self.bus.emit("StatesChanged", ["/drive/a.txt", "/drive/not-shown.txt"])
+        self.assertEqual((a.invalidated, b.invalidated), (True, False))
+
+    def test_a_new_daemon_refreshes_every_file_shown_once_it_is_ready(self):
+        a, b = self.show("/drive/a.txt", "/drive/b.txt")
+        outside = FakeFile("/home/u/c.txt")
+        self.gi.shown[outside.path] = outside
+        with states({}):
+            self.extension.update_file_info(outside)
+        self.bus.emit("NameOwnerChanged", "org.lokaldrive.Daemon", "", ":1.2")
+        self.assertEqual((a.invalidated, b.invalidated), (False, False), "not mounted yet")
+        self.bus.emit("StatusChanged", "{}")
+        self.assertEqual((a.invalidated, b.invalidated, outside.invalidated), (True, True, False))
+        a.invalidated = False
+        self.bus.emit("StatusChanged", "{}")
+        self.assertFalse(a.invalidated, "only the first status after the start")
+
+    def test_a_stop_of_the_daemon_refreshes_every_file_shown_at_once(self):
+        (a,) = self.show("/drive/a.txt")
+        self.bus.emit("NameOwnerChanged", "org.lokaldrive.Daemon", ":1.1", "")
+        self.assertTrue(a.invalidated)
+
+    def test_files_that_the_file_manager_forgot_are_forgotten(self):
+        self.show("/drive/a.txt")
+        del self.gi.shown["/drive/a.txt"]
+        self.bus.emit("NameOwnerChanged", "org.lokaldrive.Daemon", ":1.1", "")
+        self.assertEqual(self.extension._shown, set())
+
+    def test_it_subscribes_to_the_daemon_and_to_its_restarts(self):
+        self.assertEqual(
+            [s[:5] for s in self.bus.subscriptions],
+            [
+                (
+                    "org.lokaldrive.Daemon",
+                    "org.lokaldrive.Daemon1",
+                    "StatesChanged",
+                    "/org/lokaldrive/Daemon",
+                    None,
+                ),
+                (
+                    "org.lokaldrive.Daemon",
+                    "org.lokaldrive.Daemon1",
+                    "StatusChanged",
+                    "/org/lokaldrive/Daemon",
+                    None,
+                ),
+                (
+                    "org.freedesktop.DBus",
+                    "org.freedesktop.DBus",
+                    "NameOwnerChanged",
+                    "/org/freedesktop/DBus",
+                    "org.lokaldrive.Daemon",
+                ),
+            ],
+        )
+
+    def test_many_shown_paths_are_pruned(self):
+        self.module.PRUNE_AT = 2
+        self.extension._prune_at = 2
+        self.show("/drive/a.txt", "/drive/b.txt")
+        del self.gi.shown["/drive/a.txt"]
+        self.show("/drive/c.txt")
+        self.assertEqual(self.extension._shown, {"/drive/b.txt", "/drive/c.txt"})
 
 
 if __name__ == "__main__":

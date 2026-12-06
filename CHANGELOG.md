@@ -11,6 +11,13 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 
 ## [Unreleased]
 
+### Changed
+
+- Nautilus and Nemo show a new state of a file at once: kept, downloaded or online only.
+  Before, the new state showed only after a new visit of the folder.
+- The window, the tray icon and the notifications show a change at once. They do not ask the
+  daemon every few seconds any more.
+
 ## [0.2.5] - 2026-12-06
 
 ### Changed

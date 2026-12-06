@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use futures_util::FutureExt as _;
 use proptest::prelude::*;
 
 use super::*;
@@ -438,6 +439,83 @@ fn desktop_trash(store: &mut Store) -> (Inode, Inode) {
         .create_local(NodeKind::Directory, "info", trash.inode)
         .unwrap();
     (files.inode, info.inode)
+}
+
+/// The signals of the daemon come from the journal: each write to the nodes must be in it.
+#[test]
+fn each_write_to_the_nodes_is_in_the_journal() {
+    let mut store = loaded(vec![
+        folder("d", "D", ROOT_ID, 1),
+        file("f", "f.pdf", "d", 2),
+        file("g", "g.pdf", ROOT_ID, 3),
+    ]);
+    let changed = Arc::new(Notify::new());
+    store.notify_changes(Arc::clone(&changed));
+    store.take_changed();
+    let inode = |id: &str, store: &Store| store.get_by_file_id(id).unwrap().unwrap().inode;
+    let (d, f, g) = (inode("d", &store), inode("f", &store), inode("g", &store));
+
+    store.set_pin(d, Pin::Pinned).unwrap();
+    assert_eq!(store.take_changed(), [d, f], "the folder and what it holds");
+    assert!(
+        changed.notified().now_or_never().is_some(),
+        "a write wakes the reader"
+    );
+    store.set_cached(f, "v2", 10).unwrap();
+    assert_eq!(store.take_changed(), [f]);
+    store.touch(f).unwrap();
+    assert_eq!(store.take_changed(), [f]);
+    store.clear_cached(f).unwrap();
+    assert_eq!(store.take_changed(), [f]);
+    store.set_modified(f, SystemTime::now()).unwrap();
+    assert_eq!(store.take_changed(), [f]);
+    store.local_write(f, SystemTime::now(), 4).unwrap();
+    assert_eq!(store.take_changed(), [f]);
+    store
+        .finish_upload(f, &file("f", "f.pdf", "d", 4), None)
+        .unwrap();
+    assert_eq!(store.take_changed(), [f]);
+    store.rename_local(g, "h.pdf", d).unwrap();
+    assert!(store.take_changed().contains(&g));
+    store.finish_rename(g, &file("g", "h.pdf", "d", 5)).unwrap();
+    assert_eq!(store.take_changed(), [g]);
+
+    let new = store
+        .create_local(NodeKind::File, "new.txt", ROOT_INODE)
+        .unwrap()
+        .inode;
+    assert_eq!(store.take_changed(), [new]);
+    store.replace_content(new, g).unwrap();
+    assert_eq!(
+        store.take_changed(),
+        [g, new],
+        "the target goes, the source takes its place"
+    );
+    store.split_conflict("f (conflict).pdf", f).unwrap();
+    assert!(store.take_changed().contains(&f));
+    store.delete_local(new).unwrap();
+    assert_eq!(store.take_changed(), [new]);
+
+    store
+        .apply_changes(
+            &[RemoteChange::Changed(file("r", "r.pdf", ROOT_ID, 6))],
+            "t1",
+        )
+        .unwrap();
+    let r = inode("r", &store);
+    assert_eq!(store.take_changed(), [r]);
+    store
+        .apply_remote(&[RemoteChange::Removed {
+            file_id: "r".to_owned(),
+        }])
+        .unwrap();
+    assert_eq!(store.take_changed(), [r]);
+    store.finish_resync("t2", &[]).unwrap();
+    assert_eq!(
+        store.take_changed(),
+        Vec::<Inode>::new(),
+        "no difference, no write"
+    );
 }
 
 proptest! {

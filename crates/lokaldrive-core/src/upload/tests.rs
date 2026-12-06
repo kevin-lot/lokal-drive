@@ -1,5 +1,7 @@
 use std::time::SystemTime;
 
+use futures_util::FutureExt as _;
+
 use super::*;
 use crate::remote::NodeKind;
 use crate::store::{Inode, ROOT_INODE};
@@ -8,6 +10,7 @@ use crate::testing::{FakeDrive, ROOT_ID};
 
 struct Fixture {
     _dir: tempfile::TempDir,
+    changed: Arc<Notify>,
     docs_id: String,
     downloads: Arc<Downloads<FakeDrive>>,
     drive: Arc<FakeDrive>,
@@ -433,7 +436,9 @@ async fn fixture() -> Fixture {
         )
         .unwrap(),
     );
+    let changed = Arc::new(Notify::new());
     let uploader = Uploader::new(
+        Arc::clone(&changed),
         UploaderConfig {
             device: "laptop".to_owned(),
             idle: Duration::ZERO,
@@ -445,6 +450,7 @@ async fn fixture() -> Fixture {
     );
     Fixture {
         _dir: dir,
+        changed,
         docs_id,
         downloads,
         drive,
@@ -530,10 +536,15 @@ async fn offline_changes_wait_and_are_sent_later() {
     f.uploader.pass().await;
     assert_eq!(f.uploader.report().failures.len(), 1);
     assert_eq!(f.pending().uploads, 1);
+    let woken = || f.changed.notified().now_or_never().is_some();
+    assert!(woken(), "a new failure is shown");
+    f.uploader.pass().await;
+    assert!(!woken(), "the same failure: nothing new to show");
 
     f.drive.fail_uploads(false);
     f.uploader.pass().await;
     assert_eq!(f.uploader.report().failures, []);
+    assert!(woken(), "the failure is gone");
     assert_eq!(f.pending().uploads, 0);
     let node = f.node(&["Documents", "offline.txt"]);
     assert_eq!(f.drive.content(&node.file_id).unwrap(), b"written offline");
@@ -619,6 +630,7 @@ async fn the_return_of_the_network_sends_the_waiting_changes() {
     f.write(b"written offline", new);
     f.drive.fail_uploads(true);
     let uploader = Arc::new(Uploader::new(
+        Arc::default(),
         UploaderConfig {
             device: "laptop".to_owned(),
             idle: Duration::ZERO,
