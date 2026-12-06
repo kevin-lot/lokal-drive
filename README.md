@@ -18,6 +18,10 @@ See the [manual](docs/manual.md): [install](docs/manual.md#install),
 [start](docs/manual.md#start), [use](docs/manual.md#use) and
 [configuration](docs/manual.md#configuration).
 
+## Development
+
+See [development.md](docs/development.md): the tasks, the packages and the build from source.
+
 ## License
 
 Copyright (C) Lokal Drive contributors. Lokal Drive is free software under the GNU General

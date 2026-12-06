@@ -22,6 +22,11 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
   application that reads this file waits up to 15 seconds for the network. Then the read
   fails. A loss of the network during the download still stops the read at once.
 
+### Removed
+
+- CONTRIBUTING.md and docs/maintainer.md. docs/development.md has the tasks, the packages and
+  the build from source.
+
 ### Fixed
 
 - After a network failure, the upload of a large file (more than 5 MB) continues where it

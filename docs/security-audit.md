@@ -17,7 +17,7 @@ it, or facts for the settings.
 | FUSE and files | 8289ecf (cache and state open to other users) |
 | Network | 7f265f5 (transfers stopped after 2 minutes), bc86f7b (a byte range that the server ignored) |
 | Local files and install | none |
-| Build and CI | cf5392a (git commands of the agent), 9bd439f (actions pinned by SHA), 8d34554 (the `signing` environment), 3b88a70 (one agent, GAW, read only); rulesets on `main` and on the `v*` tags (GitHub settings) |
+| Build and CI | cf5392a (git commands of the agent), 9bd439f (actions pinned by SHA), 8d34554 (the secrets of the signing), 3b88a70 (one agent, GAW, read only); protection of `main` and of the tags (GitHub settings) |
 | Robustness | 15905f1 (a config key that is not a table), 71ddfc7 (token lifetime) |
 
 ## Audit 2 (2026-12-04)
@@ -41,7 +41,7 @@ machine, the network.
   saves its cache right after the install of the tools (`cache_save_post` is `false`), before
   the later steps run. The code of the crates cannot get into a cache that the CI or the
   `sign` job restores.
-- **`GH_AW_CI_TRIGGER_TOKEN`**: only the step "Process Safe Outputs" of the separate job gets
+- **The token of the dependency agent**: only the step "Process Safe Outputs" of the separate job gets
   it, never the agent job (lock file, line 2451).
 - **Secrets in the history**: 102 commits, all branches, searched for the formats of GitHub,
   Google, Anthropic, AWS and Slack tokens, private keys, and values given to
@@ -71,19 +71,17 @@ machine, the network.
    no file pinned their checksums. `mise.lock` now pins the version, URL and SHA-256 of the 4
    tools of mise.toml for linux-x64 (Rust: rustup checks its own manifest), and the dependency
    agent refreshes it.
-4. **`GH_AW_CI_TRIGGER_TOKEN`, before you make it** (info). A personal token of the admin can
-   bypass the rulesets of `main`. GAW uses it only to push an empty commit to the branch of its
-   pull request, and the agent never sees it. Make it fine-grained: this repository only, with
-   *Contents: Read and write* only. Without it, start the CI of the agent's pull requests by
-   hand.
+4. **The token of the dependency agent** (info). A token with too many rights can change the
+   protected branch. GAW uses it only to push an empty commit to the branch of its pull
+   request. The agent never sees it. Its scope is in the maintainer notes, which are not
+   public.
 
 5. **The signing key goes into a container pinned by tag** (low, fixed in 21cf6ed). `mise-tasks/repo`
    signs the repositories in a container built `FROM docker.io/library/debian:stable`, and
-   gives it `REPO_SIGNING_KEY` (`--env`). The packages of that image come from the Debian
-   archive, which apt checks; the tag of Docker Hub is one more party to trust. A compromised
-   image would get the key. Proof: a fact (`mise-tasks/repo`, the recipe and `--env
-   REPO_SIGNING_KEY`). zizmor does not see it: the image is in a script. Fix: pin the image by
-   its digest in `mise-tasks/repo`, and change the digest by hand from time to time.
+   gives it the signing key. The packages of that image come from the Debian archive, which
+   apt checks; the tag of Docker Hub is one more party to trust. A compromised image would get
+   the key. Proof: a fact (`mise-tasks/repo` and its recipe). zizmor does not see it: the
+   image is in a script. Fix: pin the image by its digest in `mise-tasks/repo`.
 
 6. **The packages are built in images pinned by tag** (low, fixed in 753fe42). Found after
    the report of this domain: finding 2 was read only for the CI, but `mise-tasks/package`
@@ -112,8 +110,7 @@ After the fixes: 57 findings, 55 suppressed. Left: `adhoc-packages` (generated b
 - f257fc4: `permissions: contents: read` in `ci.yml` (finding 1).
 - 92eaeec: `persist-credentials: false` on the 7 checkouts (zizmor `artipacked`).
 - e9f5e78: `cache: false` on the `jdx/mise-action` of the `sign` job (zizmor `cache-poisoning`).
-- 21cf6ed: the signing image pinned by digest, and its update in `docs/maintainer.md`
-  (finding 5).
+- 21cf6ed: the signing image pinned by digest (finding 5).
 - 753fe42: the images that build the packages and the images of the CI pinned by digest
   (findings 6 and 2).
 - 75a9430: `mise.lock` (finding 3).
@@ -220,12 +217,8 @@ Are the fixes of audit 1 still in place?
 - **Tests**: the 17 tests that proved the findings of audit 1 are all there, once each.
   `mise run check` passes 200 tests, 0 fail; `mise run test-fuse` passes 21 (the FUSE tests and
   the daemon test).
-- **Rulesets**: `main` (`deletion`, `non_fast_forward`, `pull_request`) and `release tags`
-  (`creation`, `deletion`, `update` on `refs/tags/v*`) are active. Only the admin role can
-  bypass them.
-- **Token and secrets**: the default token is `read`, and Actions cannot approve pull
-  requests. The repository has no secret. `REPO_SIGNING_KEY` is only in `signing`. `signing`
-  and `github-pages` accept `main` and the `v*` tags only.
+- **GitHub settings**: the rulesets, the default token, the secrets and the environments are
+  as the maintainer notes tell. These notes are not public.
 - **Actions**: all are pinned by commit SHA, the GAW lock file too.
 - **Tools**: `cargo audit` finds no vulnerability in 379 crates, and 3 warnings
   (unmaintained: `zvariant`, `zvariant_derive`, `zbus_names`); the warning for `humantime` is
@@ -240,19 +233,14 @@ None.
 
 | Domain | Fixes | Notes |
 |---|---|---|
-| 1. CI and supply chain | f257fc4, 92eaeec, e9f5e78, 21cf6ed, 753fe42, 75a9430 | `GH_AW_CI_TRIGGER_TOKEN` (info) |
+| 1. CI and supply chain | f257fc4, 92eaeec, e9f5e78, 21cf6ed, 753fe42, 75a9430 | a token of the dependency agent (info) |
 | 2. Isolation of errors | fda5bcb, 716692a | `sync_loop` has no test of its own |
 | 3. Data from Drive | a270485, 162bd48, 731e467 | none |
 | 4. Regression check | none | none |
 
 ## Left
 
-- **For the user**: the `ANTHROPIC_API_KEY` secret and, if wanted, `GH_AW_CI_TRIGGER_TOKEN`
-  (`docs/maintainer.md`). Make the token fine-grained: this repository only, *Contents: Read
-  and write* only.
 - **Waiting for others**: `cargo audit` warns that `zvariant`, `zvariant_derive` and
   `zbus_names` (zbus 5) are unmaintained. `ksni` 0.3.8, its latest version, still needs zbus 5,
   and so does `zbus-secret-service-keyring-store` 1.0.1 (through `secret-service` 5; version 6
   uses zbus 6). The warning for `humantime` is gone: jiff took its place (8dd4a88).
-- **From time to time**: the digests of the container images, and the tools of `mise.lock`
-  (`docs/maintainer.md`).
