@@ -1115,17 +1115,6 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
     }
 }
 
-/// Hooks that do nothing (read-only mounts, tests).
-pub struct NoHooks;
-
-impl Hooks for NoHooks {
-    fn local_change(&self) {}
-
-    fn set_pin(&self, _inode: Inode, _pin: Pin) -> Result<(), String> {
-        Err("pinning is not available".to_owned())
-    }
-}
-
 /// Programs that read files on their own, without the user asking for a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BackgroundReader {
