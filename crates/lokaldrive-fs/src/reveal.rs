@@ -120,7 +120,7 @@ pub(crate) struct Place {
 /// The names that the kernel knows, and the changes that wait for their replay.
 #[derive(Default)]
 pub(crate) struct Reveal {
-    /// The device of the mount, from the first replay. Each FUSE mount has its own device.
+    /// The device of the mount. Each FUSE mount has its own device.
     device: OnceLock<u64>,
     /// One pass at a time: the filesystem must know which thread replays.
     pass: Mutex<()>,
@@ -202,6 +202,13 @@ impl Reveal {
         let tick = state.tick;
         state.known.insert(parent, Listing { names, tick });
         state.forget_the_oldest(parent);
+    }
+
+    /// Keeps the device of the mount: the replay then writes only in this mount.
+    pub(crate) fn mounted(&self, mount_point: &Path) {
+        if let Err(e) = open_mount(&self.device, mount_point) {
+            tracing::warn!("no replay through the mount: {e}");
+        }
     }
 
     /// One plan and its replay at a time: a plan must see the names of the replay before it.

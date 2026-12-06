@@ -268,6 +268,8 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
     let fs = parts.filesystem(&mount_point, thumbnail_max_bytes, writable)?;
     let invalidator = fs.invalidator();
     let session = mount(fs, &mount_point, writable)?;
+    let mounted = invalidator.clone();
+    tokio::task::spawn_blocking(move || mounted.mounted()).await?;
     // A client that reads the status then sees the files.
     api.get().await.mounted.store(true, Ordering::Release);
     let notifier = session.notifier();

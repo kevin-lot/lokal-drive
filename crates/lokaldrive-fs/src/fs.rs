@@ -104,6 +104,12 @@ impl<R: RemoteDrive> Invalidator<R> {
         }
     }
 
+    /// Call it after the mount, before a change from Drive: the replay then writes only in this
+    /// mount. Do not call it from a FUSE request handler.
+    pub fn mounted(&self) {
+        self.shared.reveal.mounted(&self.shared.mount_point);
+    }
+
     /// Replays a plan without its preparation, as a second plan of the same change does.
     #[cfg(test)]
     pub(crate) fn replay(&self, changes: &[Change]) {
