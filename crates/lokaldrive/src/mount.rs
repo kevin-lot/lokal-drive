@@ -118,10 +118,12 @@ impl Parts {
             tracing::warn!("cannot trim the cache: {e}");
         }
         let changed = Arc::new(Notify::new());
-        store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .notify_changes(Arc::clone(&changed));
+        {
+            let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
+            // The first listing comes before the mount: no client shows these files.
+            store.take_changed();
+            store.notify_changes(Arc::clone(&changed));
+        }
         let keeper = Arc::new(PinKeeper::new(
             Arc::clone(&changed),
             PINNED_DOWNLOADS,

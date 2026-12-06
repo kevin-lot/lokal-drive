@@ -38,13 +38,21 @@ These parts wake the events task:
 - the preferences;
 - `Connectivity`, when the network goes or comes back.
 
-The task waits 500 ms. Thus it sends one signal for many changes, for example a pin of a
-large folder. Then it does these steps:
+The task starts after the mount. It sends `StatusChanged` at once: this signal tells that
+the folder is ready.
 
-1. It reads the state of each changed file (`Node::availability`).
+After a wake-up, the task waits 500 ms. Thus it sends one signal for many changes, for example
+a pin of a large folder. Then it does these steps:
+
+1. It reads the state of each changed file (`Node::availability`). It locks the store for 500
+   files at most. Thus FUSE does not wait for a large batch.
 2. It sends `StatesChanged(paths)` with the absolute paths of the files whose state changed.
+   One signal has 1000 paths at most.
 3. It sends `StatusChanged(status)` with the JSON of `Status`, if the status changed.
 4. It wakes the tray and the notifications (a `watch` channel).
+
+The first listing of the Drive comes before the mount. No client shows these files. Thus the
+daemon empties the journal before the events task starts.
 
 `Status.online` comes from `Connectivity` (decision [0002](0002-connectivity.md)).
 
@@ -52,9 +60,9 @@ large folder. Then it does these steps:
 
 | Client | Follows |
 | --- | --- |
-| Nautilus and Nemo | `StatesChanged`: `FileInfo.lookup`, then `invalidate_extension_info`. `NameOwnerChanged`: all the files that it showed. |
+| Nautilus and Nemo | `StatesChanged`: `FileInfo.lookup`, then `invalidate_extension_info`. A stop, or the first `StatusChanged` of a new daemon: all the files that it showed. |
 | Window, status | `StatusChanged`. `NameOwnerChanged`: a stop, or a new daemon. |
-| Window, tree | `StatesChanged` for its rows. `NameOwnerChanged`: all the rows. |
+| Window, tree | `StatesChanged` for its rows. A stop, or the first `StatusChanged` of a new daemon: all the rows. |
 | Window, start | `NameOwnerChanged`, `StatusChanged`, and `PropertiesChanged` of the unit in systemd. |
 | Tray, notifications | The `watch` channel of the events task. |
 | Command line | No change: each command is one call. |
@@ -65,8 +73,9 @@ large folder. Then it does these steps:
   subscription.
 - D-Bus keeps the order of the signals of one sender. It does not send them again to a late
   client.
-- After `NameOwnerChanged`, read all the states again. A new daemon does not know what the
-  client shows.
+- When the daemon stops, read all the states again. The folder is not available.
+- When a new daemon starts, wait for its first `StatusChanged`. Then read all the states again.
+  The daemon takes its name before the mount. A new daemon does not know what the client shows.
 
 ### A daemon that is stopped or frozen
 

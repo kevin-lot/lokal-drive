@@ -123,6 +123,8 @@ class LokalDriveExtension(
         # Paths whose state this extension gave, for a restart of the daemon.
         self._shown = set()
         self._prune_at = PRUNE_AT
+        # A new daemon mounts after it takes its name: its first status says that it is ready.
+        self._restarted = False
         # Subscribe before the first read of a state: no change can come between them.
         try:
             bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
@@ -137,6 +139,15 @@ class LokalDriveExtension(
             None,
             Gio.DBusSignalFlags.NONE,
             self._states_changed,
+        )
+        bus.signal_subscribe(
+            BUS_NAME,
+            INTERFACE,
+            "StatusChanged",
+            OBJECT_PATH,
+            None,
+            Gio.DBusSignalFlags.NONE,
+            self._status_changed,
         )
         bus.signal_subscribe(
             DBUS_INTERFACE,
@@ -217,8 +228,12 @@ class LokalDriveExtension(
                 continue
             file.invalidate_extension_info()
 
-    def _owner_changed(self, _bus, _sender, _path, _interface, _signal, _parameters):
-        # The daemon started or stopped: each state can be different.
+    def _owner_changed(self, _bus, _sender, _path, _interface, _signal, parameters):
+        _, _, owner = parameters.unpack()
+        if owner:
+            self._restarted = True
+            return
+        # The daemon stopped: the folder is gone, each state too.
         self._invalidate(list(self._shown))
 
     def _remember(self, path):
@@ -234,3 +249,9 @@ class LokalDriveExtension(
     def _states_changed(self, _bus, _sender, _path, _interface, _signal, parameters):
         (paths,) = parameters.unpack()
         self._invalidate(paths)
+
+    def _status_changed(self, _bus, _sender, _path, _interface, _signal, _parameters):
+        if not self._restarted:
+            return
+        self._restarted = False
+        self._invalidate(list(self._shown))

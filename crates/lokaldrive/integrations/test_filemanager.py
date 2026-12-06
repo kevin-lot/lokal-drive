@@ -268,6 +268,36 @@ class Refresh(unittest.TestCase):
                 self.extension.update_file_info(file)
         return files
 
+    def test_a_change_refreshes_only_the_files_shown_and_changed(self):
+        a, b = self.show("/drive/a.txt", "/drive/b.txt")
+        self.bus.emit("StatesChanged", ["/drive/a.txt", "/drive/not-shown.txt"])
+        self.assertEqual((a.invalidated, b.invalidated), (True, False))
+
+    def test_a_new_daemon_refreshes_every_file_shown_once_it_is_ready(self):
+        a, b = self.show("/drive/a.txt", "/drive/b.txt")
+        outside = FakeFile("/home/u/c.txt")
+        self.gi.shown[outside.path] = outside
+        with states({}):
+            self.extension.update_file_info(outside)
+        self.bus.emit("NameOwnerChanged", "org.lokaldrive.Daemon", "", ":1.2")
+        self.assertEqual((a.invalidated, b.invalidated), (False, False), "not mounted yet")
+        self.bus.emit("StatusChanged", "{}")
+        self.assertEqual((a.invalidated, b.invalidated, outside.invalidated), (True, True, False))
+        a.invalidated = False
+        self.bus.emit("StatusChanged", "{}")
+        self.assertFalse(a.invalidated, "only the first status after the start")
+
+    def test_a_stop_of_the_daemon_refreshes_every_file_shown_at_once(self):
+        (a,) = self.show("/drive/a.txt")
+        self.bus.emit("NameOwnerChanged", "org.lokaldrive.Daemon", ":1.1", "")
+        self.assertTrue(a.invalidated)
+
+    def test_files_that_the_file_manager_forgot_are_forgotten(self):
+        self.show("/drive/a.txt")
+        del self.gi.shown["/drive/a.txt"]
+        self.bus.emit("NameOwnerChanged", "org.lokaldrive.Daemon", ":1.1", "")
+        self.assertEqual(self.extension._shown, set())
+
     def test_it_subscribes_to_the_daemon_and_to_its_restarts(self):
         self.assertEqual(
             [s[:5] for s in self.bus.subscriptions],
@@ -280,6 +310,13 @@ class Refresh(unittest.TestCase):
                     None,
                 ),
                 (
+                    "org.lokaldrive.Daemon",
+                    "org.lokaldrive.Daemon1",
+                    "StatusChanged",
+                    "/org/lokaldrive/Daemon",
+                    None,
+                ),
+                (
                     "org.freedesktop.DBus",
                     "org.freedesktop.DBus",
                     "NameOwnerChanged",
@@ -288,26 +325,6 @@ class Refresh(unittest.TestCase):
                 ),
             ],
         )
-
-    def test_a_change_refreshes_only_the_files_shown_and_changed(self):
-        a, b = self.show("/drive/a.txt", "/drive/b.txt")
-        self.bus.emit("StatesChanged", ["/drive/a.txt", "/drive/not-shown.txt"])
-        self.assertEqual((a.invalidated, b.invalidated), (True, False))
-
-    def test_a_restart_of_the_daemon_refreshes_every_file_shown(self):
-        a, b = self.show("/drive/a.txt", "/drive/b.txt")
-        outside = FakeFile("/home/u/c.txt")
-        self.gi.shown[outside.path] = outside
-        with states({}):
-            self.extension.update_file_info(outside)
-        self.bus.emit("NameOwnerChanged", "org.lokaldrive.Daemon", "", ":1.2")
-        self.assertEqual((a.invalidated, b.invalidated, outside.invalidated), (True, True, False))
-
-    def test_files_that_the_file_manager_forgot_are_forgotten(self):
-        self.show("/drive/a.txt")
-        del self.gi.shown["/drive/a.txt"]
-        self.bus.emit("NameOwnerChanged", "org.lokaldrive.Daemon", ":1.1", "")
-        self.assertEqual(self.extension._shown, set())
 
     def test_many_shown_paths_are_pruned(self):
         self.module.PRUNE_AT = 2

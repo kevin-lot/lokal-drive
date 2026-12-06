@@ -118,6 +118,19 @@ mod tests {
         })
     }
 
+    /// The member and the body of the next signal of the daemon.
+    async fn next_signal(signals: &mut zbus::MessageStream) -> (String, zbus::message::Body) {
+        let message = tokio::time::timeout(Duration::from_secs(20), signals.next())
+            .await
+            .expect("no signal of the daemon")
+            .unwrap()
+            .unwrap();
+        (
+            message.header().member().unwrap().to_string(),
+            message.body(),
+        )
+    }
+
     /// Runs `command` to the end, failing after `limit`: a stuck D-Bus call must fail the test,
     /// not hang it.
     fn run(command: &mut Command, limit: Duration) -> Output {
@@ -193,6 +206,8 @@ mod tests {
         let google_url = google.uri();
 
         let _unmount = Unmount(mount_point.clone());
+        // Before the start: the first status comes without a request.
+        let mut signals = daemon_signals(&address).await;
         let daemon = lokaldrive(&address, &google_url, &home)
             .arg("mount")
             .arg(&mount_point)
@@ -203,6 +218,12 @@ mod tests {
         let mut daemon = Process(daemon);
         tokio::task::block_in_place(|| {
             wait_for(&mut daemon, || mounted(&mount_point), "the mount");
+            let runtime = tokio::runtime::Handle::current();
+            let (member, _) = runtime.block_on(next_signal(&mut signals));
+            assert_eq!(
+                member, "StatusChanged",
+                "the first signal says that the folder is ready"
+            );
 
             // The folder serves Drive's content.
             let content = std::fs::read_to_string(mount_point.join("hello.txt")).unwrap();
@@ -218,8 +239,6 @@ mod tests {
             assert!(shown.contains(&*mount_point.to_string_lossy()), "{shown}");
 
             // A change sends the path of the file and the new status, without a request.
-            let runtime = tokio::runtime::Handle::current();
-            let mut signals = runtime.block_on(daemon_signals(&address));
             let pin = run(
                 lokaldrive(&address, &google_url, &home)
                     .arg("pin")
@@ -228,30 +247,7 @@ mod tests {
             );
             assert!(pin.status.success(), "{}", text(&pin));
             let hello = mount_point.join("hello.txt").display().to_string();
-            runtime.block_on(async {
-                let (mut path_sent, mut status_sent) = (false, false);
-                while !(path_sent && status_sent) {
-                    let message = tokio::time::timeout(Duration::from_secs(20), signals.next())
-                        .await
-                        .expect("no signal after the pin")
-                        .unwrap()
-                        .unwrap();
-                    let member = message.header().member().unwrap().to_string();
-                    let body = message.body();
-                    match member.as_str() {
-                        "StatesChanged" => {
-                            path_sent |=
-                                body.deserialize::<Vec<String>>().unwrap().contains(&hello);
-                        }
-                        "StatusChanged" => {
-                            let status: serde_json::Value =
-                                serde_json::from_str(body.deserialize::<&str>().unwrap()).unwrap();
-                            status_sent |= status["pinned_files"] == 1;
-                        }
-                        other => panic!("unknown signal {other}"),
-                    }
-                }
-            });
+            runtime.block_on(wait_for_pin_signals(&hello, &mut signals));
 
             // A daemon that does not answer (here: frozen) gives a clear error, not a hang.
             signal("STOP", &daemon);
@@ -293,6 +289,26 @@ mod tests {
             }
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Waits for `StatesChanged` with `hello` and a status with one kept file.
+    async fn wait_for_pin_signals(hello: &str, signals: &mut zbus::MessageStream) {
+        let (mut path_sent, mut status_sent) = (false, false);
+        while !(path_sent && status_sent) {
+            let (member, body) = next_signal(signals).await;
+            match member.as_str() {
+                "StatesChanged" => {
+                    let paths = body.deserialize::<Vec<String>>().unwrap();
+                    path_sent |= paths.iter().any(|path| path == hello);
+                }
+                "StatusChanged" => {
+                    let status: serde_json::Value =
+                        serde_json::from_str(body.deserialize::<&str>().unwrap()).unwrap();
+                    status_sent |= status["pinned_files"] == 1;
+                }
+                other => panic!("unknown signal {other}"),
+            }
         }
     }
 }

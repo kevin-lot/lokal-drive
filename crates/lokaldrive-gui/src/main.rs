@@ -296,6 +296,8 @@ async fn start(ui: Ui) {
     }
     // Before the first read of the status: no change is lost.
     let mut events = daemon.events();
+    // Once for this connection: systemd refuses a second subscription.
+    daemon.follow_service().await;
     let status = running_status(&daemon, &mut events, &ui).await;
     // The tree is rebuilt when the folder moves (preferences, then a restart).
     let drive = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -363,7 +365,6 @@ async fn start(ui: Ui) {
 async fn start_daemon(daemon: &Daemon, events: &mut Events, ui: &Ui) -> Status {
     loop {
         ui.toolbar.set_content(Some(&starting_page()));
-        daemon.follow_service().await;
         // A failure of the last try must not end this one.
         events.clear();
         run_lokaldrive("start");
