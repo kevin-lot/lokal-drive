@@ -6,6 +6,7 @@ use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::unix::fs::FileExt as _;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
@@ -21,6 +22,8 @@ use lokaldrive_core::remote::Quota;
 use lokaldrive_core::remote::google_doc_content;
 use lokaldrive_core::store::{ApplyOutcome, Invalidation};
 use lokaldrive_core::{Inode, Node, NodeKind, Pin, ROOT_INODE, RemoteDrive, Store, StoreError};
+
+use crate::reveal::{NewItem, Reveal};
 
 /// Explicit pin setting: `inherit`, `pinned` or `online-only`.
 pub const XATTR_PIN: &str = "user.lokaldrive.pin";
@@ -42,6 +45,8 @@ const UNLIMITED_BYTES: u64 = 1 << 50;
 #[derive(Debug, Clone)]
 pub struct FsOptions {
     pub gid: u32,
+    /// Where the filesystem is mounted: the daemon shows the new items through this path.
+    pub mount_point: PathBuf,
     /// Thumbnailers may download online-only files up to this size; larger ones are refused,
     /// so browsing a folder of videos does not fetch them all.
     pub thumbnail_max_bytes: Arc<AtomicU64>,
@@ -71,6 +76,7 @@ impl<R: RemoteDrive> Invalidator<R> {
     /// Applies the effects of remote changes: kernel invalidations and cache cleanup.
     /// Do not call it from a FUSE request handler: the kernel can wait on this daemon.
     pub fn apply(&self, notifier: &Notifier, outcome: &ApplyOutcome) {
+        let reveals = self.hide_new(outcome);
         for invalidation in &outcome.invalidations {
             let result = match invalidation {
                 Invalidation::Entry { name, parent } => {
@@ -89,6 +95,9 @@ impl<R: RemoteDrive> Invalidator<R> {
             }
         }
         self.shared.downloads.drop_blobs(&outcome.dropped_blobs);
+        for (dir_path, items, parent) in reveals {
+            self.shared.reveal.reveal(&dir_path, &items, parent);
+        }
     }
 
     /// Storage quota reported by `statfs` (`df`).
@@ -98,6 +107,41 @@ impl<R: RemoteDrive> Invalidator<R> {
             .quota
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(quota);
+    }
+
+    /// The new items of the folders that the kernel listed. They stay hidden until their reveal.
+    fn hide_new(&self, outcome: &ApplyOutcome) -> Vec<(PathBuf, Vec<NewItem>, Inode)> {
+        let mut reveals = Vec::new();
+        for invalidation in &outcome.invalidations {
+            let parent = match invalidation {
+                Invalidation::Entry { .. } => continue,
+                Invalidation::Inode(inode) => *inode,
+            };
+            if !self.shared.reveal.knows(parent) {
+                continue;
+            }
+            let (children, path) = {
+                let store = self.shared.store();
+                (store.children(parent), store.path_of(parent))
+            };
+            let (children, path) = match (children, path) {
+                (Ok(children), Ok(Some(path))) => (children, path),
+                _ => continue,
+            };
+            let items = children
+                .into_iter()
+                .filter_map(|node| self.shared.new_item(node))
+                .collect();
+            let items = self.shared.reveal.hide_new(items, parent);
+            if items.is_empty() {
+                continue;
+            }
+            let dir_path = path
+                .iter()
+                .fold(self.shared.mount_point.clone(), |p, c| p.join(c));
+            reveals.push((dir_path, items, parent));
+        }
+        reveals
     }
 }
 
@@ -133,6 +177,7 @@ impl<R: RemoteDrive> LokalFs<R> {
         options: FsOptions,
         store: Arc<Mutex<Store>>,
     ) -> Self {
+        let mount_point = options.mount_point.clone();
         Self {
             handles: Mutex::default(),
             hooks,
@@ -141,7 +186,9 @@ impl<R: RemoteDrive> LokalFs<R> {
             options,
             shared: Arc::new(Shared {
                 downloads,
+                mount_point,
                 quota: Mutex::default(),
+                reveal: Reveal::default(),
                 served: Mutex::default(),
                 store,
             }),
@@ -178,6 +225,9 @@ impl<R: RemoteDrive> LokalFs<R> {
     /// The visible child `name` of `parent`.
     fn child(&self, name: &OsStr, parent: INodeNo) -> Result<Node, Errno> {
         let name = name.to_str().ok_or(Errno::ENOENT)?;
+        if self.shared.reveal.hides(name, parent.0) {
+            return Err(Errno::ENOENT);
+        }
         let found = self.store().lookup(name, parent.0).eio()?;
         found.and_then(|n| self.visible(n)).ok_or(Errno::ENOENT)
     }
@@ -293,6 +343,7 @@ impl<R: RemoteDrive> LokalFs<R> {
         entries.extend(
             children
                 .into_iter()
+                .filter(|c| !self.hidden(c))
                 .filter_map(|c| self.visible(c))
                 .map(|c| (c.inode + 2, c)),
         );
@@ -311,15 +362,27 @@ impl<R: RemoteDrive> LokalFs<R> {
         self.handles.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Relative path from a shortcut to its target, if the target is in My Drive.
+    fn hidden(&self, node: &Node) -> bool {
+        let parent = node.parent_inode.unwrap_or(ROOT_INODE);
+        let name = node.local_name.as_deref().unwrap_or_default();
+        self.shared.reveal.hides(name, parent)
+    }
+
     fn link_target(&self, shortcut: &Node) -> Option<String> {
-        let store = self.store();
-        let target = store
-            .get_by_file_id(shortcut.shortcut_target.as_deref()?)
-            .ok()??;
-        let to = store.path_of(target.inode).ok()??;
-        let from = store.path_of(shortcut.parent_inode?).ok()??;
-        Some(relative_path(&from, &to))
+        self.shared.link_target(shortcut)
+    }
+
+    /// The kernel listed `dir`: the new items of `dir` can be revealed from now on.
+    fn listed(&self, dir: INodeNo, entries: &[(u64, Node)]) {
+        if !self.options.writable {
+            return;
+        }
+        let names = entries
+            .iter()
+            .filter(|(off, _)| *off > 2)
+            .map(|(_, node)| node.local_name.clone().unwrap_or_default())
+            .collect();
+        self.shared.reveal.listed(names, dir.0);
     }
 
     fn local_changed(&self, inode: Inode) {
@@ -486,6 +549,18 @@ impl<R: RemoteDrive> LokalFs<R> {
         store.rename_local(src.inode, newname, newparent.0).errno()
     }
 
+    /// The hidden item that the reveal pass creates through the mount: it exists already.
+    fn revealed(&self, name: &OsStr, parent: INodeNo, req: &Request) -> Option<Node> {
+        let name = name.to_str()?;
+        let reveal = &self.shared.reveal;
+        if !reveal.is_revealer(req.pid()) || !reveal.hides(name, parent.0) {
+            return None;
+        }
+        let node = self.store().lookup(name, parent.0).ok()??;
+        reveal.shown(name, parent.0);
+        self.visible(node)
+    }
+
     /// Resizes the local copy: through the open handle when there is one.
     fn set_length(&self, fh: Option<FileHandle>, node: &Node, size: u64) -> Result<(), Errno> {
         let handle = fh.and_then(|fh| self.handles().get(&fh.0).cloned());
@@ -558,11 +633,8 @@ impl<R: RemoteDrive> LokalFs<R> {
 
     /// Filters out shortcuts whose target is not reachable; a visible shortcut's size is the
     /// length of its link, as for any symlink.
-    fn visible(&self, mut node: Node) -> Option<Node> {
-        if node.kind == NodeKind::Shortcut {
-            node.size = self.link_target(&node)?.len() as u64;
-        }
-        Some(node)
+    fn visible(&self, node: Node) -> Option<Node> {
+        self.shared.visible(node)
     }
 
     fn writable(&self) -> Result<(), Errno> {
@@ -617,6 +689,9 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
                     FileHandle(fh),
                     FopenFlags::empty(),
                 );
+                self.shared
+                    .reveal
+                    .learn(node.local_name.as_deref().unwrap_or_default(), parent.0);
                 self.hooks.local_change();
             }
         }
@@ -713,13 +788,18 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
     fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
         match self.child(name, parent) {
             Err(e) => reply.error(e),
-            Ok(node) => reply.entry(&self.ttl(&node), &self.attr(&node), fuser::Generation(0)),
+            Ok(node) => {
+                self.shared
+                    .reveal
+                    .learn(node.local_name.as_deref().unwrap_or_default(), parent.0);
+                reply.entry(&self.ttl(&node), &self.attr(&node), fuser::Generation(0));
+            }
         }
     }
 
     fn mkdir(
         &self,
-        _req: &Request,
+        req: &Request,
         parent: INodeNo,
         name: &OsStr,
         _mode: u32,
@@ -727,6 +807,9 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         _owner: fuser::Owner,
         reply: ReplyEntry,
     ) {
+        if let Some(node) = self.revealed(name, parent, req) {
+            return reply.entry(&self.ttl(&node), &self.attr(&node), fuser::Generation(0));
+        }
         let created = self.writable().and_then(|()| {
             let name = name.to_str().ok_or(Errno::EINVAL)?;
             self.store()
@@ -737,6 +820,9 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
             Err(e) => reply.error(e),
             Ok(node) => {
                 reply.entry(&self.ttl(&node), &self.attr(&node), fuser::Generation(0));
+                self.shared
+                    .reveal
+                    .learn(node.local_name.as_deref().unwrap_or_default(), parent.0);
                 self.hooks.local_change();
             }
         }
@@ -744,15 +830,18 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
 
     fn mknod(
         &self,
-        _req: &Request,
-        _parent: INodeNo,
-        _name: &OsStr,
+        req: &Request,
+        parent: INodeNo,
+        name: &OsStr,
         _mode: u32,
         _umask: u32,
         _rdev: u32,
         _owner: fuser::Owner,
         reply: ReplyEntry,
     ) {
+        if let Some(node) = self.revealed(name, parent, req) {
+            return reply.entry(&self.ttl(&node), &self.attr(&node), fuser::Generation(0));
+        }
         reply.error(Errno::EPERM);
     }
 
@@ -868,6 +957,9 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
             Err(e) => return reply.error(e),
             Ok(entries) => entries,
         };
+        if offset == 0 {
+            self.listed(ino, &entries);
+        }
         for (off, node) in entries.iter().filter(|(off, _)| *off > offset) {
             let kind = self.attr(node).kind;
             if reply.add(
@@ -894,6 +986,9 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
             Err(e) => return reply.error(e),
             Ok(entries) => entries,
         };
+        if offset == 0 {
+            self.listed(ino, &entries);
+        }
         for (off, node) in entries.iter().filter(|(off, _)| *off > offset) {
             let attr = self.attr(node);
             let name = Self::entry_name(node, *off);
@@ -961,10 +1056,13 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         _owner: Option<fuser::Owner>,
         reply: ReplyEmpty,
     ) {
-        reply_empty(
-            reply,
-            self.do_rename(flags, name, newname, newparent, parent),
-        );
+        let renamed = self.do_rename(flags, name, newname, newparent, parent);
+        if renamed.is_ok() {
+            self.shared
+                .reveal
+                .learn(&newname.to_string_lossy(), newparent.0);
+        }
+        reply_empty(reply, renamed);
     }
 
     fn rmdir(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
@@ -1057,13 +1155,16 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
 
     fn symlink(
         &self,
-        _req: &Request,
-        _parent: INodeNo,
-        _link_name: &OsStr,
+        req: &Request,
+        parent: INodeNo,
+        link_name: &OsStr,
         _target: &std::path::Path,
         _owner: fuser::Owner,
         reply: ReplyEntry,
     ) {
+        if let Some(node) = self.revealed(link_name, parent, req) {
+            return reply.entry(&self.ttl(&node), &self.attr(&node), fuser::Generation(0));
+        }
         // Drive shortcuts point to items, not paths.
         reply.error(Errno::EPERM);
     }
@@ -1146,7 +1247,9 @@ trait OrEio<T> {
 /// State shared between the filesystem and the change poller.
 struct Shared<R> {
     downloads: Arc<Downloads<R>>,
+    mount_point: PathBuf,
     quota: Mutex<Option<Quota>>,
+    reveal: Reveal,
     /// Content key last served for each inode: reopening identical content keeps the kernel
     /// page cache.
     served: Mutex<HashMap<Inode, String>>,
@@ -1154,8 +1257,40 @@ struct Shared<R> {
 }
 
 impl<R> Shared<R> {
+    /// Relative path from a shortcut to its target, if the target is in My Drive.
+    fn link_target(&self, shortcut: &Node) -> Option<String> {
+        let store = self.store();
+        let target = store
+            .get_by_file_id(shortcut.shortcut_target.as_deref()?)
+            .ok()??;
+        let to = store.path_of(target.inode).ok()??;
+        let from = store.path_of(shortcut.parent_inode?).ok()??;
+        Some(relative_path(&from, &to))
+    }
+
+    /// A visible node, with the target of its link when it is a shortcut.
+    fn new_item(&self, node: Node) -> Option<NewItem> {
+        let link = match node.kind {
+            NodeKind::Directory | NodeKind::File | NodeKind::GoogleDoc => None,
+            NodeKind::Shortcut => Some(self.link_target(&node)?),
+        };
+        Some(NewItem { link, node })
+    }
+
     fn served(&self) -> MutexGuard<'_, HashMap<Inode, String>> {
         self.served.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn store(&self) -> MutexGuard<'_, Store> {
+        self.store.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A visible node (shortcuts only when their target is in the visible tree).
+    fn visible(&self, mut node: Node) -> Option<Node> {
+        if node.kind == NodeKind::Shortcut {
+            node.size = self.link_target(&node)?.len() as u64;
+        }
+        Some(node)
     }
 }
 

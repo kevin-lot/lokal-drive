@@ -16,6 +16,7 @@ use lokaldrive_core::sync::{initial_sync, poll_changes};
 use lokaldrive_core::testing::{FakeDrive, ROOT_ID};
 use lokaldrive_core::upload::{Uploader, UploaderConfig};
 use lokaldrive_core::{Inode, Pin, Store};
+use nix::sys::inotify::{AddWatchFlags, InitFlags, Inotify};
 
 struct Mounted {
     dir: tempfile::TempDir,
@@ -114,11 +115,14 @@ impl Mounted {
             changes: AtomicUsize::new(0),
             store: Arc::clone(&store),
         });
+        let mount_point = dir.path().join("mnt");
+        fs::create_dir(&mount_point).unwrap();
         let fs = LokalFs::new(
             Arc::clone(&downloads),
             Arc::clone(&hooks) as Arc<dyn Hooks>,
             FsOptions {
                 gid: std::os::unix::fs::MetadataExt::gid(&meta),
+                mount_point: mount_point.clone(),
                 thumbnail_max_bytes: Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX)),
                 ttl: Duration::from_secs(3600),
                 uid: std::os::unix::fs::MetadataExt::uid(&meta),
@@ -127,8 +131,6 @@ impl Mounted {
             Arc::clone(&store),
         );
         let invalidator = fs.invalidator();
-        let mount_point = dir.path().join("mnt");
-        fs::create_dir(&mount_point).unwrap();
         let mut config = Config::default();
         config.mount_options.extend([
             MountOption::FSName("lokaldrive-test".into()),
@@ -249,6 +251,50 @@ fn a_folder_with_only_hidden_shortcuts_is_empty() {
     fs::remove_dir(m.path("Old")).unwrap();
     fs::rename(m.path("New"), m.path("Target")).unwrap();
     assert_eq!(m.ls(""), ["Target"]);
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_new_remote_folder_wakes_the_folder_watchers() {
+    // Nautilus and Nemo add an item to an open folder only on an inotify event.
+    let drive = FakeDrive::default();
+    let docs = drive.create_folder("Documents", ROOT_ID);
+    let m = Mounted::writable(drive);
+    assert_eq!(m.ls("Documents"), Vec::<String>::new());
+    let inotify = Inotify::init(InitFlags::IN_NONBLOCK).unwrap();
+    inotify
+        .add_watch(&m.path("Documents"), AddWatchFlags::IN_ALL_EVENTS)
+        .unwrap();
+
+    let famille = m.drive.create_folder("famille", &docs);
+    m.drive.create_file(b"hello", "notes.txt", &docs);
+    m.drive.create_shortcut("raccourci", &docs, &famille);
+    m.sync();
+    assert_eq!(m.ls("Documents"), ["famille", "notes.txt", "raccourci"]);
+    let mut created = Vec::new();
+    for _ in 0..50 {
+        if let Ok(events) = inotify.read_events() {
+            created.extend(
+                events
+                    .into_iter()
+                    .filter(|e| e.mask.contains(AddWatchFlags::IN_CREATE))
+                    .filter_map(|e| e.name),
+            );
+        }
+        if created.len() == 3 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    created.sort();
+    assert_eq!(created, ["famille", "notes.txt", "raccourci"]);
+    // The reveal changes nothing on Drive.
+    assert_eq!(m.hooks.changes.load(Ordering::SeqCst), 0);
+    assert_eq!(read(&m.path("Documents/notes.txt")), b"hello");
+    assert_eq!(
+        fs::read_link(m.path("Documents/raccourci")).unwrap(),
+        PathBuf::from("famille")
+    );
 }
 
 #[test]

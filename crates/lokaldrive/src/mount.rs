@@ -96,6 +96,7 @@ impl Parts {
             }),
             FsOptions {
                 gid: std::os::unix::fs::MetadataExt::gid(&owner),
+                mount_point: mount_point.to_path_buf(),
                 thumbnail_max_bytes,
                 ttl: KERNEL_TTL,
                 uid: std::os::unix::fs::MetadataExt::uid(&owner),
