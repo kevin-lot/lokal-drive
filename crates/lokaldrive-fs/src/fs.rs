@@ -256,9 +256,7 @@ impl<R: RemoteDrive> LokalFs<R> {
     }
 
     fn do_truncate(&self, fh: Option<FileHandle>, node: &Node, size: u64) -> Result<(), Errno> {
-        if node.kind != NodeKind::File {
-            return Err(Errno::EISDIR);
-        }
+        editable(node)?;
         self.set_length(fh, node, size)?;
         self.store()
             .local_write(node.inode, SystemTime::now(), size)
@@ -380,13 +378,7 @@ impl<R: RemoteDrive> LokalFs<R> {
     }
 
     fn open_for_write(&self, node: &Node, truncate: bool) -> Result<OpenFile, Errno> {
-        match node.kind {
-            NodeKind::Directory => return Err(Errno::EISDIR),
-            NodeKind::File => {}
-            // Link files describe Google Docs: they are generated, not editable.
-            NodeKind::GoogleDoc => return Err(Errno::EPERM),
-            NodeKind::Shortcut => return Err(Errno::ELOOP),
-        }
+        editable(node)?;
         // Before the download: its content must stay until the first write makes it local.
         let edit = self.shared.downloads.edit(node.inode);
         self.prepare_local(truncate, node)?;
@@ -1207,6 +1199,17 @@ fn classify_program(program: &str) -> Option<BackgroundReader> {
         .iter()
         .any(|prefix| program.starts_with(prefix));
     indexer.then_some(BackgroundReader::Indexer)
+}
+
+/// Only a regular file takes a write or a truncation.
+fn editable(node: &Node) -> Result<(), Errno> {
+    match node.kind {
+        NodeKind::Directory => Err(Errno::EISDIR),
+        NodeKind::File => Ok(()),
+        // Link files describe Google Docs: they are generated, not editable.
+        NodeKind::GoogleDoc => Err(Errno::EPERM),
+        NodeKind::Shortcut => Err(Errno::ELOOP),
+    }
 }
 
 fn internal(error: &dyn std::fmt::Display) -> Errno {
