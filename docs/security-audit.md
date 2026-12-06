@@ -217,12 +217,8 @@ Are the fixes of audit 1 still in place?
 - **Tests**: the 17 tests that proved the findings of audit 1 are all there, once each.
   `mise run check` passes 200 tests, 0 fail; `mise run test-fuse` passes 21 (the FUSE tests and
   the daemon test).
-- **Rulesets**: `main` (`deletion`, `non_fast_forward`, `pull_request`) and `release tags`
-  (`creation`, `deletion`, `update` on `refs/tags/v*`) are active. Only the admin role can
-  bypass them.
-- **Token and secrets**: the default token is `read`, and Actions cannot approve pull
-  requests. The repository has no secret. `REPO_SIGNING_KEY` is only in `signing`. `signing`
-  and `github-pages` accept `main` and the `v*` tags only.
+- **GitHub settings**: the rulesets, the default token, the secrets and the environments are
+  as the maintainer notes tell. These notes are not public.
 - **Actions**: all are pinned by commit SHA, the GAW lock file too.
 - **Tools**: `cargo audit` finds no vulnerability in 379 crates, and 3 warnings
   (unmaintained: `zvariant`, `zvariant_derive`, `zbus_names`); the warning for `humantime` is
