@@ -23,6 +23,9 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 - A folder behind a symbolic link stays mounted. Before, the daemon stopped about 2 seconds
   after the mount.
 - The preferences refuse a new folder inside the Drive folder, also through a symbolic link.
+- You can remove a folder that looks empty, or replace it with a rename. Before, a hidden
+  shortcut in the folder gave "Directory not empty". The target of this shortcut is outside
+  the Drive.
 
 ## [0.2.5] - 2026-12-06
 

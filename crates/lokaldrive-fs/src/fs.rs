@@ -267,9 +267,13 @@ impl<R: RemoteDrive> LokalFs<R> {
         Ok(())
     }
 
-    /// `ENOTEMPTY` when the folder `inode` has children.
+    /// `ENOTEMPTY` when the folder `inode` shows children. A hidden shortcut does not count.
     fn ensure_empty(&self, inode: Inode) -> Result<(), Errno> {
-        if self.store().children(inode).eio()?.is_empty() {
+        let children = self.store().children(inode).eio()?;
+        if children
+            .into_iter()
+            .all(|child| self.visible(child).is_none())
+        {
             return Ok(());
         }
         Err(Errno::ENOTEMPTY)
