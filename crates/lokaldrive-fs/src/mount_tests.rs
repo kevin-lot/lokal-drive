@@ -334,6 +334,36 @@ fn a_read_only_mount_shows_new_remote_items() {
 
 #[test]
 #[ignore = "mounts a FUSE filesystem"]
+fn a_remote_atomic_save_keeps_the_new_file_in_the_folder() {
+    // An editor on another computer renames a.txt to a.txt~, then writes a new a.txt.
+    let drive = FakeDrive::default();
+    let docs = drive.create_folder("Documents", ROOT_ID);
+    let a = drive.create_file(b"old", "a.txt", &docs);
+    let m = Mounted::writable(drive);
+    assert_eq!(m.ls("Documents"), ["a.txt"]);
+    let inotify = Inotify::init(InitFlags::IN_NONBLOCK).unwrap();
+    inotify
+        .add_watch(&m.path("Documents"), AddWatchFlags::IN_ALL_EVENTS)
+        .unwrap();
+
+    m.drive.rename(&a, "a.txt~");
+    m.drive.create_file(b"new", "a.txt", &docs);
+    m.sync();
+    assert_eq!(m.ls("Documents"), ["a.txt", "a.txt~"]);
+    assert_eq!(
+        name_events(3, &inotify),
+        [
+            ("create", "a.txt".to_owned()),
+            ("moved_from", "a.txt".to_owned()),
+            ("moved_to", "a.txt~".to_owned()),
+        ]
+    );
+    assert_eq!(read(&m.path("Documents/a.txt")), b"new");
+    assert_eq!(m.hooks.changes.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
 fn a_remote_move_into_a_new_folder_wakes_the_folder_watchers() {
     let drive = FakeDrive::default();
     let docs = drive.create_folder("Documents", ROOT_ID);
@@ -419,6 +449,35 @@ fn a_remote_rename_wakes_the_folder_watchers() {
     );
     assert_eq!(read(&m.path("Documents/b.txt")), b"a");
     assert_eq!(read(&m.path("Other/c.txt")), b"c");
+    assert_eq!(m.hooks.changes.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_remote_replacement_by_the_same_name_wakes_the_folder_watchers() {
+    let drive = FakeDrive::default();
+    let docs = drive.create_folder("Documents", ROOT_ID);
+    let a = drive.create_file(b"old", "a.txt", &docs);
+    let m = Mounted::writable(drive);
+    assert_eq!(m.ls("Documents"), ["a.txt"]);
+    let inotify = Inotify::init(InitFlags::IN_NONBLOCK).unwrap();
+    inotify
+        .add_watch(&m.path("Documents"), AddWatchFlags::IN_ALL_EVENTS)
+        .unwrap();
+
+    m.drive.delete(&a);
+    m.drive.create_file(b"new", "a.txt", &docs);
+    m.sync();
+    assert_eq!(m.ls("Documents"), ["a.txt"]);
+    // The removal comes first: the folder keeps the new a.txt.
+    assert_eq!(
+        name_events(2, &inotify),
+        [
+            ("create", "a.txt".to_owned()),
+            ("delete", "a.txt".to_owned())
+        ]
+    );
+    assert_eq!(read(&m.path("Documents/a.txt")), b"new");
     assert_eq!(m.hooks.changes.load(Ordering::SeqCst), 0);
 }
 
@@ -513,6 +572,40 @@ fn access(writable: bool) -> MountOption {
         return MountOption::RW;
     }
     MountOption::RO
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn an_item_that_leaves_a_renamed_folder_wakes_the_folder_watchers() {
+    let drive = FakeDrive::default();
+    let projets = drive.create_folder("Projets", ROOT_ID);
+    let sub = drive.create_folder("sub", &projets);
+    let x = drive.create_file(b"x", "x.txt", &sub);
+    let m = Mounted::writable(drive);
+    assert_eq!(m.ls(""), ["Projets"]);
+    assert_eq!(m.ls("Projets"), ["sub"]);
+    assert_eq!(m.ls("Projets/sub"), ["x.txt"]);
+    let inotify = Inotify::init(InitFlags::IN_NONBLOCK).unwrap();
+    for folder in ["", "Projets", "Projets/sub"] {
+        inotify
+            .add_watch(&m.path(folder), AddWatchFlags::IN_ALL_EVENTS)
+            .unwrap();
+    }
+
+    m.drive.rename(&sub, "sub2");
+    m.drive.move_to(&x, ROOT_ID);
+    m.sync();
+    assert_eq!(m.ls(""), ["Projets", "x.txt"]);
+    assert_eq!(m.ls("Projets"), ["sub2"]);
+    assert_eq!(
+        name_events(4, &inotify),
+        [
+            ("moved_from", "sub".to_owned()),
+            ("moved_from", "x.txt".to_owned()),
+            ("moved_to", "sub2".to_owned()),
+            ("moved_to", "x.txt".to_owned()),
+        ]
+    );
 }
 
 #[test]

@@ -76,6 +76,7 @@ impl<R: RemoteDrive> Invalidator<R> {
     /// Applies the effects of remote changes: kernel invalidations and cache cleanup.
     /// Do not call it from a FUSE request handler: the kernel can wait on this daemon.
     pub fn apply(&self, notifier: &Notifier, outcome: &ApplyOutcome) {
+        let _pass = self.shared.reveal.pass();
         let changes = self.changes(outcome);
         self.shared.reveal.prepare(&changes);
         for invalidation in &outcome.invalidations {
@@ -110,6 +111,12 @@ impl<R: RemoteDrive> Invalidator<R> {
             .quota
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(quota);
+    }
+
+    /// Stops the replay through the mount, and waits for the pass that runs. Call it before
+    /// the unmount: the pass keeps the mount busy.
+    pub fn stop(&self) {
+        self.shared.reveal.stop();
     }
 
     /// The changes of names in the folders that the kernel listed: a program may watch them.
@@ -184,8 +191,7 @@ impl<R: RemoteDrive> Invalidator<R> {
             }
         }
         changes.extend(departures);
-        changes.sort_by_key(Change::rank);
-        changes
+        crate::reveal::order(changes)
     }
 
     /// `name` in `parent`, with its path from the root of the mount.
@@ -639,7 +645,9 @@ impl<R: RemoteDrive> LokalFs<R> {
     ) -> Result<(), Errno> {
         let reveal = &self.shared.reveal;
         let text = name.to_string_lossy();
-        if reveal.is_revealer(req.pid()) && reveal.ghost(&text, parent.0).is_some() {
+        // The replay of a removal on Drive never changes Drive.
+        if reveal.is_revealer(req.pid()) {
+            reveal.ghost(&text, parent.0).ok_or(Errno::ENOENT)?;
             reveal.gone(&text, parent.0);
             return Ok(());
         }
@@ -664,39 +672,48 @@ impl<R: RemoteDrive> LokalFs<R> {
         store.rename_local(src.inode, newname, newparent.0).errno()
     }
 
-    /// Whether this `rename` is the replay of a move on Drive: it changes nothing on Drive.
+    /// The `rename` of the replay: the move happened on Drive, thus Drive does not change.
     fn replayed_move(
         &self,
         name: &OsStr,
         newname: &OsStr,
         newparent: INodeNo,
         parent: INodeNo,
-        req: &Request,
-    ) -> bool {
+    ) -> Result<(), Errno> {
         let reveal = &self.shared.reveal;
         let (name, newname) = (name.to_string_lossy(), newname.to_string_lossy());
-        if !reveal.is_revealer(req.pid()) || !reveal.hides(&newname, newparent.0) {
-            return false;
+        if !reveal.hides(&newname, newparent.0) {
+            return Err(Errno::EEXIST);
         }
-        let known = match reveal.ghost(&name, parent.0) {
-            None => return false,
-            Some(known) => known,
-        };
+        let known = reveal.ghost(&name, parent.0).ok_or(Errno::ENOENT)?;
         reveal.gone(&name, parent.0);
-        reveal.shown(Some(known), &newname, newparent.0);
-        true
+        reveal.shown(known, &newname, newparent.0);
+        Ok(())
     }
 
-    /// The hidden item that the reveal pass creates through the mount: it exists already.
-    fn revealed(&self, name: &OsStr, parent: INodeNo, req: &Request) -> Option<Node> {
-        let name = name.to_str()?;
-        let reveal = &self.shared.reveal;
-        if !reveal.is_revealer(req.pid()) || !reveal.hides(name, parent.0) {
-            return None;
+    /// The reply to `mkdir`, `mknod` or `symlink` of the replay: the item exists already.
+    fn revealed(&self, kind: FileType, name: &OsStr, parent: INodeNo, reply: ReplyEntry) {
+        match self.revealed_node(kind, name, parent) {
+            Err(e) => reply.error(e),
+            Ok(node) => reply.entry(&self.ttl(&node), &self.attr(&node), fuser::Generation(0)),
         }
-        let node = self.store().lookup(name, parent.0).ok()??;
-        reveal.shown(Some(Known::of(&node)), name, parent.0);
-        self.visible(node)
+    }
+
+    /// The hidden item that the replay creates. Any other name fails: Drive does not change.
+    fn revealed_node(&self, kind: FileType, name: &OsStr, parent: INodeNo) -> Result<Node, Errno> {
+        let name = name.to_str().ok_or(Errno::ENOENT)?;
+        let reveal = &self.shared.reveal;
+        if !reveal.hides(name, parent.0) {
+            return Err(Errno::EEXIST);
+        }
+        let found = self.store().lookup(name, parent.0).eio()?;
+        let node = found.and_then(|n| self.visible(n)).ok_or(Errno::ENOENT)?;
+        // The kernel refuses an item of another kind than the system call asked for.
+        if self.attr(&node).kind != kind {
+            return Err(Errno::EEXIST);
+        }
+        reveal.shown(Known::of(&node), name, parent.0);
+        Ok(node)
     }
 
     /// Resizes the local copy: through the open handle when there is one.
@@ -945,8 +962,8 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         _owner: fuser::Owner,
         reply: ReplyEntry,
     ) {
-        if let Some(node) = self.revealed(name, parent, req) {
-            return reply.entry(&self.ttl(&node), &self.attr(&node), fuser::Generation(0));
+        if self.shared.reveal.is_revealer(req.pid()) {
+            return self.revealed(FileType::Directory, name, parent, reply);
         }
         let created = self.writable().and_then(|()| {
             let name = name.to_str().ok_or(Errno::EINVAL)?;
@@ -975,8 +992,8 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         _owner: fuser::Owner,
         reply: ReplyEntry,
     ) {
-        if let Some(node) = self.revealed(name, parent, req) {
-            return reply.entry(&self.ttl(&node), &self.attr(&node), fuser::Generation(0));
+        if self.shared.reveal.is_revealer(req.pid()) {
+            return self.revealed(FileType::RegularFile, name, parent, reply);
         }
         reply.error(Errno::EPERM);
     }
@@ -1192,8 +1209,8 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         _owner: Option<fuser::Owner>,
         reply: ReplyEmpty,
     ) {
-        if self.replayed_move(name, newname, newparent, parent, req) {
-            return reply.ok();
+        if self.shared.reveal.is_revealer(req.pid()) {
+            return reply_empty(reply, self.replayed_move(name, newname, newparent, parent));
         }
         let renamed = self.do_rename(flags, name, newname, newparent, parent);
         if renamed.is_ok() {
@@ -1302,8 +1319,8 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         _owner: fuser::Owner,
         reply: ReplyEntry,
     ) {
-        if let Some(node) = self.revealed(link_name, parent, req) {
-            return reply.entry(&self.ttl(&node), &self.attr(&node), fuser::Generation(0));
+        if self.shared.reveal.is_revealer(req.pid()) {
+            return self.revealed(FileType::Symlink, link_name, parent, reply);
         }
         // Drive shortcuts point to items, not paths.
         reply.error(Errno::EPERM);

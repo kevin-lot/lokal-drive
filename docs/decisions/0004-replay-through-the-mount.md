@@ -58,16 +58,25 @@ After each change from Drive, the daemon compares the names of each changed fold
 1. Before the kernel invalidations, the filesystem hides each new name. A cached entry would
    stop the system call.
 2. The filesystem keeps each old name as a ghost. Only the replay sees a ghost.
-3. One thread makes the system calls, one pass at a time. A path goes through the new names of
-   its folders. Thus a new or moved folder comes before its content. A removed folder comes
-   after its content.
-4. The thread opens the root of the mount, and checks that it is still this FUSE filesystem.
+3. One thread makes the system calls. The plan and its replay are one pass, and one pass runs
+   at a time. Thus a plan sees the names of the pass before it.
+4. The order of the system calls follows these rules:
+   - A path goes through the new names of its folders. Thus a new or moved folder comes before
+     the paths under it.
+   - A name must be free before a change takes it. For example, `a.txt` becomes `a.txt~` before
+     a new `a.txt` comes.
+   - A removed folder comes after the items that leave it.
+   - When the rules make a cycle, the creations and the moves come first, and the removals last.
+5. The thread opens the root of the mount, and checks that it is still this FUSE filesystem.
    All the system calls start from this root. After an unmount, the path leads to the disk under
    it, and the replay must not write there.
-5. The filesystem knows this thread by its ID: FUSE gives the thread ID in each request.
-6. To this thread, the filesystem answers with the item that exists. It changes nothing on Drive.
-7. After each system call, the name is no longer hidden, and the ghost goes away. This is also
+6. The filesystem knows this thread by its ID: FUSE gives the thread ID in each request.
+7. To this thread, the filesystem answers with the item that exists. A request of this thread
+   never changes Drive. A name that is not hidden and not a ghost gives an error.
+8. After each system call, the name is no longer hidden, and the ghost goes away. This is also
    true after a failure.
+9. Before the unmount, the daemon stops the replay and waits for the pass. An open pass keeps the
+   mount busy.
 
 ## Other options
 
@@ -86,5 +95,6 @@ After each change from Drive, the daemon compares the names of each changed fold
   reload.
 - A new request handler that changes names must check `Reveal::is_revealer` first. The replay
   must not change Drive.
-- The tests use inotify: `a_new_remote_folder_wakes_the_folder_watchers`,
-  `a_remote_removal_wakes_the_folder_watchers` and `a_remote_rename_wakes_the_folder_watchers`.
+- The tests of the mount use inotify (`mount_tests.rs`). They cover the creations, the moves,
+  the removals, a replaced name, a renamed folder, the read-only mount and the unmount. The unit
+  tests of `reveal.rs` cover the order of the system calls.

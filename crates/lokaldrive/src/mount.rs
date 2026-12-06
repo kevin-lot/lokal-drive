@@ -287,6 +287,7 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
             .as_ref()
             .map(|uploader| spawn_uploader(invalidator.clone(), notifier.clone(), uploader)),
     );
+    let replay = invalidator.clone();
     // In its own task so that a long full resync never delays shutdown.
     let sync_task = tokio::spawn(sync_loop(SyncLoop {
         changed: parts.changed,
@@ -316,6 +317,8 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
     for task in &tasks {
         task.abort();
     }
+    // An abort does not stop a replay that runs, and the replay keeps the mount busy.
+    tokio::task::spawn_blocking(move || replay.stop()).await?;
     if ejected {
         // Unmounted from outside (the file manager's eject button): stop for good, with
         // success, so that systemd does not mount it again behind the user's back.
