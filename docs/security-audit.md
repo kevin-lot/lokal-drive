@@ -41,7 +41,7 @@ machine, the network.
   saves its cache right after the install of the tools (`cache_save_post` is `false`), before
   the later steps run. The code of the crates cannot get into a cache that the CI or the
   `sign` job restores.
-- **`GH_AW_CI_TRIGGER_TOKEN`**: only the step "Process Safe Outputs" of the separate job gets
+- **The token of the dependency agent**: only the step "Process Safe Outputs" of the separate job gets
   it, never the agent job (lock file, line 2451).
 - **Secrets in the history**: 102 commits, all branches, searched for the formats of GitHub,
   Google, Anthropic, AWS and Slack tokens, private keys, and values given to
@@ -71,11 +71,9 @@ machine, the network.
    no file pinned their checksums. `mise.lock` now pins the version, URL and SHA-256 of the 4
    tools of mise.toml for linux-x64 (Rust: rustup checks its own manifest), and the dependency
    agent refreshes it.
-4. **`GH_AW_CI_TRIGGER_TOKEN`, before you make it** (info). A personal token of the admin can
-   bypass the rulesets of `main`. GAW uses it only to push an empty commit to the branch of its
-   pull request, and the agent never sees it. Make it fine-grained: this repository only, with
-   *Contents: Read and write* only. Without it, start the CI of the agent's pull requests by
-   hand.
+4. **The token of the dependency agent** (info). GAW uses it only to push an empty commit to
+   the branch of its pull request. The agent never sees it. Its scope is in the maintainer
+   notes, which are not public.
 
 5. **The signing key goes into a container pinned by tag** (low, fixed in 21cf6ed). `mise-tasks/repo`
    signs the repositories in a container built `FROM docker.io/library/debian:stable`, and

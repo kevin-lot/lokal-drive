@@ -6,12 +6,12 @@
 `mise-tasks/`. The CI runs the same tasks.
 
 ```bash
-mise install            # Rust, actionlint, cargo-audit, osv-scanner, shellcheck, shfmt
-mise run check          # workflows, shell, format, order, clippy, tests
-mise run test-fuse      # real FUSE mounts and the full daemon (needs fuse3, dbus)
+mise install            # Rust, actionlint, cargo-audit, osv-scanner, shellcheck, shfmt, zizmor
 mise run audit          # the RustSec and OSV advisories of the crates in Cargo.lock
-mise run package rpm    # or deb: the packages, built in a container (packaging/out)
+mise run check          # workflows, shell, format, order, clippy, tests
 mise run install        # install the last packages and restart the service (sudo)
+mise run package rpm    # or deb: the packages, built in a container (packaging/out)
+mise run test-fuse      # real FUSE mounts and the full daemon (needs fuse3, dbus)
 mise run test-install   # in a container: install the packages as root and examine them
 ```
 
@@ -39,7 +39,7 @@ downloads and the compiled crates. These variables change the build:
 | `DEBIAN=13` | Builds the deb packages on this Debian release. Its tag is not pinned: use it only for a test. |
 | `FEDORA=45` | Builds the RPMs of this Fedora release only. It must be in `FEDORA_RELEASES`. |
 | `FEDORA_RELEASES` | The Fedora releases that get RPMs. It comes from `mise.toml`. |
-| `PACKAGE_CACHE=dir` | Keeps the Cargo cache in `dir/<format>`, not in a volume. |
+| `PACKAGE_CACHE=dir` | Keeps the Cargo cache in `dir/deb` or `dir/rpm-<release>`, not in a volume. |
 
 ## From source
 
