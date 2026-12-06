@@ -1,7 +1,7 @@
 //! `lokaldrive mount`: the daemon.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -161,6 +161,7 @@ impl Parts {
             changed: Arc::clone(&self.changed),
             keeper: Arc::clone(&self.keeper),
             mount_point: mount_point.to_owned(),
+            mounted: AtomicBool::new(false),
             quota: Arc::clone(&self.quota),
             remote: Arc::clone(&self.remote),
             settings,
@@ -241,11 +242,10 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
     let writable = !config.read_only;
 
     let bus = claim_bus_name().await?;
-    prepare_mount_point(&mount_point)?;
-    // The mount table and the file managers give the real path: the signals and checks use it.
+    // The mount table and the file managers give the real path: the checks and signals use it.
     let typed_mount_point = mount_point;
-    let mount_point = std::fs::canonicalize(&typed_mount_point)
-        .with_context(|| format!("cannot resolve {}", typed_mount_point.display()))?;
+    let mount_point = config::real_path(&typed_mount_point);
+    prepare_mount_point(&mount_point)?;
     let remote = Arc::new(client);
     let store = open_state(&remote).await?;
     let parts = Parts::new(&config, remote, store)?;
@@ -261,11 +261,14 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
         uploader: parts.uploader.clone(),
         writable,
     });
+    // Before the mount: the file managers can act on the folder as soon as they see it.
+    let api = parts.serve(&bus, &mount_point, settings).await?;
+
     let fs = parts.filesystem(&mount_point, thumbnail_max_bytes, writable)?;
     let invalidator = fs.invalidator();
     let session = mount(fs, &mount_point, writable)?;
-    // After the mount: a client that reads the status then sees the files.
-    let api = parts.serve(&bus, &mount_point, settings).await?;
+    // A client that reads the status then sees the files.
+    api.get().await.mounted.store(true, Ordering::Release);
     let notifier = session.notifier();
     systemd(&[
         sd_notify::NotifyState::Ready,

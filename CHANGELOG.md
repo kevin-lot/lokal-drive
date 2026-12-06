@@ -18,6 +18,12 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 - The window, the tray icon and the notifications show a change at once. They do not ask the
   daemon every few seconds any more.
 
+### Fixed
+
+- A folder behind a symbolic link stays mounted. Before, the daemon stopped about 2 seconds
+  after the mount.
+- The preferences refuse a new folder inside the Drive folder, also through a symbolic link.
+
 ## [0.2.5] - 2026-12-06
 
 ### Changed

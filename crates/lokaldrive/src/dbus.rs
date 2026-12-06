@@ -2,6 +2,7 @@
 //! The CLI, the window and the file manager extensions use it. None changes the state directly.
 
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -29,6 +30,8 @@ pub struct Api {
     pub keeper: Arc<PinKeeper<DriveClient>>,
     /// The real path, without symbolic links: the mount table and the signals use it.
     pub mount_point: PathBuf,
+    /// Set after the mount. Before it, `Status` fails: a client would see an empty folder.
+    pub mounted: AtomicBool,
     pub quota: Arc<Mutex<Option<lokaldrive_core::remote::Quota>>>,
     /// For the trash, which the sync engine does not handle.
     pub remote: Arc<DriveClient>,
@@ -227,6 +230,11 @@ impl Api {
 
     /// Current state of the daemon, as JSON (see `Status`).
     fn status(&self) -> fdo::Result<String> {
+        if !self.mounted.load(Ordering::Acquire) {
+            return Err(fdo::Error::Failed(
+                "the folder is not mounted yet".to_owned(),
+            ));
+        }
         self.status_json().map_err(failed)
     }
 

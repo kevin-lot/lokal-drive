@@ -192,10 +192,15 @@ mod tests {
     async fn the_daemon_mounts_answers_and_stops_cleanly() {
         let google = fake_google().await;
         let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let mount_point: PathBuf = dir.path().join("Drive");
+        let real_dir = std::fs::canonicalize(dir.path()).unwrap();
+        let home = real_dir.join("home");
+        let mount_point: PathBuf = real_dir.join("Drive");
         std::fs::create_dir_all(home.join("config/lokaldrive")).unwrap();
         std::fs::create_dir(&mount_point).unwrap();
+        // The daemon gets the folder through a symbolic link, and works with its real path.
+        let link = real_dir.join("link");
+        std::os::unix::fs::symlink(&real_dir, &link).unwrap();
+        let typed_mount_point = link.join("Drive");
         // No keyring on the private bus: the login is read from the file.
         std::fs::write(
             home.join("config/lokaldrive/credentials.json"),
@@ -210,7 +215,7 @@ mod tests {
         let mut signals = daemon_signals(&address).await;
         let daemon = lokaldrive(&address, &google_url, &home)
             .arg("mount")
-            .arg(&mount_point)
+            .arg(&typed_mount_point)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -229,7 +234,7 @@ mod tests {
             let content = std::fs::read_to_string(mount_point.join("hello.txt")).unwrap();
             assert_eq!(content, "hello");
 
-            // The D-Bus interface answers.
+            // The D-Bus interface answers, with the real path.
             let status = run(
                 lokaldrive(&address, &google_url, &home).arg("status"),
                 Duration::from_secs(20),
@@ -238,11 +243,12 @@ mod tests {
             let shown = text(&status);
             assert!(shown.contains(&*mount_point.to_string_lossy()), "{shown}");
 
-            // A change sends the path of the file and the new status, without a request.
+            // A change sends the real path of the file and the new status, without a request.
+            // The path through the link works too.
             let pin = run(
                 lokaldrive(&address, &google_url, &home)
                     .arg("pin")
-                    .arg(mount_point.join("hello.txt")),
+                    .arg(typed_mount_point.join("hello.txt")),
                 Duration::from_secs(20),
             );
             assert!(pin.status.success(), "{}", text(&pin));

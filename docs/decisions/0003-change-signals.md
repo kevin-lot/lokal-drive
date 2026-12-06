@@ -40,8 +40,9 @@ These parts wake the events task:
 - the preferences;
 - `Connectivity`, when the network goes or comes back.
 
-The daemon serves its D-Bus interface after the mount. Thus a client that reads the status
-also sees the files. The task starts after the mount too. It sends `StatusChanged` at once:
+The daemon serves its D-Bus interface before the mount. Thus the file managers can act on
+the folder as soon as they see it. `Status` fails until the mount: a client that reads the
+status then also sees the files. The events task starts after the mount. It sends `StatusChanged` at once:
 this signal tells that the folder is ready.
 
 After a wake-up, the task waits 500 ms. Thus it sends one signal for many changes, for example
