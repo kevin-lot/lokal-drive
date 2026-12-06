@@ -11,6 +11,8 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-06
+
 ### Changed
 
 - Nautilus and Nemo show a new state of a file at once: kept, downloaded or online only.
