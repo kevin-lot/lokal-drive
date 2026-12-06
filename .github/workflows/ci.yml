@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   # The RustSec and OSV advisories of Cargo.lock (mise run audit). A new advisory makes the CI
-  # red: update the crate, or accept the advisory (docs/maintainer.md).
+  # red: update the crate, or accept the advisory.
   audit:
     runs-on: ubuntu-latest
     steps:

@@ -2,7 +2,7 @@
 # Loaded by mise-tasks/package and mise-tasks/sign-repos: builds the images of this folder.
 
 # The base images, pinned by digest, with its date: a tag can move, a digest cannot.
-# The signing key goes into the Debian image. To update them: docs/maintainer.md.
+# The signing key goes into the Debian image.
 debian_image=docker.io/library/debian:stable@sha256:a32b8984739287d78c4783b0825bdaaad187d157b16a98e0c0c5e5f2675d81fa # 2026-11-23
 declare -A fedora_image=(
   [44]=registry.fedoraproject.org/fedora:44@sha256:d317f1db22b7782036867979e7333f58c81d46a3d9a5ca8e07812118b3373709 # 2026-12-03

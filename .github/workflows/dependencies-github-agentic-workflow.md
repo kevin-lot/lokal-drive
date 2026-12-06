@@ -3,8 +3,7 @@
 # effort): the compatible versions, then the major versions one at a time, then the security
 # fixes. One pull request (branch deps/github-agentic-workflow). The agent can only read: a
 # separate job writes the pull request, after a check for threats.
-# Compile with `gh aw compile dependencies-github-agentic-workflow` (docs/maintainer.md,
-# "Change the GAW agent").
+# Compile with `gh aw compile dependencies-github-agentic-workflow`.
 checkout:
   # The branch of the open pull request, to add commits to it.
   fetch: ["*"]

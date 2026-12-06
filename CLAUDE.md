@@ -1,7 +1,7 @@
 # Lokal Drive: notes for Claude
 
-The commands are in docs/manual.md (install, use), CONTRIBUTING.md (tasks, release) and
-docs/maintainer.md (state of the repository, maintainer tasks). Do not copy them here.
+The commands are in docs/manual.md (install, use) and in `.memory/`: contributing.md (tasks,
+release) and maintainer.md (state of the repository, maintainer tasks). Do not copy them here.
 
 The design is in PLAN.md, in French. This file is local only, not in git. Do not link to it
 from tracked files.

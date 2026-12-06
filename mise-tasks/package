@@ -2,7 +2,7 @@
 #MISE description="Build the rpm or deb packages in a container (podman or docker)"
 #USAGE arg "<format>" help="rpm (Fedora) or deb (Debian, Ubuntu)" { choices "deb" "rpm"; }
 # Builds the packages in containers (packaging/container), into packaging/out.
-# The images and a Cargo volume stay, so the next build is fast. Variables: CONTRIBUTING.md.
+# The images and a Cargo volume stay, so the next build is fast.
 set -o errexit -o nounset -o pipefail
 
 cd "$(dirname "$0")/.."
