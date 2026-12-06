@@ -319,8 +319,8 @@ impl<R: RemoteDrive> LokalFs<R> {
             (true, false) => return Err(Errno::ENOTDIR),
             _ => {}
         }
-        if directory && !self.store().children(node.inode).eio()?.is_empty() {
-            return Err(Errno::ENOTEMPTY);
+        if directory {
+            self.ensure_empty(node.inode)?;
         }
         self.store().delete_local(node.inode).errno()?;
         // Open descriptors keep working: the unlink only removes the name.
@@ -373,24 +373,11 @@ impl<R: RemoteDrive> LokalFs<R> {
                     self.shared.downloads.drop_blobs(&[dst.inode]);
                 }
                 (NodeKind::Directory, NodeKind::Directory) => {
-                    if !self.store().children(dst.inode).eio()?.is_empty() {
-                        return Err(Errno::ENOTEMPTY);
-                    }
-                    let mut store = self.store();
-                    store.delete_local(dst.inode).errno()?;
-                    store
-                        .rename_local(src.inode, newname, newparent.0)
-                        .errno()?;
+                    self.replace_entry(&dst, newname, newparent, &src)?;
                 }
                 (NodeKind::Directory, _) => return Err(Errno::ENOTDIR),
                 (_, NodeKind::Directory) => return Err(Errno::EISDIR),
-                _ => {
-                    let mut store = self.store();
-                    store.delete_local(dst.inode).errno()?;
-                    store
-                        .rename_local(src.inode, newname, newparent.0)
-                        .errno()?;
-                }
+                _ => self.replace_entry(&dst, newname, newparent, &src)?,
             },
         }
         self.local_changed(src.inode);
@@ -407,6 +394,14 @@ impl<R: RemoteDrive> LokalFs<R> {
             .errno()?;
         self.local_changed(node.inode);
         Ok(())
+    }
+
+    /// `ENOTEMPTY` when the folder `inode` has children.
+    fn ensure_empty(&self, inode: Inode) -> Result<(), Errno> {
+        if self.store().children(inode).eio()?.is_empty() {
+            return Ok(());
+        }
+        Err(Errno::ENOTEMPTY)
     }
 
     fn local_changed(&self, inode: Inode) {
@@ -511,6 +506,22 @@ impl<R: RemoteDrive> LokalFs<R> {
         let fh = self.next_fh.fetch_add(1, Ordering::Relaxed);
         self.handles().insert(fh, Arc::new(file));
         fh
+    }
+
+    /// Moves `src` over `dst`, which goes away first. A folder replaces only an empty folder.
+    fn replace_entry(
+        &self,
+        dst: &Node,
+        newname: &str,
+        newparent: INodeNo,
+        src: &Node,
+    ) -> Result<(), Errno> {
+        if dst.kind == NodeKind::Directory {
+            self.ensure_empty(dst.inode)?;
+        }
+        let mut store = self.store();
+        store.delete_local(dst.inode).errno()?;
+        store.rename_local(src.inode, newname, newparent.0).errno()
     }
 
     /// Resizes the local copy: through the open handle when there is one.
