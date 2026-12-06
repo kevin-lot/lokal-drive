@@ -236,10 +236,11 @@ impl<R: RemoteDrive> LokalFs<R> {
                         let unchanged =
                             self.shared.served().insert(node.inode, key.clone()) == Some(key);
                         // The kernel may keep its pages when the content is the same.
-                        let mut flags = FopenFlags::empty();
-                        if unchanged {
-                            flags = FopenFlags::FOPEN_KEEP_CACHE;
-                        }
+                        let flags = if unchanged {
+                            FopenFlags::FOPEN_KEEP_CACHE
+                        } else {
+                            FopenFlags::empty()
+                        };
                         Ok((OpenFile::Local(file), flags))
                     }
                     Ok(Content::Downloading { file, transfer }) => {
@@ -249,7 +250,6 @@ impl<R: RemoteDrive> LokalFs<R> {
                                 ahead: Mutex::default(),
                                 file,
                                 node: node.clone(),
-                                size: node.size,
                                 transfer,
                             },
                             FopenFlags::empty(),
@@ -474,8 +474,8 @@ impl<R: RemoteDrive> LokalFs<R> {
         node: &Node,
         offset: u64,
         size: u32,
-        total: u64,
     ) -> io::Result<Vec<u8>> {
+        let total = node.size;
         let mut block = ahead.lock().unwrap_or_else(PoisonError::into_inner);
         let covers = |(start, data): &(u64, Vec<u8>)| {
             let block_end = *start + data.len() as u64;
@@ -800,11 +800,7 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         });
         match opened {
             Err(e) => reply.error(e),
-            Ok((file, flags)) => {
-                let fh = self.next_fh.fetch_add(1, Ordering::Relaxed);
-                self.handles().insert(fh, Arc::new(file));
-                reply.opened(FileHandle(fh), flags);
-            }
+            Ok((file, flags)) => reply.opened(FileHandle(self.register(file)), flags),
         }
     }
 
@@ -828,22 +824,22 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
                 ahead,
                 file,
                 node,
-                size: total,
                 transfer,
             } => {
-                let end = offset.saturating_add(u64::from(size)).min(*total);
+                let total = node.size;
+                let end = offset.saturating_add(u64::from(size)).min(total);
                 let downloaded = Downloads::<R>::downloaded(transfer);
                 match downloaded {
                     // Far ahead of the download (a seek): fetch that block directly, or wait
                     // for the download when that fails.
-                    Some(done) if offset > done.saturating_add(AHEAD_THRESHOLD) => self
-                        .read_ahead(ahead, node, offset, size, *total)
-                        .or_else(|e| {
+                    Some(done) if offset > done.saturating_add(AHEAD_THRESHOLD) => {
+                        self.read_ahead(ahead, node, offset, size).or_else(|e| {
                             tracing::debug!("direct read failed, waiting for the download: {e}");
                             transfer
                                 .wait_until(end)
                                 .and_then(|()| read_at(file, offset, size))
-                        }),
+                        })
+                    }
                     // Blocks this FUSE worker only, until the requested range has arrived.
                     _ => transfer
                         .wait_until(end)
@@ -1146,7 +1142,6 @@ enum OpenFile {
         ahead: Mutex<Option<(u64, Vec<u8>)>>,
         file: File,
         node: Node,
-        size: u64,
         transfer: Reader,
     },
     Local(File),
