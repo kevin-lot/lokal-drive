@@ -626,10 +626,7 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
             Some(OpenFile::Writable { file, .. }) => file.sync_data().errno(),
             _ => Ok(()),
         };
-        match synced {
-            Err(e) => reply.error(e),
-            Ok(()) => reply.ok(),
-        }
+        reply_empty(reply, synced);
     }
 
     fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
@@ -963,17 +960,14 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         _owner: Option<fuser::Owner>,
         reply: ReplyEmpty,
     ) {
-        match self.do_rename(flags, name, newname, newparent, parent) {
-            Err(e) => reply.error(e),
-            Ok(()) => reply.ok(),
-        }
+        reply_empty(
+            reply,
+            self.do_rename(flags, name, newname, newparent, parent),
+        );
     }
 
     fn rmdir(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
-        match self.do_remove(true, name, parent) {
-            Err(e) => reply.error(e),
-            Ok(()) => reply.ok(),
-        }
+        reply_empty(reply, self.do_remove(true, name, parent));
     }
 
     fn setattr(
@@ -1084,10 +1078,7 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
     }
 
     fn unlink(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
-        match self.do_remove(false, name, parent) {
-            Err(e) => reply.error(e),
-            Ok(()) => reply.ok(),
-        }
+        reply_empty(reply, self.do_remove(false, name, parent));
     }
 
     fn write(
@@ -1266,6 +1257,13 @@ fn relative_path(from: &[String], to: &[String]) -> String {
         return ".".to_owned();
     }
     parts.join("/")
+}
+
+fn reply_empty(reply: ReplyEmpty, result: Result<(), Errno>) {
+    match result {
+        Err(e) => reply.error(e),
+        Ok(()) => reply.ok(),
+    }
 }
 
 /// Answers an xattr request with `value`, following the size-probe protocol.
