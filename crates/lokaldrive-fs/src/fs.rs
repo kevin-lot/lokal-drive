@@ -175,135 +175,6 @@ impl<R: RemoteDrive> LokalFs<R> {
         }
     }
 
-    /// Visible children with their directory offsets. An offset comes from the inode of the child.
-    /// So a listing that continues after changes does not repeat or skip the unchanged entries.
-    fn entries(&self, dir: INodeNo) -> Result<Vec<(u64, Node)>, Errno> {
-        let node = self.node(dir)?;
-        if node.kind != NodeKind::Directory {
-            return Err(Errno::ENOTDIR);
-        }
-        let parent_ino = node.parent_inode.unwrap_or(ROOT_INODE);
-        let parent = self
-            .node(INodeNo(parent_ino))
-            .unwrap_or_else(|_| node.clone());
-        let children = self.store().children(dir.0).eio()?;
-        let mut entries = vec![(1, node), (2, parent)];
-        entries.extend(
-            children
-                .into_iter()
-                .filter_map(|c| self.visible(c))
-                .map(|c| (c.inode + 2, c)),
-        );
-        Ok(entries)
-    }
-
-    fn entry_name(node: &Node, offset: u64) -> &str {
-        match offset {
-            1 => ".",
-            2 => "..",
-            _ => node.local_name.as_deref().unwrap_or_default(),
-        }
-    }
-
-    fn handles(&self) -> MutexGuard<'_, HashMap<u64, Arc<OpenFile>>> {
-        self.handles.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Relative path from a shortcut to its target, if the target is in My Drive.
-    fn link_target(&self, shortcut: &Node) -> Option<String> {
-        let store = self.store();
-        let target = store
-            .get_by_file_id(shortcut.shortcut_target.as_deref()?)
-            .ok()??;
-        let to = store.path_of(target.inode).ok()??;
-        let from = store.path_of(shortcut.parent_inode?).ok()??;
-        Some(relative_path(&from, &to))
-    }
-
-    /// A visible node (shortcuts only when their target is in the visible tree).
-    fn node(&self, ino: INodeNo) -> Result<Node, Errno> {
-        let node = self.store().get(ino.0).eio()?;
-        node.and_then(|n| self.visible(n)).ok_or(Errno::ENOENT)
-    }
-
-    fn open_content(&self, node: &Node) -> Result<(OpenFile, FopenFlags), Errno> {
-        match node.kind {
-            NodeKind::Directory => Err(Errno::EISDIR),
-            NodeKind::File => {
-                let key = node.content_key().unwrap_or_default();
-                match self.shared.downloads.open(node) {
-                    Ok(Content::Local(file)) => {
-                        let unchanged =
-                            self.shared.served().insert(node.inode, key.clone()) == Some(key);
-                        // The kernel may keep its pages when the content is the same.
-                        let flags = if unchanged {
-                            FopenFlags::FOPEN_KEEP_CACHE
-                        } else {
-                            FopenFlags::empty()
-                        };
-                        Ok((OpenFile::Local(file), flags))
-                    }
-                    Ok(Content::Downloading { file, transfer }) => {
-                        self.shared.served().remove(&node.inode);
-                        Ok((
-                            OpenFile::Downloading {
-                                ahead: Mutex::default(),
-                                file,
-                                node: node.clone(),
-                                transfer,
-                            },
-                            FopenFlags::empty(),
-                        ))
-                    }
-                    Err(e) => {
-                        tracing::warn!(file = node.name, "cannot open: {e}");
-                        Err(Errno::EIO)
-                    }
-                }
-            }
-            NodeKind::GoogleDoc => Ok((
-                OpenFile::Memory(google_doc_content(&node.file_id)),
-                FopenFlags::FOPEN_KEEP_CACHE,
-            )),
-            // The kernel resolves symlinks itself and never opens them.
-            NodeKind::Shortcut => Err(Errno::ELOOP),
-        }
-    }
-
-    fn store(&self) -> MutexGuard<'_, Store> {
-        self.shared
-            .store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Modification and creation times; the root's are the mount time.
-    fn times(&self, node: &Node) -> (SystemTime, SystemTime) {
-        if node.inode == ROOT_INODE {
-            return (self.mounted_at, self.mounted_at);
-        }
-        (node.modified, node.created)
-    }
-
-    /// Shortcuts follow their target around: keep them only briefly in the kernel cache.
-    fn ttl(&self, node: &Node) -> Duration {
-        if node.kind == NodeKind::Shortcut {
-            return SHORTCUT_TTL.min(self.options.ttl);
-        }
-        self.options.ttl
-    }
-
-    /// Filters out shortcuts whose target is not reachable; a visible shortcut's size is the
-    /// length of its link, as for any symlink.
-    fn visible(&self, mut node: Node) -> Option<Node> {
-        if node.kind == NodeKind::Shortcut {
-            node.size = self.link_target(&node)?.len() as u64;
-        }
-        Some(node)
-    }
-}
-
-impl<R: RemoteDrive> LokalFs<R> {
     /// The visible child `name` of `parent`.
     fn child(&self, name: &OsStr, parent: INodeNo) -> Result<Node, Errno> {
         let name = name.to_str().ok_or(Errno::ENOENT)?;
@@ -404,9 +275,104 @@ impl<R: RemoteDrive> LokalFs<R> {
         Err(Errno::ENOTEMPTY)
     }
 
+    /// Visible children with their directory offsets. An offset comes from the inode of the child.
+    /// So a listing that continues after changes does not repeat or skip the unchanged entries.
+    fn entries(&self, dir: INodeNo) -> Result<Vec<(u64, Node)>, Errno> {
+        let node = self.node(dir)?;
+        if node.kind != NodeKind::Directory {
+            return Err(Errno::ENOTDIR);
+        }
+        let parent_ino = node.parent_inode.unwrap_or(ROOT_INODE);
+        let parent = self
+            .node(INodeNo(parent_ino))
+            .unwrap_or_else(|_| node.clone());
+        let children = self.store().children(dir.0).eio()?;
+        let mut entries = vec![(1, node), (2, parent)];
+        entries.extend(
+            children
+                .into_iter()
+                .filter_map(|c| self.visible(c))
+                .map(|c| (c.inode + 2, c)),
+        );
+        Ok(entries)
+    }
+
+    fn entry_name(node: &Node, offset: u64) -> &str {
+        match offset {
+            1 => ".",
+            2 => "..",
+            _ => node.local_name.as_deref().unwrap_or_default(),
+        }
+    }
+
+    fn handles(&self) -> MutexGuard<'_, HashMap<u64, Arc<OpenFile>>> {
+        self.handles.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Relative path from a shortcut to its target, if the target is in My Drive.
+    fn link_target(&self, shortcut: &Node) -> Option<String> {
+        let store = self.store();
+        let target = store
+            .get_by_file_id(shortcut.shortcut_target.as_deref()?)
+            .ok()??;
+        let to = store.path_of(target.inode).ok()??;
+        let from = store.path_of(shortcut.parent_inode?).ok()??;
+        Some(relative_path(&from, &to))
+    }
+
     fn local_changed(&self, inode: Inode) {
         self.shared.served().remove(&inode);
         self.hooks.local_change();
+    }
+
+    /// A visible node (shortcuts only when their target is in the visible tree).
+    fn node(&self, ino: INodeNo) -> Result<Node, Errno> {
+        let node = self.store().get(ino.0).eio()?;
+        node.and_then(|n| self.visible(n)).ok_or(Errno::ENOENT)
+    }
+
+    fn open_content(&self, node: &Node) -> Result<(OpenFile, FopenFlags), Errno> {
+        match node.kind {
+            NodeKind::Directory => Err(Errno::EISDIR),
+            NodeKind::File => {
+                let key = node.content_key().unwrap_or_default();
+                match self.shared.downloads.open(node) {
+                    Ok(Content::Local(file)) => {
+                        let unchanged =
+                            self.shared.served().insert(node.inode, key.clone()) == Some(key);
+                        // The kernel may keep its pages when the content is the same.
+                        let flags = if unchanged {
+                            FopenFlags::FOPEN_KEEP_CACHE
+                        } else {
+                            FopenFlags::empty()
+                        };
+                        Ok((OpenFile::Local(file), flags))
+                    }
+                    Ok(Content::Downloading { file, transfer }) => {
+                        self.shared.served().remove(&node.inode);
+                        Ok((
+                            OpenFile::Downloading {
+                                ahead: Mutex::default(),
+                                file,
+                                node: node.clone(),
+                                transfer,
+                            },
+                            FopenFlags::empty(),
+                        ))
+                    }
+                    Err(e) => {
+                        tracing::warn!(file = node.name, "cannot open: {e}");
+                        Err(Errno::EIO)
+                    }
+                }
+            }
+            NodeKind::GoogleDoc => Ok((
+                OpenFile::Memory(google_doc_content(&node.file_id)),
+                FopenFlags::FOPEN_KEEP_CACHE,
+            )),
+            // The kernel resolves symlinks itself and never opens them.
+            NodeKind::Shortcut => Err(Errno::ELOOP),
+        }
     }
 
     fn open_for_write(&self, node: &Node, truncate: bool) -> Result<OpenFile, Errno> {
@@ -569,6 +535,38 @@ impl<R: RemoteDrive> LokalFs<R> {
         };
         self.shared.downloads.settle_blocking(&inodes);
         Ok(())
+    }
+
+    fn store(&self) -> MutexGuard<'_, Store> {
+        self.shared
+            .store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Modification and creation times; the root's are the mount time.
+    fn times(&self, node: &Node) -> (SystemTime, SystemTime) {
+        if node.inode == ROOT_INODE {
+            return (self.mounted_at, self.mounted_at);
+        }
+        (node.modified, node.created)
+    }
+
+    /// Shortcuts follow their target around: keep them only briefly in the kernel cache.
+    fn ttl(&self, node: &Node) -> Duration {
+        if node.kind == NodeKind::Shortcut {
+            return SHORTCUT_TTL.min(self.options.ttl);
+        }
+        self.options.ttl
+    }
+
+    /// Filters out shortcuts whose target is not reachable; a visible shortcut's size is the
+    /// length of its link, as for any symlink.
+    fn visible(&self, mut node: Node) -> Option<Node> {
+        if node.kind == NodeKind::Shortcut {
+            node.size = self.link_target(&node)?.len() as u64;
+        }
+        Some(node)
     }
 
     fn writable(&self) -> Result<(), Errno> {
