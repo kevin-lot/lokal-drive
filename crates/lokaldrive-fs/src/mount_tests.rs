@@ -255,6 +255,36 @@ fn a_folder_with_only_hidden_shortcuts_is_empty() {
 
 #[test]
 #[ignore = "mounts a FUSE filesystem"]
+fn a_new_item_in_a_renamed_folder_wakes_the_folder_watchers() {
+    let drive = FakeDrive::default();
+    let projets = drive.create_folder("Projets", ROOT_ID);
+    let m = Mounted::writable(drive);
+    assert_eq!(m.ls(""), ["Projets"]);
+    assert_eq!(m.ls("Projets"), Vec::<String>::new());
+    let inotify = Inotify::init(InitFlags::IN_NONBLOCK).unwrap();
+    for folder in ["", "Projets"] {
+        inotify
+            .add_watch(&m.path(folder), AddWatchFlags::IN_ALL_EVENTS)
+            .unwrap();
+    }
+
+    m.drive.rename(&projets, "Projects");
+    m.drive.create_file(b"new", "new.txt", &projets);
+    m.sync();
+    assert_eq!(m.ls(""), ["Projects"]);
+    assert_eq!(m.ls("Projects"), ["new.txt"]);
+    assert_eq!(
+        name_events(3, &inotify),
+        [
+            ("create", "new.txt".to_owned()),
+            ("moved_from", "Projets".to_owned()),
+            ("moved_to", "Projects".to_owned()),
+        ]
+    );
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
 fn a_new_remote_folder_wakes_the_folder_watchers() {
     // Nautilus and Nemo add an item to an open folder only on an inotify event.
     let drive = FakeDrive::default();

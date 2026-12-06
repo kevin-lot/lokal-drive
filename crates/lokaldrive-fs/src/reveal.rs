@@ -32,6 +32,18 @@ pub(crate) enum Change {
     Remove { from: Place, known: Known },
 }
 
+impl Change {
+    /// The order of the replay. A path goes through the new names of its folders, thus a folder
+    /// comes before its content. A removed folder comes after its content.
+    #[must_use]
+    pub(crate) fn rank(&self) -> (u8, usize) {
+        match self {
+            Change::Create { to, .. } | Change::Move { to, .. } => (0, depth(&to.path)),
+            Change::Remove { from, .. } => (1, usize::MAX - depth(&from.path)),
+        }
+    }
+}
+
 /// A name as the kernel knows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Known {
@@ -125,8 +137,14 @@ impl Reveal {
 
     /// The kernel knows `name` in `parent`. Only kept for a folder that the kernel listed.
     pub(crate) fn learn(&self, known: Known, name: &str, parent: Inode) {
-        if let Some(listing) = self.state().known.get_mut(&parent) {
-            listing.names.insert(name.to_owned(), known);
+        let mut state = self.state();
+        let names = match state.known.get_mut(&parent) {
+            None => return,
+            Some(listing) => &mut listing.names,
+        };
+        // Lookups come in bursts: most of them find the same item.
+        if names.get(name) != Some(&known) {
+            names.insert(name.to_owned(), known);
         }
     }
 
@@ -252,6 +270,10 @@ impl State {
             .or_default()
             .insert(to.name.clone());
     }
+}
+
+fn depth(path: &Path) -> usize {
+    path.components().count()
 }
 
 /// The root of the mount, only while it is this FUSE filesystem. After an unmount, the path

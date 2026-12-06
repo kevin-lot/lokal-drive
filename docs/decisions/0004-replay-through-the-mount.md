@@ -58,8 +58,9 @@ After each change from Drive, the daemon compares the names of each changed fold
 1. Before the kernel invalidations, the filesystem hides each new name. A cached entry would
    stop the system call.
 2. The filesystem keeps each old name as a ghost. Only the replay sees a ghost.
-3. One thread makes the system calls, one pass at a time. The new items come first: a move can
-   go into a new folder.
+3. One thread makes the system calls, one pass at a time. A path goes through the new names of
+   its folders. Thus a new or moved folder comes before its content. A removed folder comes
+   after its content.
 4. The thread opens the root of the mount, and checks that it is still this FUSE filesystem.
    All the system calls start from this root. After an unmount, the path leads to the disk under
    it, and the replay must not write there.

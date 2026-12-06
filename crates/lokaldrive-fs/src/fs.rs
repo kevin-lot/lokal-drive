@@ -171,7 +171,6 @@ impl<R: RemoteDrive> Invalidator<R> {
                 }
             }
         }
-        // The new folders first: a move can go into one of them.
         let mut changes = Vec::new();
         for (name, folder, item) in added {
             if moved.contains(&item.node.inode) {
@@ -185,6 +184,7 @@ impl<R: RemoteDrive> Invalidator<R> {
             }
         }
         changes.extend(departures);
+        changes.sort_by_key(Change::rank);
         changes
     }
 

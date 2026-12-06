@@ -652,7 +652,12 @@ fn spawn_uploader(
 ) -> tokio::task::AbortHandle {
     tokio::spawn(Arc::clone(uploader).run(
         // Conflict copies renamed local files: the kernel must forget the old names.
-        move |outcome| invalidator.apply(&notifier, &outcome),
+        // The replay waits for FUSE: it must not block a worker of the runtime.
+        move |outcome| {
+            let invalidator = invalidator.clone();
+            let notifier = notifier.clone();
+            tokio::task::spawn_blocking(move || invalidator.apply(&notifier, &outcome));
+        },
     ))
     .abort_handle()
 }
