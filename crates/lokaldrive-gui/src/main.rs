@@ -223,12 +223,13 @@ fn main() -> glib::ExitCode {
     app.run()
 }
 
-/// The daemon's next status, from its signals. Says meanwhile when it stops. `None` once the
-/// window is closed or the bus is gone.
-async fn next_status(events: &mut Events, ui: &Ui) -> Option<Status> {
+/// The daemon's next status, from its signals. Says meanwhile when it stops, and gives each
+/// event to the tree. `None` once the window is closed or the bus is gone.
+async fn next_status(events: &mut Events, tree: &mut tree::Follower, ui: &Ui) -> Option<Status> {
     loop {
         let event = events.next().await?;
         ui.window.root()?; // closed
+        tree.follow(&event);
         match event {
             Event::Failed | Event::States(_) => {}
             Event::Running(false) => show_stopped(ui),
@@ -303,7 +304,7 @@ async fn start(ui: Ui) {
     // The tree is rebuilt when the folder moves (preferences, then a restart).
     let drive = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let mut mount = PathBuf::from(&status.mount_point);
-    let mut tree = tree::view(&daemon, &mount, &ui.toasts);
+    let (mut tree, mut follower) = tree::view(&daemon, &mount, &ui.toasts);
     drive.append(&tree);
     // Pages in the order of the sidebar.
     add_page("folder-remote-symbolic", "drive", "Drive", &ui, &drive);
@@ -346,14 +347,14 @@ async fn start(ui: Ui) {
         if Path::new(&status.mount_point) != mount {
             mount = PathBuf::from(&status.mount_point);
             drive.remove(&tree);
-            tree = tree::view(&daemon, &mount, &ui.toasts);
+            (tree, follower) = tree::view(&daemon, &mount, &ui.toasts);
             drive.append(&tree);
             prefs.load().await;
         }
         show_status(&status, &ui);
         page.update(&status);
         ui.sidebar.set_badge(status.attention().count(), "status");
-        let next = match next_status(&mut events, &ui).await {
+        let next = match next_status(&mut events, &mut follower, &ui).await {
             None => return,
             Some(next) => next,
         };

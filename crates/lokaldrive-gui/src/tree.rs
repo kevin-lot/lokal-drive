@@ -19,6 +19,42 @@ const ATTRIBUTES: &str = "standard::name,standard::display-name,standard::symbol
 
 type Rows = Rc<Refresher>;
 
+/// Reads the rows again when the daemon signals a change of their file. The window gives it
+/// the events of its one subscription.
+#[derive(Default)]
+pub struct Follower {
+    /// A new daemon mounts after it takes its name: its first status says that it is ready.
+    restarted: bool,
+    rows: Weak<Refresher>,
+}
+
+impl Follower {
+    pub fn follow(&mut self, event: &Event) {
+        let rows = match self.rows.upgrade() {
+            None => return,
+            Some(rows) => rows,
+        };
+        if let Some(wanted) = self.wanted(event) {
+            rows.request(wanted);
+        }
+    }
+
+    /// The rows that `event` makes read again.
+    fn wanted(&mut self, event: &Event) -> Option<Wanted> {
+        match event {
+            Event::Failed => None,
+            // The folder is gone: each state too.
+            Event::Running(false) => Some(Wanted::All),
+            Event::Running(true) => {
+                self.restarted = true;
+                None
+            }
+            Event::States(paths) => Some(Wanted::Paths(paths.iter().cloned().collect())),
+            Event::Status(_) => std::mem::take(&mut self.restarted).then_some(Wanted::All),
+        }
+    }
+}
+
 /// One batch at a time: requests during a batch ask for one more batch, however many came.
 /// So a slow daemon does not get a pile of reads.
 #[derive(Default)]
@@ -45,29 +81,6 @@ impl Batches {
         }
         self.running.set(true);
         true
-    }
-}
-
-/// The rows that an event makes read again.
-#[derive(Default)]
-struct Follower {
-    /// A new daemon mounts after it takes its name: its first status says that it is ready.
-    restarted: bool,
-}
-
-impl Follower {
-    fn wanted(&mut self, event: Event) -> Option<Wanted> {
-        match event {
-            Event::Failed => None,
-            // The folder is gone: each state too.
-            Event::Running(false) => Some(Wanted::All),
-            Event::Running(true) => {
-                self.restarted = true;
-                None
-            }
-            Event::States(paths) => Some(Wanted::Paths(paths.into_iter().collect())),
-            Event::Status(_) => std::mem::take(&mut self.restarted).then_some(Wanted::All),
-        }
     }
 }
 
@@ -427,7 +440,8 @@ struct Watch {
 }
 
 /// Builds the tree of the folder mounted at `mount`.
-pub fn view(daemon: &Daemon, mount: &Path, toasts: &adw::ToastOverlay) -> gtk::Widget {
+/// The tree, and what reads its rows again after the events of the daemon.
+pub fn view(daemon: &Daemon, mount: &Path, toasts: &adw::ToastOverlay) -> (gtk::Widget, Follower) {
     let tree = gtk::TreeListModel::new(
         directory(&gio::File::for_path(mount)),
         false,
@@ -460,21 +474,6 @@ pub fn view(daemon: &Daemon, mount: &Path, toasts: &adw::ToastOverlay) -> gtk::W
         }
     ));
 
-    let mut events = daemon.events();
-    let shown_rows = Rc::downgrade(&rows);
-    let follow = glib::spawn_future_local(async move {
-        let mut follower = Follower::default();
-        while let Some(event) = events.next().await {
-            let rows = match shown_rows.upgrade() {
-                None => return,
-                Some(rows) => rows,
-            };
-            if let Some(wanted) = follower.wanted(event) {
-                rows.request(wanted);
-            }
-        }
-    });
-
     let list = gtk::ListView::builder()
         .model(&gtk::NoSelection::new(Some(tree)))
         .factory(&factory)
@@ -483,10 +482,13 @@ pub fn view(daemon: &Daemon, mount: &Path, toasts: &adw::ToastOverlay) -> gtk::W
     let view = gtk::ScrolledWindow::builder()
         .child(&list)
         .vexpand(true)
-        .build();
-    // A tree rebuilt for a new folder: the old one stops its D-Bus subscriptions at once.
-    view.connect_destroy(move |_| follow.abort());
-    view.upcast()
+        .build()
+        .upcast();
+    let follower = Follower {
+        restarted: false,
+        rows: Rc::downgrade(&rows),
+    };
+    (view, follower)
 }
 
 /// Folders first, then names in a case-insensitive order.
@@ -565,21 +567,21 @@ mod tests {
         let mut follower = Follower::default();
         let status = || Event::Status(Box::default());
         assert_eq!(
-            follower.wanted(status()),
+            follower.wanted(&status()),
             None,
             "a status alone changes no row"
         );
         assert_eq!(
-            follower.wanted(Event::Running(true)),
+            follower.wanted(&Event::Running(true)),
             None,
             "not mounted yet"
         );
-        assert_eq!(follower.wanted(status()), Some(Wanted::All));
-        assert_eq!(follower.wanted(status()), None, "only the first status");
-        assert_eq!(follower.wanted(Event::Running(false)), Some(Wanted::All));
+        assert_eq!(follower.wanted(&status()), Some(Wanted::All));
+        assert_eq!(follower.wanted(&status()), None, "only the first status");
+        assert_eq!(follower.wanted(&Event::Running(false)), Some(Wanted::All));
         let path = PathBuf::from("/home/u/Drive/a.txt");
         assert_eq!(
-            follower.wanted(Event::States(vec![path.clone()])),
+            follower.wanted(&Event::States(vec![path.clone()])),
             Some(Wanted::Paths(HashSet::from([path])))
         );
     }
