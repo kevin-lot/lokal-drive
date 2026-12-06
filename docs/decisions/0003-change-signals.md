@@ -40,8 +40,9 @@ These parts wake the events task:
 - the preferences;
 - `Connectivity`, when the network goes or comes back.
 
-The task starts after the mount. It sends `StatusChanged` at once: this signal tells that
-the folder is ready.
+The daemon serves its D-Bus interface after the mount. Thus a client that reads the status
+also sees the files. The task starts after the mount too. It sends `StatusChanged` at once:
+this signal tells that the folder is ready.
 
 After a wake-up, the task waits 500 ms. Thus it sends one signal for many changes, for example
 a pin of a large folder. Then it does these steps:
@@ -50,8 +51,20 @@ a pin of a large folder. Then it does these steps:
    files at most. Thus FUSE does not wait for a large batch.
 2. It sends `StatesChanged(paths)` with the absolute paths of the files whose state changed.
    One signal has 1000 paths at most.
-3. It sends `StatusChanged(status)` with the JSON of `Status`, if the status changed.
-4. It wakes the tray and the notifications (a `watch` channel).
+3. It asks for a read of the status. Each read scans the whole store. Thus the task reads the
+   status at most once in 2 seconds.
+
+When the read of the status is due, the task does these steps:
+
+1. It sends `StatusChanged(status)` with the JSON of `Status`, if the status changed.
+2. It wakes the tray and the notifications (a `watch` channel).
+
+The paths use the real path of the mount point, without symbolic links. The mount table and
+the file managers use this path. The methods of the daemon also accept the path of the config.
+The extension of the file managers keeps the real path of each file that it shows.
+
+The task keeps the last state that it sent for 100,000 files at most. After that, it forgets
+them. Then each file is sent once more.
 
 The first listing of the Drive comes before the mount. No client shows these files. Thus the
 daemon empties the journal before the events task starts.
@@ -97,7 +110,8 @@ daemon empties the journal before the events task starts.
 
 ## Consequences
 
-- A change of state shows after about 500 ms in the file managers and in the window.
+- A change of state shows after about 500 ms in the file managers and in the window. A change
+  of the status shows after 2 seconds at most.
 - Nothing polls the daemon. Only the text "2 min ago" of the window has a clock.
 - The paths of the changed files go on the session bus. Only the programs of the user see
   them. They can already read the folder.

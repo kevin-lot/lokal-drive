@@ -273,6 +273,13 @@ class Refresh(unittest.TestCase):
         self.bus.emit("StatesChanged", ["/drive/a.txt", "/drive/not-shown.txt"])
         self.assertEqual((a.invalidated, b.invalidated), (True, False))
 
+    def test_a_file_shown_through_a_symbolic_link_is_refreshed(self):
+        real = {"/home/u/Drive": "/var/home/u/Drive"}
+        with mock.patch.object(os.path, "realpath", lambda p: real.get(p, p)):
+            (a,) = self.show("/home/u/Drive/a.txt")
+        self.bus.emit("StatesChanged", ["/var/home/u/Drive/a.txt"])
+        self.assertTrue(a.invalidated)
+
     def test_a_new_daemon_refreshes_every_file_shown_once_it_is_ready(self):
         a, b = self.show("/drive/a.txt", "/drive/b.txt")
         outside = FakeFile("/home/u/c.txt")
@@ -296,7 +303,7 @@ class Refresh(unittest.TestCase):
         self.show("/drive/a.txt")
         del self.gi.shown["/drive/a.txt"]
         self.bus.emit("NameOwnerChanged", "org.lokaldrive.Daemon", ":1.1", "")
-        self.assertEqual(self.extension._shown, set())
+        self.assertEqual(self.extension._shown, {})
 
     def test_it_subscribes_to_the_daemon_and_to_its_restarts(self):
         self.assertEqual(
@@ -332,7 +339,7 @@ class Refresh(unittest.TestCase):
         self.show("/drive/a.txt", "/drive/b.txt")
         del self.gi.shown["/drive/a.txt"]
         self.show("/drive/c.txt")
-        self.assertEqual(self.extension._shown, {"/drive/b.txt", "/drive/c.txt"})
+        self.assertEqual(set(self.extension._shown), {"/drive/b.txt", "/drive/c.txt"})
 
 
 if __name__ == "__main__":

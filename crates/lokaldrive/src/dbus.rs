@@ -27,6 +27,7 @@ pub struct Api {
     /// Wakes the events task: the preferences change the status.
     pub changed: Arc<Notify>,
     pub keeper: Arc<PinKeeper<DriveClient>>,
+    /// The real path, without symbolic links: the mount table and the signals use it.
     pub mount_point: PathBuf,
     pub quota: Arc<Mutex<Option<lokaldrive_core::remote::Quota>>>,
     /// For the trash, which the sync engine does not handle.
@@ -44,16 +45,20 @@ impl Api {
         Ok(serde_json::to_string(&self.status_snapshot()?)?)
     }
 
-    /// Maps an absolute path inside the mount to its inode.
+    /// Maps an absolute path inside the mount to its inode. A client can give the path through
+    /// the mount point as the config writes it, for example through a symbolic link.
     fn resolve(&self, path: &str) -> fdo::Result<Inode> {
-        let relative = Path::new(path)
-            .strip_prefix(&self.mount_point)
-            .map_err(|_| {
-                fdo::Error::InvalidArgs(format!(
-                    "{path} is not inside {}",
-                    self.mount_point.display()
-                ))
-            })?;
+        let relative = inside_mount(
+            Path::new(path),
+            &self.mount_point,
+            &self.settings.mount_point,
+        )
+        .ok_or_else(|| {
+            fdo::Error::InvalidArgs(format!(
+                "{path} is not inside {}",
+                self.mount_point.display()
+            ))
+        })?;
         let mut components = Vec::new();
         for component in relative.components() {
             match component {
@@ -358,6 +363,13 @@ fn failed(error: impl std::fmt::Display) -> fdo::Error {
     fdo::Error::Failed(error.to_string())
 }
 
+/// The part of `path` under the mount: the real path of the mount, or the path in the config.
+fn inside_mount<'a>(path: &'a Path, real: &Path, typed: &Path) -> Option<&'a Path> {
+    path.strip_prefix(real)
+        .or_else(|_| path.strip_prefix(typed))
+        .ok()
+}
+
 fn unix_secs(time: SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -377,6 +389,15 @@ mod tests {
             explained(other).to_string(),
             "the Lokal Drive daemon is not running"
         );
+    }
+
+    #[test]
+    fn a_path_through_the_typed_mount_point_is_inside_the_mount() {
+        let (real, typed) = (Path::new("/var/home/u/Drive"), Path::new("/home/u/Drive"));
+        let inside = |path: &'static str| inside_mount(Path::new(path), real, typed);
+        assert_eq!(inside("/var/home/u/Drive/a.txt"), Some(Path::new("a.txt")));
+        assert_eq!(inside("/home/u/Drive/a.txt"), Some(Path::new("a.txt")));
+        assert_eq!(inside("/home/u/Other/a.txt"), None);
     }
 
     #[test]

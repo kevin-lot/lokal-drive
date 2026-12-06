@@ -106,9 +106,11 @@ impl<R: RemoteDrive> Uploader<R> {
             );
         }
         let mut kept = self.report.lock().unwrap_or_else(PoisonError::into_inner);
+        // A sent item changes the pending counts: a sent deletion writes no node.
         let shown = kept.conflicts != report.conflicts
             || kept.deletions_paused != report.deletions_paused
-            || kept.failures != report.failures;
+            || kept.failures != report.failures
+            || report.sent > 0;
         *kept = report;
         drop(kept);
         if shown {

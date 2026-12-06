@@ -242,6 +242,10 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
 
     let bus = claim_bus_name().await?;
     prepare_mount_point(&mount_point)?;
+    // The mount table and the file managers give the real path: the signals and checks use it.
+    let typed_mount_point = mount_point;
+    let mount_point = std::fs::canonicalize(&typed_mount_point)
+        .with_context(|| format!("cannot resolve {}", typed_mount_point.display()))?;
     let remote = Arc::new(client);
     let store = open_state(&remote).await?;
     let parts = Parts::new(&config, remote, store)?;
@@ -251,17 +255,17 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
     let settings = Arc::new(settings::Live {
         config_path,
         downloads: Arc::clone(&parts.downloads),
-        mount_point: mount_point.clone(),
+        mount_point: typed_mount_point.clone(),
         poll_interval_secs: Arc::clone(&poll_interval_secs),
         thumbnail_max_bytes: Arc::clone(&thumbnail_max_bytes),
         uploader: parts.uploader.clone(),
         writable,
     });
-    let api = parts.serve(&bus, &mount_point, settings).await?;
-
     let fs = parts.filesystem(&mount_point, thumbnail_max_bytes, writable)?;
     let invalidator = fs.invalidator();
     let session = mount(fs, &mount_point, writable)?;
+    // After the mount: a client that reads the status then sees the files.
+    let api = parts.serve(&bus, &mount_point, settings).await?;
     let notifier = session.notifier();
     systemd(&[
         sd_notify::NotifyState::Ready,

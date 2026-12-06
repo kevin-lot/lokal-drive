@@ -120,9 +120,11 @@ class LokalDriveExtension(
 ):
     def __init__(self):
         super().__init__()
-        # Paths whose state this extension gave, for a restart of the daemon.
-        self._shown = set()
+        # The paths whose state this extension gave, by real path: the daemon sends real paths.
+        self._shown = {}
         self._prune_at = PRUNE_AT
+        # The real path of each folder shown, without symbolic links.
+        self._real_folders = {}
         # A new daemon mounts after it takes its name: its first status says that it is ready.
         self._restarted = False
         # Subscribe before the first read of a state: no change can come between them.
@@ -219,31 +221,50 @@ class LokalDriveExtension(
             done,
         )
 
-    def _invalidate(self, paths):
-        """Makes the file manager read the state of `paths` again, if it shows them."""
-        for path in paths:
-            file = FileManager.FileInfo.lookup(Gio.File.new_for_path(path))
-            if file is None:
-                self._shown.discard(path)
-                continue
-            file.invalidate_extension_info()
+    def _forget(self, path, real):
+        paths = self._shown.get(real, set())
+        paths.discard(path)
+        if not paths:
+            self._shown.pop(real, None)
+
+    def _invalidate(self, real_paths):
+        """Makes the file manager read the state of `real_paths` again, by each path it shows."""
+        for real in real_paths:
+            for path in list(self._shown.get(real, ())):
+                file = FileManager.FileInfo.lookup(Gio.File.new_for_path(path))
+                if file is None:
+                    self._forget(path, real)
+                    continue
+                file.invalidate_extension_info()
 
     def _owner_changed(self, _bus, _sender, _path, _interface, _signal, parameters):
         _, _, owner = parameters.unpack()
+        # The folders under the mount point can change with the daemon.
+        self._real_folders.clear()
         if owner:
             self._restarted = True
             return
         # The daemon stopped: the folder is gone, each state too.
         self._invalidate(list(self._shown))
 
+    def _real(self, path):
+        """`path` without symbolic links: the daemon sends real paths."""
+        folder, name = os.path.split(path)
+        real = self._real_folders.get(folder)
+        if real is None:
+            real = os.path.realpath(folder)
+            self._real_folders[folder] = real
+        return os.path.join(real, name)
+
     def _remember(self, path):
-        self._shown.add(path)
+        self._shown.setdefault(self._real(path), set()).add(path)
         if len(self._shown) <= self._prune_at:
             return
-        forgotten = [
-            p for p in self._shown if FileManager.FileInfo.lookup(Gio.File.new_for_path(p)) is None
-        ]
-        self._shown.difference_update(forgotten)
+        for real, paths in list(self._shown.items()):
+            for shown in list(paths):
+                if FileManager.FileInfo.lookup(Gio.File.new_for_path(shown)) is None:
+                    self._forget(shown, real)
+        self._real_folders.clear()
         self._prune_at = max(PRUNE_AT, 2 * len(self._shown))
 
     def _states_changed(self, _bus, _sender, _path, _interface, _signal, parameters):

@@ -223,6 +223,24 @@ async fn a_pending_local_rename_wins_over_a_remote_one() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_sent_deletion_wakes_the_events_task() {
+    let f = fixture().await;
+    let docs = f.inode(&["Documents"]);
+    let inode = f.create(NodeKind::File, "gone.txt", docs);
+    f.write(b"gone", inode);
+    f.uploader.pass().await;
+    f.store.lock().unwrap().delete_local(inode).unwrap();
+    let woken = || f.changed.notified().now_or_never().is_some();
+    let _ = woken();
+
+    f.uploader.pass().await;
+    assert_eq!(f.pending().deletions, 0);
+    assert!(woken(), "the count of pending deletions changed");
+    f.uploader.pass().await;
+    assert!(!woken(), "nothing sent: nothing new to show");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_atomic_save_from_a_drive_file_trashes_the_source() {
     let f = fixture().await;
     f.cache(&["Documents", "a.txt"]).await;

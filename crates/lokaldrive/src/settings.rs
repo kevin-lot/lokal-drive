@@ -17,7 +17,7 @@ use crate::config::{self, Config};
 pub struct Live {
     pub config_path: PathBuf,
     pub downloads: Arc<Downloads<DriveClient>>,
-    /// Where the running daemon is mounted.
+    /// Where the running daemon is mounted, as the config writes it.
     pub mount_point: PathBuf,
     pub poll_interval_secs: Arc<AtomicU64>,
     pub thumbnail_max_bytes: Arc<AtomicU64>,
