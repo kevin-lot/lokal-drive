@@ -302,13 +302,13 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
         store: parts.store,
     }));
     let mut terminate = signal(SignalKind::terminate())?;
+    let mut ended = None;
     let ejected = tokio::select! {
         _ = tokio::signal::ctrl_c() => false,
         _ = terminate.recv() => false,
         () = wait_for_unmount(mount_point.clone()) => true,
         result = sync_task => {
-            // The loop only ends on an internal failure.
-            result??;
+            ended = Some(result);
             false
         }
     };
@@ -319,6 +319,10 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
     }
     // An abort does not stop a replay that runs, and the replay keeps the mount busy.
     tokio::task::spawn_blocking(move || replay.stop()).await?;
+    // The loop only ends on an internal failure.
+    if let Some(result) = ended {
+        result??;
+    }
     if ejected {
         // Unmounted from outside (the file manager's eject button): stop for good, with
         // success, so that systemd does not mount it again behind the user's back.

@@ -104,6 +104,13 @@ impl<R: RemoteDrive> Invalidator<R> {
         }
     }
 
+    /// Replays a plan without its preparation, as a second plan of the same change does.
+    #[cfg(test)]
+    pub(crate) fn replay(&self, changes: &[Change]) {
+        let _pass = self.shared.reveal.pass();
+        self.shared.reveal.replay(changes, &self.shared.mount_point);
+    }
+
     /// Storage quota reported by `statfs` (`df`).
     pub fn set_quota(&self, quota: Quota) {
         *self

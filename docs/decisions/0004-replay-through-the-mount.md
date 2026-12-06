@@ -58,8 +58,8 @@ After each change from Drive, the daemon compares the names of each changed fold
 1. Before the kernel invalidations, the filesystem hides each new name. A cached entry would
    stop the system call.
 2. The filesystem keeps each old name as a ghost. Only the replay sees a ghost.
-3. One thread makes the system calls. The plan and its replay are one pass, and one pass runs
-   at a time. Thus a plan sees the names of the pass before it.
+3. One thread makes the system calls. The plan and its replay are one pass. One pass runs at a
+   time. Thus a plan sees the names of the pass before it.
 4. The order of the system calls follows these rules:
    - A path goes through the new names of its folders. Thus a new or moved folder comes before
      the paths under it.

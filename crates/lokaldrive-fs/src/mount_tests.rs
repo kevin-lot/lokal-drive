@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::reveal::{Change, Known, NewItem, Place};
 use crate::{FsOptions, Hooks, Invalidator, LokalFs};
 use fuser::{BackgroundSession, Config, MountOption, Notifier};
 use lokaldrive_core::cache::Downloads;
@@ -15,7 +16,7 @@ use lokaldrive_core::remote::Quota;
 use lokaldrive_core::sync::{initial_sync, poll_changes};
 use lokaldrive_core::testing::{FakeDrive, ROOT_ID};
 use lokaldrive_core::upload::{Uploader, UploaderConfig};
-use lokaldrive_core::{Inode, Pin, Store};
+use lokaldrive_core::{Inode, Pin, ROOT_INODE, Store};
 use nix::sys::inotify::{AddWatchFlags, InitFlags, Inotify};
 
 struct Mounted {
@@ -493,6 +494,51 @@ fn a_replay_after_the_unmount_writes_nothing_on_the_disk() {
     // The poll ends after the unmount: the folder under the mount point must stay empty.
     m.sync();
     assert_eq!(fs::read_dir(&m.mount_point).unwrap().count(), 0);
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_replay_without_its_plan_changes_nothing_on_drive() {
+    // A second plan of the same change finds no hidden name and no ghost.
+    let drive = FakeDrive::default();
+    let docs = drive.create_folder("Documents", ROOT_ID);
+    drive.create_file(b"a", "a.txt", &docs);
+    drive.create_file(b"b", "b.txt", &docs);
+    let m = Mounted::writable(drive);
+    assert_eq!(m.ls("Documents"), ["a.txt", "b.txt"]);
+    let (folder, a, b) = {
+        let store = m.store.lock().unwrap();
+        let folder = store.lookup("Documents", ROOT_INODE).unwrap().unwrap();
+        let a = store.lookup("a.txt", folder.inode).unwrap().unwrap();
+        let b = store.lookup("b.txt", folder.inode).unwrap().unwrap();
+        (folder, a, b)
+    };
+    let place = |name: &str| Place {
+        name: name.to_owned(),
+        parent: folder.inode,
+        path: PathBuf::from("Documents").join(name),
+    };
+
+    m.invalidator.replay(&[
+        Change::Create {
+            item: Box::new(NewItem {
+                link: None,
+                node: folder.clone(),
+            }),
+            to: place("new"),
+        },
+        Change::Move {
+            from: place("a.txt"),
+            known: Known::of(&a),
+            to: place("c.txt"),
+        },
+        Change::Remove {
+            from: place("b.txt"),
+            known: Known::of(&b),
+        },
+    ]);
+    assert_eq!(m.ls("Documents"), ["a.txt", "b.txt"]);
+    assert_eq!(m.hooks.changes.load(Ordering::SeqCst), 0);
 }
 
 #[test]
