@@ -118,12 +118,7 @@ impl Parts {
             tracing::warn!("cannot trim the cache: {e}");
         }
         let changed = Arc::new(Notify::new());
-        {
-            let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
-            // The first listing comes before the mount: no client shows these files.
-            store.take_changed();
-            store.notify_changes(Arc::clone(&changed));
-        }
+        follow_changes(&changed, &store);
         let keeper = Arc::new(PinKeeper::new(
             Arc::clone(&changed),
             PINNED_DOWNLOADS,
@@ -437,6 +432,14 @@ async fn first_listing(remote: &DriveClient, store: &Mutex<Store>) -> Result<()>
     let listed = initial_sync(remote, store).await;
     keepalive.abort();
     Ok(listed?)
+}
+
+/// Sends the writes of `store` to the events task, from now on.
+fn follow_changes(changed: &Arc<Notify>, store: &Mutex<Store>) {
+    let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
+    // The first listing comes before the mount: no client shows these files.
+    store.take_changed();
+    store.notify_changes(Arc::clone(changed));
 }
 
 /// Whether a full resync is due: the last one is older than `interval`, or there is none.
@@ -863,5 +866,29 @@ mod tests {
         );
         assert!(!is_mounted(table, Path::new("/home/u/GoogleDrive")));
         assert_eq!(unescape_mountinfo("a\\040b\\134c"), "a b\\c");
+    }
+
+    #[test]
+    fn the_first_listing_is_not_sent_to_the_clients() {
+        use lokaldrive_core::Pin;
+        use lokaldrive_core::remote::FOLDER_MIME;
+        use lokaldrive_core::testing::{ROOT_ID, item};
+
+        let mut store = Store::open_in_memory().unwrap();
+        let items = vec![item("d", FOLDER_MIME, "Docs", ROOT_ID, 1)];
+        store.load_initial("t0", items, ROOT_ID).unwrap();
+        let store = Mutex::new(store);
+        let changed = Arc::new(Notify::new());
+        follow_changes(&changed, &store);
+        let mut store = store.into_inner().unwrap();
+        assert_eq!(store.take_changed(), [0u64; 0], "before the mount");
+
+        let folder = store.get_by_file_id("d").unwrap().unwrap().inode;
+        store.set_pin(folder, Pin::Pinned).unwrap();
+        assert_eq!(store.take_changed(), [folder]);
+        assert!(
+            futures_util::FutureExt::now_or_never(changed.notified()).is_some(),
+            "a write after it wakes the events task"
+        );
     }
 }

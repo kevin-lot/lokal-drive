@@ -27,6 +27,8 @@ when nothing changed. A change showed after a delay of up to 5 seconds.
 - It adds `RETURNING nodes.inode` to the statement. It keeps the inodes in a journal.
 - It wakes the events task (`Store::notify_changes`).
 - A test calls each public method that writes to `nodes`. It checks the journal.
+- Exception: `Store::touch` writes only the time of access. This time changes no state and no
+  status. Each open of a file calls `touch`. Thus `touch` does not go into the journal.
 
 ### The events task of the daemon
 
@@ -61,9 +63,9 @@ daemon empties the journal before the events task starts.
 | Client | Follows |
 | --- | --- |
 | Nautilus and Nemo | `StatesChanged`: `FileInfo.lookup`, then `invalidate_extension_info`. A stop, or the first `StatusChanged` of a new daemon: all the files that it showed. |
-| Window, status | `StatusChanged`. `NameOwnerChanged`: a stop, or a new daemon. |
+| Window, status | `StatusChanged`. `NameOwnerChanged`: "stopped", or "starting" until the first `StatusChanged`. |
 | Window, tree | `StatesChanged` for its rows. A stop, or the first `StatusChanged` of a new daemon: all the rows. |
-| Window, start | `NameOwnerChanged`, `StatusChanged`, and `PropertiesChanged` of the unit in systemd. |
+| Window, start | `NameOwnerChanged`, `StatusChanged`, and `PropertiesChanged` of the unit in systemd. The window subscribes to systemd only while it starts the service. |
 | Tray, notifications | The `watch` channel of the events task. |
 | Command line | No change: each command is one call. |
 
@@ -100,6 +102,6 @@ daemon empties the journal before the events task starts.
 - The paths of the changed files go on the session bus. Only the programs of the user see
   them. They can already read the folder.
 - New code that writes to `nodes` must use `write_nodes`. Add the new method to the test of
-  the journal.
+  the journal. Only a write that changes no state and no status can stay out of the journal.
 - A new part that changes the status must wake the events task (`notify_one`).
 - A new client must follow the rules for a client above.

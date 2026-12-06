@@ -225,19 +225,15 @@ fn main() -> glib::ExitCode {
 
 /// The daemon's next status, from its signals. Says meanwhile when it stops. `None` once the
 /// window is closed or the bus is gone.
-async fn next_status(daemon: &Daemon, events: &mut Events, ui: &Ui) -> Option<Status> {
+async fn next_status(events: &mut Events, ui: &Ui) -> Option<Status> {
     loop {
         let event = events.next().await?;
         ui.window.root()?; // closed
         match event {
             Event::Failed | Event::States(_) => {}
             Event::Running(false) => show_stopped(ui),
-            // A new daemon: its first status can come before this subscription saw it.
-            Event::Running(true) => match status_or_silence(daemon, ui).await {
-                Err(StatusError::NotResponding) => show_not_responding(ui),
-                Err(StatusError::Stopped(_)) => show_stopped(ui),
-                Ok(status) => return Some(status),
-            },
+            // A new daemon mounts after it takes its name: its first status comes after the mount.
+            Event::Running(true) => show_starting(ui),
             Event::Status(status) => return Some(*status),
         }
     }
@@ -245,7 +241,7 @@ async fn next_status(daemon: &Daemon, events: &mut Events, ui: &Ui) -> Option<St
 
 /// The daemon's status, after starting it (and the first-start assistant) when needed.
 async fn running_status(daemon: &Daemon, events: &mut Events, ui: &Ui) -> Status {
-    if let Ok(status) = daemon.status().await {
+    if let Ok(status) = status_or_silence(daemon, ui).await {
         return status;
     }
     // Not running: never set up yet means the first-start assistant.
@@ -260,6 +256,13 @@ fn show_not_responding(ui: &Ui) {
         "Lokal Drive is not responding: the folder waits until it is free again",
         "Lokal Drive ne répond pas : le dossier attend qu'il se libère",
     ));
+    ui.banner.set_button_label(None);
+    ui.banner.set_revealed(true);
+}
+
+fn show_starting(ui: &Ui) {
+    ui.banner
+        .set_title(tr("Lokal Drive is starting…", "Lokal Drive démarre…"));
     ui.banner.set_button_label(None);
     ui.banner.set_revealed(true);
 }
@@ -296,8 +299,6 @@ async fn start(ui: Ui) {
     }
     // Before the first read of the status: no change is lost.
     let mut events = daemon.events();
-    // Once for this connection: systemd refuses a second subscription.
-    daemon.follow_service().await;
     let status = running_status(&daemon, &mut events, &ui).await;
     // The tree is rebuilt when the folder moves (preferences, then a restart).
     let drive = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -352,7 +353,7 @@ async fn start(ui: Ui) {
         show_status(&status, &ui);
         page.update(&status);
         ui.sidebar.set_badge(status.attention().count(), "status");
-        let next = match next_status(&daemon, &mut events, &ui).await {
+        let next = match next_status(&mut events, &ui).await {
             None => return,
             Some(next) => next,
         };
@@ -363,12 +364,15 @@ async fn start(ui: Ui) {
 /// Opening the window means wanting Lokal Drive: starts the service (stopped, or ejected
 /// from the file manager) and waits for it, offering to retry when it fails.
 async fn start_daemon(daemon: &Daemon, events: &mut Events, ui: &Ui) -> Status {
+    // Only while the window starts the service: systemd then sends the signals of all units.
+    daemon.follow_service(true).await;
     loop {
         ui.toolbar.set_content(Some(&starting_page()));
         // A failure of the last try must not end this one.
         events.clear();
         run_lokaldrive("start");
         if let Some(status) = wait_for_start(daemon, events).await {
+            daemon.follow_service(false).await;
             return status;
         }
         let (page, retry) = failed_page();

@@ -142,27 +142,26 @@ impl Daemon {
         }
     }
 
-    /// Asks systemd to send the changes of the service: it sends them only to subscribers.
-    pub async fn follow_service(&self) {
-        let subscribe = self
+    /// Asks systemd to send (`true`) or to stop the changes of its units. It sends them only to
+    /// subscribers.
+    pub async fn follow_service(&self, follow: bool) {
+        let method = if follow { "Subscribe" } else { "Unsubscribe" };
+        let answer = self
             .bus
             .call_future(
                 Some(SYSTEMD),
                 "/org/freedesktop/systemd1",
                 "org.freedesktop.systemd1.Manager",
-                "Subscribe",
+                method,
                 None,
                 None,
                 gio::DBusCallFlags::NONE,
                 10_000,
             )
             .await;
-        // A second call says "already subscribed"; without systemd, nothing tells the failures.
-        if let Err(e) = subscribe {
-            eprintln!(
-                "systemd does not follow the service: {}",
-                readable(e.message())
-            );
+        // Without systemd, nothing tells the failures of a start.
+        if let Err(e) = answer {
+            eprintln!("systemd {method}: {}", readable(e.message()));
         }
     }
 

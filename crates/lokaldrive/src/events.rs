@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use lokaldrive_core::{Inode, Store};
@@ -53,12 +53,7 @@ impl Events {
     }
 
     async fn emit(&self, sent_status: &mut String, shown: &mut Shown) {
-        let inodes = self.store().take_changed();
-        let mut paths = Vec::new();
-        for chunk in inodes.chunks(CHUNK) {
-            paths.extend(shown.changed_paths(chunk, &self.mount_point, &self.store()));
-            tokio::task::yield_now().await;
-        }
+        let paths = read_changes(&self.mount_point, shown, &self.store).await;
         let emitter = self.api.signal_emitter();
         for signal in paths.chunks(PATHS_PER_SIGNAL) {
             if let Err(e) = Api::states_changed(emitter, signal.to_vec()).await {
@@ -77,10 +72,6 @@ impl Events {
             }
         }
         self.updated.send_replace(());
-    }
-
-    fn store(&self) -> MutexGuard<'_, Store> {
-        self.store.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -135,12 +126,51 @@ impl Shown {
     }
 }
 
+/// The paths of the files of the journal whose state changed. The store is locked for one
+/// chunk at a time: FUSE waits for one chunk at most.
+async fn read_changes(mount_point: &Path, shown: &mut Shown, store: &Mutex<Store>) -> Vec<String> {
+    let lock = || store.lock().unwrap_or_else(PoisonError::into_inner);
+    let inodes = lock().take_changed();
+    let mut paths = Vec::new();
+    for chunk in inodes.chunks(CHUNK) {
+        paths.extend(shown.changed_paths(chunk, mount_point, &lock()));
+        tokio::task::yield_now().await;
+    }
+    paths
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use lokaldrive_core::Pin;
     use lokaldrive_core::remote::FOLDER_MIME;
     use lokaldrive_core::testing::{ROOT_ID, item};
+
+    #[tokio::test]
+    async fn a_large_batch_is_read_in_chunks_and_sent_in_several_signals() {
+        let count = CHUNK * 2 + 1;
+        let mut items = vec![item("d", FOLDER_MIME, "Docs", ROOT_ID, 1)];
+        items.extend((0..count).map(|i| {
+            let id = format!("f{i}");
+            item(&id, "text/plain", &format!("{id}.txt"), "d", 2)
+        }));
+        let mut store = Store::open_in_memory().unwrap();
+        store.load_initial("t0", items, ROOT_ID).unwrap();
+        let folder = store.get_by_file_id("d").unwrap().unwrap().inode;
+        store.take_changed();
+        store.set_pin(folder, Pin::Pinned).unwrap();
+        let store = Mutex::new(store);
+
+        let paths = read_changes(Path::new("/d"), &mut Shown::default(), &store).await;
+        assert_eq!(
+            paths.len(),
+            count + 1,
+            "the folder and each file, over 3 chunks"
+        );
+        let signals: Vec<usize> = paths.chunks(PATHS_PER_SIGNAL).map(<[_]>::len).collect();
+        assert_eq!(signals, [PATHS_PER_SIGNAL, count + 1 - PATHS_PER_SIGNAL]);
+        assert_eq!(store.lock().unwrap().take_changed(), [0u64; 0]);
+    }
 
     #[test]
     fn only_the_files_whose_availability_changed_are_sent() {
@@ -161,7 +191,9 @@ mod tests {
         paths.sort();
         assert_eq!(paths, ["/home/u/Drive/Docs", "/home/u/Drive/Docs/a.txt"]);
 
-        store.touch(file).unwrap();
+        store
+            .set_modified(file, std::time::SystemTime::now())
+            .unwrap();
         let paths = shown.changed_paths(&store.take_changed(), mount_point, &store);
         assert!(paths.is_empty(), "the state is the same: {paths:?}");
 

@@ -464,7 +464,11 @@ fn each_write_to_the_nodes_is_in_the_journal() {
     store.set_cached(f, "v2", 10).unwrap();
     assert_eq!(store.take_changed(), [f]);
     store.touch(f).unwrap();
-    assert_eq!(store.take_changed(), [f]);
+    assert_eq!(
+        store.take_changed(),
+        [],
+        "an access changes nothing that a client shows"
+    );
     store.clear_cached(f).unwrap();
     assert_eq!(store.take_changed(), [f]);
     store.set_modified(f, SystemTime::now()).unwrap();

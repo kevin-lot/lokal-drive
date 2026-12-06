@@ -1098,7 +1098,9 @@ impl Store {
 
     /// Marks a cached entry as recently used (for LRU eviction).
     pub fn touch(&self, inode: Inode) -> Result<()> {
-        self.db().write_nodes(
+        // The only write out of the journal: the time of access changes no state and no status.
+        // Each open of a file calls it, and must not make the daemon send events.
+        self.conn.execute(
             "UPDATE nodes SET last_access = ?2 WHERE inode = ?1 AND cached_key IS NOT NULL",
             params![inode, now_secs()],
         )?;
