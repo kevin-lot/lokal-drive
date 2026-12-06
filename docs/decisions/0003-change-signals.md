@@ -2,7 +2,7 @@
 
 - Date: 2026-12-06
 - Status: accepted
-- Pull request: added when the pull request exists
+- Pull request: [#14](https://github.com/kevin-lot/lokal-drive/pull/14)
 
 ## Context
 
