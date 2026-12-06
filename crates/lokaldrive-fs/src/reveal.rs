@@ -226,19 +226,12 @@ impl Reveal {
     /// thread from the hidden names and the ghosts, and changes nothing on Drive. The caller
     /// holds [`Self::pass`].
     pub(crate) fn replay(&self, changes: &[Change], mount_point: &Path) {
-        let root = match open_mount(mount_point) {
-            Err(e) => {
-                tracing::debug!("no replay through the mount: {e}");
-                None
-            }
-            Ok(root) => Some(root),
-        };
         let tid = u32::try_from(nix::unistd::gettid().as_raw()).unwrap_or(0);
         self.revealer.store(tid, Ordering::Release);
         for change in changes {
-            if let Some(root) = &root
-                && !self.stopped.load(Ordering::Acquire)
-                && let Err(e) = system_call(change, root)
+            // A root for each call: an open root keeps the mount busy, and an eject then fails.
+            if !self.stopped.load(Ordering::Acquire)
+                && let Err(e) = open_mount(mount_point).and_then(|root| system_call(change, &root))
             {
                 tracing::debug!("replay through the mount failed: {e}");
             }

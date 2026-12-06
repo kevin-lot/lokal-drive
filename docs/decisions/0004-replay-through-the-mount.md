@@ -67,8 +67,9 @@ After each change from Drive, the daemon compares the names of each changed fold
      a new `a.txt` comes.
    - A removed folder comes after the items that leave it.
    - When the rules make a cycle, the creations and the moves come first, and the removals last.
-5. The thread opens the root of the mount, and checks that it is still this FUSE filesystem.
-   All the system calls start from this root. After an unmount, the path leads to the disk under
+5. For each system call, the thread opens the root of the mount. It checks that the root is
+   still this FUSE filesystem. The system call starts from this root, then the thread closes it.
+   An open root keeps the mount busy, and an eject by the user then fails. After an unmount, the path leads to the disk under
    it, and the replay must not write there.
 6. The filesystem knows this thread by its ID: FUSE gives the thread ID in each request.
 7. To this thread, the filesystem answers with the item that exists. A request of this thread
