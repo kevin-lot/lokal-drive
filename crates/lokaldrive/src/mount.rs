@@ -17,10 +17,13 @@ use lokaldrive_core::{Inode, Pin};
 use lokaldrive_fs::{FsOptions, Hooks, Invalidator, LokalFs};
 use lokaldrive_gdrive::DriveClient;
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::{Notify, watch};
 use zbus::fdo::{RequestNameFlags, RequestNameReply};
+use zbus::object_server::InterfaceRef;
 
 use crate::config::{self, Config};
 use crate::dbus::{self, Api, SyncState};
+use crate::events::Events;
 use crate::notify::{Notifier, Snapshot};
 use crate::settings;
 use crate::tray;
@@ -64,6 +67,8 @@ impl Hooks for DaemonHooks {
 /// What runs inside the daemon, shared by the filesystem, the D-Bus interface, the tray icon
 /// and the loops.
 struct Parts {
+    /// Wakes the events task: something that a client shows changed.
+    changed: Arc<Notify>,
     downloads: Arc<Downloads<DriveClient>>,
     keeper: Arc<PinKeeper<DriveClient>>,
     quota: Arc<Mutex<Option<Quota>>>,
@@ -112,13 +117,20 @@ impl Parts {
         if let Err(e) = downloads.evict(0) {
             tracing::warn!("cannot trim the cache: {e}");
         }
+        let changed = Arc::new(Notify::new());
+        store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .notify_changes(Arc::clone(&changed));
         let keeper = Arc::new(PinKeeper::new(
+            Arc::clone(&changed),
             PINNED_DOWNLOADS,
             Arc::clone(&downloads),
             Arc::clone(&store),
         ));
         let uploader = (!config.read_only).then(|| {
             Arc::new(Uploader::new(
+                Arc::clone(&changed),
                 UploaderConfig {
                     device: device_name(),
                     idle: UPLOAD_IDLE,
@@ -130,27 +142,26 @@ impl Parts {
             ))
         });
         Ok(Self {
+            changed,
             downloads,
             keeper,
             quota: Arc::default(),
             remote,
             store,
-            sync: Arc::new(Mutex::new(SyncState {
-                online: true,
-                ..SyncState::default()
-            })),
+            sync: Arc::default(),
             uploader,
         })
     }
 
-    /// Publishes the D-Bus interface (`org.lokaldrive.Daemon1`).
+    /// Publishes the D-Bus interface (`org.lokaldrive.Daemon1`), and gives it for its signals.
     async fn serve(
         &self,
         bus: &zbus::Connection,
         mount_point: &Path,
         settings: Arc<settings::Live>,
-    ) -> Result<()> {
+    ) -> Result<InterfaceRef<Api>> {
         let api = Api {
+            changed: Arc::clone(&self.changed),
             keeper: Arc::clone(&self.keeper),
             mount_point: mount_point.to_owned(),
             quota: Arc::clone(&self.quota),
@@ -160,12 +171,56 @@ impl Parts {
             sync: Arc::clone(&self.sync),
             uploader: self.uploader.clone(),
         };
-        bus.object_server().at(dbus::OBJECT_PATH, api).await?;
-        Ok(())
+        let server = bus.object_server();
+        server.at(dbus::OBJECT_PATH, api).await?;
+        Ok(server.interface(dbus::OBJECT_PATH).await?)
+    }
+
+    /// The tasks that follow the changes: the D-Bus signals, the notifications and the tray.
+    async fn spawn_followers(
+        &self,
+        api: InterfaceRef<Api>,
+        bus: &zbus::Connection,
+        mount_point: &Path,
+    ) -> Vec<tokio::task::AbortHandle> {
+        let (updated, _) = watch::channel(());
+        vec![
+            tokio::spawn(notify_loop(
+                Arc::clone(&self.keeper),
+                Notifier::new(bus).await,
+                Arc::clone(&self.sync),
+                updated.subscribe(),
+                self.uploader.clone(),
+            ))
+            .abort_handle(),
+            tokio::spawn(tray::run(tray::Sources {
+                keeper: Arc::clone(&self.keeper),
+                mount_point: mount_point.to_owned(),
+                remote: Arc::clone(&self.remote),
+                store: Arc::clone(&self.store),
+                sync: Arc::clone(&self.sync),
+                updated: updated.subscribe(),
+                uploader: self.uploader.clone(),
+            }))
+            .abort_handle(),
+            tokio::spawn(
+                Events {
+                    api,
+                    changed: Arc::clone(&self.changed),
+                    mount_point: mount_point.to_owned(),
+                    online: self.remote.connectivity().subscribe(),
+                    store: Arc::clone(&self.store),
+                    updated,
+                }
+                .run(),
+            )
+            .abort_handle(),
+        ]
     }
 }
 
 struct SyncLoop {
+    changed: Arc<Notify>,
     full_resync_interval: Duration,
     invalidator: Invalidator<DriveClient>,
     keeper: Arc<PinKeeper<DriveClient>>,
@@ -205,7 +260,7 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
         uploader: parts.uploader.clone(),
         writable,
     });
-    parts.serve(&bus, &mount_point, settings).await?;
+    let api = parts.serve(&bus, &mount_point, settings).await?;
 
     let fs = parts.filesystem(&mount_point, thumbnail_max_bytes, writable)?;
     let invalidator = fs.invalidator();
@@ -218,24 +273,8 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
     let notifier_for_eject = Notifier::new(&bus).await;
     // Stopped with the daemon. The uploader's pending changes are in the local state: they
     // are sent at the next start.
-    let mut tasks = vec![
-        tokio::spawn(notify_loop(
-            Arc::clone(&parts.keeper),
-            Notifier::new(&bus).await,
-            Arc::clone(&parts.sync),
-            parts.uploader.clone(),
-        ))
-        .abort_handle(),
-        tokio::spawn(tray::run(tray::Sources {
-            keeper: Arc::clone(&parts.keeper),
-            mount_point: mount_point.clone(),
-            store: Arc::clone(&parts.store),
-            sync: Arc::clone(&parts.sync),
-            uploader: parts.uploader.clone(),
-        }))
-        .abort_handle(),
-        tokio::spawn(Arc::clone(&parts.keeper).run()).abort_handle(),
-    ];
+    let mut tasks = parts.spawn_followers(api, &bus, &mount_point).await;
+    tasks.push(tokio::spawn(Arc::clone(&parts.keeper).run()).abort_handle());
     tasks.extend(spawn_watchdog().map(|task| task.abort_handle()));
     tasks.extend(
         parts
@@ -245,6 +284,7 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
     );
     // In its own task so that a long full resync never delays shutdown.
     let sync_task = tokio::spawn(sync_loop(SyncLoop {
+        changed: parts.changed,
         full_resync_interval,
         invalidator,
         keeper: parts.keeper,
@@ -480,13 +520,12 @@ async fn notify_loop(
     keeper: Arc<PinKeeper<DriveClient>>,
     notifier: Notifier,
     sync: Arc<Mutex<SyncState>>,
+    mut updated: watch::Receiver<()>,
     uploader: Option<Arc<Uploader<DriveClient>>>,
 ) {
     let watch = async {
         let mut before = Snapshot::default();
-        let mut ticker = tokio::time::interval(Duration::from_secs(5));
-        loop {
-            ticker.tick().await;
+        while updated.changed().await.is_ok() {
             let uploads = uploader.as_ref().map_or_default(|u| u.report());
             let now = Snapshot {
                 conflicts: uploads.conflicts,
@@ -566,9 +605,8 @@ fn prepare_mount_point(path: &Path) -> Result<()> {
 }
 
 /// Keeps the result of a poll for the status. `Connectivity` logs the changes of the network.
-fn record(online: bool, result: &Result<ApplyOutcome, SyncError>, state: &Mutex<SyncState>) {
+fn record(result: &Result<ApplyOutcome, SyncError>, state: &Mutex<SyncState>) {
     let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
-    state.online = online;
     if let Err(e) = result {
         record_failure(e, &mut state);
         return;
@@ -634,6 +672,7 @@ async fn sync_loop(ctx: SyncLoop) -> Result<()> {
                 Ok(quota) => {
                     *ctx.quota.lock().unwrap_or_else(PoisonError::into_inner) = Some(quota);
                     ctx.invalidator.set_quota(quota);
+                    ctx.changed.notify_one();
                 }
             }
         }
@@ -651,7 +690,8 @@ async fn sync_loop(ctx: SyncLoop) -> Result<()> {
         );
         let result = fetch_changes(&ctx, due, &mut resync_failed_at).await;
         let online = ctx.remote.connectivity().is_online();
-        record(online, &result, &ctx.state);
+        record(&result, &ctx.state);
+        ctx.changed.notify_one();
         let pending = ctx
             .store
             .lock()

@@ -37,6 +37,8 @@ pub struct UploadReport {
 }
 
 pub struct Uploader<R> {
+    /// Woken when what the report shows changes: the daemon shows it.
+    changed: Arc<Notify>,
     config: UploaderConfig,
     /// Number of pending deletions the user confirmed (0: none).
     deletions_confirmed: AtomicUsize,
@@ -58,6 +60,7 @@ impl<R: RemoteDrive> Uploader<R> {
     }
 
     pub fn new(
+        changed: Arc<Notify>,
         config: UploaderConfig,
         downloads: Arc<Downloads<R>>,
         remote: Arc<R>,
@@ -65,6 +68,7 @@ impl<R: RemoteDrive> Uploader<R> {
     ) -> Self {
         let max_delete = AtomicUsize::new(config.max_delete);
         Self {
+            changed,
             config,
             deletions_confirmed: AtomicUsize::new(0),
             downloads,
@@ -92,6 +96,8 @@ impl<R: RemoteDrive> Uploader<R> {
                 .push(("(local state)".to_owned(), e.to_string()));
         }
         report.conflicts.truncate(MAX_REPORTED);
+        // The uploads run in parallel: without a sort, the same failures differ at each pass.
+        report.failures.sort();
         report.failures.truncate(MAX_REPORTED);
         if !report.failures.is_empty() {
             tracing::warn!(
@@ -99,7 +105,15 @@ impl<R: RemoteDrive> Uploader<R> {
                 "some local changes are not on Drive yet"
             );
         }
-        *self.report.lock().unwrap_or_else(PoisonError::into_inner) = report;
+        let mut kept = self.report.lock().unwrap_or_else(PoisonError::into_inner);
+        let shown = kept.conflicts != report.conflicts
+            || kept.deletions_paused != report.deletions_paused
+            || kept.failures != report.failures;
+        *kept = report;
+        drop(kept);
+        if shown {
+            self.changed.notify_one();
+        }
         outcome
     }
 

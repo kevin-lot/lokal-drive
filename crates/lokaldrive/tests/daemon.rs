@@ -9,6 +9,7 @@ mod tests {
     use std::process::{Child, Command, Output, Stdio};
     use std::time::{Duration, Instant};
 
+    use futures_util::StreamExt as _;
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -36,6 +37,22 @@ mod tests {
                     .status();
             }
         }
+    }
+
+    /// The signals of the daemon on the bus at `address`.
+    async fn daemon_signals(address: &str) -> zbus::MessageStream {
+        let bus = zbus::connection::Builder::address(address)
+            .build()
+            .await
+            .unwrap();
+        let rule = zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .interface("org.lokaldrive.Daemon1")
+            .build()
+            .unwrap();
+        zbus::MessageStream::for_match_rule(rule, &bus, None)
+            .await
+            .unwrap()
     }
 
     /// Google, as far as the daemon goes at start: a token, the root, one file in it, no change.
@@ -199,6 +216,42 @@ mod tests {
             assert!(status.status.success(), "{}", text(&status));
             let shown = text(&status);
             assert!(shown.contains(&*mount_point.to_string_lossy()), "{shown}");
+
+            // A change sends the path of the file and the new status, without a request.
+            let runtime = tokio::runtime::Handle::current();
+            let mut signals = runtime.block_on(daemon_signals(&address));
+            let pin = run(
+                lokaldrive(&address, &google_url, &home)
+                    .arg("pin")
+                    .arg(mount_point.join("hello.txt")),
+                Duration::from_secs(20),
+            );
+            assert!(pin.status.success(), "{}", text(&pin));
+            let hello = mount_point.join("hello.txt").display().to_string();
+            runtime.block_on(async {
+                let (mut path_sent, mut status_sent) = (false, false);
+                while !(path_sent && status_sent) {
+                    let message = tokio::time::timeout(Duration::from_secs(20), signals.next())
+                        .await
+                        .expect("no signal after the pin")
+                        .unwrap()
+                        .unwrap();
+                    let member = message.header().member().unwrap().to_string();
+                    let body = message.body();
+                    match member.as_str() {
+                        "StatesChanged" => {
+                            path_sent |=
+                                body.deserialize::<Vec<String>>().unwrap().contains(&hello);
+                        }
+                        "StatusChanged" => {
+                            let status: serde_json::Value =
+                                serde_json::from_str(body.deserialize::<&str>().unwrap()).unwrap();
+                            status_sent |= status["pinned_files"] == 1;
+                        }
+                        other => panic!("unknown signal {other}"),
+                    }
+                }
+            });
 
             // A daemon that does not answer (here: frozen) gives a clear error, not a hang.
             signal("STOP", &daemon);

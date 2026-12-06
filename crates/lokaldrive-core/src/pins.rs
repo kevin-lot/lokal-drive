@@ -36,6 +36,8 @@ pub enum PinError {
 }
 
 pub struct PinKeeper<R> {
+    /// Woken when the failures of the report change: the daemon shows them.
+    changed: Arc<Notify>,
     concurrency: usize,
     downloads: Arc<Downloads<R>>,
     report: Mutex<KeeperReport>,
@@ -44,8 +46,14 @@ pub struct PinKeeper<R> {
 }
 
 impl<R: RemoteDrive> PinKeeper<R> {
-    pub fn new(concurrency: usize, downloads: Arc<Downloads<R>>, store: Arc<Mutex<Store>>) -> Self {
+    pub fn new(
+        changed: Arc<Notify>,
+        concurrency: usize,
+        downloads: Arc<Downloads<R>>,
+        store: Arc<Mutex<Store>>,
+    ) -> Self {
         Self {
+            changed,
             concurrency: concurrency.max(1),
             downloads,
             report: Mutex::default(),
@@ -168,8 +176,16 @@ impl<R: RemoteDrive> PinKeeper<R> {
     }
 
     /// Keeps `report` for `status` and for the next wait, and returns it.
-    fn publish(&self, report: KeeperReport) -> KeeperReport {
-        *self.report.lock().unwrap_or_else(PoisonError::into_inner) = report.clone();
+    fn publish(&self, mut report: KeeperReport) -> KeeperReport {
+        // The downloads run in parallel: without a sort, the same failures differ at each pass.
+        report.failures.sort();
+        let mut kept = self.report.lock().unwrap_or_else(PoisonError::into_inner);
+        let shown = kept.failures != report.failures;
+        *kept = report.clone();
+        drop(kept);
+        if shown {
+            self.changed.notify_one();
+        }
         report
     }
 
@@ -190,11 +206,14 @@ pub fn released(own: Pin, parent_kept: bool) -> Pin {
 
 #[cfg(test)]
 mod tests {
+    use futures_util::FutureExt as _;
+
     use super::*;
     use crate::sync::{initial_sync, poll_changes};
     use crate::testing::{FakeDrive, ROOT_ID};
 
     struct Fixture {
+        changed: Arc<Notify>,
         dir: tempfile::TempDir,
         drive: Arc<FakeDrive>,
         keeper: PinKeeper<FakeDrive>,
@@ -245,9 +264,14 @@ mod tests {
         assert_eq!(report.failures.len(), 2);
         assert_eq!(report.failed, PassFailures::NoAnswer);
         assert_eq!(f.keeper.report(), report);
+        let woken = || f.changed.notified().now_or_never().is_some();
+        assert!(woken(), "new failures are shown");
+        f.keeper.pass().await;
+        assert!(!woken(), "the same failures: nothing new to show");
 
         f.drive.fail_downloads(false);
         assert_eq!(f.keeper.pass().await.downloaded, 2);
+        assert!(woken(), "the failures are gone");
     }
 
     async fn fixture() -> Fixture {
@@ -269,8 +293,10 @@ mod tests {
             )
             .unwrap(),
         );
-        let keeper = PinKeeper::new(2, downloads, Arc::clone(&store));
+        let changed = Arc::new(Notify::new());
+        let keeper = PinKeeper::new(Arc::clone(&changed), 2, downloads, Arc::clone(&store));
         Fixture {
+            changed,
             dir,
             drive,
             keeper,

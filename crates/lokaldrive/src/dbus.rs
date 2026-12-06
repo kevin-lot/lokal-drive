@@ -7,10 +7,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
 use lokaldrive_core::pins::PinKeeper;
+use lokaldrive_core::remote::RemoteDrive as _;
 use lokaldrive_core::upload::Uploader;
 use lokaldrive_core::{Inode, Pin, Store};
 use lokaldrive_gdrive::DriveClient;
 use serde::{Deserialize, Serialize};
+use tokio::sync::Notify;
+use zbus::object_server::SignalEmitter;
 use zbus::{fdo, interface, proxy};
 
 pub const BUS_NAME: &str = "org.lokaldrive.Daemon";
@@ -21,6 +24,8 @@ pub const OBJECT_PATH: &str = "/org/lokaldrive/Daemon";
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct Api {
+    /// Wakes the events task: the preferences change the status.
+    pub changed: Arc<Notify>,
     pub keeper: Arc<PinKeeper<DriveClient>>,
     pub mount_point: PathBuf,
     pub quota: Arc<Mutex<Option<lokaldrive_core::remote::Quota>>>,
@@ -34,6 +39,11 @@ pub struct Api {
 }
 
 impl Api {
+    /// The current state of the daemon, as JSON (see `Status`).
+    pub fn status_json(&self) -> Result<String> {
+        Ok(serde_json::to_string(&self.status_snapshot()?)?)
+    }
+
     /// Maps an absolute path inside the mount to its inode.
     fn resolve(&self, path: &str) -> fdo::Result<Inode> {
         let relative = Path::new(path)
@@ -88,7 +98,7 @@ impl Api {
             last_full_sync: store.last_full_sync()?.map(unix_secs),
             last_sync: sync.last_sync.map(unix_secs),
             mount_point: self.mount_point.display().to_string(),
-            online: sync.online,
+            online: self.remote.connectivity().is_online(),
             pending_deletions: pending.deletions,
             pending_folders: pending.folders,
             pending_renames: pending.renames,
@@ -186,10 +196,12 @@ impl Api {
             serde_json::from_str(&prefs).map_err(|e| fdo::Error::InvalidArgs(e.to_string()))?;
         let settings = Arc::clone(&self.settings);
         // A smaller cache deletes files: off the async loop.
-        tokio::task::spawn_blocking(move || settings.apply(&prefs))
+        let restart = tokio::task::spawn_blocking(move || settings.apply(&prefs))
             .await
             .map_err(|e| fdo::Error::Failed(e.to_string()))?
-            .map_err(|e| fdo::Error::Failed(format!("{e:#}")))
+            .map_err(|e| fdo::Error::Failed(format!("{e:#}")));
+        self.changed.notify_one();
+        restart
     }
 
     /// The preferences, as JSON (see `settings::Prefs`).
@@ -201,13 +213,21 @@ impl Api {
         serde_json::to_string(&prefs).map_err(|e| fdo::Error::Failed(e.to_string()))
     }
 
+    /// The files whose state changed, by absolute path. A file manager reads their state again.
+    #[zbus(signal)]
+    pub async fn states_changed(
+        emitter: &SignalEmitter<'_>,
+        paths: Vec<String>,
+    ) -> zbus::Result<()>;
+
     /// Current state of the daemon, as JSON (see `Status`).
     fn status(&self) -> fdo::Result<String> {
-        let status = self
-            .status_snapshot()
-            .map_err(|e| fdo::Error::Failed(e.to_string()))?;
-        serde_json::to_string(&status).map_err(|e| fdo::Error::Failed(e.to_string()))
+        self.status_json().map_err(failed)
     }
+
+    /// The new state of the daemon, as JSON (see `Status`), when it changes.
+    #[zbus(signal)]
+    pub async fn status_changed(emitter: &SignalEmitter<'_>, status: &str) -> zbus::Result<()>;
 
     /// The items of the Drive trash, as JSON (see `lokaldrive_gdrive::TrashedItem`).
     async fn trash(&self) -> fdo::Result<String> {
@@ -261,12 +281,11 @@ pub struct Status {
     pub upload_failures: Vec<(String, String)>,
 }
 
-/// Connectivity as seen by the sync loop.
+/// The result of the last poll. `Connectivity` holds the state of the network.
 #[derive(Debug, Default)]
 pub struct SyncState {
     pub last_error: Option<String>,
     pub last_sync: Option<SystemTime>,
-    pub online: bool,
 }
 
 pub async fn connect() -> Result<DaemonProxy<'static>> {

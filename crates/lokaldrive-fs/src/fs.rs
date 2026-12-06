@@ -667,7 +667,7 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         };
         let value = match name.to_str() {
             Some(XATTR_PIN) => node.pin.as_str(),
-            Some(XATTR_STATE) => content_state(&node),
+            Some(XATTR_STATE) => node.availability(),
             _ => return reply.error(Errno::NO_XATTR),
         };
         reply_xattr(reply, size, value.as_bytes());
@@ -1224,21 +1224,6 @@ fn classify_program(program: &str) -> Option<BackgroundReader> {
         .iter()
         .any(|prefix| program.starts_with(prefix));
     indexer.then_some(BackgroundReader::Indexer)
-}
-
-/// Availability of a node's content, as exposed in [`XATTR_STATE`].
-fn content_state(node: &Node) -> &'static str {
-    let local = match node.kind {
-        NodeKind::File => node.is_cached(),
-        // Link files are generated locally; folders and shortcuts have no content of their own.
-        NodeKind::GoogleDoc | NodeKind::Directory | NodeKind::Shortcut => true,
-    };
-    match (node.pinned, local) {
-        (true, true) => "pinned",
-        (true, false) => "pinned-pending",
-        (false, true) if node.kind == NodeKind::File => "cached",
-        _ => "online",
-    }
 }
 
 fn internal(error: &dyn std::fmt::Display) -> Errno {

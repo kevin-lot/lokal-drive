@@ -1,7 +1,7 @@
 //! The "Status" tab: what needs attention (conflicts, held-back deletions, failures), the
 //! state of the synchronisation, and the space used.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -11,6 +11,9 @@ use gtk::glib;
 use crate::availability::{either, french, tr};
 use crate::daemon::{Attention, Daemon, Status};
 
+/// "2 min ago" changes with time only: the daemon sends a status when something changes.
+const CLOCK_SECS: u32 = 30;
+
 pub struct StatusPage {
     /// Rebuilt when what needs attention changes; absent when nothing does.
     attention: RefCell<Option<adw::PreferencesGroup>>,
@@ -19,6 +22,8 @@ pub struct StatusPage {
     drive: adw::ActionRow,
     kept: adw::ActionRow,
     last_sync: adw::ActionRow,
+    /// Seconds since the Unix epoch, for the clock.
+    last_sync_secs: Cell<Option<u64>>,
     page: adw::PreferencesPage,
     shown: RefCell<Option<Attention>>,
     space: adw::PreferencesGroup,
@@ -54,13 +59,14 @@ impl StatusPage {
         let page = adw::PreferencesPage::new();
         page.add(&sync);
         page.add(&space);
-        Rc::new(Self {
+        let status_page = Rc::new(Self {
             attention: RefCell::default(),
             connection,
             daemon: daemon.clone(),
             drive,
             kept,
             last_sync,
+            last_sync_secs: Cell::default(),
             page,
             shown: RefCell::default(),
             space,
@@ -68,13 +74,22 @@ impl StatusPage {
             temporary,
             to_send,
             toasts: toasts.clone(),
-        })
+        });
+        let weak = Rc::downgrade(&status_page);
+        glib::timeout_add_seconds_local(CLOCK_SECS, move || match weak.upgrade() {
+            None => glib::ControlFlow::Break,
+            Some(page) => {
+                page.show_last_sync();
+                glib::ControlFlow::Continue
+            }
+        });
+        status_page
     }
 
     pub fn update(&self, status: &Status) {
         self.connection.set_subtitle(&connection(status));
-        self.last_sync
-            .set_subtitle(&ago(now_secs(), status.last_sync));
+        self.last_sync_secs.set(status.last_sync);
+        self.show_last_sync();
         self.to_send.set_subtitle(&to_send(status));
         self.kept.set_subtitle(&kept(status));
         self.temporary.set_subtitle(&format!(
@@ -182,6 +197,11 @@ impl StatusPage {
         self.page.add(&self.sync);
         self.page.add(&self.space);
         self.attention.replace(Some(group));
+    }
+
+    fn show_last_sync(&self) {
+        self.last_sync
+            .set_subtitle(&ago(now_secs(), self.last_sync_secs.get()));
     }
 }
 

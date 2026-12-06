@@ -2,6 +2,7 @@
 
 mod config;
 mod dbus;
+mod events;
 mod install;
 mod keyring;
 mod mount;

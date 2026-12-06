@@ -100,6 +100,7 @@ impl Mounted {
         );
         let meta = fs::metadata(dir.path()).unwrap();
         let uploader = Uploader::new(
+            Arc::default(),
             UploaderConfig {
                 device: "test".to_owned(),
                 idle: Duration::ZERO,

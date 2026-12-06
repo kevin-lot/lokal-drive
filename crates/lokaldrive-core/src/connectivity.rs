@@ -60,6 +60,12 @@ impl Connectivity {
         }
     }
 
+    /// Follows the changes of the state, for the status that the daemon shows.
+    #[must_use]
+    pub fn subscribe(&self) -> watch::Receiver<bool> {
+        self.online.subscribe()
+    }
+
     /// After `error` on a request that a user waits for: waits for the network, at most
     /// `PROBE_STEP` and until `deadline`. Returns whether a new try is worth it.
     pub async fn wait_before_retry(&self, deadline: Instant, error: &RemoteError) -> bool {

@@ -4,23 +4,27 @@
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
 use ksni::TrayMethods as _;
 use lokaldrive_core::Store;
 use lokaldrive_core::pins::PinKeeper;
+use lokaldrive_core::remote::RemoteDrive as _;
 use lokaldrive_core::upload::Uploader;
 use lokaldrive_gdrive::DriveClient;
+use tokio::sync::watch;
 
 use crate::dbus::SyncState;
 use crate::notify::{french, pick};
 
-/// What the tray reads, every few seconds.
+/// What the tray reads, after each change.
 pub struct Sources {
     pub keeper: Arc<PinKeeper<DriveClient>>,
     pub mount_point: PathBuf,
+    pub remote: Arc<DriveClient>,
     pub store: Arc<Mutex<Store>>,
     pub sync: Arc<Mutex<SyncState>>,
+    /// Changes after each batch of events (`events.rs`).
+    pub updated: watch::Receiver<()>,
     pub uploader: Option<Arc<Uploader<DriveClient>>>,
 }
 
@@ -186,7 +190,7 @@ impl ksni::Tray for Tray {
 
 /// Shows the icon and keeps it up to date. At login, the tray host often starts after the service:
 /// the icon then waits for the host. Other errors, for example no session bus, are only logged.
-pub async fn run(sources: Sources) {
+pub async fn run(mut sources: Sources) {
     let tray = Tray {
         fr: french(),
         mount_point: sources.mount_point.clone(),
@@ -199,15 +203,16 @@ pub async fn run(sources: Sources) {
         }
         Ok(handle) => handle,
     };
-    let mut ticker = tokio::time::interval(Duration::from_secs(5));
     let mut shown = None;
     loop {
-        ticker.tick().await;
         let state = read(&sources);
         if shown.as_ref() != Some(&state) {
             let next = state.clone();
             handle.update(move |tray| tray.state = next).await;
             shown = Some(state);
+        }
+        if sources.updated.changed().await.is_err() {
+            return;
         }
     }
 }
@@ -228,7 +233,7 @@ fn read(sources: &Sources) -> State {
             + usize::from(uploads.deletions_paused.is_some())
             + sources.keeper.report().failures.len(),
         login_expired: error.contains("invalid_grant"),
-        online: sync.online,
+        online: sources.remote.connectivity().is_online(),
         pending,
         waiting_for_keyring: error.contains(crate::keyring::WAITING),
     }

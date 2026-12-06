@@ -1815,6 +1815,7 @@ name = "lokaldrive-gui"
 version = "0.0.0"
 dependencies = [
  "futures-channel",
+ "futures-util",
  "gtk4",
  "libadwaita",
  "serde",
