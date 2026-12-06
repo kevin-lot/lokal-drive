@@ -11,6 +11,8 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-06
+
 ### Changed
 
 - The help of `lokaldrive login --client-id` is shorter.
