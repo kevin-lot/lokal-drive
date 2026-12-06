@@ -2,7 +2,7 @@
 
 - Date: 2026-12-06
 - Status: proposed
-- Pull request: none yet
+- Pull request: [#17](https://github.com/kevin-lot/lokal-drive/pull/17)
 
 ## Context
 
