@@ -14,13 +14,12 @@ Lokal Drive is not affiliated with Google.
 
 ## Install and use
 
-See the [manual](docs/manual.md): [install](docs/manual.md#install),
-[start](docs/manual.md#start), [use](docs/manual.md#use) and
-[configuration](docs/manual.md#configuration).
+See the [docs](doc/DOC.md): the manual (install, start, use and configuration) and the
+setup of your Google OAuth client.
 
 ## Development
 
-See [development.md](docs/development.md): the tasks, the packages and the build from source.
+See the [docs](doc/DOC.md): the tasks, the packages and the build from source.
 
 ## License
 

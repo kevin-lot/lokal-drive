@@ -145,7 +145,7 @@ async fn account(json: bool) -> Result<()> {
         return Ok(());
     }
     if !logged_in {
-        println!("No Google login yet: run `lokaldrive login` (see docs/google-cloud-setup.md).");
+        println!("No Google login yet: run `lokaldrive login` (see doc/google-cloud-setup.md).");
         return Ok(());
     }
     println!("A Google login is stored in the {location}.");
@@ -478,10 +478,10 @@ fn prompt_client(
     if !std::io::stdin().is_terminal() {
         bail!(
             "no OAuth client configured: pass --client-id, and the secret in \
-             {CLIENT_SECRET_VARIABLE} (see docs/google-cloud-setup.md)"
+             {CLIENT_SECRET_VARIABLE} (see doc/google-cloud-setup.md)"
         );
     }
-    println!("No OAuth client configured yet (see docs/google-cloud-setup.md).");
+    println!("No OAuth client configured yet (see doc/google-cloud-setup.md).");
     let client_id = match client_id {
         None => prompt_line("OAuth client ID: ")?,
         Some(id) => id,

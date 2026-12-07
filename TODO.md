@@ -13,7 +13,7 @@ A restart unmounts the FUSE folder. The files that an application has open there
 
 To do:
 
-1. Write a decision in `docs/decisions`: an automatic restart, or a manual restart with a
+1. Write a decision in `design/decision`: an automatic restart, or a manual restart with a
    notice. Compare the risk for the open files.
 2. If the decision is an automatic restart:
    - RPM: `%systemd_user_postun_with_restart lokaldrive.service`.
