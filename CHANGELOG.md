@@ -17,6 +17,11 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
   another program that watches it. Before, it showed only after a reload (F5). The mount must
   be read-write.
 
+### Security
+
+- serde_json 1.0.157 fixes two advisories: a stack overflow on deep JSON input
+  (RUSTSEC-2026-0650), and a `RawValue` read from a map without a check (RUSTSEC-2026-0649).
+
 ## [0.2.6] - 2026-12-06
 
 ### Changed
