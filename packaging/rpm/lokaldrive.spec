@@ -79,7 +79,7 @@ install -D --mode=0644 --preserve-timestamps crates/lokaldrive/integrations/file
 
 %files
 %license LICENSE TRADEMARKS.md
-%doc CHANGELOG.md README.md docs/google-cloud-setup.md docs/manual.md
+%doc README.md docs/google-cloud-setup.md docs/manual.md
 %{_bindir}/lokaldrive
 %{_bindir}/lokaldrive-gui
 %{_userunitdir}/lokaldrive.service
@@ -96,4 +96,4 @@ install -D --mode=0644 --preserve-timestamps crates/lokaldrive/integrations/file
 
 %changelog
 * Wed Dec 02 2026 Lokal Drive <mail+lokaldrive@kevinlot.me> - 0.1.0-1
-- First release: see CHANGELOG.md
+- First release: the changes of each version are in its GitHub release

@@ -19,6 +19,9 @@ This had these problems:
 - The Pages workflow took the latest release, not the release that started it. A release that
   is not the latest gave the repositories of another version.
 - The CI already built and tested the same packages at each pull request.
+- The notes came from CHANGELOG.md. The tag had to be on the commit that added the section of
+  the version. Each release needed a pull request that moved *Unreleased* below the version,
+  and the maintainer could not tag another commit of `main`.
 
 ## Decision
 
@@ -27,13 +30,14 @@ This had these problems:
 `.github/workflows/release.yml` replaces `pages.yml`. The push of a tag `v*` starts it. Its
 jobs, in this order:
 
-1. `notes`: `mise run release-notes` checks that the tag is on the release commit of `main`
-   and that *Unreleased* is empty. It writes the notes from CHANGELOG.md.
+1. `tag`: checks that the tag is `v<major>.<minor>.<patch>` and on a commit of `main`. Any
+   commit of `main` is permitted.
 2. `ci`: the whole CI (`ci.yml`, through `workflow_call`) on the tagged commit: audit, checks,
    FUSE tests, packages and their install test. The tag can come days after the CI run of
    `main`, and a new advisory can come out between the two runs. The packages are built
    without a cache.
-3. `release`: creates the GitHub release with the notes and the packages of this run.
+3. `release`: creates the GitHub release with the packages of this run. GitHub writes the
+   notes from the titles of the pull requests since the last release (`--generate-notes`).
 4. `sign`: signs the repositories with the packages of this run.
 5. `publish`: publishes the repositories on GitHub Pages.
 
@@ -47,12 +51,24 @@ shows that nothing else starts it. The input `release` of the CI turns off the C
 the packages of a release come only from the tagged commit. The packages that `test-install`
 tests are the packages that the release publishes.
 
+### The version and the notes
+
+The version comes from the tag only (`mise run version`). CHANGELOG.md is removed: the GitHub
+releases are the history of the changes. The title of each pull request is a Conventional
+Commit that the user understands.
+
 ### The task of the maintainer
 
-The maintainer merges the pull request of the release, then pushes the tag on its merge commit.
-`mise run release-notes` can check the tag before the push.
+The maintainer tags a commit of `main` and pushes the tag. There is no pull request of the
+release.
 
 ## Other options
+
+- Keep CHANGELOG.md as the source of the notes: each release needs a pull request before the
+  tag, and the tag must be on a commit that has the section of the version.
+- Take the notes from *Unreleased* at the tag: after the release, a pull request must move these
+  lines below the version. A pull request that the workflow opens with `GITHUB_TOKEN` starts no
+  CI, so `ci-passed` blocks its merge.
 
 - Keep the build on the computer of the maintainer: the problems of the context stay.
 - A release workflow that starts `pages.yml`: the release event of `GITHUB_TOKEN` starts no
@@ -70,7 +86,9 @@ The maintainer merges the pull request of the release, then pushes the tag on it
 - The packages of a release and of its repositories are the same files, from the tagged commit.
 - A failed job can run again from the page of the run. A tag on a wrong commit stops the
   workflow before the build: remove the tag, then push the correct tag.
-- The release commit gets two CI runs: one at the merge on `main`, one at the push of the tag.
+- The tagged commit gets two CI runs: one at the merge on `main`, one at the push of the tag,
+  maybe days later.
 - A new advisory stops the release before its publication. Fix it in a pull request, then tag
-  the new release commit.
+  a new commit of `main`.
 - A change of the package matrix goes in `_package.yml` only.
+- The packages do not contain CHANGELOG.md any more.

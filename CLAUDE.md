@@ -35,7 +35,8 @@ from tracked files.
 - Never show or commit these secrets: the Google login (`credentials.json`, the keyring
   entry), the OAuth client secret and the signing key (`REPO_SIGNING_KEY`). The repository and
   its CI logs are public.
-- For each change that the user can see, add a line to CHANGELOG.md, under Unreleased.
+- The title of a pull request is a Conventional Commit that the user understands: the notes of
+  the next GitHub release list these titles.
 - Make a tag, a push or a release only when the user asks for it.
 - `main` accepts changes only through a pull request that passes the `ci-passed` check, with
   its branch up to date. The user (admin) can bypass these rules.

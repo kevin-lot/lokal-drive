@@ -1,5 +1,5 @@
-# Publishes a version at the push of its tag v<version>: runs the whole CI (packages included)
-# and checks the tag, then creates the GitHub release, and publishes the signed dnf and apt
+# Publishes a version at the push of its tag v<version>: checks the tag, runs the whole CI
+# (packages included), creates the GitHub release, and publishes the signed dnf and apt
 # repositories on GitHub Pages.
 # One workflow: a release that a workflow creates with its token starts no other workflow.
 # Keys are in alphabetical order, except `jobs` (the last key) and a job after its needs.
@@ -19,38 +19,40 @@ permissions:
   contents: read
 
 jobs:
-  # The tag must be on the release commit of main, and CHANGELOG.md must have its section.
-  notes:
+  # The tag must be v<major>.<minor>.<patch>, on a commit of main. Any commit of main: the
+  # version comes from the tag, and the notes from the pull requests since the last release.
+  tag:
     runs-on: ubuntu-latest
     steps:
-      # The whole history: the task finds the commit that adds the section of the version.
+      # The whole history: origin/main is necessary.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
-        with:
-          cache: false
-          install: false
-      - name: Release notes
+      - name: Tag on main
         env:
-          MISE_TASK_RUN_AUTO_INSTALL: false
-        run: mise run release-notes
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-notes
-          path: packaging/out/release-notes.md
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ ! $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Tag not v<major>.<minor>.<patch>: $TAG" >&2
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "$TAG is not on main: remove it, then tag a commit of main" >&2
+            exit 1
+          fi
 
   # The whole CI on the tagged commit, packages without a cache: the advisories as they are
   # now, and the packages of the release, installed by test-install. After the check of the
   # tag: a tag on a wrong commit stops the release at once.
   ci:
-    needs: notes
+    needs: tag
     uses: ./.github/workflows/ci.yml
     with:
       release: true
 
-  # The GitHub release of the tag, with the notes and the packages.
+  # The GitHub release of the tag, with the packages. GitHub writes the notes from the titles of
+  # the pull requests since the last release.
   release:
     needs: ci
     permissions:
@@ -62,18 +64,14 @@ jobs:
           merge-multiple: true
           path: packaging/out
           pattern: package-*
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-notes
-          path: packaging/out
       - name: GitHub release
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release create --latest --notes-file packaging/out/release-notes.md \
-            --title "Lokal Drive ${TAG#v}" --verify-tag "$TAG" packaging/out/*.deb packaging/out/*.rpm
+          gh release create --generate-notes --latest --title "Lokal Drive ${TAG#v}" --verify-tag \
+            "$TAG" packaging/out/*.deb packaging/out/*.rpm
 
   # Builds and signs the repositories. The signing key is a secret of the `signing` environment
   # (deployments from `main` and `v*` tags only): this job alone can read it.
