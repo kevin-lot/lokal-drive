@@ -14,6 +14,15 @@ on:
     # main only: a tag or the branch of a pull request has commits that main or
     # pull_request already checks.
     branches: [main]
+  # The Release workflow runs the whole CI first, on the tagged commit: an advisory can come out
+  # days after the CI run of main.
+  workflow_call:
+    inputs:
+      # The packages of a release: without the Cargo cache, from the tagged commit only.
+      release:
+        default: false
+        required: false
+        type: boolean
 
 # Read only, whatever the default of the repository: the jobs run the build scripts of the
 # crates.
@@ -92,9 +101,9 @@ jobs:
   # The installable packages, one job for each format and Fedora release. They start with the
   # checks, not after them: ci-passed waits for all.
   package:
-    uses: ./.github/workflows/package.yml
+    uses: ./.github/workflows/_package.yml
     with:
-      cache: true
+      cache: ${{ !inputs.release }}
 
   # Real FUSE mounts and the whole daemon: needs /dev/fuse, available on the GitHub runner itself.
   test-fuse:

@@ -1,5 +1,6 @@
 # Builds the deb and rpm packages, one job for each format and Fedora release. The CI and the
 # Release workflow call it. Each package set is an artifact `package-<name>` of the run.
+# The "_" prefix: only another workflow starts it (`workflow_call`).
 # Keys are in alphabetical order, except `jobs` (the last key).
 
 name: Package

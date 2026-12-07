@@ -1,5 +1,6 @@
-# Publishes a version at the push of its tag v<version>: checks the tag, builds the packages,
-# creates the GitHub release, and publishes the signed dnf and apt repositories on GitHub Pages.
+# Publishes a version at the push of its tag v<version>: runs the whole CI (packages included)
+# and checks the tag, then creates the GitHub release, and publishes the signed dnf and apt
+# repositories on GitHub Pages.
 # One workflow: a release that a workflow creates with its token starts no other workflow.
 # Keys are in alphabetical order, except `jobs` (the last key) and a job after its needs.
 
@@ -40,16 +41,18 @@ jobs:
           name: release-notes
           path: packaging/out/release-notes.md
 
-  # Without the cache of the CI: the packages come only from the tagged commit.
-  package:
+  # The whole CI on the tagged commit, packages without a cache: the advisories as they are
+  # now, and the packages of the release, installed by test-install. After the check of the
+  # tag: a tag on a wrong commit stops the release at once.
+  ci:
     needs: notes
-    uses: ./.github/workflows/package.yml
+    uses: ./.github/workflows/ci.yml
     with:
-      cache: false
+      release: true
 
   # The GitHub release of the tag, with the notes and the packages.
   release:
-    needs: package
+    needs: ci
     permissions:
       contents: write
     runs-on: ubuntu-latest
