@@ -1,7 +1,7 @@
 # 0005. The CI builds and publishes each release
 
 - Date: 2026-12-07
-- Status: proposed
+- Status: draft
 
 ## Context
 
@@ -105,7 +105,8 @@ request.
 - The release does not need tools or a container engine on the computer of the maintainer.
 - The packages of a release and of its repositories are the same files. They come from the
   tagged commit.
-- You can run a failed job again from the page of the run.
+- You can run a failed job again from the page of the run: use "Re-run failed jobs". With
+  "Re-run all jobs", `create-release` fails, because the release of the tag exists.
 - A tag on an incorrect commit stops the workflow before the CI. Remove the tag, then push the
   correct tag.
 - The tagged commit gets two CI runs: one for the merge on `main`, and one for the push of the

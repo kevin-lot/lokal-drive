@@ -2,8 +2,8 @@
 # No Python: the extension uses the Python of the file manager. The CI tests each distribution.
 [env]
 # The Fedora releases that get RPMs (`mise run package rpm`): the supported ones. Change it at
-# each Fedora release, with the matrices of .github/workflows/_package.yml and of test-install in
-# .github/workflows/ci.yml.
+# each Fedora release, with the matrices of .github/workflows/_package.yml and of test-install
+# in .github/workflows/ci.yml.
 FEDORA_RELEASES = "44 45"
 
 [tools]

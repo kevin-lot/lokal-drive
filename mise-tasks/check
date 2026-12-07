@@ -11,6 +11,7 @@ shellcheck mise-tasks/* packaging/container/*.sh
 shfmt --diff mise-tasks/* packaging/container/*.sh
 # The tests of the release tasks.
 bash mise-tasks/check-tag.test
+bash mise-tasks/version.test
 cargo fmt --all --check
 # The order of the Rust code (CLAUDE.md, "Order"): items, fields, variants, match arms.
 cargo run --locked --package order-check --quiet

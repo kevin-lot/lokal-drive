@@ -6,7 +6,8 @@
 concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
   group: >-
-    ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+    ${{ github.workflow }}-${{
+    github.event_name == 'pull_request' && github.ref || github.run_id }}
 
 env:
   # Incremental builds only help a developer: in the CI they make the cache larger.
