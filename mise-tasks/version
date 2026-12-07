@@ -5,10 +5,10 @@ set -o errexit -o nounset -o pipefail
 # Prints the version of this build: <version>-<release>.
 # Only this script calculates it. A later build sorts after an earlier one for rpm and dpkg.
 cd "$(dirname "$0")/.."
-# Only the release tags: a tag such as vtest or v1.0.0-rc1 has a character that is not a digit
-# or a dot. check-tag uses the same tags.
-described=$(git describe --exclude 'v*[!0-9.]*' --long --match 'v[0-9]*' --tags 2>/dev/null \
-  || true)
+# Only the release tags, as in check-tag. Not a tag with a character that is not a digit or a
+# dot (vtest, v1.0.0-rc1). Not a number with a leading zero (v0.2.08).
+described=$(git describe --exclude 'v*[!0-9.]*' --exclude 'v*.0[0-9]*' --exclude 'v0[0-9]*' \
+  --long --match 'v[0-9]*' --tags 2>/dev/null || true)
 version=0.0.0
 commits=$(git rev-list --count HEAD)
 commit=$(git rev-parse --short HEAD)

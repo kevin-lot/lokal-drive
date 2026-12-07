@@ -55,8 +55,19 @@ main() {
   expect "0.1.0-1.1.g$head"
   git tag v0.2.0-rc1
   expect "0.1.0-1.1.g$head"
+  git tag v0.2.08
+  expect "0.1.0-1.1.g$head"
+  git tag v00.3.0
+  expect "0.1.0-1.1.g$head"
   git tag v0.2.0
   expect 0.2.0-1
+  # A zero that is not a leading zero: a valid release tag.
+  commit "0.10" >/dev/null
+  git tag v0.10.0
+  expect 0.10.0-1
+  commit "1.0.10" >/dev/null
+  git tag v1.0.10
+  expect 1.0.10-1
   if ((failures > 0)); then
     echo "$failures test(s) of version failed" >&2
     exit 1

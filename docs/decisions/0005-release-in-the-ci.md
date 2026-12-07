@@ -1,7 +1,7 @@
 # 0005. The CI builds and publishes each release
 
 - Date: 2026-12-07
-- Status: draft
+- Status: accepted
 
 ## Context
 
