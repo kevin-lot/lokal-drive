@@ -61,7 +61,9 @@ target/release/lokaldrive install
 
 ## Version
 
-The version is the last git tag `v<version>`. No file contains it. `mise run version` shows it.
+The version is the highest release tag `v<major>.<minor>.<patch>` in the history. Other tags,
+such as `vtest` or `v1.2`, do not count. No file contains the version. `mise run version`
+shows it.
 
 - On the tag `v0.1.0`, a build has the version `0.1.0-1`.
 - Three commits after the tag, a build has the version `0.1.0-1.3.gabc1234`.

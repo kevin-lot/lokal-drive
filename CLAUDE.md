@@ -12,8 +12,8 @@ from tracked files.
 - Take the tool versions from `mise.toml` only, locally and in the CI.
 - Do not add Python to `mise.toml`. The Nautilus/Nemo extension runs in the Python of the file
   manager. The CI tests it with the python3 of each distribution.
-- The version of Lokal Drive is the last git tag `v<version>`. No file holds it: `Cargo.toml`
-  shows `0.0.0`.
+- The version of Lokal Drive is the highest release tag `v<major>.<minor>.<patch>` in the
+  history. No file holds it: `Cargo.toml` shows `0.0.0`.
 - Write the mise tasks (`mise-tasks/`) in bash, like the other tasks. Not in Python.
 - Only `mise-tasks/version` calculates the version. The packages use it, and
   `crates/lokaldrive/build.rs` uses it for builds from source (`lokaldrive-gui` too).

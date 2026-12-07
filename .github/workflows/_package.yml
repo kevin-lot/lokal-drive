@@ -22,7 +22,7 @@ jobs:
     name: build-packages (${{ matrix.name }})
     runs-on: ubuntu-latest
     steps:
-      # The whole history, tags included: the version is the last tag (git describe).
+      # The whole history, tags included: the version is the highest release tag.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
