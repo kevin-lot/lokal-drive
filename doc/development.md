@@ -18,7 +18,8 @@ mise run test-install   # in a container: install the packages as root and exami
 Before each commit, `mise run check` must pass. When you change the FUSE layer or the mount,
 `mise run test-fuse` must pass too.
 
-The decisions about the project, with their reasons, are in [design/decision](../design/decision).
+The decisions about the project, with their reasons, are in `design/DESIGN.md` of the sources
+(the packages do not have them).
 
 ## Packages
 

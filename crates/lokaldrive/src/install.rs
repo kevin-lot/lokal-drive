@@ -620,17 +620,40 @@ mod tests {
     #[test]
     fn packages_ship_the_doc_folder() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let files = [
+            "DOC.md",
+            "development.md",
+            "google-cloud-setup.md",
+            "manual.md",
+            "security-audit.md",
+        ];
+        let tracked = std::process::Command::new("git")
+            .args(["ls-files", "doc"])
+            .current_dir(&root)
+            .output()
+            .unwrap()
+            .stdout;
+        let tracked: Vec<String> = String::from_utf8(tracked)
+            .unwrap()
+            .lines()
+            .map(|l| l.trim_start_matches("doc/").to_owned())
+            .collect();
+        assert_eq!(tracked, files, "a file of doc/ is not in the packages");
         let deb = std::fs::read_to_string(root.join("crates/lokaldrive/Cargo.toml")).unwrap();
-        assert!(
-            deb.contains(r#"["../../doc/*.md", "usr/share/doc/lokaldrive/doc/", "644"]"#),
-            "the deb does not ship doc/"
-        );
         let spec = std::fs::read_to_string(root.join("packaging/rpm/lokaldrive.spec")).unwrap();
+        let rpm_files = format!("  {}", files.map(|f| format!("doc/{f}")).join(" "));
         assert!(
-            spec.lines()
-                .any(|l| l.split_whitespace().eq(["%doc", "README.md", "doc"])),
+            spec.lines().any(|l| l == rpm_files),
             "the RPM does not ship doc/"
         );
+        for file in files {
+            assert!(
+                deb.contains(&format!(
+                    r#"["../../doc/{file}", "usr/share/doc/lokaldrive/doc/", "644"]"#
+                )),
+                "the deb does not ship doc/{file}"
+            );
+        }
         let guide = SETUP_GUIDE
             .strip_prefix("/usr/share/doc/lokaldrive/")
             .unwrap();

@@ -9,9 +9,11 @@ cd "$(dirname "$0")/.."
 source packaging/container/build-image.sh
 
 url=${REPO_URL:-https://kevin-lot.github.io/lokal-drive}
-# The git ref of the docs that the website links: the tag of this commit (a release), else
-# main. So a later move of the docs on main does not break the links of a published website.
-ref=$(git tag --list --points-at HEAD 'v*' | sort --version-sort | tail --lines=1)
+# The git ref of the docs that the website links: the release tag of this commit
+# (v<major>.<minor>.<patch>), else main. So a later move of the docs on main does not break the
+# links of a published website. git describe fails when no tag matches: this is not an error.
+ref=$(git describe --exact-match --exclude '*-*' --match 'v[0-9]*.[0-9]*.[0-9]*' --tags HEAD \
+  2>/dev/null || true)
 ref=${ref:-main}
 if [[ -z "${REPO_SIGNING_KEY:-}" && -z "${TEST_KEY:-}" ]]; then
   echo "No signing key: set REPO_SIGNING_KEY (or TEST_KEY=1 for a throwaway one)" >&2

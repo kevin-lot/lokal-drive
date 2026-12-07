@@ -76,10 +76,15 @@ install -D --mode=0644 --preserve-timestamps crates/lokaldrive/integrations/file
   %{buildroot}%{_datadir}/nautilus-python/extensions/lokaldrive.py
 install -D --mode=0644 --preserve-timestamps crates/lokaldrive/integrations/filemanager.py \
   %{buildroot}%{_datadir}/nemo-python/extensions/lokaldrive.py
+# The folder doc/ keeps its name, so the links of README.md and of doc/DOC.md work. Each file by
+# name: an untracked file in doc/ does not go into the package.
+install -D --mode=0644 --preserve-timestamps README.md %{buildroot}%{_docdir}/%{name}/README.md
+install -D --mode=0644 --preserve-timestamps --target-directory=%{buildroot}%{_docdir}/%{name}/doc \
+  doc/DOC.md doc/development.md doc/google-cloud-setup.md doc/manual.md doc/security-audit.md
 
 %files
 %license LICENSE TRADEMARKS.md
-%doc README.md doc
+%doc %{_docdir}/%{name}
 %{_bindir}/lokaldrive
 %{_bindir}/lokaldrive-gui
 %{_userunitdir}/lokaldrive.service
