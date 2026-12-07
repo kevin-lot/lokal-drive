@@ -1,6 +1,12 @@
 # Keys are in alphabetical order, except: `jobs` is the last top-level key, and a job comes after
 # the jobs in its needs. Steps keep their execution order.
 
+# A new push to a pull request stops its old run. The runs of `main` and of a release do not
+# stop.
+concurrency:
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.ref }}
+
 env:
   # Incremental builds only help a developer: in the CI they make the cache larger.
   CARGO_INCREMENTAL: 0
