@@ -30,8 +30,15 @@ This had these problems:
 `.github/workflows/release.yml` replaces `pages.yml`. The push of a tag `v*` starts it. Its
 jobs, in this order:
 
-1. `tag`: checks that the tag is `v<major>.<minor>.<patch>` and on a commit of `main`. Any
-   commit of `main` is permitted.
+1. `tag`: `mise run check-tag` checks that the tag:
+   - is `v<major>.<minor>.<patch>`;
+   - is on a commit of `main`;
+   - is higher than the last release. Else the repositories would get an older version, and a
+     user who has the last version would keep it without its packages in the repositories;
+   - is on a commit after the commit of the last release. Else a higher version would have
+     older code.
+
+   Any other commit of `main` is permitted.
 2. `ci`: the whole CI (`ci.yml`, through `workflow_call`) on the tagged commit: audit, checks,
    FUSE tests, packages and their install test. The tag can come days after the CI run of
    `main`, and a new advisory can come out between the two runs. The packages are built

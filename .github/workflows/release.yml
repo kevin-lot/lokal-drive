@@ -19,28 +19,27 @@ permissions:
   contents: read
 
 jobs:
-  # The tag must be v<major>.<minor>.<patch>, on a commit of main. Any commit of main: the
-  # version comes from the tag, and the notes from the pull requests since the last release.
+  # The tag must be v<major>.<minor>.<patch>, on a commit of main, higher than the last release
+  # and on a commit after its commit (mise run check-tag). Else any commit of main: the version
+  # comes from the tag, and the notes from the pull requests since the last release.
   tag:
     runs-on: ubuntu-latest
     steps:
-      # The whole history: origin/main is necessary.
+      # The whole history and the tags: the check compares with origin/main and the last release.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Tag on main
+      # Tasks only: the check needs git, no tool.
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          cache: false
+          install: false
+      - name: Check the tag
         env:
+          MISE_TASK_RUN_AUTO_INSTALL: false
           TAG: ${{ github.ref_name }}
-        run: |
-          if [[ ! $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Tag not v<major>.<minor>.<patch>: $TAG" >&2
-            exit 1
-          fi
-          if ! git merge-base --is-ancestor HEAD origin/main; then
-            echo "$TAG is not on main: remove it, then tag a commit of main" >&2
-            exit 1
-          fi
+        run: mise run check-tag "$TAG"
 
   # The whole CI on the tagged commit, packages without a cache: the advisories as they are
   # now, and the packages of the release, installed by test-install. After the check of the
