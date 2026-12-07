@@ -24,5 +24,5 @@ See the [docs](doc/DOC.md): the tasks, the packages and the build from source.
 ## License
 
 Copyright (C) Lokal Drive contributors. Lokal Drive is free software under the GNU General
-Public License, version 3 or later: see [LICENSE](LICENSE). A modified version must use a
-different name: see [TRADEMARKS.md](TRADEMARKS.md).
+Public License, version 3 or later: see the file `LICENSE`. A modified version must use a
+different name: see the file `TRADEMARKS.md`.

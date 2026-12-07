@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs in the image of sign-package-repos.containerfile. Makes the signed repositories in
 # /packaging/repo.
-# Variables: REPO_SIGNING_KEY, TEST_KEY, and URL, the address of the website.
+# Variables: REF, the git ref of the docs that the website links, REPO_SIGNING_KEY, TEST_KEY,
+# and URL, the address of the website.
 set -o errexit -o nounset -o pipefail
 
 out=/packaging/out
@@ -76,4 +77,4 @@ REPO
   printf 'Types: deb\nURIs: %s/deb/\nSuites: ./\nSigned-By:\n' "$URL"
   sed 's/^$/./; s/^/ /' lokaldrive.asc
 } >lokaldrive.sources
-cp /packaging/github-pages/index.html "$site/"
+sed "s#@REF@#$REF#g" /packaging/github-pages/index.html >"$site/index.html"

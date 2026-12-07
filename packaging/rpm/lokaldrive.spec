@@ -79,7 +79,7 @@ install -D --mode=0644 --preserve-timestamps crates/lokaldrive/integrations/file
 
 %files
 %license LICENSE TRADEMARKS.md
-%doc README.md doc/google-cloud-setup.md doc/manual.md
+%doc README.md doc
 %{_bindir}/lokaldrive
 %{_bindir}/lokaldrive-gui
 %{_userunitdir}/lokaldrive.service

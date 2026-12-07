@@ -145,7 +145,10 @@ async fn account(json: bool) -> Result<()> {
         return Ok(());
     }
     if !logged_in {
-        println!("No Google login yet: run `lokaldrive login` (see doc/google-cloud-setup.md).");
+        println!(
+            "No Google login yet: run `lokaldrive login` (see {}).",
+            guide_hint()
+        );
         return Ok(());
     }
     println!("A Google login is stored in the {location}.");
@@ -278,6 +281,14 @@ fn format_entry(entry: &DriveFile, long: bool) -> String {
         .and_then(|t| t.get(..16))
         .map_or_else(|| "-".to_owned(), |t| t.replace('T', " "));
     format!("{size:>9}  {modified:<16}  {name}")
+}
+
+/// Where to read the guide to create a Google OAuth client: in the packages, or in the sources.
+fn guide_hint() -> String {
+    format!(
+        "{}, or doc/google-cloud-setup.md in the sources",
+        install::SETUP_GUIDE
+    )
 }
 
 /// Decimal units, like the desktop and `config.toml` (`10.0G` = 10 GB).
@@ -478,10 +489,11 @@ fn prompt_client(
     if !std::io::stdin().is_terminal() {
         bail!(
             "no OAuth client configured: pass --client-id, and the secret in \
-             {CLIENT_SECRET_VARIABLE} (see doc/google-cloud-setup.md)"
+             {CLIENT_SECRET_VARIABLE} (see {})",
+            guide_hint()
         );
     }
-    println!("No OAuth client configured yet (see doc/google-cloud-setup.md).");
+    println!("No OAuth client configured yet (see {}).", guide_hint());
     let client_id = match client_id {
         None => prompt_line("OAuth client ID: ")?,
         Some(id) => id,

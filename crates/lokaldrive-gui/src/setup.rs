@@ -14,7 +14,8 @@ use crate::lokaldrive_program;
 
 const CLIENT_SUFFIX: &str = ".apps.googleusercontent.com";
 const CONSOLE_URL: &str = "https://console.cloud.google.com/apis/credentials";
-const GUIDE: &str = "/usr/share/doc/lokaldrive/google-cloud-setup.md";
+// The same path as `install::SETUP_GUIDE` of `lokaldrive` (a test there makes sure).
+const GUIDE: &str = "/usr/share/doc/lokaldrive/doc/google-cloud-setup.md";
 
 /// Whether a Google login is stored (`lokaldrive account --json`). When it cannot tell, it
 /// answers yes, so the window falls back to starting the service as before.
