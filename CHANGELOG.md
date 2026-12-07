@@ -11,6 +11,8 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-12-07
+
 ### Fixed
 
 - A new, removed or renamed item on Drive shows at once in an open folder of Nautilus, Nemo or
