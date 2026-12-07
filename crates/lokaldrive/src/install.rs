@@ -627,18 +627,21 @@ mod tests {
             "manual.md",
             "security-audit.md",
         ];
-        let tracked = std::process::Command::new("git")
-            .args(["ls-files", "doc"])
-            .current_dir(&root)
-            .output()
-            .unwrap()
-            .stdout;
-        let tracked: Vec<String> = String::from_utf8(tracked)
-            .unwrap()
-            .lines()
-            .map(|l| l.trim_start_matches("doc/").to_owned())
-            .collect();
-        assert_eq!(tracked, files, "a file of doc/ is not in the packages");
+        // Outside a git checkout (a source tarball), git cannot list the tracked files.
+        if root.join(".git").exists() {
+            let output = std::process::Command::new("git")
+                .args(["ls-files", "doc"])
+                .current_dir(&root)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git ls-files doc failed");
+            let tracked: Vec<String> = String::from_utf8(output.stdout)
+                .unwrap()
+                .lines()
+                .map(|l| l.trim_start_matches("doc/").to_owned())
+                .collect();
+            assert_eq!(tracked, files, "a file of doc/ is not in the packages");
+        }
         let deb = std::fs::read_to_string(root.join("crates/lokaldrive/Cargo.toml")).unwrap();
         let spec = std::fs::read_to_string(root.join("packaging/rpm/lokaldrive.spec")).unwrap();
         let rpm_files = format!("  {}", files.map(|f| format!("doc/{f}")).join(" "));
