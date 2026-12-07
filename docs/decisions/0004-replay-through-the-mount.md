@@ -68,8 +68,10 @@ After each change from Drive, the daemon compares the names of each changed fold
    - A removed folder comes after the items that leave it.
    - When the rules make a cycle, the creations and the moves come first, and the removals last.
 5. For each system call, the thread opens the root of the mount:
-   - It checks that the root is still this FUSE filesystem. The daemon keeps its device after
-     the mount. Without this device, the replay makes no system call.
+   - It checks that the root is still this FUSE filesystem. The daemon keeps the unique ID of
+     the mount (`STATX_MNT_ID_UNIQUE`, Linux 6.8) after the mount. Without this ID, the replay
+     makes no system call. The device number is not sufficient: a new mount can get the device
+     number of an old mount.
      After an unmount, the path leads to the disk under it or to another filesystem. The replay
      must not write there.
    - The system call starts from this root. Then the thread closes the root.
@@ -95,6 +97,8 @@ After each change from Drive, the daemon compares the names of each changed fold
 - A change of a name on Drive shows at once in an open folder, in each program that watches it.
 - A read-only mount gets no replay: the kernel refuses the system calls with `EROFS`. There,
   a new item still needs a reload of the folder.
+- A kernel before Linux 6.8 gets no replay: it gives no unique ID of the mount. There too, a
+  new item needs a reload of the folder.
 - A cycle of names can fail. Examples: an exchange of two names, or a folder that a new folder
   with the same name replaces, with items that move into the new folder. Then the folder shows
   the change after a reload.

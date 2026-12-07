@@ -494,8 +494,8 @@ fn a_remote_replacement_by_the_same_name_wakes_the_folder_watchers() {
 #[test]
 #[ignore = "mounts a FUSE filesystem"]
 fn a_replay_after_a_new_mount_writes_nothing_in_it() {
-    // After an eject, another FUSE filesystem can take the mount point.
-    // The first replay comes after it: the device of the mount comes from the mount.
+    // After an eject, another FUSE filesystem can take the mount point. It can get the device
+    // number of the old mount, but not its unique mount ID.
     let mut m = Mounted::writable(FakeDrive::default());
     assert_eq!(m.ls(""), Vec::<String>::new());
     m.drive.create_folder("famille", ROOT_ID);

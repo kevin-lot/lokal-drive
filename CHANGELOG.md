@@ -15,7 +15,7 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 
 - A new, removed or renamed item on Drive shows at once in an open folder of Nautilus, Nemo or
   another program that watches it. Before, it showed only after a reload (F5). The mount must
-  be read-write.
+  be read-write, on Linux 6.8 or later.
 
 ### Security
 
