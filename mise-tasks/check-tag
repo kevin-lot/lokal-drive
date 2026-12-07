@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Check that a release tag can be published: its form, its commit and its version"
+#MISE description="Check that a release tag is correct: its form, its commit and its version"
 #USAGE arg "<tag>" help="The tag of the release, for example v1.2.3"
 # The Release workflow runs it before the CI. Run it before the push of the tag to check it.
 set -o errexit -o nounset -o pipefail
@@ -20,8 +20,8 @@ other_tags() {
     | sort --version-sort || true
 }
 
-# Stops unless <tag> comes after the last release: a higher version, on a commit after its
-# commit. Else the repositories would get an older version, or older code.
+# Stops if <tag> does not come after the last release. The version must be higher, on a commit
+# after its commit. If not, the repositories get an older version or older code.
 require_after_last() {
   local last tag=$1
   last=$(other_tags "$tag" | tail --lines=1)
@@ -39,7 +39,7 @@ require_after_last() {
   exit 1
 }
 
-# Stops unless <tag> is v<major>.<minor>.<patch>.
+# Stops if <tag> does not have the form v<major>.<minor>.<patch>.
 require_form() {
   local tag=$1
   if [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -49,7 +49,7 @@ require_form() {
   exit 1
 }
 
-# Stops unless <tag> is on a commit of origin/main.
+# Stops if <tag> is not on a commit of origin/main.
 require_on_main() {
   local tag=$1
   git fetch --quiet origin main

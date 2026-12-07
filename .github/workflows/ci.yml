@@ -14,17 +14,17 @@ on:
     # main only: a tag or the branch of a pull request has commits that main or
     # pull_request already checks.
     branches: [main]
-  # The Release workflow runs the whole CI first, on the tagged commit: an advisory can come out
-  # days after the CI run of main.
+  # The Release workflow runs the full CI on the tagged commit. A new advisory can come out
+  # some days after the CI run of main.
   workflow_call:
     inputs:
-      # The packages of a release: without the Cargo cache, from the tagged commit only.
+      # For a release, the packages do not use the Cargo cache.
       release:
         default: false
         required: false
         type: boolean
-    # The `signing` environment gives it to sign-package-repos in a release. The Release workflow does not
-    # pass it: a caller cannot read an environment secret.
+    # For a release, sign-package-repos reads it from the `signing` environment. A caller cannot
+    # send an environment secret, thus the Release workflow does not send it.
     secrets:
       REPO_SIGNING_KEY:
         required: false
@@ -135,10 +135,10 @@ jobs:
       - name: Mount tests
         run: mise run test-fuse
 
-  # The dnf and apt repositories of the packages. A pull request signs them with a throwaway key.
-  # A release signs them with the real key, a secret of the `signing` environment (deployments
-  # from `main` and `v*` tags only): test-install then checks the repositories that the release
-  # publishes. This job alone can read the key.
+  # Makes the dnf and apt repositories of the packages. For a pull request, a temporary key
+  # signs them. For a release, the real key signs them. The real key is a secret of the
+  # `signing` environment, for the runs of `main` and `v*` tags only. Only this job can read it.
+  # Then test-install tests the repositories that the release publishes.
   sign-package-repos:
     environment: ${{ inputs.release && 'signing' || '' }}
     needs: [build-packages]
@@ -152,8 +152,8 @@ jobs:
           merge-multiple: true
           path: packaging/out
           pattern: package-*
-      # Tasks only: the repositories are built in a container. No cache in a release: this job
-      # installs no tool, and it holds the signing key.
+      # The tasks only: a container builds the repositories. For a release, this job does not
+      # use a cache, because it has the signing key.
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
           cache: ${{ !inputs.release }}

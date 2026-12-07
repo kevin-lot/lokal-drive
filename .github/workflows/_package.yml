@@ -1,6 +1,6 @@
-# Builds the deb and rpm packages, one job for each format and Fedora release. The CI and the
-# Release workflow call it. Each package set is an artifact `package-<name>` of the run.
-# The "_" prefix: only another workflow starts it (`workflow_call`).
+# Builds the deb and rpm packages: one job for each format and Fedora release. Only the CI
+# calls this workflow. Each set of packages is an artifact `package-<name>` of the run.
+# The "_" prefix shows that no event starts this workflow (`workflow_call` only).
 # Keys are in alphabetical order, except `jobs` (the last key).
 
 name: Package
@@ -8,7 +8,7 @@ name: Package
 on:
   workflow_call:
     inputs:
-      # Keeps the Cargo cache of the build container between runs. The release build uses no
+      # Keeps the Cargo cache of the build container between runs. A release does not use a
       # cache: its packages come only from the tagged commit.
       cache:
         required: true
@@ -44,7 +44,7 @@ jobs:
         env:
           FEDORA: ${{ matrix.fedora }}
           MISE_TASK_RUN_AUTO_INSTALL: false
-          # Empty: the cache is in a volume of this runner only.
+          # If empty, the cache is in a volume of this runner only.
           PACKAGE_CACHE: ${{ inputs.cache && '.package-cache' || '' }}
         run: mise run package ${{ matrix.format }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
