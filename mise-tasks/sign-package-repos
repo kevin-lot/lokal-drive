@@ -9,6 +9,16 @@ cd "$(dirname "$0")/.."
 source packaging/container/build-image.sh
 
 url=${REPO_URL:-https://kevin-lot.github.io/lokal-drive}
+# The git ref of the docs that the website links: the release tag of this commit
+# (v<major>.<minor>.<patch>), else main. So a later move of the docs on main does not break the
+# links of a published website. First a git command that must work: so a broken git stops the
+# task, and does not look like "no tag". Then git describe fails when no tag matches: this is not
+# an error.
+git rev-parse --verify --quiet HEAD >/dev/null
+ref=$(git describe --exact-match --exclude '*-*' --match 'v[0-9]*.[0-9]*.[0-9]*' --tags HEAD \
+  2>/dev/null || true)
+ref=${ref:-main}
+echo "The website links the docs of $ref" >&2
 if [[ -z "${REPO_SIGNING_KEY:-}" && -z "${TEST_KEY:-}" ]]; then
   echo "No signing key: set REPO_SIGNING_KEY (or TEST_KEY=1 for a throwaway one)" >&2
   exit 1
@@ -22,7 +32,7 @@ done
 
 image=$(build_image sign-package-repos BASE="$debian_image")
 # The key goes into the container through the environment, never on a command line.
-"$engine" run --env REPO_SIGNING_KEY --env TEST_KEY --env URL="$url" --rm \
+"$engine" run --env REF="$ref" --env REPO_SIGNING_KEY --env TEST_KEY --env URL="$url" --rm \
   --volume "$PWD/packaging:/packaging:Z" "$image" \
   bash /packaging/container/sign-package-repos.sh
 find packaging/repo -maxdepth 2 -type f | sort

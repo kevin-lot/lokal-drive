@@ -66,8 +66,13 @@ assets = [
     ["integrations/emblems/*.svg", "usr/share/icons/hicolor/scalable/emblems/", "644"],
     ["../../README.md", "usr/share/doc/lokaldrive/", "644"],
     ["../../TRADEMARKS.md", "usr/share/doc/lokaldrive/", "644"],
-    ["../../docs/google-cloud-setup.md", "usr/share/doc/lokaldrive/", "644"],
-    ["../../docs/manual.md", "usr/share/doc/lokaldrive/", "644"],
+    # The folder doc/ keeps its name, so the links of README.md and of doc/DOC.md work. Each
+    # file by name: an untracked file in doc/ does not go into the package.
+    ["../../doc/DOC.md", "usr/share/doc/lokaldrive/doc/", "644"],
+    ["../../doc/development.md", "usr/share/doc/lokaldrive/doc/", "644"],
+    ["../../doc/google-cloud-setup.md", "usr/share/doc/lokaldrive/doc/", "644"],
+    ["../../doc/manual.md", "usr/share/doc/lokaldrive/doc/", "644"],
+    ["../../doc/security-audit.md", "usr/share/doc/lokaldrive/doc/", "644"],
 ]
 
 # `@VERSION@`: this build's version, put in by `mise run package deb` (cargo-deb cannot).
