@@ -13,17 +13,20 @@ highest() {
   printf '%s\n' "$@" | sort --version-sort | tail --lines=1
 }
 
-# Prints the release tags other than <tag>, the highest version last.
+# Prints the release tags other than <tag>, the highest version last. Fails if git fails.
 other_tags() {
-  local tag=$1
-  git tag --list 'v*' | grep --fixed-strings --invert-match --line-regexp "$tag" \
-    | sort --version-sort || true
+  local tag=$1 tags
+  tags=$(git tag --list 'v*') || return
+  # grep fails when no other tag exists: this is not an error.
+  grep --fixed-strings --invert-match --line-regexp "$tag" <<<"$tags" | sort --version-sort \
+    || true
 }
 
 # Stops if <tag> does not come after the last release. The version must be higher, on a commit
 # after its commit. If not, the repositories get an older version or older code.
 require_after_last() {
   local last tag=$1
+  # pipefail: an error of other_tags stops the task.
   last=$(other_tags "$tag" | tail --lines=1)
   if [[ -z "$last" ]]; then
     return
@@ -39,10 +42,11 @@ require_after_last() {
   exit 1
 }
 
-# Stops if <tag> does not have the form v<major>.<minor>.<patch>.
+# Stops if <tag> does not have the form v<major>.<minor>.<patch>, without leading zeros: rpm
+# and dpkg compare 08 and 8 as equal.
 require_form() {
-  local tag=$1
-  if [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  local number='(0|[1-9][0-9]*)' tag=$1
+  if [[ "$tag" =~ ^v$number\.$number\.$number$ ]]; then
     return
   fi
   echo "Tag not v<major>.<minor>.<patch>: $tag" >&2

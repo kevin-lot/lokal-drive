@@ -1,5 +1,5 @@
 # Builds the deb and rpm packages: one job for each format and Fedora release. Only the CI
-# calls this workflow. Each set of packages is an artifact `package-<name>` of the run.
+# calls this workflow. Each set of packages is an artifact `packages-<name>` of the run.
 # The "_" prefix shows that no event starts this workflow (`workflow_call` only).
 # Keys are in alphabetical order, except `jobs` (the last key).
 
@@ -49,7 +49,7 @@ jobs:
         run: mise run package ${{ matrix.format }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: package-${{ matrix.name }}
+          name: packages-${{ matrix.name }}
           path: packaging/out/*.${{ matrix.format }}
     strategy:
       fail-fast: false

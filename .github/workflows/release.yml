@@ -5,6 +5,8 @@
 # the steps are in this workflow.
 # Keys are in alphabetical order, except `jobs` (the last key) and a job after its needs.
 
+# One release at a time. GitHub keeps only one pending run in this group: a new tag replaces a
+# pending tag. Push one tag, then wait for the end of its release.
 concurrency:
   cancel-in-progress: false
   group: release
@@ -63,7 +65,7 @@ jobs:
         with:
           merge-multiple: true
           path: packaging/out
-          pattern: package-*
+          pattern: packages-*
       - name: GitHub release
         env:
           GH_REPO: ${{ github.repository }}

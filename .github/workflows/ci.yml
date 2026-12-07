@@ -1,11 +1,12 @@
 # Keys are in alphabetical order, except: `jobs` is the last top-level key, and a job comes after
 # the jobs in its needs. Steps keep their execution order.
 
-# A new push to a pull request stops its old run. The runs of `main` and of a release do not
-# stop.
+# A new push to a pull request stops its old run. Each run of `main` and of a release has its
+# own group: GitHub keeps only one pending run in a group, and a new pending run replaces it.
 concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
 
 env:
   # Incremental builds only help a developer: in the CI they make the cache larger.
@@ -157,7 +158,7 @@ jobs:
         with:
           merge-multiple: true
           path: packaging/out
-          pattern: package-*
+          pattern: packages-*
       # The tasks only: a container builds the repositories. For a release, this job does not
       # use a cache, because it has the signing key.
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
