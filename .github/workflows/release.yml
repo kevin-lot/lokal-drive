@@ -1,0 +1,93 @@
+# The push of a tag v<version> starts this workflow. The workflow checks the tag and runs the
+# full CI. Then it creates the GitHub release. Then it publishes the signed dnf and apt
+# repositories on GitHub Pages.
+# A release that a workflow creates with its token does not start other workflows. Thus all
+# the steps are in this workflow.
+# Keys are in alphabetical order, except `jobs` (the last key) and a job after its needs.
+
+# One release at a time. GitHub keeps only one pending run in this group: a new tag replaces a
+# pending tag. Push one tag, then wait for the end of its release.
+concurrency:
+  cancel-in-progress: false
+  group: release
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+# Each job gets its own permissions.
+permissions:
+  contents: read
+
+jobs:
+  # mise run check-tag makes sure that the tag has the form v<major>.<minor>.<patch> and is on
+  # main. The version must be higher than the last release, on a commit after its commit. All
+  # other commits of main are permitted. The version comes from the tag.
+  check-tag:
+    runs-on: ubuntu-latest
+    steps:
+      # The check needs the full history and the tags.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The tasks only: the check needs only git.
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          cache: false
+          install: false
+      - name: Check the tag
+        env:
+          MISE_TASK_RUN_AUTO_INSTALL: false
+          TAG: ${{ github.ref_name }}
+        run: mise run check-tag "$TAG"
+
+  # The full CI on the tagged commit. A new advisory can come out after the CI run of main: the
+  # audit runs again. The packages do not use a cache. The real key signs the repositories,
+  # and test-install tests them.
+  ci:
+    needs: check-tag
+    uses: ./.github/workflows/ci.yml
+    with:
+      release: true
+
+  # Creates the GitHub release of the tag, with the packages of this run. GitHub writes the
+  # release notes from the titles of the pull requests since the last release.
+  create-release:
+    needs: ci
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          merge-multiple: true
+          path: packaging/out
+          pattern: packages-*
+      - name: GitHub release
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create --generate-notes --latest --title "Lokal Drive ${TAG#v}" \
+            --verify-tag "$TAG" packaging/out/*.deb packaging/out/*.rpm
+
+  # Publishes the repositories that the CI signed with the real key. This job cannot read the
+  # key.
+  publish-package-repos:
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    needs: create-release
+    permissions:
+      # deploy-pages v5 reads the artifact of this run through the Actions API.
+      actions: read
+      id-token: write
+      pages: write
+    runs-on: ubuntu-latest
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

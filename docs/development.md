@@ -61,10 +61,16 @@ target/release/lokaldrive install
 
 ## Version
 
-The version is the last git tag `v<version>`. No file contains it. `mise run version` shows it.
+The version is the highest release tag `v<major>.<minor>.<patch>` in the history. Other tags,
+such as `vtest` or `v1.2`, do not count. No file contains the version. `mise run version`
+shows it.
 
 - On the tag `v0.1.0`, a build has the version `0.1.0-1`.
 - Three commits after the tag, a build has the version `0.1.0-1.3.gabc1234`.
 - A local build with uncommitted changes also gets the time of the build:
   `0.1.0-1.3.gabc1234.dirty.202612021430`. Thus each new try installs over the last one.
 - The CI does not accept uncommitted changes.
+- To see the version of an installed build, use `lokaldrive --version` or `rpm -q lokaldrive`,
+  or look below the title of the window.
+- The changes of each version are in its GitHub release. GitHub writes them from the titles of
+  the pull requests.

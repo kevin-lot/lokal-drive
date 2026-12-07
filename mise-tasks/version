@@ -5,32 +5,52 @@ set -o errexit -o nounset -o pipefail
 # Prints the version of this build: <version>-<release>.
 # Only this script calculates it. A later build sorts after an earlier one for rpm and dpkg.
 cd "$(dirname "$0")/.."
-described=$(git describe --long --match 'v*' --tags 2>/dev/null || true)
-version=0.0.0
-commits=$(git rev-list --count HEAD)
-commit=$(git rev-parse --short HEAD)
-if [[ -n "$described" ]]; then
-  if [[ ! "$described" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-([0-9]+)-g([0-9a-f]+)$ ]]; then
-    echo "Tag not v<major>.<minor>.<patch>: $described" >&2
+# The form of a release tag, as in check-tag: v<major>.<minor>.<patch>, without leading zeros.
+# Other tags (vtest, v1.0.0-rc1, v1.2) do not give a version.
+release_form='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+
+# Prints the highest release tag in the history of HEAD, or nothing. check-tag makes sure that
+# each release has a higher version than the last release, on a later commit.
+last_release_tag() {
+  local tags
+  tags=$(git tag --list --merged HEAD 'v*')
+  # grep fails when no release tag exists: this is not an error.
+  grep --extended-regexp "$release_form" <<<"$tags" | sort --version-sort \
+    | tail --lines=1 || true
+}
+
+# Stops if a build of the CI has uncommitted changes. Prints the changes.
+uncommitted_changes() {
+  local changes
+  # Without the index refresh: build.rs watches .git/index, a write would rebuild each time.
+  changes=$(git --no-optional-locks status --porcelain)
+  if [[ -n "$changes" && -n "${CI:-}" ]]; then
+    echo "Uncommitted changes in the CI: a build there must come from a commit." >&2
+    echo "$changes" >&2
     exit 1
   fi
-  version=${BASH_REMATCH[1]}
-  commits=${BASH_REMATCH[2]}
-  commit=${BASH_REMATCH[3]}
-fi
-release=1
-if [[ -z "$described" ]] || ((commits > 0)); then
-  release="1.$commits.g$commit"
-fi
-# Without the index refresh: build.rs watches .git/index, a write would rebuild each time.
-changes=$(git --no-optional-locks status --porcelain)
-if [[ -n "$changes" && -n "${CI:-}" ]]; then
-  echo "Uncommitted changes in the CI: a build there must come from a commit." >&2
-  echo "$changes" >&2
-  exit 1
-fi
-# One number, starting with the year: never a leading zero (valid for SemVer too).
-if [[ -n "$changes" ]]; then
-  release="$release.dirty.$(date +%Y%m%d%H%M)"
-fi
-echo "$version-$release"
+  echo "$changes"
+}
+
+main() {
+  local changes commit commits release tag version=0.0.0
+  tag=$(last_release_tag)
+  commits=$(git rev-list --count HEAD)
+  if [[ -n "$tag" ]]; then
+    version=${tag#v}
+    commits=$(git rev-list --count "$tag..HEAD")
+  fi
+  commit=$(git rev-parse --short HEAD)
+  release=1
+  if [[ -z "$tag" ]] || ((commits > 0)); then
+    release="1.$commits.g$commit"
+  fi
+  changes=$(uncommitted_changes)
+  # One number, starting with the year: never a leading zero (valid for SemVer too).
+  if [[ -n "$changes" ]]; then
+    release="$release.dirty.$(date +%Y%m%d%H%M)"
+  fi
+  echo "$version-$release"
+}
+
+main "$@"

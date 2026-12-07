@@ -1,6 +1,14 @@
 # Keys are in alphabetical order, except: `jobs` is the last top-level key, and a job comes after
 # the jobs in its needs. Steps keep their execution order.
 
+# A new push to a pull request stops its old run. Each run of `main` and of a release has its
+# own group: GitHub keeps only one pending run in a group, and a new pending run replaces it.
+concurrency:
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: >-
+    ${{ github.workflow }}-${{
+    github.event_name == 'pull_request' && github.ref || github.run_id }}
+
 env:
   # Incremental builds only help a developer: in the CI they make the cache larger.
   CARGO_INCREMENTAL: 0
@@ -14,6 +22,20 @@ on:
     # main only: a tag or the branch of a pull request has commits that main or
     # pull_request already checks.
     branches: [main]
+  # The Release workflow runs the full CI on the tagged commit. A new advisory can come out
+  # some days after the CI run of main.
+  workflow_call:
+    inputs:
+      # For a release, the packages do not use the Cargo cache.
+      release:
+        default: false
+        required: false
+        type: boolean
+    # For a release, sign-package-repos reads it from the `signing` environment. A caller cannot
+    # send an environment secret, thus the Release workflow does not send it.
+    secrets:
+      REPO_SIGNING_KEY:
+        required: false
 
 # Read only, whatever the default of the repository: the jobs run the build scripts of the
 # crates.
@@ -41,6 +63,13 @@ jobs:
       - name: Audit
         run: mise run audit
     timeout-minutes: 10
+
+  # The installable packages, one job for each format and Fedora release. They start with the
+  # checks, not after them: check-all-jobs waits for all.
+  build-packages:
+    uses: ./.github/workflows/_package.yml
+    with:
+      cache: ${{ !inputs.release }}
 
   # Format, lint (clippy), tests (the extension too) on each target distribution,
   # with the Rust of mise.toml; nothing to ship.
@@ -89,52 +118,6 @@ jobs:
               apt-get --quiet=2 install --yes build-essential ca-certificates curl git \
                 libadwaita-1-dev libgtk-4-dev python3
 
-  # The installable packages, one job for each format and Fedora release. They start with the
-  # checks, not after them: ci-passed waits for all.
-  package:
-    name: package (${{ matrix.name }})
-    runs-on: ubuntu-latest
-    steps:
-      # The whole history, tags included: the version is the last tag (git describe).
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      # Tasks only: the packages are built in a container, with the Rust of mise.toml.
-      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
-        with:
-          install: false
-      # The Cargo cache of the build container (downloads, compiled crates), kept between runs.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          key: package-${{ matrix.name }}-${{ hashFiles('Cargo.lock', 'mise.toml') }}
-          path: .package-cache
-          restore-keys: package-${{ matrix.name }}-
-      - name: Package ${{ matrix.name }}
-        # Packages only: the check jobs run the tests.
-        env:
-          FEDORA: ${{ matrix.fedora }}
-          MISE_TASK_RUN_AUTO_INSTALL: false
-          PACKAGE_CACHE: .package-cache
-        run: mise run package ${{ matrix.format }}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: package-${{ matrix.name }}
-          path: packaging/out/*.${{ matrix.format }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # One job for each Fedora release: as FEDORA_RELEASES in mise.toml.
-        include:
-          - format: deb
-            name: deb
-          - fedora: 44
-            format: rpm
-            name: rpm-44
-          - fedora: 45
-            format: rpm
-            name: rpm-45
-
   # Real FUSE mounts and the whole daemon: needs /dev/fuse, available on the GitHub runner itself.
   test-fuse:
     runs-on: ubuntu-latest
@@ -160,10 +143,13 @@ jobs:
       - name: Mount tests
         run: mise run test-fuse
 
-  # The dnf and apt repositories of the packages, signed with a throwaway key: the Pages
-  # workflow builds the same with the real one, on each release.
-  sign-repos:
-    needs: [package]
+  # Makes the dnf and apt repositories of the packages. For a pull request, a temporary key
+  # signs them. For a release, the real key signs them. The real key is a secret of the
+  # `signing` environment, for the runs of `main` and `v*` tags only. Only this job can read it.
+  # Then test-install tests the repositories that the release publishes.
+  sign-package-repos:
+    environment: ${{ inputs.release && 'signing' || '' }}
+    needs: [build-packages]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -173,18 +159,27 @@ jobs:
         with:
           merge-multiple: true
           path: packaging/out
-          pattern: package-*
+          pattern: packages-*
+      # The tasks only: a container builds the repositories. For a release, this job does not
+      # use a cache, because it has the signing key.
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
+          cache: ${{ !inputs.release }}
           install: false
       - name: Repositories
         env:
           MISE_TASK_RUN_AUTO_INSTALL: false
-          TEST_KEY: 1
-        run: mise run sign-repos
+          REPO_SIGNING_KEY: ${{ inputs.release && secrets.REPO_SIGNING_KEY || '' }}
+          TEST_KEY: ${{ !inputs.release && '1' || '' }}
+        run: mise run sign-package-repos
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: repo
+          name: package-repos
+          path: packaging/repo
+      # The website that the Release workflow publishes on GitHub Pages.
+      - if: inputs.release
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
           path: packaging/repo
 
   # The packages installed in a clean official image of their distribution, as a user gets them:
@@ -192,7 +187,7 @@ jobs:
   test-install:
     container: ${{ matrix.image }}
     name: test-install (${{ matrix.distro }})
-    needs: [sign-repos]
+    needs: [sign-package-repos]
     runs-on: ubuntu-latest
     steps:
       - name: System packages
@@ -202,7 +197,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: repo
+          name: package-repos
           path: packaging/repo
       # Tasks only: nothing is compiled here.
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
@@ -232,9 +227,9 @@ jobs:
 
   # The only check that the ruleset of main needs, so a new job needs no change of the ruleset.
   # It always runs and fails if a job did not pass: a skipped required check counts as a pass.
-  ci-passed:
+  check-all-jobs:
     if: always()
-    needs: [audit, check, package, sign-repos, test-fuse, test-install]
+    needs: [audit, build-packages, check, sign-package-repos, test-fuse, test-install]
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed

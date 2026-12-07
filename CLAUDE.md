@@ -12,8 +12,8 @@ from tracked files.
 - Take the tool versions from `mise.toml` only, locally and in the CI.
 - Do not add Python to `mise.toml`. The Nautilus/Nemo extension runs in the Python of the file
   manager. The CI tests it with the python3 of each distribution.
-- The version of Lokal Drive is the last git tag `v<version>`. No file holds it: `Cargo.toml`
-  shows `0.0.0`.
+- The version of Lokal Drive is the highest release tag `v<major>.<minor>.<patch>` in the
+  history. No file holds it: `Cargo.toml` shows `0.0.0`.
 - Write the mise tasks (`mise-tasks/`) in bash, like the other tasks. Not in Python.
 - Only `mise-tasks/version` calculates the version. The packages use it, and
   `crates/lokaldrive/build.rs` uses it for builds from source (`lokaldrive-gui` too).
@@ -35,11 +35,12 @@ from tracked files.
 - Never show or commit these secrets: the Google login (`credentials.json`, the keyring
   entry), the OAuth client secret and the signing key (`REPO_SIGNING_KEY`). The repository and
   its CI logs are public.
-- For each change that the user can see, add a line to CHANGELOG.md, under Unreleased.
+- The title of a pull request is a Conventional Commit that the user understands: the notes of
+  the next GitHub release list these titles.
 - Make a tag, a push or a release only when the user asks for it.
-- `main` accepts changes only through a pull request that passes the `ci-passed` check, with
-  its branch up to date. The user (admin) can bypass these rules.
-- Each job of the CI must be in the `needs` of `ci-passed` (`.github/workflows/ci.yml`).
+- `main` accepts changes only through a pull request that passes the `check-all-jobs` check,
+  with its branch up to date. The user (admin) can bypass these rules.
+- Each job of the CI must be in the `needs` of `check-all-jobs` (`.github/workflows/ci.yml`).
 - Keep the test hooks (`LOKALDRIVE_TEST_GOOGLE`, `LOKALDRIVE_TEST_CALL_TIMEOUT_MS`) in debug
   builds only.
 - In GitHub Actions, use the official `actions/*` actions. The only other actions are those of

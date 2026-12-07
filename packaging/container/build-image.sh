@@ -1,5 +1,6 @@
 # shellcheck shell=bash disable=SC2034 # the tasks that load this file use its variables
-# Loaded by mise-tasks/package and mise-tasks/sign-repos: builds the images of this folder.
+# mise-tasks/package and mise-tasks/sign-package-repos load this file. It builds the images of
+# this folder.
 
 # The base images, pinned by digest, with its date: a tag can move, a digest cannot.
 # The signing key goes into the Debian image.
@@ -10,7 +11,9 @@ declare -A fedora_image=(
 )
 
 # podman if it is installed, else docker. `command -v` has no long form.
-engine=$(command -v podman docker | head --lines=1)
+# Do not use `command -v podman docker | head`. If head stops before the second line, the pipe
+# fails with SIGPIPE.
+engine=$(command -v podman || command -v docker || true)
 
 # Builds packaging/container/<name>.containerfile with NAME=value arguments, and prints its tag.
 # The tag has a hash of the files and the arguments: the image is built again only after a change.

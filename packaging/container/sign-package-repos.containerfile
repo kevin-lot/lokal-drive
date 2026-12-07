@@ -1,5 +1,5 @@
-# The image of sign-repos.sh (mise-tasks/sign-repos). The signing key goes into it: its
-# base is pinned by digest. BASE: the Debian image (build-image.sh).
+# The image of sign-package-repos.sh (mise-tasks/sign-package-repos). The signing key goes
+# into it: its base is pinned by digest. BASE: the Debian image (build-image.sh).
 ARG BASE
 FROM $BASE
 ENV DEBIAN_FRONTEND=noninteractive

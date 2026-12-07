@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+#MISE description="Check that a release tag is correct: its form, its commit and its version"
+#USAGE arg "<tag>" help="The tag of the release, for example v1.2.3"
+# The Release workflow runs it before the CI. Run it before the push of the tag to check it.
+set -o errexit -o nounset -o pipefail
+
+cd "$(dirname "$0")/.."
+# The <tag> argument, from mise (#USAGE).
+tag=${usage_tag:?}
+# The form of a release tag: v<major>.<minor>.<patch>, without leading zeros. rpm and dpkg
+# compare 08 and 8 as equal. mise-tasks/version has the same form: change the two files.
+release_form='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+
+# Prints the highest of the versions <version>...
+highest() {
+  printf '%s\n' "$@" | sort --version-sort | tail --lines=1
+}
+
+# Prints the release tags other than <tag>, the highest version last. Fails if git fails.
+# Only the tags of the release form count: a tag such as vtest sorts after all versions.
+other_tags() {
+  local tag=$1 tags
+  tags=$(git tag --list 'v*') || return
+  # grep fails when no other release tag exists: this is not an error.
+  grep --extended-regexp "$release_form" <<<"$tags" \
+    | grep --fixed-strings --invert-match --line-regexp "$tag" | sort --version-sort || true
+}
+
+# Stops if <tag> does not come after the last release. The version must be higher, on a commit
+# after its commit. If not, the repositories get an older version or older code.
+require_after_last() {
+  local last tag=$1
+  # pipefail: an error of other_tags stops the task.
+  last=$(other_tags "$tag" | tail --lines=1)
+  if [[ -z "$last" ]]; then
+    return
+  fi
+  if [[ "$(highest "$last" "$tag")" != "$tag" ]]; then
+    echo "$tag is not higher than the last release $last" >&2
+    exit 1
+  fi
+  if git merge-base --is-ancestor "$last^{commit}" "$tag^{commit}"; then
+    return
+  fi
+  echo "The commit of $tag does not come after the commit of $last" >&2
+  exit 1
+}
+
+# Stops if <tag> does not have the release form.
+require_form() {
+  local tag=$1
+  if [[ "$tag" =~ $release_form ]]; then
+    return
+  fi
+  echo "Tag not v<major>.<minor>.<patch>: $tag" >&2
+  exit 1
+}
+
+# Stops if <tag> is not on a commit of origin/main.
+require_on_main() {
+  local tag=$1
+  git fetch --quiet origin main
+  if git merge-base --is-ancestor "$tag^{commit}" origin/main; then
+    return
+  fi
+  echo "$tag is not on main: remove it, then tag a commit of main" >&2
+  exit 1
+}
+
+main() {
+  require_form "$tag"
+  require_on_main "$tag"
+  require_after_last "$tag"
+  echo "$tag can be published"
+}
+
+main "$@"

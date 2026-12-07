@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #MISE description="Build the signed dnf and apt repositories from the packages built last (packaging/repo)"
-# Makes the website of the signed dnf and apt repositories, that the Pages workflow publishes.
+# Makes the website of the signed dnf and apt repositories, that the Release workflow publishes.
 # It uses only the packages in packaging/out.
 set -o errexit -o nounset -o pipefail
 
@@ -20,8 +20,9 @@ for format in deb rpm; do
   fi
 done
 
-image=$(build_image sign-repos BASE="$debian_image")
+image=$(build_image sign-package-repos BASE="$debian_image")
 # The key goes into the container through the environment, never on a command line.
 "$engine" run --env REPO_SIGNING_KEY --env TEST_KEY --env URL="$url" --rm \
-  --volume "$PWD/packaging:/packaging:Z" "$image" bash /packaging/container/sign-repos.sh
+  --volume "$PWD/packaging:/packaging:Z" "$image" \
+  bash /packaging/container/sign-package-repos.sh
 find packaging/repo -maxdepth 2 -type f | sort

@@ -5,6 +5,9 @@ by a test (a fact confirms it).
 
 ## Audit 1 (2026-12-03)
 
+After this audit, `release.yml` replaced `pages.yml` (decision 0005). The `sign` job is now
+the `sign-package-repos` job of `ci.yml`.
+
 A first audit of race conditions, then of 8 domains. Each fix has a test that failed before
 it, or facts for the settings.
 
