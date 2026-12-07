@@ -12,6 +12,7 @@ workspace = true
 fuser = "0.19"
 lokaldrive-core = { path = "../lokaldrive-core" }
 nix = { version = "0.31", features = ["fs", "process"] }
+rustix = { version = "1", features = ["fs"] }
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["rt"] }

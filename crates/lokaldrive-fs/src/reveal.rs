@@ -10,14 +10,18 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use lokaldrive_core::{Inode, Node, NodeKind, ROOT_INODE};
 use nix::fcntl::{OFlag, open, renameat};
-use nix::sys::stat::{Mode, SFlag, fstat, mkdirat, mknodat};
+use nix::sys::stat::{Mode, SFlag, mkdirat, mknodat};
 use nix::sys::statfs::{FUSE_SUPER_MAGIC, fstatfs};
 use nix::unistd::{UnlinkatFlags, symlinkat, unlinkat};
+use rustix::fs::{AtFlags, StatxFlags, statx};
 
 /// The folders whose names are kept. Above, the folder listed first is forgotten.
 const KNOWN_FOLDERS_MAX: usize = 1000;
 /// The names kept in all the folders. Above, the folder listed first is forgotten.
 const KNOWN_NAMES_MAX: usize = 200_000;
+/// `STATX_MNT_ID_UNIQUE` (Linux 6.8): an ID of the mount that the kernel never gives again.
+/// rustix 1.1 has no name for this flag.
+const STATX_MNT_ID_UNIQUE: u32 = 0x4000;
 
 /// A change of a name, and the system call that the kernel reports to inotify.
 pub(crate) enum Change {
@@ -120,8 +124,9 @@ pub(crate) struct Place {
 /// The names that the kernel knows, and the changes that wait for their replay.
 #[derive(Default)]
 pub(crate) struct Reveal {
-    /// The device of the mount. Each FUSE mount has its own device.
-    device: OnceLock<u64>,
+    /// The unique ID of the mount. The kernel never gives it to another mount, but it can give
+    /// the device number of an old mount to a new mount.
+    mount: OnceLock<u64>,
     /// One pass at a time: the filesystem must know which thread replays.
     pass: Mutex<()>,
     /// The thread ID of the pass that runs, or 0.
@@ -204,12 +209,12 @@ impl Reveal {
         state.forget_the_oldest(parent);
     }
 
-    /// Keeps the device of the mount: the replay then writes only in this mount.
+    /// Keeps the unique ID of the mount: the replay then writes only in this mount.
     pub(crate) fn mounted(&self, mount_point: &Path) {
         match fuse_root(mount_point) {
             Err(e) => tracing::warn!("no replay through the mount: {e}"),
-            Ok((_, device)) => {
-                self.device.get_or_init(|| device);
+            Ok((_, mount)) => {
+                self.mount.get_or_init(|| mount);
             }
         }
     }
@@ -243,7 +248,7 @@ impl Reveal {
         for change in changes {
             // A root for each call: an open root keeps the mount busy, and an eject then fails.
             if !self.stopped.load(Ordering::Acquire)
-                && let Err(e) = open_mount(self.device.get().copied(), mount_point)
+                && let Err(e) = open_mount(self.mount.get().copied(), mount_point)
                     .and_then(|root| system_call(change, &root))
             {
                 tracing::debug!("replay through the mount failed: {e}");
@@ -424,23 +429,29 @@ fn depth(path: &Path) -> usize {
     path.components().count()
 }
 
-/// The root at `mount_point` and its device, if it is the root of a FUSE filesystem.
+/// The root at `mount_point` and the unique ID of its mount, if it is the root of a FUSE
+/// filesystem. A kernel before Linux 6.8 gives no unique ID: then there is no replay.
 fn fuse_root(mount_point: &Path) -> nix::Result<(OwnedFd, u64)> {
     let flags = OFlag::O_CLOEXEC | OFlag::O_DIRECTORY | OFlag::O_PATH;
     let root = open(mount_point, flags, Mode::empty())?;
     let fuse = fstatfs(&root)?.filesystem_type() == FUSE_SUPER_MAGIC;
-    let stat = fstat(&root)?;
-    if !fuse || stat.st_ino != ROOT_INODE {
+    let unique = StatxFlags::from_bits_retain(STATX_MNT_ID_UNIQUE);
+    let stat = statx(&root, "", AtFlags::EMPTY_PATH, StatxFlags::INO | unique)
+        .map_err(|e| nix::Error::from_raw(e.raw_os_error()))?;
+    if !fuse
+        || stat.stx_ino != ROOT_INODE
+        || !unique.intersects(StatxFlags::from_bits_retain(stat.stx_mask))
+    {
         return Err(nix::Error::ENOTCONN);
     }
-    Ok((root, stat.st_dev))
+    Ok((root, stat.stx_mnt_id))
 }
 
 /// The root of the mount, only while it is this FUSE filesystem. After an unmount, the path
 /// leads to the disk under it, or to another FUSE filesystem: the replay must not write there.
-fn open_mount(device: Option<u64>, mount_point: &Path) -> nix::Result<OwnedFd> {
+fn open_mount(mount: Option<u64>, mount_point: &Path) -> nix::Result<OwnedFd> {
     let (root, found) = fuse_root(mount_point)?;
-    if device != Some(found) {
+    if mount != Some(found) {
         return Err(nix::Error::ENOTCONN);
     }
     Ok(root)

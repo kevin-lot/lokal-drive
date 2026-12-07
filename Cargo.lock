@@ -1780,6 +1780,7 @@ dependencies = [
  "fuser",
  "lokaldrive-core",
  "nix",
+ "rustix",
  "tempfile",
  "thiserror",
  "tokio",
