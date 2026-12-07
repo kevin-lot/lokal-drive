@@ -57,7 +57,7 @@ jobs:
     timeout-minutes: 10
 
   # The installable packages, one job for each format and Fedora release. They start with the
-  # checks, not after them: ci-passed waits for all.
+  # checks, not after them: check-all-jobs waits for all.
   build-packages:
     uses: ./.github/workflows/_package.yml
     with:
@@ -219,7 +219,7 @@ jobs:
 
   # The only check that the ruleset of main needs, so a new job needs no change of the ruleset.
   # It always runs and fails if a job did not pass: a skipped required check counts as a pass.
-  ci-passed:
+  check-all-jobs:
     if: always()
     needs: [audit, build-packages, check, sign-package-repos, test-fuse, test-install]
     runs-on: ubuntu-latest

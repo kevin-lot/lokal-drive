@@ -38,9 +38,9 @@ from tracked files.
 - The title of a pull request is a Conventional Commit that the user understands: the notes of
   the next GitHub release list these titles.
 - Make a tag, a push or a release only when the user asks for it.
-- `main` accepts changes only through a pull request that passes the `ci-passed` check, with
-  its branch up to date. The user (admin) can bypass these rules.
-- Each job of the CI must be in the `needs` of `ci-passed` (`.github/workflows/ci.yml`).
+- `main` accepts changes only through a pull request that passes the `check-all-jobs` check,
+  with its branch up to date. The user (admin) can bypass these rules.
+- Each job of the CI must be in the `needs` of `check-all-jobs` (`.github/workflows/ci.yml`).
 - Keep the test hooks (`LOKALDRIVE_TEST_GOOGLE`, `LOKALDRIVE_TEST_CALL_TIMEOUT_MS`) in debug
   builds only.
 - In GitHub Actions, use the official `actions/*` actions. The only other actions are those of

@@ -82,7 +82,7 @@ release.
   tag, and the tag must be on a commit that has the section of the version.
 - Take the notes from *Unreleased* at the tag: after the release, a pull request must move these
   lines below the version. A pull request that the workflow opens with `GITHUB_TOKEN` starts no
-  CI, so `ci-passed` blocks its merge.
+  CI, so `check-all-jobs` blocks its merge.
 
 - Keep the build on the computer of the maintainer: the problems of the context stay.
 - A release workflow that starts `pages.yml`: the release event of `GITHUB_TOKEN` starts no
