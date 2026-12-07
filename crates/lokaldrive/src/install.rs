@@ -711,6 +711,23 @@ mod tests {
         commit("second");
         assert!(version(true).unwrap().starts_with("1.2.3-1.1.g"));
 
+        // Only the release form of check-tag gives a version.
+        for tag in [
+            "vtest",
+            "v1.3.0-rc1",
+            "v1.3.08",
+            "v01.3.0",
+            "v1.3",
+            "v1.3.0.1",
+        ] {
+            git(&["tag", tag]);
+            let version = version(true).unwrap();
+            assert!(version.starts_with("1.2.3-1.1.g"), "{tag}: {version}");
+        }
+        // A zero that is not a leading zero.
+        git(&["tag", "v1.10.0"]);
+        assert_eq!(version(true).unwrap(), "1.10.0-1");
+
         std::fs::write(dir.path().join("new.txt"), "change").unwrap();
         let dirty = version(false).unwrap();
         let (_, time) = dirty.split_once(".dirty.").unwrap();

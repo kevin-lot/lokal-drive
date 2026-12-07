@@ -9,9 +9,8 @@ actionlint
 shellcheck mise-tasks/* packaging/container/*.sh
 # Their format, with the options of .editorconfig.
 shfmt --diff mise-tasks/* packaging/container/*.sh
-# The tests of the release tasks.
+# The tests of check-tag (the Rust tests cover mise-tasks/version).
 bash mise-tasks/check-tag.test
-bash mise-tasks/version.test
 cargo fmt --all --check
 # The order of the Rust code (CLAUDE.md, "Order"): items, fields, variants, match arms.
 cargo run --locked --package order-check --quiet
