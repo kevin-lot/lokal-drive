@@ -39,14 +39,13 @@ jobs, in this order:
      older code.
 
    Any other commit of `main` is permitted.
-2. `ci`: the whole CI (`ci.yml`, through `workflow_call`) on the tagged commit: audit, checks,
-   FUSE tests, packages and their install test. The tag can come days after the CI run of
-   `main`, and a new advisory can come out between the two runs. The packages are built
-   without a cache.
+2. `ci`: the whole CI (`ci.yml`, through `workflow_call`, input `release`) on the tagged
+   commit: audit, checks, FUSE tests, packages, signed repositories and their install test.
+   The tag can come days after the CI run of `main`, and a new advisory can come out between
+   the two runs. The packages are built without a cache.
 3. `release`: creates the GitHub release with the packages of this run. GitHub writes the
    notes from the titles of the pull requests since the last release (`--generate-notes`).
-4. `sign`: signs the repositories with the packages of this run.
-5. `publish`: publishes the repositories on GitHub Pages.
+4. `publish`: publishes the repositories of this run on GitHub Pages.
 
 A release that a workflow creates with `GITHUB_TOKEN` starts no other workflow. Thus the signing
 and the publication are in the same workflow as the release.
@@ -57,6 +56,14 @@ and the publication are in the same workflow as the release.
 shows that nothing else starts it. The input `release` of the CI turns off the Cargo cache:
 the packages of a release come only from the tagged commit. The packages that `test-install`
 tests are the packages that the release publishes.
+
+### One signature of the repositories
+
+The `sign-repos` job of the CI signs the repositories. In a pull request, it uses a throwaway
+key. In a release, it uses the real key: its job gets the `signing` environment, and only this
+job can read the key. Thus `test-install` checks the repositories that the release publishes,
+with their real signatures. An environment secret cannot go from a caller to a reusable
+workflow: the job of the CI reads it from its environment.
 
 ### The version and the notes
 
