@@ -11,6 +11,12 @@ A build with uncommitted changes ends with `.dirty.<YYYYMMDDhhmm>`. To see the v
 
 ## [Unreleased]
 
+### Security
+
+- The CI builds the packages of each release from the tagged commit, without a cache, and
+  signs the repositories with these same files. Before, the packages came from the computer of
+  the maintainer.
+
 ## [0.2.7] - 2026-12-07
 
 ### Fixed

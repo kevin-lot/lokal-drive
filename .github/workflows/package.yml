@@ -1,0 +1,65 @@
+# Builds the deb and rpm packages, one job for each format and Fedora release. The CI and the
+# Release workflow call it. Each package set is an artifact `package-<name>` of the run.
+# Keys are in alphabetical order, except `jobs` (the last key).
+
+name: Package
+
+on:
+  workflow_call:
+    inputs:
+      # Keeps the Cargo cache of the build container between runs. The release build uses no
+      # cache: its packages come only from the tagged commit.
+      cache:
+        required: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: package (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    steps:
+      # The whole history, tags included: the version is the last tag (git describe).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # Tasks only: the packages are built in a container, with the Rust of mise.toml.
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          cache: ${{ inputs.cache }}
+          install: false
+      # The Cargo cache of the build container (downloads, compiled crates), kept between runs.
+      - if: inputs.cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: package-${{ matrix.name }}-${{ hashFiles('Cargo.lock', 'mise.toml') }}
+          path: .package-cache
+          restore-keys: package-${{ matrix.name }}-
+      - name: Package ${{ matrix.name }}
+        # Packages only: the check jobs run the tests.
+        env:
+          FEDORA: ${{ matrix.fedora }}
+          MISE_TASK_RUN_AUTO_INSTALL: false
+          # Empty: the cache is in a volume of this runner only.
+          PACKAGE_CACHE: ${{ inputs.cache && '.package-cache' || '' }}
+        run: mise run package ${{ matrix.format }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.name }}
+          path: packaging/out/*.${{ matrix.format }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # One job for each Fedora release: as FEDORA_RELEASES in mise.toml.
+        include:
+          - format: deb
+            name: deb
+          - fedora: 44
+            format: rpm
+            name: rpm-44
+          - fedora: 45
+            format: rpm
+            name: rpm-45

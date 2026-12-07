@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-#MISE description="Publish the tagged commit: build its packages and create its GitHub release"
-# Runs on the release commit tagged v<version>, after the push of the tag.
-# The notes come from CHANGELOG.md. The release starts the Pages workflow for the repositories.
+#MISE description="Check the tag of this commit and write its release notes from CHANGELOG.md"
+# Runs on the release commit tagged v<version>. The Release workflow runs it at the push of the
+# tag, before the build. Run it before the push to check the tag.
 set -o errexit -o nounset -o pipefail
 
 cd "$(dirname "$0")/.."
@@ -17,17 +17,6 @@ changelog_section() {
     found && /^## \[/ { exit }
     found { print }
   ' CHANGELOG.md
-}
-
-# Builds the packages, then creates the GitHub release of <tag> with the notes.
-publish() {
-  local packages tag=$1 version=${1#v}
-  mise run check
-  mise run package rpm
-  mise run package deb
-  mapfile -t packages < <(find "$out_path" -maxdepth 1 \( -name '*.rpm' -o -name '*.deb' \) | sort)
-  gh release create --latest --notes-file "$notes_path" --title "Lokal Drive $version" --verify-tag \
-    "$tag" "${packages[@]}"
 }
 
 # Prints the tag v<major>.<minor>.<patch> of this commit, or stops.
@@ -66,16 +55,6 @@ require_empty_unreleased() {
   exit 1
 }
 
-# Stops unless <tag> is on GitHub.
-require_pushed_tag() {
-  local tag=$1
-  if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
-    return
-  fi
-  echo "Tag not on GitHub: git push origin $tag" >&2
-  exit 1
-}
-
 # Stops unless <tag> is on the commit that adds its section to CHANGELOG.md, on main.
 # So the section lists exactly the pull requests merged before the release.
 require_release_commit() {
@@ -111,11 +90,9 @@ main() {
   tag=$(release_tag)
   version=${tag#v}
   require_clean_tree
-  require_pushed_tag "$tag"
   require_release_commit "$tag"
   require_empty_unreleased "$version"
   write_notes "$version"
-  publish "$tag"
 }
 
 main "$@"

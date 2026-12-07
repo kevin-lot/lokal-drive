@@ -10,7 +10,9 @@ declare -A fedora_image=(
 )
 
 # podman if it is installed, else docker. `command -v` has no long form.
-engine=$(command -v podman docker | head --lines=1)
+# Not `command -v podman docker | head`: head can stop before the second line, and the
+# pipe then fails with SIGPIPE.
+engine=$(command -v podman || command -v docker || true)
 
 # Builds packaging/container/<name>.containerfile with NAME=value arguments, and prints its tag.
 # The tag has a hash of the files and the arguments: the image is built again only after a change.

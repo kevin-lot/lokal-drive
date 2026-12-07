@@ -1,0 +1,122 @@
+# Publishes a version at the push of its tag v<version>: checks the tag, builds the packages,
+# creates the GitHub release, and publishes the signed dnf and apt repositories on GitHub Pages.
+# One workflow: a release that a workflow creates with its token starts no other workflow.
+# Keys are in alphabetical order, except `jobs` (the last key) and a job after its needs.
+
+concurrency:
+  cancel-in-progress: false
+  group: release
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+# Each job gets its own permissions.
+permissions:
+  contents: read
+
+jobs:
+  # The tag must be on the release commit of main, and CHANGELOG.md must have its section.
+  notes:
+    runs-on: ubuntu-latest
+    steps:
+      # The whole history: the task finds the commit that adds the section of the version.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          cache: false
+          install: false
+      - name: Release notes
+        env:
+          MISE_TASK_RUN_AUTO_INSTALL: false
+        run: mise run release-notes
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: packaging/out/release-notes.md
+
+  # Without the cache of the CI: the packages come only from the tagged commit.
+  package:
+    needs: notes
+    uses: ./.github/workflows/package.yml
+    with:
+      cache: false
+
+  # The GitHub release of the tag, with the notes and the packages.
+  release:
+    needs: package
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          merge-multiple: true
+          path: packaging/out
+          pattern: package-*
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+          path: packaging/out
+      - name: GitHub release
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create --latest --notes-file packaging/out/release-notes.md \
+            --title "Lokal Drive ${TAG#v}" --verify-tag "$TAG" packaging/out/*.deb packaging/out/*.rpm
+
+  # Builds and signs the repositories. The signing key is a secret of the `signing` environment
+  # (deployments from `main` and `v*` tags only): this job alone can read it.
+  sign:
+    environment: signing
+    needs: release
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The packages of this run: the same files as in the release.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          merge-multiple: true
+          path: packaging/out
+          pattern: package-*
+      # Tasks only: the repositories are built in a container. No cache: this job installs no
+      # tool, and it holds the signing key.
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          cache: false
+          install: false
+      - name: Repositories
+        env:
+          MISE_TASK_RUN_AUTO_INSTALL: false
+          REPO_SIGNING_KEY: ${{ secrets.REPO_SIGNING_KEY }}
+        run: mise run sign-repos
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: packaging/repo
+
+  # Publishes the signed repositories, without the key.
+  publish:
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    needs: sign
+    permissions:
+      # deploy-pages v5 reads the artifact of this run through the Actions API.
+      actions: read
+      id-token: write
+      pages: write
+    runs-on: ubuntu-latest
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
