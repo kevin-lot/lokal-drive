@@ -30,7 +30,7 @@ This had these problems:
 `.github/workflows/release.yml` replaces `pages.yml`. The push of a tag `v*` starts it. Its
 jobs, in this order:
 
-1. `tag`: `mise run check-tag` checks that the tag:
+1. `check-tag`: `mise run check-tag` checks that the tag:
    - is `v<major>.<minor>.<patch>`;
    - is on a commit of `main`;
    - is higher than the last release. Else the repositories would get an older version, and a
@@ -43,9 +43,9 @@ jobs, in this order:
    commit: audit, checks, FUSE tests, packages, signed repositories and their install test.
    The tag can come days after the CI run of `main`, and a new advisory can come out between
    the two runs. The packages are built without a cache.
-3. `release`: creates the GitHub release with the packages of this run. GitHub writes the
+3. `create-release`: creates the GitHub release with the packages of this run. GitHub writes the
    notes from the titles of the pull requests since the last release (`--generate-notes`).
-4. `publish`: publishes the repositories of this run on GitHub Pages.
+4. `publish-package-repos`: publishes the repositories of this run on GitHub Pages.
 
 A release that a workflow creates with `GITHUB_TOKEN` starts no other workflow. Thus the signing
 and the publication are in the same workflow as the release.
@@ -59,7 +59,7 @@ tests are the packages that the release publishes.
 
 ### One signature of the repositories
 
-The `sign-repos` job of the CI signs the repositories. In a pull request, it uses a throwaway
+The `sign-package-repos` job of the CI signs the repositories. In a pull request, it uses a throwaway
 key. In a release, it uses the real key: its job gets the `signing` environment, and only this
 job can read the key. Thus `test-install` checks the repositories that the release publishes,
 with their real signatures. An environment secret cannot go from a caller to a reusable

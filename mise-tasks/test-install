@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 ci=${CI:-}
 # `check` sets it to 1: all the checks run, then the task fails.
 failed=0
-# FROM_REPO=1: install from the repositories of `mise run sign-repos`, as `dnf upgrade` does.
+# FROM_REPO=1: install from the repositories of `mise run sign-package-repos`, as `dnf upgrade` does.
 from_repo=${FROM_REPO:-}
 out_path=packaging/out
 repo_path=$(realpath --canonicalize-missing packaging/repo)

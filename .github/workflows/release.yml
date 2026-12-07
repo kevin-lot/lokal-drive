@@ -22,7 +22,7 @@ jobs:
   # The tag must be v<major>.<minor>.<patch>, on a commit of main, higher than the last release
   # and on a commit after its commit (mise run check-tag). Else any commit of main: the version
   # comes from the tag, and the notes from the pull requests since the last release.
-  tag:
+  check-tag:
     runs-on: ubuntu-latest
     steps:
       # The whole history and the tags: the check compares with origin/main and the last release.
@@ -45,14 +45,14 @@ jobs:
   # the release at once. Packages without a cache: the advisories as they are now, and the
   # packages of the release, signed with the real key and installed by test-install.
   ci:
-    needs: tag
+    needs: check-tag
     uses: ./.github/workflows/ci.yml
     with:
       release: true
 
   # The GitHub release of the tag, with the packages. GitHub writes the notes from the titles of
   # the pull requests since the last release.
-  release:
+  create-release:
     needs: ci
     permissions:
       contents: write
@@ -72,13 +72,13 @@ jobs:
           gh release create --generate-notes --latest --title "Lokal Drive ${TAG#v}" --verify-tag \
             "$TAG" packaging/out/*.deb packaging/out/*.rpm
 
-  # Publishes the repositories that sign-repos of the CI signed with the real key, without the
+  # Publishes the repositories that sign-package-repos of the CI signed with the real key, without the
   # key.
-  publish:
+  publish-package-repos:
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
-    needs: release
+    needs: create-release
     permissions:
       # deploy-pages v5 reads the artifact of this run through the Actions API.
       actions: read

@@ -23,7 +23,7 @@ on:
         default: false
         required: false
         type: boolean
-    # The `signing` environment gives it to sign-repos in a release. The Release workflow does not
+    # The `signing` environment gives it to sign-package-repos in a release. The Release workflow does not
     # pass it: a caller cannot read an environment secret.
     secrets:
       REPO_SIGNING_KEY:
@@ -55,6 +55,13 @@ jobs:
       - name: Audit
         run: mise run audit
     timeout-minutes: 10
+
+  # The installable packages, one job for each format and Fedora release. They start with the
+  # checks, not after them: ci-passed waits for all.
+  build-packages:
+    uses: ./.github/workflows/_package.yml
+    with:
+      cache: ${{ !inputs.release }}
 
   # Format, lint (clippy), tests (the extension too) on each target distribution,
   # with the Rust of mise.toml; nothing to ship.
@@ -103,13 +110,6 @@ jobs:
               apt-get --quiet=2 install --yes build-essential ca-certificates curl git \
                 libadwaita-1-dev libgtk-4-dev python3
 
-  # The installable packages, one job for each format and Fedora release. They start with the
-  # checks, not after them: ci-passed waits for all.
-  package:
-    uses: ./.github/workflows/_package.yml
-    with:
-      cache: ${{ !inputs.release }}
-
   # Real FUSE mounts and the whole daemon: needs /dev/fuse, available on the GitHub runner itself.
   test-fuse:
     runs-on: ubuntu-latest
@@ -135,15 +135,13 @@ jobs:
       - name: Mount tests
         run: mise run test-fuse
 
-  # The dnf and apt repositories of the packages, signed with a throwaway key: the Pages
-  # workflow builds the same with the real one, on each release.
   # The dnf and apt repositories of the packages. A pull request signs them with a throwaway key.
   # A release signs them with the real key, a secret of the `signing` environment (deployments
   # from `main` and `v*` tags only): test-install then checks the repositories that the release
   # publishes. This job alone can read the key.
-  sign-repos:
+  sign-package-repos:
     environment: ${{ inputs.release && 'signing' || '' }}
-    needs: [package]
+    needs: [build-packages]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -165,10 +163,10 @@ jobs:
           MISE_TASK_RUN_AUTO_INSTALL: false
           REPO_SIGNING_KEY: ${{ inputs.release && secrets.REPO_SIGNING_KEY || '' }}
           TEST_KEY: ${{ !inputs.release && '1' || '' }}
-        run: mise run sign-repos
+        run: mise run sign-package-repos
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: repo
+          name: package-repos
           path: packaging/repo
       # The website that the Release workflow publishes on GitHub Pages.
       - if: inputs.release
@@ -181,7 +179,7 @@ jobs:
   test-install:
     container: ${{ matrix.image }}
     name: test-install (${{ matrix.distro }})
-    needs: [sign-repos]
+    needs: [sign-package-repos]
     runs-on: ubuntu-latest
     steps:
       - name: System packages
@@ -191,7 +189,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: repo
+          name: package-repos
           path: packaging/repo
       # Tasks only: nothing is compiled here.
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
@@ -223,7 +221,7 @@ jobs:
   # It always runs and fails if a job did not pass: a skipped required check counts as a pass.
   ci-passed:
     if: always()
-    needs: [audit, check, package, sign-repos, test-fuse, test-install]
+    needs: [audit, build-packages, check, sign-package-repos, test-fuse, test-install]
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed

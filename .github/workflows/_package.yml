@@ -18,8 +18,8 @@ permissions:
   contents: read
 
 jobs:
-  package:
-    name: package (${{ matrix.name }})
+  build-packages:
+    name: build-packages (${{ matrix.name }})
     runs-on: ubuntu-latest
     steps:
       # The whole history, tags included: the version is the last tag (git describe).

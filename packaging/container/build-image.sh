@@ -1,5 +1,5 @@
 # shellcheck shell=bash disable=SC2034 # the tasks that load this file use its variables
-# Loaded by mise-tasks/package and mise-tasks/sign-repos: builds the images of this folder.
+# Loaded by mise-tasks/package and mise-tasks/sign-package-repos: builds the images of this folder.
 
 # The base images, pinned by digest, with its date: a tag can move, a digest cannot.
 # The signing key goes into the Debian image.
