@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::reveal::{Change, Known, NewItem, Place};
 use crate::{FsOptions, Hooks, Invalidator, LokalFs};
 use fuser::{BackgroundSession, Config, MountOption, Notifier};
 use lokaldrive_core::cache::Downloads;
@@ -15,7 +16,8 @@ use lokaldrive_core::remote::Quota;
 use lokaldrive_core::sync::{initial_sync, poll_changes};
 use lokaldrive_core::testing::{FakeDrive, ROOT_ID};
 use lokaldrive_core::upload::{Uploader, UploaderConfig};
-use lokaldrive_core::{Inode, Pin, Store};
+use lokaldrive_core::{Inode, Pin, ROOT_INODE, Store};
+use nix::sys::inotify::{AddWatchFlags, InitFlags, Inotify};
 
 struct Mounted {
     dir: tempfile::TempDir,
@@ -45,38 +47,8 @@ impl Mounted {
         Self::with_mode(drive, false)
     }
 
-    fn path(&self, relative: &str) -> PathBuf {
-        self.mount_point.join(relative)
-    }
-
-    /// One pass of the uploader, then one poll (as the daemon would do).
-    fn push(&self) {
-        let outcome = self.runtime.block_on(self.uploader.pass());
-        self.invalidator.apply(&self.notifier, &outcome);
-        assert_eq!(
-            self.uploader.report().failures,
-            Vec::<(String, String)>::new()
-        );
-        self.sync();
-    }
-
-    fn remote_child(&self, name: &str, parent: &str) -> Option<lokaldrive_core::RemoteItem> {
-        self.drive
-            .children(parent)
-            .into_iter()
-            .find(|i| i.name == name)
-    }
-
-    /// One polling cycle of the daemon.
-    fn sync(&self) {
-        let outcome = self
-            .runtime
-            .block_on(poll_changes(&*self.drive, &self.store))
-            .unwrap();
-        self.invalidator.apply(&self.notifier, &outcome);
-    }
-
-    fn with_mode(drive: FakeDrive, writable: bool) -> Self {
+    /// A mount at `mount_point`, or at a new folder.
+    fn on(drive: FakeDrive, mount_point: Option<PathBuf>, writable: bool) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -114,11 +86,17 @@ impl Mounted {
             changes: AtomicUsize::new(0),
             store: Arc::clone(&store),
         });
+        let mount_point = mount_point.unwrap_or_else(|| {
+            let new = dir.path().join("mnt");
+            fs::create_dir(&new).unwrap();
+            new
+        });
         let fs = LokalFs::new(
             Arc::clone(&downloads),
             Arc::clone(&hooks) as Arc<dyn Hooks>,
             FsOptions {
                 gid: std::os::unix::fs::MetadataExt::gid(&meta),
+                mount_point: mount_point.clone(),
                 thumbnail_max_bytes: Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX)),
                 ttl: Duration::from_secs(3600),
                 uid: std::os::unix::fs::MetadataExt::uid(&meta),
@@ -127,8 +105,6 @@ impl Mounted {
             Arc::clone(&store),
         );
         let invalidator = fs.invalidator();
-        let mount_point = dir.path().join("mnt");
-        fs::create_dir(&mount_point).unwrap();
         let mut config = Config::default();
         config.mount_options.extend([
             MountOption::FSName("lokaldrive-test".into()),
@@ -137,6 +113,7 @@ impl Mounted {
         ]);
         config.n_threads = Some(4);
         let session = fuser::spawn_mount(fs, &mount_point, &config).unwrap();
+        invalidator.mounted();
         let notifier = session.notifier();
         Self {
             dir,
@@ -151,6 +128,41 @@ impl Mounted {
             store,
             uploader,
         }
+    }
+
+    fn path(&self, relative: &str) -> PathBuf {
+        self.mount_point.join(relative)
+    }
+
+    /// One pass of the uploader, then one poll (as the daemon would do).
+    fn push(&self) {
+        let outcome = self.runtime.block_on(self.uploader.pass());
+        self.invalidator.apply(&self.notifier, &outcome);
+        assert_eq!(
+            self.uploader.report().failures,
+            Vec::<(String, String)>::new()
+        );
+        self.sync();
+    }
+
+    fn remote_child(&self, name: &str, parent: &str) -> Option<lokaldrive_core::RemoteItem> {
+        self.drive
+            .children(parent)
+            .into_iter()
+            .find(|i| i.name == name)
+    }
+
+    /// One polling cycle of the daemon.
+    fn sync(&self) {
+        let outcome = self
+            .runtime
+            .block_on(poll_changes(&*self.drive, &self.store))
+            .unwrap();
+        self.invalidator.apply(&self.notifier, &outcome);
+    }
+
+    fn with_mode(drive: FakeDrive, writable: bool) -> Self {
+        Self::on(drive, None, writable)
     }
 
     fn writable(drive: FakeDrive) -> Self {
@@ -253,6 +265,333 @@ fn a_folder_with_only_hidden_shortcuts_is_empty() {
 
 #[test]
 #[ignore = "mounts a FUSE filesystem"]
+fn a_new_item_in_a_renamed_folder_wakes_the_folder_watchers() {
+    let drive = FakeDrive::default();
+    let projets = drive.create_folder("Projets", ROOT_ID);
+    let m = Mounted::writable(drive);
+    assert_eq!(m.ls(""), ["Projets"]);
+    assert_eq!(m.ls("Projets"), Vec::<String>::new());
+    let inotify = Inotify::init(InitFlags::IN_NONBLOCK).unwrap();
+    for folder in ["", "Projets"] {
+        inotify
+            .add_watch(&m.path(folder), AddWatchFlags::IN_ALL_EVENTS)
+            .unwrap();
+    }
+
+    m.drive.rename(&projets, "Projects");
+    m.drive.create_file(b"new", "new.txt", &projets);
+    m.sync();
+    assert_eq!(m.ls(""), ["Projects"]);
+    assert_eq!(m.ls("Projects"), ["new.txt"]);
+    assert_eq!(
+        name_events(3, &inotify),
+        [
+            ("create", "new.txt".to_owned()),
+            ("moved_from", "Projets".to_owned()),
+            ("moved_to", "Projects".to_owned()),
+        ]
+    );
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_new_remote_folder_wakes_the_folder_watchers() {
+    // Nautilus and Nemo add an item to an open folder only on an inotify event.
+    let drive = FakeDrive::default();
+    let docs = drive.create_folder("Documents", ROOT_ID);
+    let m = Mounted::writable(drive);
+    assert_eq!(m.ls("Documents"), Vec::<String>::new());
+    let inotify = Inotify::init(InitFlags::IN_NONBLOCK).unwrap();
+    inotify
+        .add_watch(&m.path("Documents"), AddWatchFlags::IN_ALL_EVENTS)
+        .unwrap();
+
+    let famille = m.drive.create_folder("famille", &docs);
+    m.drive.create_file(b"hello", "notes.txt", &docs);
+    m.drive.create_shortcut("raccourci", &docs, &famille);
+    m.sync();
+    assert_eq!(m.ls("Documents"), ["famille", "notes.txt", "raccourci"]);
+    assert_eq!(
+        name_events(3, &inotify),
+        [
+            ("create", "famille".to_owned()),
+            ("create", "notes.txt".to_owned()),
+            ("create", "raccourci".to_owned()),
+        ]
+    );
+    // The reveal changes nothing on Drive.
+    assert_eq!(m.hooks.changes.load(Ordering::SeqCst), 0);
+    assert_eq!(read(&m.path("Documents/notes.txt")), b"hello");
+    assert_eq!(
+        fs::read_link(m.path("Documents/raccourci")).unwrap(),
+        PathBuf::from("famille")
+    );
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_read_only_mount_shows_new_remote_items() {
+    let drive = FakeDrive::default();
+    let docs = drive.create_folder("Documents", ROOT_ID);
+    let m = Mounted::new(drive);
+    assert_eq!(m.ls("Documents"), Vec::<String>::new());
+
+    m.drive.create_file(b"new", "new.txt", &docs);
+    m.sync();
+    assert_eq!(m.ls("Documents"), ["new.txt"]);
+    assert_eq!(read(&m.path("Documents/new.txt")), b"new");
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_remote_atomic_save_keeps_the_new_file_in_the_folder() {
+    // An editor on another computer renames a.txt to a.txt~, then writes a new a.txt.
+    let drive = FakeDrive::default();
+    let docs = drive.create_folder("Documents", ROOT_ID);
+    let a = drive.create_file(b"old", "a.txt", &docs);
+    let m = Mounted::writable(drive);
+    assert_eq!(m.ls("Documents"), ["a.txt"]);
+    let inotify = Inotify::init(InitFlags::IN_NONBLOCK).unwrap();
+    inotify
+        .add_watch(&m.path("Documents"), AddWatchFlags::IN_ALL_EVENTS)
+        .unwrap();
+
+    m.drive.rename(&a, "a.txt~");
+    m.drive.create_file(b"new", "a.txt", &docs);
+    m.sync();
+    assert_eq!(m.ls("Documents"), ["a.txt", "a.txt~"]);
+    assert_eq!(
+        name_events(3, &inotify),
+        [
+            ("create", "a.txt".to_owned()),
+            ("moved_from", "a.txt".to_owned()),
+            ("moved_to", "a.txt~".to_owned()),
+        ]
+    );
+    assert_eq!(read(&m.path("Documents/a.txt")), b"new");
+    assert_eq!(m.hooks.changes.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_remote_move_into_a_new_folder_wakes_the_folder_watchers() {
+    let drive = FakeDrive::default();
+    let docs = drive.create_folder("Documents", ROOT_ID);
+    let photo = drive.create_file(b"jpg", "a.jpg", &docs);
+    let m = Mounted::writable(drive);
+    assert_eq!(m.ls("Documents"), ["a.jpg"]);
+    let inotify = Inotify::init(InitFlags::IN_NONBLOCK).unwrap();
+    inotify
+        .add_watch(&m.path("Documents"), AddWatchFlags::IN_ALL_EVENTS)
+        .unwrap();
+
+    let photos = m.drive.create_folder("Photos", &docs);
+    m.drive.move_to(&photo, &photos);
+    m.sync();
+    assert_eq!(m.ls("Documents"), ["Photos"]);
+    assert_eq!(m.ls("Documents/Photos"), ["a.jpg"]);
+    assert_eq!(
+        name_events(2, &inotify),
+        [
+            ("create", "Photos".to_owned()),
+            ("moved_from", "a.jpg".to_owned()),
+        ]
+    );
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_remote_removal_wakes_the_folder_watchers() {
+    let drive = FakeDrive::default();
+    let docs = drive.create_folder("Documents", ROOT_ID);
+    let a = drive.create_file(b"a", "a.txt", &docs);
+    let old = drive.create_folder("Old", &docs);
+    drive.create_file(b"b", "b.txt", &old);
+    let m = Mounted::writable(drive);
+    assert_eq!(m.ls("Documents"), ["Old", "a.txt"]);
+    let inotify = Inotify::init(InitFlags::IN_NONBLOCK).unwrap();
+    inotify
+        .add_watch(&m.path("Documents"), AddWatchFlags::IN_ALL_EVENTS)
+        .unwrap();
+
+    m.drive.delete(&a);
+    m.drive.trash(&old);
+    m.sync();
+    assert_eq!(m.ls("Documents"), Vec::<String>::new());
+    assert_eq!(
+        name_events(2, &inotify),
+        [("delete", "Old".to_owned()), ("delete", "a.txt".to_owned())]
+    );
+    assert_eq!(m.hooks.changes.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_remote_rename_wakes_the_folder_watchers() {
+    let drive = FakeDrive::default();
+    let docs = drive.create_folder("Documents", ROOT_ID);
+    let a = drive.create_file(b"a", "a.txt", &docs);
+    let c = drive.create_file(b"c", "c.txt", &docs);
+    let other = drive.create_folder("Other", ROOT_ID);
+    let m = Mounted::writable(drive);
+    assert_eq!(m.ls("Documents"), ["a.txt", "c.txt"]);
+    assert_eq!(m.ls("Other"), Vec::<String>::new());
+    let inotify = Inotify::init(InitFlags::IN_NONBLOCK).unwrap();
+    for folder in ["Documents", "Other"] {
+        inotify
+            .add_watch(&m.path(folder), AddWatchFlags::IN_ALL_EVENTS)
+            .unwrap();
+    }
+
+    m.drive.rename(&a, "b.txt");
+    m.drive.move_to(&c, &other);
+    m.sync();
+    assert_eq!(m.ls("Documents"), ["b.txt"]);
+    assert_eq!(m.ls("Other"), ["c.txt"]);
+    assert_eq!(
+        name_events(4, &inotify),
+        [
+            ("moved_from", "a.txt".to_owned()),
+            ("moved_from", "c.txt".to_owned()),
+            ("moved_to", "b.txt".to_owned()),
+            ("moved_to", "c.txt".to_owned()),
+        ]
+    );
+    assert_eq!(read(&m.path("Documents/b.txt")), b"a");
+    assert_eq!(read(&m.path("Other/c.txt")), b"c");
+    assert_eq!(m.hooks.changes.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_remote_replacement_by_the_same_name_wakes_the_folder_watchers() {
+    let drive = FakeDrive::default();
+    let docs = drive.create_folder("Documents", ROOT_ID);
+    let a = drive.create_file(b"old", "a.txt", &docs);
+    let m = Mounted::writable(drive);
+    assert_eq!(m.ls("Documents"), ["a.txt"]);
+    let inotify = Inotify::init(InitFlags::IN_NONBLOCK).unwrap();
+    inotify
+        .add_watch(&m.path("Documents"), AddWatchFlags::IN_ALL_EVENTS)
+        .unwrap();
+
+    m.drive.delete(&a);
+    m.drive.create_file(b"new", "a.txt", &docs);
+    m.sync();
+    assert_eq!(m.ls("Documents"), ["a.txt"]);
+    // The removal comes first: the folder keeps the new a.txt.
+    assert_eq!(
+        name_events(2, &inotify),
+        [
+            ("create", "a.txt".to_owned()),
+            ("delete", "a.txt".to_owned())
+        ]
+    );
+    assert_eq!(read(&m.path("Documents/a.txt")), b"new");
+    assert_eq!(m.hooks.changes.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_replay_after_a_new_mount_writes_nothing_in_it() {
+    // After an eject, another FUSE filesystem can take the mount point.
+    // The first replay comes after it: the device of the mount comes from the mount.
+    let mut m = Mounted::writable(FakeDrive::default());
+    assert_eq!(m.ls(""), Vec::<String>::new());
+    m.drive.create_folder("famille", ROOT_ID);
+    crate::unmount(m.session.take().unwrap()).unwrap();
+    let other = Mounted::on(FakeDrive::default(), Some(m.mount_point.clone()), true);
+    assert_eq!(other.ls(""), Vec::<String>::new());
+
+    m.sync();
+    assert_eq!(other.ls(""), Vec::<String>::new());
+    assert_eq!(other.hooks.changes.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_replay_after_the_unmount_writes_nothing_on_the_disk() {
+    let mut m = Mounted::writable(FakeDrive::default());
+    assert_eq!(m.ls(""), Vec::<String>::new());
+    m.drive.create_folder("famille", ROOT_ID);
+    let session = m.session.take().unwrap();
+    crate::unmount(session).unwrap();
+
+    // The poll ends after the unmount: the folder under the mount point must stay empty.
+    m.sync();
+    assert_eq!(fs::read_dir(&m.mount_point).unwrap().count(), 0);
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_replay_without_its_plan_changes_nothing_on_drive() {
+    // A second plan of the same change finds no hidden name and no ghost.
+    let drive = FakeDrive::default();
+    let docs = drive.create_folder("Documents", ROOT_ID);
+    drive.create_file(b"a", "a.txt", &docs);
+    drive.create_file(b"b", "b.txt", &docs);
+    let m = Mounted::writable(drive);
+    assert_eq!(m.ls("Documents"), ["a.txt", "b.txt"]);
+    let (folder, a, b) = {
+        let store = m.store.lock().unwrap();
+        let folder = store.lookup("Documents", ROOT_INODE).unwrap().unwrap();
+        let a = store.lookup("a.txt", folder.inode).unwrap().unwrap();
+        let b = store.lookup("b.txt", folder.inode).unwrap().unwrap();
+        (folder, a, b)
+    };
+    let place = |name: &str| Place {
+        name: name.to_owned(),
+        parent: folder.inode,
+        path: PathBuf::from("Documents").join(name),
+    };
+
+    m.invalidator.replay(&[
+        Change::Create {
+            item: Box::new(NewItem {
+                link: None,
+                node: folder.clone(),
+            }),
+            to: place("new"),
+        },
+        Change::Move {
+            from: place("a.txt"),
+            known: Known::of(&a),
+            to: place("c.txt"),
+        },
+        Change::Remove {
+            from: place("b.txt"),
+            known: Known::of(&b),
+        },
+    ]);
+    assert_eq!(m.ls("Documents"), ["a.txt", "b.txt"]);
+    assert_eq!(m.hooks.changes.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_swap_of_two_remote_names_keeps_both_items() {
+    let drive = FakeDrive::default();
+    let docs = drive.create_folder("Documents", ROOT_ID);
+    let a = drive.create_file(b"a", "a.txt", &docs);
+    let b = drive.create_file(b"b", "b.txt", &docs);
+    let m = Mounted::writable(drive);
+    assert_eq!(m.ls("Documents"), ["a.txt", "b.txt"]);
+
+    m.drive.rename(&a, "b.txt");
+    m.drive.rename(&b, "a.txt");
+    m.sync();
+    // The store may give a free name such as "b (2).txt". No name must stay hidden.
+    let names = m.ls("Documents");
+    let mut contents: Vec<Vec<u8>> = names
+        .iter()
+        .map(|name| read(&m.path(&format!("Documents/{name}"))))
+        .collect();
+    contents.sort();
+    assert_eq!(contents, [b"a".to_vec(), b"b".to_vec()]);
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
 fn a_truncation_by_path_wins_over_a_running_download() {
     // truncate(2) by path, without a file handle, while a reader holds the download at one chunk.
     // O_TRUNC and ftruncate(2) open the file first, and the open waits for the download.
@@ -305,6 +644,40 @@ fn access(writable: bool) -> MountOption {
         return MountOption::RW;
     }
     MountOption::RO
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn an_item_that_leaves_a_renamed_folder_wakes_the_folder_watchers() {
+    let drive = FakeDrive::default();
+    let projets = drive.create_folder("Projets", ROOT_ID);
+    let sub = drive.create_folder("sub", &projets);
+    let x = drive.create_file(b"x", "x.txt", &sub);
+    let m = Mounted::writable(drive);
+    assert_eq!(m.ls(""), ["Projets"]);
+    assert_eq!(m.ls("Projets"), ["sub"]);
+    assert_eq!(m.ls("Projets/sub"), ["x.txt"]);
+    let inotify = Inotify::init(InitFlags::IN_NONBLOCK).unwrap();
+    for folder in ["", "Projets", "Projets/sub"] {
+        inotify
+            .add_watch(&m.path(folder), AddWatchFlags::IN_ALL_EVENTS)
+            .unwrap();
+    }
+
+    m.drive.rename(&sub, "sub2");
+    m.drive.move_to(&x, ROOT_ID);
+    m.sync();
+    assert_eq!(m.ls(""), ["Projets", "x.txt"]);
+    assert_eq!(m.ls("Projets"), ["sub2"]);
+    assert_eq!(
+        name_events(4, &inotify),
+        [
+            ("moved_from", "sub".to_owned()),
+            ("moved_from", "x.txt".to_owned()),
+            ("moved_to", "sub2".to_owned()),
+            ("moved_to", "x.txt".to_owned()),
+        ]
+    );
 }
 
 #[test]
@@ -428,6 +801,32 @@ fn mounted_at(path: &Path) -> bool {
     table
         .lines()
         .any(|line| line.split(' ').nth(4) == Some(path.to_str().unwrap()))
+}
+
+/// The first `count` name events of `inotify`, sorted: what a folder watcher sees.
+fn name_events(count: usize, inotify: &Inotify) -> Vec<(&'static str, String)> {
+    let mut seen = Vec::new();
+    for _ in 0..100 {
+        for event in inotify.read_events().unwrap_or_default() {
+            let kind = [
+                (AddWatchFlags::IN_CREATE, "create"),
+                (AddWatchFlags::IN_DELETE, "delete"),
+                (AddWatchFlags::IN_MOVED_FROM, "moved_from"),
+                (AddWatchFlags::IN_MOVED_TO, "moved_to"),
+            ]
+            .into_iter()
+            .find(|(flag, _)| event.mask.contains(*flag));
+            if let (Some((_, kind)), Some(name)) = (kind, event.name) {
+                seen.push((kind, name.to_string_lossy().into_owned()));
+            }
+        }
+        if seen.len() >= count {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    seen.sort();
+    seen
 }
 
 #[test]

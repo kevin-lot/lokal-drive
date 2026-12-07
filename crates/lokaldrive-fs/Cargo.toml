@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 fuser = "0.19"
 lokaldrive-core = { path = "../lokaldrive-core" }
+nix = { version = "0.31", features = ["fs", "process"] }
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["rt"] }
@@ -19,5 +20,6 @@ tracing = "0.1"
 [dev-dependencies]
 fuser = "0.19"
 lokaldrive-core = { path = "../lokaldrive-core", features = ["testing"] }
+nix = { version = "0.31", features = ["inotify"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 xattr = "1"

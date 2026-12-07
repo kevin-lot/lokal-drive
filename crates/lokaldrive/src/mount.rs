@@ -96,6 +96,7 @@ impl Parts {
             }),
             FsOptions {
                 gid: std::os::unix::fs::MetadataExt::gid(&owner),
+                mount_point: mount_point.to_path_buf(),
                 thumbnail_max_bytes,
                 ttl: KERNEL_TTL,
                 uid: std::os::unix::fs::MetadataExt::uid(&owner),
@@ -267,6 +268,8 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
     let fs = parts.filesystem(&mount_point, thumbnail_max_bytes, writable)?;
     let invalidator = fs.invalidator();
     let session = mount(fs, &mount_point, writable)?;
+    let mounted = invalidator.clone();
+    tokio::task::spawn_blocking(move || mounted.mounted()).await?;
     // A client that reads the status then sees the files.
     api.get().await.mounted.store(true, Ordering::Release);
     let notifier = session.notifier();
@@ -286,6 +289,7 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
             .as_ref()
             .map(|uploader| spawn_uploader(invalidator.clone(), notifier.clone(), uploader)),
     );
+    let replay = invalidator.clone();
     // In its own task so that a long full resync never delays shutdown.
     let sync_task = tokio::spawn(sync_loop(SyncLoop {
         changed: parts.changed,
@@ -300,13 +304,13 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
         store: parts.store,
     }));
     let mut terminate = signal(SignalKind::terminate())?;
+    let mut ended = None;
     let ejected = tokio::select! {
         _ = tokio::signal::ctrl_c() => false,
         _ = terminate.recv() => false,
         () = wait_for_unmount(mount_point.clone()) => true,
         result = sync_task => {
-            // The loop only ends on an internal failure.
-            result??;
+            ended = Some(result);
             false
         }
     };
@@ -314,6 +318,12 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
     systemd(&[sd_notify::NotifyState::Stopping]);
     for task in &tasks {
         task.abort();
+    }
+    // An abort does not stop a replay that runs, and the replay keeps the mount busy.
+    tokio::task::spawn_blocking(move || replay.stop()).await?;
+    // The loop only ends on an internal failure.
+    if let Some(result) = ended {
+        result??;
     }
     if ejected {
         // Unmounted from outside (the file manager's eject button): stop for good, with
@@ -651,7 +661,12 @@ fn spawn_uploader(
 ) -> tokio::task::AbortHandle {
     tokio::spawn(Arc::clone(uploader).run(
         // Conflict copies renamed local files: the kernel must forget the old names.
-        move |outcome| invalidator.apply(&notifier, &outcome),
+        // The replay waits for FUSE: it must not block a worker of the runtime.
+        move |outcome| {
+            let invalidator = invalidator.clone();
+            let notifier = notifier.clone();
+            tokio::task::spawn_blocking(move || invalidator.apply(&notifier, &outcome));
+        },
     ))
     .abort_handle()
 }

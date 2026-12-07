@@ -1779,6 +1779,7 @@ version = "0.0.0"
 dependencies = [
  "fuser",
  "lokaldrive-core",
+ "nix",
  "tempfile",
  "thiserror",
  "tokio",
