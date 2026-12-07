@@ -31,6 +31,23 @@ expect() {
   failures=$((failures + 1))
 }
 
+# Makes a git command in <bin folder> that fails for `git tag --list`, and runs the real git
+# for all other commands.
+make_failing_git() {
+  local bin_path=$1 git_path
+  git_path=$(command -v git)
+  mkdir "$bin_path"
+  cat >"$bin_path/git" <<EOF
+#!/usr/bin/env bash
+if [[ \$1 == tag && \$2 == --list ]]; then
+  echo "fake git failure" >&2
+  exit 1
+fi
+exec "$git_path" "\$@"
+EOF
+  chmod +x "$bin_path/git"
+}
+
 # Makes a repository with an origin, three commits on main, a branch commit and v0.1.0.
 # Prints the commit IDs: main 1, main 2, main 3, branch.
 make_repository() {
@@ -63,7 +80,10 @@ main() {
   export GIT_AUTHOR_EMAIL=test@example.com GIT_AUTHOR_NAME=test \
     GIT_COMMITTER_EMAIL=test@example.com GIT_COMMITTER_NAME=test GIT_CONFIG_GLOBAL=/dev/null \
     GIT_CONFIG_NOSYSTEM=1
-  read -r main1 main2 main3 branch < <(make_repository "$repo_path")
+  # Not in a process substitution: there, an error of the setup does not stop the test.
+  make_repository "$repo_path" >"$repo_path/commits"
+  read -r main1 main2 main3 branch <"$repo_path/commits"
+  make_failing_git "$repo_path/bin"
   cd "$repo_path/work"
 
   expect pass v0.1.0 "can be published"
@@ -76,6 +96,11 @@ main() {
   git tag v0.2.0 "$main1"
   expect fail v0.2.0 "does not come after the commit of v0.1.0"
   git tag --delete v0.2.0 >/dev/null
+  git tag vtest "$main1"
+  git tag v0.2.0 "$main3"
+  expect pass v0.2.0 "can be published"
+  PATH="$repo_path/bin:$PATH" expect fail v0.2.0 "fake git failure"
+  git tag --delete v0.2.0 vtest >/dev/null
   git tag v0.2.0 "$branch"
   expect fail v0.2.0 "is not on main"
   git tag --delete v0.2.0 >/dev/null
