@@ -13,3 +13,5 @@ The decision records, one file for each decision, in [decision/](decision).
 - [0004](decision/0004-replay-through-the-mount.md): the daemon replays the changes of names
   through the mount.
 - [0005](decision/0005-release-in-the-ci.md): the CI builds and publishes each release.
+- [0006](decision/0006-release-secrets-inherit.md): the Release workflow sends its secrets to
+  the CI.
