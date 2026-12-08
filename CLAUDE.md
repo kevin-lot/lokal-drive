@@ -14,7 +14,8 @@ from tracked files.
 
 ## Rules
 
-- Take the tool versions from `mise.toml` only, locally and in the CI.
+- Take the tool versions from `mise.toml` only, locally and in the CI. One exception: the tasks
+  of Hardening pin their own tools. `mise lock` writes them in `mise.lock` too.
 - Do not add Python to `mise.toml`. The Nautilus/Nemo extension runs in the Python of the file
   manager. The CI tests it with the python3 of each distribution.
 - The version of Lokal Drive is the highest release tag `v<major>.<minor>.<patch>` in the

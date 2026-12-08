@@ -8,7 +8,7 @@
 ```bash
 mise install            # Rust, actionlint, cargo-audit, osv-scanner, shellcheck, shfmt, zizmor
 mise run audit          # the RustSec and OSV advisories of the crates in Cargo.lock
-mise run check          # workflows, shell, format, order, clippy, tests
+mise run check          # workflows, shell, format, Hardening (order), clippy, tests
 mise run install        # install the last packages and restart the service (sudo)
 mise run package rpm    # or deb: the packages, built in a container (packaging/out)
 mise run test-fuse      # real FUSE mounts and the full daemon (needs fuse3, dbus)
@@ -17,6 +17,19 @@ mise run test-install   # in a container: install the packages as root and exami
 
 Before each commit, `mise run check` must pass. When you change the FUSE layer or the mount,
 `mise run test-fuse` must pass too.
+
+## Hardening
+
+The rules of [Hardening](https://github.com/kevin-lot/hardening), for example the order of the
+Rust code, come from the submodule `tools/hardening`. Hardening is private. With access to it,
+get it after a clone:
+
+```bash
+git submodule update --init
+```
+
+Without the submodule, `mise run check` does not check these rules and says so. The job
+`hardening` of the CI checks them, except for a pull request from a fork or from Dependabot.
 
 The decisions about the project, with their reasons, are in
 [design/DESIGN.md](https://github.com/kevin-lot/lokal-drive/blob/main/design/DESIGN.md).
