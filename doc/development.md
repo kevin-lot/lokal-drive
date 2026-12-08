@@ -21,15 +21,14 @@ Before each commit, `mise run check` must pass. When you change the FUSE layer o
 ## Hardening
 
 The rules of [Hardening](https://github.com/kevin-lot/hardening), for example the order of the
-Rust code, come from the submodule `tools/hardening`. Hardening is private. With access to it,
-get it after a clone:
+Rust code, come from the submodule `tools/hardening`. Get it after a clone:
 
 ```bash
 git submodule update --init
 ```
 
 Without the submodule, `mise run check` does not check these rules and says so. The job
-`hardening` of the CI checks them, except for a pull request from a fork or from Dependabot.
+`hardening` of the CI checks them.
 
 The decisions about the project, with their reasons, are in
 [design/DESIGN.md](https://github.com/kevin-lot/lokal-drive/blob/main/design/DESIGN.md).
