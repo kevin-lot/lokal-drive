@@ -19,3 +19,8 @@ shellcheck = "0.11.0"
 shfmt = "3.15.0"
 # Security lint of the GitHub workflows (doc/security-audit.md).
 zizmor = "1.33.1"
+
+# The tasks of Hardening, from the submodule tools/hardening. Keep mise-tasks: includes replaces
+# the default folders.
+[task_config]
+includes = ["mise-tasks", "tools/hardening/tasks"]

@@ -1,0 +1,13 @@
+# zizmor (mise run hardening:check): the exceptions of Lokal Drive. Hardening adds its own rules.
+rules:
+  # gh aw generates the .lock.yml file: it installs Claude Code with npm at a fixed version
+  # (NPM_CONFIG_MIN_RELEASE_AGE: a release is at least 3 days old), outside a lockfile.
+  adhoc-packages:
+    ignore:
+      - dependencies-github-agentic-workflow.lock.yml
+  # The calls of _package.yml and ci.yml keep the form `./.github/workflows/`. GitHub has the form
+  # `$/` since 2026-07, but the release workflow is not tested with it yet.
+  self-repository:
+    ignore:
+      - ci.yml
+      - release.yml
