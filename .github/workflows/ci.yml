@@ -130,6 +130,19 @@ jobs:
           # of the Hardening tasks: mise lock reads the includes of mise.toml.
           MISE_LOCKED: "1"
         uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          # order-check needs Rust. The task installs its own tools.
+          install_args: rust
+      # The crates and the build of order-check, in the submodule.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: cargo-hardening-${{ hashFiles('tools/hardening/tools/rust/Cargo.lock', 'mise.toml') }}
+          path: |
+            ~/.cargo/git/db
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            tools/hardening/tools/rust/target
+          restore-keys: cargo-hardening-
       - name: Check
         run: mise run hardening:check
     timeout-minutes: 20
