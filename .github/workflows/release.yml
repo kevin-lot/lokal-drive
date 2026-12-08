@@ -11,6 +11,11 @@ concurrency:
   cancel-in-progress: false
   group: release
 
+env:
+  # Install only the files of mise.lock, with their checksums, in each step of jdx/mise-action.
+  # mise.lock also has the tools of the Hardening tasks: mise lock reads the includes of mise.toml.
+  MISE_LOCKED: "1"
+
 name: Release
 
 on:
@@ -38,11 +43,12 @@ jobs:
         with:
           cache: false
           install: false
-      - name: Check the tag
-        env:
+      - env:
           MISE_TASK_RUN_AUTO_INSTALL: false
           TAG: ${{ github.ref_name }}
+        name: Check the tag
         run: mise run check-tag "$TAG"
+    timeout-minutes: 5
 
   # The full CI on the tagged commit. A new advisory can come out after the CI run of main: the
   # audit runs again. The packages do not use a cache. The real key signs the repositories,
@@ -70,14 +76,15 @@ jobs:
           merge-multiple: true
           path: packaging/out
           pattern: packages-*
-      - name: GitHub release
-        env:
+      - env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+        name: GitHub release
         run: |
           gh release create --generate-notes --latest --title "Lokal Drive ${TAG#v}" \
             --verify-tag "$TAG" packaging/out/*.deb packaging/out/*.rpm
+    timeout-minutes: 10
 
   # Publishes the repositories that the CI signed with the real key. This job cannot read the
   # key.
@@ -95,3 +102,4 @@ jobs:
     steps:
       - id: deploy
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+    timeout-minutes: 10
