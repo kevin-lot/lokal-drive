@@ -12,8 +12,15 @@ shfmt --diff mise-tasks/* packaging/container/*.sh
 # The tests of check-tag (the Rust tests cover mise-tasks/version).
 bash mise-tasks/check-tag.test
 cargo fmt --all --check
-# The order of the Rust code (CLAUDE.md, "Order"): items, fields, variants, match arms.
-cargo run --locked --package order-check --quiet
+# The rules of Hardening, with the order of the Rust code. The CI runs them in the job
+# hardening, which has the submodule.
+if [[ -z "${CI:-}" ]]; then
+  if [[ ! -d tools/hardening/tasks ]]; then
+    echo "Run: git submodule update --init" >&2
+    exit 1
+  fi
+  mise run hardening:check
+fi
 cargo clippy --all-targets --locked -- --deny warnings
 cargo test --locked --workspace
 # The Nautilus/Nemo extension, with a fake file manager and D-Bus (no other dependency).

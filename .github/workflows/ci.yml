@@ -115,6 +115,33 @@ jobs:
               apt-get --quiet=2 install --yes build-essential ca-certificates curl git \
                 libadwaita-1-dev libgtk-4-dev python3
 
+  # The rules of Hardening, with the order of the Rust code: mise run hardening:check. Hardening
+  # is private: a read-only deploy key gets the commit of the submodule.
+  hardening:
+    name: Hardening
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Find the commit of Hardening
+        id: hardening
+        run: echo "sha=$(git rev-parse HEAD:tools/hardening)" >> "${GITHUB_OUTPUT}"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: tools/hardening
+          persist-credentials: false
+          ref: ${{ steps.hardening.outputs.sha }}
+          repository: kevin-lot/hardening
+          ssh-key: ${{ secrets.HARDENING_DEPLOY_KEY }}
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        env:
+          # Install only the files of mise.lock, with their checksums.
+          MISE_LOCKED: "1"
+      - name: Check
+        run: mise run hardening:check
+    timeout-minutes: 20
+
   # Real FUSE mounts and the whole daemon: needs /dev/fuse, available on the GitHub runner itself.
   test-fuse:
     runs-on: ubuntu-latest
@@ -226,7 +253,7 @@ jobs:
   # It always runs and fails if a job did not pass: a skipped required check counts as a pass.
   check-all-jobs:
     if: always()
-    needs: [audit, build-packages, check, sign-package-repos, test-fuse, test-install]
+    needs: [audit, build-packages, check, hardening, sign-package-repos, test-fuse, test-install]
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed

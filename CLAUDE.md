@@ -1,3 +1,7 @@
+<!-- >>> hardening -->
+Load the skill `/hardening` before you change code, and follow its last step when the change is done.
+<!-- <<< hardening -->
+
 # Lokal Drive: notes for Claude
 
 The commands are in doc/manual.md (install, use) and doc/development.md (tasks, packages,
@@ -19,8 +23,9 @@ from tracked files.
 - Only `mise-tasks/version` calculates the version. The packages use it, and
   `crates/lokaldrive/build.rs` uses it for builds from source (`lokaldrive-gui` too).
 - Before a commit, make sure that `mise run check` passes.
-- `mise run check` runs `crates/order-check`. This tool checks the order of items, fields,
-  variants, match arms and function arguments.
+- `mise run check` runs `mise run hardening:check`, from the submodule `tools/hardening`. Its
+  `order-check` checks the order of items, fields, variants, match arms and function
+  arguments. After a clone, run `git submodule update --init`.
 - When `order-check` reports an argument, change the calls too. The compiler does not see two
   swapped arguments of the same type.
 - When you change the FUSE layer or the mount, make sure that `mise run test-fuse` passes.
