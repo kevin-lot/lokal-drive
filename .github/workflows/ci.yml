@@ -31,11 +31,9 @@ on:
         default: false
         required: false
         type: boolean
-    # For a release, sign-package-repos reads it from the `signing` environment. A caller cannot
-    # send an environment secret, thus the Release workflow does not send it.
-    secrets:
-      REPO_SIGNING_KEY:
-        required: false
+    # No `secrets` key: the Release workflow sends its secrets with `inherit`. A declared secret
+    # that the caller does not send is empty. Only sign-package-repos reads REPO_SIGNING_KEY,
+    # from the `signing` environment.
 
 # Read only, whatever the default of the repository: the jobs run the build scripts of the
 # crates.
