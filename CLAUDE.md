@@ -54,9 +54,6 @@ from tracked files.
 - Keep clippy (pedantic) clean.
 - Write the text of the window and of the notifications in English and in French
   (`tr(en, fr)`).
-- Order exception (reason 2, a format reads by position): the D-Bus methods (`#[interface]`,
-  `#[proxy]`) keep the order of their arguments. The extension and the other clients call them
-  by position.
 - Put test code under `#[cfg(test)]`: a `mod tests`, or the full file `tests/daemon.rs`.
 - `FakeDrive` (tests) has an inherent `create_folder` and `RemoteDrive::create_folder`. A call
   without `.await` uses the inherent function.
