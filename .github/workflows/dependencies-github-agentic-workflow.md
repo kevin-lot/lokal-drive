@@ -86,6 +86,10 @@ tools:
 
 Read CLAUDE.md first and follow it. Your branch is `deps/github-agentic-workflow`.
 
+Run each command alone, exactly as written: no `;`, `&&`, `|`, loop or redirection. Bash
+refuses each command that is not in the list of this workflow. If Bash refuses a command, run
+its parts one at a time.
+
 1. Look for an open pull request of this repository whose head branch is
    `deps/github-agentic-workflow`.
    - If there is one, run `git checkout deps/github-agentic-workflow`, then
