@@ -14,7 +14,7 @@ engine:
   id: claude
   model: claude-sonnet-5-5
 env:
-  # mise installs from mise.lock: the Java of hardening:check comes from github.com.
+  # mise installs the tools from mise.lock: the URLs and the checksums are in it.
   MISE_LOCKED: "1"
   # mise reads the versions from the GitHub API: the firewall blocks the cache of mise
   # (mise-versions.jdx.dev).
@@ -29,8 +29,6 @@ network:
     - defaults
     # The RustSec advisories (mise run audit) and the downloads of the mise tools.
     - github
-    # mise lock reads the Java versions (Java of hardening:check) only from this host.
-    - mise-java.jdx.dev
     - rust
 on:
   # Each Monday at 09:51 UTC: gh aw spreads the time between repositories.

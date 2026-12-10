@@ -24,26 +24,6 @@ checksum_source = "mise-versions"
 url = "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-unknown-linux-gnu-v0.23.0.tgz"
 url_api = "https://api.github.com/repos/rustsec/rustsec/releases/assets/731640338"
 
-[[tools.java]]
-version = "temurin-25.0.5.1+2.0.LTS"
-backend = "core:java"
-specifiers = ["temurin-25"]
-
-[tools.java."platforms.linux-x64"]
-checksum = "sha256:760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0"
-url = "https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz"
-
-[[tools.ktlint]]
-version = "1.8.0"
-backend = "aqua:ktlint/ktlint"
-specifiers = ["1.8.0"]
-
-[tools.ktlint."platforms.linux-x64"]
-checksum = "sha256:3722801dd119b96a2fbeda0b9d66f173994f249998c87bcf2274b51977aa8f77"
-checksum_source = "mise-versions"
-url = "https://github.com/ktlint/ktlint/releases/download/1.8.0/ktlint-1.8.0.zip"
-url_api = "https://api.github.com/repos/ktlint/ktlint/releases/assets/316074523"
-
 [[tools.osv-scanner]]
 version = "2.7.1"
 backend = "aqua:google/osv-scanner"
