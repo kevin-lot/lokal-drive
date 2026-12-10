@@ -9,11 +9,8 @@ cd "$(dirname "$0")/.."
 source packaging/container/build-image.sh
 
 url=${REPO_URL:-https://kevin-lot.github.io/lokal-drive}
-# The git ref of the docs that the website links: the release tag of this commit
-# (v<major>.<minor>.<patch>), else main. So a later move of the docs on main does not break the
-# links of a published website. First a git command that must work: so a broken git stops the
-# task, and does not look like "no tag". Then git describe fails when no tag matches: this is not
-# an error.
+# The website links the docs of its release tag, else main: a later move of the docs breaks no
+# link. A broken git stops here, so that it does not look like "no tag" to git describe.
 git rev-parse --verify --quiet HEAD >/dev/null
 ref=$(git describe --exact-match --exclude '*-*' --match 'v[0-9]*.[0-9]*.[0-9]*' --tags HEAD \
   2>/dev/null || true)

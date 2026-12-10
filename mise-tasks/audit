@@ -3,8 +3,11 @@
 set -o errexit -o nounset -o pipefail
 
 # The two files must accept the same advisories.
-cargo_ids=$(sed 's/#.*//' .cargo/audit.toml | { grep --extended-regexp --only-matching '"[A-Z]+-[^"]+"' || true; } | tr --delete '"' | sort)
-osv_ids=$(sed 's/#.*//' osv-scanner.toml | { grep --extended-regexp '^ *id *=' || true; } | { grep --extended-regexp --only-matching '"[^"]+"' || true; } | tr --delete '"' | sort)
+cargo_ids=$(sed 's/#.*//' .cargo/audit.toml \
+  | { grep --extended-regexp --only-matching '"[A-Z]+-[^"]+"' || true; } \
+  | tr --delete '"' | sort)
+osv_ids=$(sed --quiet 's/#.*//; /^ *id *=/p' osv-scanner.toml \
+  | { grep --extended-regexp --only-matching '"[^"]+"' || true; } | tr --delete '"' | sort)
 if [[ $cargo_ids != "$osv_ids" ]]; then
   echo "The accepted advisories are not the same in .cargo/audit.toml and osv-scanner.toml" >&2
   diff <(echo "$cargo_ids") <(echo "$osv_ids") >&2 || true
@@ -25,7 +28,8 @@ fi
 stale=0
 for id in $osv_ids; do
   if ! grep --fixed-strings --quiet "$id has been filtered out" <<<"$output"; then
-    echo "osv-scanner did not filter the accepted advisory $id. If it no longer applies, remove it from osv-scanner.toml and .cargo/audit.toml." >&2
+    echo "osv-scanner did not filter the accepted advisory $id. If it no longer applies," \
+      "remove it from osv-scanner.toml and .cargo/audit.toml." >&2
     stale=1
   fi
 done
