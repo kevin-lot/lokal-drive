@@ -2,14 +2,16 @@
 //! Limits and the check interval apply at once; the folder and writing need a restart.
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::process::Command;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::glib;
 
 use crate::availability::tr;
 use crate::daemon::{Daemon, Prefs};
+use crate::spawn_detached;
 
 const GB: f64 = 1e9;
 /// Choices for checking Drive for changes, in seconds.
@@ -132,18 +134,14 @@ impl PrefsPage {
             banner.set_revealed(false);
             restart_service();
         });
-        let weak: Weak<Self> = Rc::downgrade(self);
+        let weak = Rc::downgrade(self);
         choose.connect_clicked(glib::clone!(
             #[weak]
             window,
             move |_| {
                 let weak = weak.clone();
                 glib::spawn_future_local(async move {
-                    let dialog = gtk::FileDialog::builder()
-                        .title(tr("Drive folder", "Dossier Drive"))
-                        .build();
-                    if let Ok(folder) = dialog.select_folder_future(Some(&window)).await
-                        && let Some(path) = folder.path()
+                    if let Some(path) = choose_folder(&window).await
                         && let Some(page) = weak.upgrade()
                     {
                         page.set_folder(&path.display().to_string());
@@ -216,6 +214,38 @@ impl PrefsPage {
     }
 }
 
+/// Asks for the Drive folder; `None` when the user cancels.
+pub async fn choose_folder(window: &adw::ApplicationWindow) -> Option<PathBuf> {
+    let dialog = gtk::FileDialog::builder()
+        .title(tr("Drive folder", "Dossier Drive"))
+        .build();
+    dialog.select_folder_future(Some(window)).await.ok()?.path()
+}
+
+/// The rows of the Drive folder, with its "Change…" button, and of writing.
+/// The first-start assistant shows them too.
+pub fn folder_rows() -> (adw::ActionRow, gtk::Button, adw::SwitchRow) {
+    let folder = adw::ActionRow::builder()
+        .title(tr("Drive folder", "Dossier Drive"))
+        .build();
+    let choose = gtk::Button::builder()
+        .label(tr("Change…", "Changer…"))
+        .valign(gtk::Align::Center)
+        .build();
+    folder.add_suffix(&choose);
+    let writing = adw::SwitchRow::builder()
+        .title(tr(
+            "Send local changes to Drive",
+            "Envoyer les modifications locales sur Drive",
+        ))
+        .subtitle(tr(
+            "Off: the folder is read-only",
+            "Désactivé : le dossier est en lecture seule",
+        ))
+        .build();
+    (folder, choose, writing)
+}
+
 /// The choice closest to a configured interval.
 fn closest_interval(secs: u64) -> usize {
     INTERVALS
@@ -225,7 +255,6 @@ fn closest_interval(secs: u64) -> usize {
         .map_or(0, |(i, _)| i)
 }
 
-/// A number entry with steps of 1 (10 with Page Up/Down).
 /// "On this device": the size of the temporary copies and of the previews.
 fn device_group() -> (adw::PreferencesGroup, adw::SpinRow, adw::SpinRow) {
     let cache = spin_row(
@@ -262,24 +291,7 @@ fn folder_group() -> (
     gtk::Button,
     adw::SwitchRow,
 ) {
-    let folder = adw::ActionRow::builder()
-        .title(tr("Drive folder", "Dossier Drive"))
-        .build();
-    let choose = gtk::Button::builder()
-        .label(tr("Change…", "Changer…"))
-        .valign(gtk::Align::Center)
-        .build();
-    folder.add_suffix(&choose);
-    let writing = adw::SwitchRow::builder()
-        .title(tr(
-            "Send local changes to Drive",
-            "Envoyer les modifications locales sur Drive",
-        ))
-        .subtitle(tr(
-            "Off: the folder is read-only",
-            "Désactivé : le dossier est en lecture seule",
-        ))
-        .build();
+    let (folder, choose, writing) = folder_rows();
     let group = adw::PreferencesGroup::builder()
         .title(tr("Folder", "Dossier"))
         .description(tr(
@@ -307,17 +319,13 @@ fn interval_label(secs: u64) -> String {
 
 /// Restarts the service, which mounts the folder again with the saved settings.
 fn restart_service() {
-    match Command::new("systemctl")
-        .args(["--user", "restart", "lokaldrive"])
-        .spawn()
-    {
-        Err(e) => eprintln!("cannot restart lokaldrive: {e}"),
-        Ok(mut child) => {
-            std::thread::spawn(move || child.wait());
-        }
-    }
+    spawn_detached(
+        Command::new("systemctl").args(["--user", "restart", "lokaldrive"]),
+        "restart lokaldrive",
+    );
 }
 
+/// A number entry with steps of 1 (10 with Page Up/Down).
 fn spin_row(range: std::ops::RangeInclusive<f64>, subtitle: &str, title: &str) -> adw::SpinRow {
     adw::SpinRow::builder()
         .title(title)

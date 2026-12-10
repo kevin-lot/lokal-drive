@@ -101,7 +101,7 @@ impl Refresher {
     async fn read_batch(&self) {
         self.rows.borrow_mut().retain(|row| row.strong_count() > 0);
         let wanted = self.wanted.take();
-        let targets: Vec<(Rc<Row>, PathBuf)> = self
+        let (rows, paths): (Vec<Rc<Row>>, Vec<PathBuf>) = self
             .rows
             .borrow()
             .iter()
@@ -110,20 +110,19 @@ impl Refresher {
                 let path = row.path.borrow().clone()?;
                 wanted.contains(&path).then_some((row, path))
             })
-            .collect();
-        let paths: Vec<PathBuf> = targets.iter().map(|(_, path)| path.clone()).collect();
+            .unzip();
         let read = gio::spawn_blocking(move || {
             paths
-                .iter()
-                .map(|path| Availability::read(path))
+                .into_iter()
+                .map(|path| (Availability::read(&path), path))
                 .collect::<Vec<_>>()
         });
         let states = match read.await {
             Err(_) => return,
             Ok(states) => states,
         };
-        for ((row, path), state) in targets.iter().zip(states) {
-            row.show_availability(state, path);
+        for (row, (state, path)) in rows.iter().zip(states) {
+            row.show_availability(state, &path);
         }
     }
 
@@ -240,7 +239,10 @@ impl Row {
             loading.unbind();
         }
         self.loading.set_visible(false);
-        let list = match tree_row.is_expanded().then(|| listing(tree_row)).flatten() {
+        if !tree_row.is_expanded() {
+            return;
+        }
+        let list = match listing(tree_row) {
             None => return,
             Some(list) => list,
         };
@@ -439,8 +441,8 @@ struct Watch {
     tree_row: gtk::TreeListRow,
 }
 
-/// Builds the tree of the folder mounted at `mount`.
-/// The tree, and what reads its rows again after the events of the daemon.
+/// The tree of the folder mounted at `mount`, and what reads its rows again after the events
+/// of the daemon.
 pub fn view(daemon: &Daemon, mount: &Path, toasts: &adw::ToastOverlay) -> (gtk::Widget, Follower) {
     let tree = gtk::TreeListModel::new(
         directory(&gio::File::for_path(mount)),
@@ -448,10 +450,10 @@ pub fn view(daemon: &Daemon, mount: &Path, toasts: &adw::ToastOverlay) -> (gtk::
         false,
         |item| {
             let info = item.downcast_ref::<gio::FileInfo>()?;
-            (info.file_type() == gio::FileType::Directory)
-                .then(|| file_of(info))
-                .flatten()
-                .map(|file| directory(&file))
+            if info.file_type() != gio::FileType::Directory {
+                return None;
+            }
+            file_of(info).map(|file| directory(&file))
         },
     );
 
