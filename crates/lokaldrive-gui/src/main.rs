@@ -59,9 +59,17 @@ pub fn lokaldrive_program() -> PathBuf {
 
 /// Runs `lokaldrive <command>` in the background.
 pub fn run_lokaldrive(command: &str) {
-    match Command::new(lokaldrive_program()).arg(command).spawn() {
-        Err(e) => eprintln!("cannot run lokaldrive {command}: {e}"),
-        // Reaped in the background: `start` returns once the folder is mounted.
+    spawn_detached(
+        Command::new(lokaldrive_program()).arg(command),
+        &format!("run lokaldrive {command}"),
+    );
+}
+
+/// Runs `command` in the background; `what` names it in the error message.
+pub fn spawn_detached(command: &mut Command, what: &str) {
+    match command.spawn() {
+        Err(e) => eprintln!("cannot {what}: {e}"),
+        // Reaped on a thread: `lokaldrive start` returns only once the folder is mounted.
         Ok(mut child) => {
             std::thread::spawn(move || child.wait());
         }
@@ -232,9 +240,17 @@ async fn next_status(events: &mut Events, tree: &mut tree::Follower, ui: &Ui) ->
         tree.follow(&event);
         match event {
             Event::Failed | Event::States(_) => {}
-            Event::Running(false) => show_stopped(ui),
+            Event::Running(false) => show_banner(
+                None,
+                tr("Lokal Drive is stopped", "Lokal Drive est arrêté"),
+                ui,
+            ),
             // A new daemon mounts after it takes its name: its first status comes after the mount.
-            Event::Running(true) => show_starting(ui),
+            Event::Running(true) => show_banner(
+                None,
+                tr("Lokal Drive is starting…", "Lokal Drive démarre…"),
+                ui,
+            ),
             Event::Status(status) => return Some(*status),
         }
     }
@@ -252,37 +268,17 @@ async fn running_status(daemon: &Daemon, events: &mut Events, ui: &Ui) -> Status
     start_daemon(daemon, events, ui).await
 }
 
-fn show_not_responding(ui: &Ui) {
-    ui.banner.set_title(tr(
-        "Lokal Drive is not responding: the folder waits until it is free again",
-        "Lokal Drive ne répond pas : le dossier attend qu'il se libère",
-    ));
-    ui.banner.set_button_label(None);
-    ui.banner.set_revealed(true);
-}
-
-fn show_starting(ui: &Ui) {
-    ui.banner
-        .set_title(tr("Lokal Drive is starting…", "Lokal Drive démarre…"));
-    ui.banner.set_button_label(None);
-    ui.banner.set_revealed(true);
-}
-
-fn show_status(status: &Status, ui: &Ui) {
-    let (title, button) = match banner(status) {
-        Some((title, button)) => (title, button),
-        _ => return ui.banner.set_revealed(false),
-    };
+fn show_banner(button: Option<&str>, title: &str, ui: &Ui) {
     ui.banner.set_title(title);
     ui.banner.set_button_label(button);
     ui.banner.set_revealed(true);
 }
 
-fn show_stopped(ui: &Ui) {
-    ui.banner
-        .set_title(tr("Lokal Drive is stopped", "Lokal Drive est arrêté"));
-    ui.banner.set_button_label(None);
-    ui.banner.set_revealed(true);
+fn show_status(status: &Status, ui: &Ui) {
+    match banner(status) {
+        None => ui.banner.set_revealed(false),
+        Some((title, button)) => show_banner(button, title, ui),
+    }
 }
 
 /// Waits for the daemon, shows the tree, then follows the daemon's status.
@@ -300,7 +296,7 @@ async fn start(ui: Ui) {
     }
     // Before the first read of the status: no change is lost.
     let mut events = daemon.events();
-    let status = running_status(&daemon, &mut events, &ui).await;
+    let mut status = running_status(&daemon, &mut events, &ui).await;
     // The tree is rebuilt when the folder moves (preferences, then a restart).
     let drive = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let mut mount = PathBuf::from(&status.mount_point);
@@ -342,7 +338,6 @@ async fn start(ui: Ui) {
     prefs.load().await;
     ui.toolbar.set_content(Some(&ui.stack));
     ui.split.set_show_sidebar(true);
-    let mut status = status;
     loop {
         if Path::new(&status.mount_point) != mount {
             mount = PathBuf::from(&status.mount_point);
@@ -354,11 +349,10 @@ async fn start(ui: Ui) {
         show_status(&status, &ui);
         page.update(&status);
         ui.sidebar.set_badge(status.attention().count(), "status");
-        let next = match next_status(&mut events, &mut follower, &ui).await {
+        status = match next_status(&mut events, &mut follower, &ui).await {
             None => return,
             Some(next) => next,
         };
-        status = next;
     }
 }
 
@@ -410,7 +404,14 @@ async fn status_or_silence(daemon: &Daemon, ui: &Ui) -> Result<Status, StatusErr
     if let Ok(answer) = glib::future_with_timeout(STATUS_SLOW, call.as_mut()).await {
         return answer;
     }
-    show_not_responding(ui);
+    show_banner(
+        None,
+        tr(
+            "Lokal Drive is not responding: the folder waits until it is free again",
+            "Lokal Drive ne répond pas : le dossier attend qu'il se libère",
+        ),
+        ui,
+    );
     call.await
 }
 
@@ -450,6 +451,12 @@ mod tests {
     fn no_banner_while_all_is_well() {
         assert_eq!(banner(&status(None, true)), None);
         assert_eq!(banner(&status(Some("quota exceeded"), true)), None);
+    }
+
+    #[test]
+    fn spawn_detached_only_reports_a_missing_program() {
+        spawn_detached(&mut Command::new("/nonexistent/lokaldrive"), "run x");
+        spawn_detached(&mut Command::new("true"), "run true");
     }
 
     fn status(last_error: Option<&str>, online: bool) -> Status {

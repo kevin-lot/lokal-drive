@@ -8,6 +8,7 @@ use futures_channel::mpsc;
 use futures_util::StreamExt as _;
 use gtk::prelude::*;
 use gtk::{gio, glib};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 const BUS_NAME: &str = "org.lokaldrive.Daemon";
@@ -50,6 +51,7 @@ const SIGNALS: [Signal; 4] = [
     },
 ];
 const SYSTEMD: &str = "org.freedesktop.systemd1";
+const UNEXPECTED_REPLY: &str = "unexpected reply from the daemon";
 /// The object of `lokaldrive.service` in the user's systemd.
 const UNIT_PATH: &str = "/org/freedesktop/systemd1/unit/lokaldrive_2eservice";
 
@@ -192,23 +194,12 @@ impl Daemon {
             .await?;
         let (restart,) = reply
             .get::<(bool,)>()
-            .ok_or_else(|| "unexpected reply from the daemon".to_owned())?;
+            .ok_or_else(|| UNEXPECTED_REPLY.to_owned())?;
         Ok(restart)
     }
 
     pub async fn settings(&self) -> Result<Prefs, String> {
-        let reply = self
-            .call(
-                "Settings",
-                None,
-                Some(&<(String,)>::static_variant_type()),
-                10_000,
-            )
-            .await?;
-        let (json,) = reply
-            .get::<(String,)>()
-            .ok_or_else(|| "unexpected reply from the daemon".to_owned())?;
-        serde_json::from_str(&json).map_err(|e| e.to_string())
+        self.call_json("Settings", 10_000).await
     }
 
     /// Fails when the daemon is not running, or does not answer within 10 s.
@@ -222,25 +213,11 @@ impl Daemon {
             )
             .await
             .map_err(|e| StatusError::from_call(&e))?;
-        let (json,) = reply
-            .get::<(String,)>()
-            .ok_or_else(|| StatusError::Stopped("unexpected reply from the daemon".to_owned()))?;
-        serde_json::from_str(&json).map_err(|e| StatusError::Stopped(e.to_string()))
+        from_json(&reply).map_err(StatusError::Stopped)
     }
 
     pub async fn trash(&self) -> Result<Vec<TrashItem>, String> {
-        let reply = self
-            .call(
-                "Trash",
-                None,
-                Some(&<(String,)>::static_variant_type()),
-                60_000,
-            )
-            .await?;
-        let (json,) = reply
-            .get::<(String,)>()
-            .ok_or_else(|| "unexpected reply from the daemon".to_owned())?;
-        serde_json::from_str(&json).map_err(|e| e.to_string())
+        self.call_json("Trash", 60_000).await
     }
 
     async fn call(
@@ -253,6 +230,23 @@ impl Daemon {
         self.call_raw(method, parameters, reply_type, timeout_ms)
             .await
             .map_err(|e| readable(e.message()).to_owned())
+    }
+
+    /// Calls `method`, whose reply is one JSON string.
+    async fn call_json<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        timeout_ms: i32,
+    ) -> Result<T, String> {
+        let reply = self
+            .call(
+                method,
+                None,
+                Some(&<(String,)>::static_variant_type()),
+                timeout_ms,
+            )
+            .await?;
+        from_json(&reply)
     }
 
     async fn call_raw(
@@ -434,6 +428,14 @@ struct Signal {
     sender: &'static str,
 }
 
+/// The value of a reply or of a signal that holds one JSON string.
+fn from_json<T: DeserializeOwned>(parameters: &glib::Variant) -> Result<T, String> {
+    let (json,) = parameters
+        .get::<(String,)>()
+        .ok_or_else(|| UNEXPECTED_REPLY.to_owned())?;
+    serde_json::from_str(&json).map_err(|e| e.to_string())
+}
+
 /// `NameOwnerChanged(name, old owner, new owner)`: an empty owner means that the daemon left.
 fn owner_changed(parameters: &glib::Variant) -> Option<Event> {
     let (_, _, owner) = parameters.get::<(String, String, String)>()?;
@@ -458,8 +460,7 @@ fn states_changed(parameters: &glib::Variant) -> Option<Event> {
 
 /// `StatusChanged(status)`, as JSON.
 fn status_changed(parameters: &glib::Variant) -> Option<Event> {
-    let (json,) = parameters.get::<(String,)>()?;
-    serde_json::from_str(&json)
+    from_json(parameters)
         .ok()
         .map(|status| Event::Status(Box::new(status)))
 }
@@ -526,6 +527,23 @@ mod tests {
         };
         assert!(status.login_expired());
         assert!(!status.waiting_for_keyring());
+    }
+
+    #[test]
+    fn json_replies_are_read_or_refused() {
+        let prefs: Prefs = from_json(
+            &(r#"{"cache_max_bytes": 5, "max_delete": 1,
+            "mount_point": "/d", "poll_interval_secs": 60, "read_only": false,
+            "thumbnail_max_bytes": 0}"#,)
+                .to_variant(),
+        )
+        .unwrap();
+        assert_eq!(prefs.cache_max_bytes, 5);
+        assert_eq!(
+            from_json::<Prefs>(&(true,).to_variant()),
+            Err(UNEXPECTED_REPLY.to_owned())
+        );
+        assert!(from_json::<Prefs>(&("not json",).to_variant()).is_err());
     }
 
     #[test]

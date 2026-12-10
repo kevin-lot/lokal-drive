@@ -11,6 +11,7 @@ use gtk::{gio, glib};
 
 use crate::availability::tr;
 use crate::lokaldrive_program;
+use crate::prefs::{choose_folder, folder_rows};
 
 const CLIENT_SUFFIX: &str = ".apps.googleusercontent.com";
 const CONSOLE_URL: &str = "https://console.cloud.google.com/apis/credentials";
@@ -143,8 +144,10 @@ fn column(children: &[&gtk::Widget]) -> gtk::Box {
 
 /// The address in `lokaldrive login`'s last line: "Connected as me@example.com. Credentials…".
 fn connected_as(out: &str) -> Option<String> {
-    let line = out.lines().rev().find(|l| l.starts_with("Connected as "))?;
-    let rest = line.strip_prefix("Connected as ")?;
+    let rest = out
+        .lines()
+        .rev()
+        .find_map(|l| l.strip_prefix("Connected as "))?;
     Some(rest.split(". ").next()?.trim_end_matches('.').to_owned())
 }
 
@@ -192,26 +195,11 @@ async fn folder_page(
     window: &adw::ApplicationWindow,
 ) {
     let folder = Rc::new(RefCell::new(default_folder()));
-    let row = adw::ActionRow::builder()
-        .title(tr("Drive folder", "Dossier Drive"))
-        .subtitle(glib::markup_escape_text(&folder.borrow().display().to_string()).as_str())
-        .build();
-    let change = gtk::Button::builder()
-        .label(tr("Change…", "Changer…"))
-        .valign(gtk::Align::Center)
-        .build();
-    row.add_suffix(&change);
-    let writing = adw::SwitchRow::builder()
-        .title(tr(
-            "Send local changes to Drive",
-            "Envoyer les modifications locales sur Drive",
-        ))
-        .subtitle(tr(
-            "Off: the folder is read-only",
-            "Désactivé : le dossier est en lecture seule",
-        ))
-        .active(true)
-        .build();
+    let (row, change, writing) = folder_rows();
+    row.set_subtitle(&glib::markup_escape_text(
+        &folder.borrow().display().to_string(),
+    ));
+    writing.set_active(true);
     let group = adw::PreferencesGroup::new();
     group.add(&row);
     group.add(&writing);
@@ -225,12 +213,7 @@ async fn folder_page(
         move |_| {
             let folder = Rc::clone(&folder);
             glib::spawn_future_local(async move {
-                let dialog = gtk::FileDialog::builder()
-                    .title(tr("Drive folder", "Dossier Drive"))
-                    .build();
-                if let Ok(file) = dialog.select_folder_future(Some(&window)).await
-                    && let Some(path) = file.path()
-                {
+                if let Some(path) = choose_folder(&window).await {
                     row.set_subtitle(&glib::markup_escape_text(&path.display().to_string()));
                     folder.replace(path);
                 }
@@ -239,14 +222,23 @@ async fn folder_page(
     ));
     let finish = suggested(tr("Start Lokal Drive", "Démarrer Lokal Drive"));
     let content = column(&[group.upcast_ref(), finish.upcast_ref()]);
-    let signed_in = signed_in(email);
-    toolbar.set_content(Some(&page(&content, &format!(
-            "{signed_in} {}",
-            tr(
-                "An empty or new folder; nothing is downloaded until you open a file or choose to keep it on this device.",
-                "Un dossier vide ou nouveau ; rien n'est téléchargé tant que vous n'ouvrez pas un fichier ou ne choisissez pas de le garder sur cet appareil.",
-            )
-        ), "folder-remote-symbolic", tr("Where should your Drive appear?", "Où faire apparaître votre Drive ?"))));
+    let description = format!(
+        "{} {}",
+        signed_in(email),
+        tr(
+            "An empty or new folder; nothing is downloaded until you open a file or choose to keep it on this device.",
+            "Un dossier vide ou nouveau ; rien n'est téléchargé tant que vous n'ouvrez pas un fichier ou ne choisissez pas de le garder sur cet appareil.",
+        )
+    );
+    toolbar.set_content(Some(&page(
+        &content,
+        &description,
+        "folder-remote-symbolic",
+        tr(
+            "Where should your Drive appear?",
+            "Où faire apparaître votre Drive ?",
+        ),
+    )));
     loop {
         clicked(&finish).await;
         let path = folder.borrow().display().to_string();

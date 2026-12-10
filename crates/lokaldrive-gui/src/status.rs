@@ -173,22 +173,24 @@ impl StatusPage {
                 copy,
             ));
         }
-        for (name, error) in &attention.upload_failures {
-            group.add(&problem_row(
-                "network-error-symbolic",
-                &format!("{} {error}", tr("Not sent yet:", "Pas encore envoyé :")),
-                name,
-            ));
-        }
-        for (name, error) in &attention.pin_failures {
-            group.add(&problem_row(
-                "network-error-symbolic",
-                &format!(
-                    "{} {error}",
-                    tr("Not downloaded yet:", "Pas encore téléchargé :")
-                ),
-                name,
-            ));
+        let failures = [
+            (
+                tr("Not sent yet:", "Pas encore envoyé :"),
+                &attention.upload_failures,
+            ),
+            (
+                tr("Not downloaded yet:", "Pas encore téléchargé :"),
+                &attention.pin_failures,
+            ),
+        ];
+        for (label, failures) in failures {
+            for (name, error) in failures {
+                group.add(&problem_row(
+                    "network-error-symbolic",
+                    &format!("{label} {error}"),
+                    name,
+                ));
+            }
         }
         // Groups are shown in the order they were added: put this one first again.
         self.page.remove(&self.sync);
