@@ -1,7 +1,7 @@
 //! Content cache: downloads on demand, readable during the download, with LRU eviction.
 //! A download writes a `.part` file, checks its md5, then renames it: open readers keep the inode.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write as _};
 use std::ops::Deref;
@@ -330,7 +330,7 @@ impl<R: RemoteDrive> Downloads<R> {
     }
 
     /// The inodes open for writing.
-    fn editing(&self) -> std::collections::HashSet<Inode> {
+    fn editing(&self) -> HashSet<Inode> {
         lock(&self.editors).keys().copied().collect()
     }
 
@@ -390,7 +390,7 @@ impl<R: RemoteDrive> Downloads<R> {
     }
 
     fn inflight(&self) -> MutexGuard<'_, HashMap<Inode, Arc<Transfer>>> {
-        self.inflight.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.inflight)
     }
 
     /// The content of `inode` is local work now, as the store says under the inflight lock.
@@ -454,7 +454,7 @@ impl<R: RemoteDrive> Downloads<R> {
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {
-        self.store.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.store)
     }
 
     /// The running transfer for this content, or a new one.
@@ -563,7 +563,7 @@ impl Drop for Reader {
             };
             // Decided under the lock `open` holds while joining: a reader arriving now either
             // joined already (readers > 0) or will start a fresh download.
-            let mut inflight = inflight.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut inflight = lock(&inflight);
             if transfer.readers.load(Ordering::SeqCst) != 0 || transfer.keep.load(Ordering::SeqCst)
             {
                 return;

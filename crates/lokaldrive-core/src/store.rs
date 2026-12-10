@@ -19,6 +19,8 @@ pub const LOCAL_ID_PREFIX: &str = "local-";
 
 pub const ROOT_INODE: Inode = 1;
 
+/// Deepest tree walked: a deeper path is a loop.
+const MAX_DEPTH: usize = 4096;
 const META_CHANGE_TOKEN: &str = "changes_page_token";
 const META_LAST_FULL_SYNC: &str = "last_full_sync";
 const META_LOCAL_SEQ: &str = "local_seq";
@@ -28,6 +30,9 @@ const NODE_COLUMNS: &str = "inode, file_id, parent_inode, name, local_name, kind
 /// SQL condition: the cached copy is missing or stale (mirrors [`Node::is_cached`]).
 const NOT_CURRENT: &str = "(cached_key IS NULL OR cached_key IS NOT COALESCE(md5, 'v' || version))";
 const SCHEMA_VERSION: i64 = 5;
+/// SQL prefix: the table `sub` holds the inode `?1` and every inode below it.
+const SUBTREE: &str = "WITH RECURSIVE sub(inode) AS (SELECT ?1 UNION ALL \
+     SELECT n.inode FROM nodes n JOIN sub ON n.parent_inode = sub.inode)";
 
 pub type Inode = u64;
 
@@ -42,17 +47,17 @@ pub struct ApplyOutcome {
 }
 
 impl ApplyOutcome {
-    fn invalidate(&mut self, invalidation: Invalidation) {
-        if !self.invalidations.contains(&invalidation) {
-            self.invalidations.push(invalidation);
-        }
-    }
-
-    fn merge(&mut self, other: Self) {
+    pub(crate) fn merge(&mut self, other: Self) {
         for invalidation in other.invalidations {
             self.invalidate(invalidation);
         }
         self.dropped_blobs.extend(other.dropped_blobs);
+    }
+
+    fn invalidate(&mut self, invalidation: Invalidation) {
+        if !self.invalidations.contains(&invalidation) {
+            self.invalidations.push(invalidation);
+        }
     }
 }
 
@@ -137,9 +142,7 @@ impl Node {
     /// Identifies a content version: the md5 when Drive provides one, else the version.
     #[must_use]
     pub fn content_key(&self) -> Option<String> {
-        self.md5
-            .clone()
-            .or_else(|| self.version.map(|v| format!("v{v}")))
+        crate::remote::content_key(self.md5.as_deref(), self.version)
     }
 
     /// The authoritative content is the local copy (new or modified locally).
@@ -296,12 +299,7 @@ impl Store {
     /// keep their parent but are not reachable, so they are not counted.
     pub fn attached_count(&self) -> Result<u64> {
         Ok(self.conn.query_row(
-            "WITH RECURSIVE sub(inode) AS (
-                 SELECT ?1
-                 UNION ALL
-                 SELECT n.inode FROM nodes n JOIN sub ON n.parent_inode = sub.inode
-             )
-             SELECT COUNT(*) - 1 FROM sub",
+            &format!("{SUBTREE} SELECT COUNT(*) - 1 FROM sub"),
             [ROOT_INODE],
             |r| r.get(0),
         )?)
@@ -326,15 +324,10 @@ impl Store {
 
     /// Cached entries of `inode` and everything below it.
     pub fn cached_in_subtree(&self, inode: Inode) -> Result<Vec<CachedEntry>> {
-        let mut stmt = self.conn.prepare_cached(
-            "WITH RECURSIVE sub(inode) AS (
-                 SELECT ?1
-                 UNION ALL
-                 SELECT n.inode FROM nodes n JOIN sub ON n.parent_inode = sub.inode
-             )
-             SELECT inode, file_id, cached_size FROM nodes
-             WHERE inode IN sub AND cached_key IS NOT NULL",
-        )?;
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "{SUBTREE} SELECT inode, file_id, cached_size FROM nodes \
+             WHERE inode IN sub AND cached_key IS NOT NULL"
+        ))?;
         let rows = stmt.query_map([inode], cached_entry)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -428,20 +421,11 @@ impl Store {
     pub fn delete_local(&mut self, inode: Inode) -> Result<Node> {
         let tx = self.conn.transaction()?;
         let db = Db::new(&tx, &self.journal);
-        let node = tx
-            .query_row(
-                &format!("SELECT {NODE_COLUMNS} FROM nodes WHERE inode = ?1"),
-                [inode],
-                node_from_row,
-            )
-            .optional()?
+        let node = node_by_inode(&tx, inode)?
             .filter(|n| n.inode != ROOT_INODE)
             .ok_or(StoreError::UnknownNode(inode))?;
         if !node.local_only && !node.ignored {
-            tx.execute(
-                "INSERT OR REPLACE INTO tombstones (file_id, name, deleted_at) VALUES (?1, ?2, ?3)",
-                params![node.file_id, node.name, now_secs()],
-            )?;
+            add_tombstone(&tx, &node.file_id, &node.name)?;
         }
         // Children of a deleted folder: none through the filesystem (rmdir needs it empty).
         db.write_nodes(
@@ -507,10 +491,7 @@ impl Store {
             .optional()?
             .ok_or(StoreError::UnknownNode(inode))?;
         let is_file = NodeKind::from_db(kind) == NodeKind::File;
-        let key = item
-            .md5
-            .clone()
-            .or_else(|| item.version.map(|v| format!("v{v}")));
+        let key = item.content_key();
         let still_dirty = is_file && last_write != written_at;
         // Renamed or moved locally while the request was in flight.
         let meta_changed = name != item.name || parent_file_id.as_ref() != item.parents.first();
@@ -548,14 +529,7 @@ impl Store {
     }
 
     pub fn get(&self, inode: Inode) -> Result<Option<Node>> {
-        Ok(self
-            .conn
-            .query_row(
-                &format!("SELECT {NODE_COLUMNS} FROM nodes WHERE inode = ?1"),
-                [inode],
-                node_from_row,
-            )
-            .optional()?)
+        node_by_inode(&self.conn, inode)
     }
 
     pub fn get_by_file_id(&self, file_id: &str) -> Result<Option<Node>> {
@@ -668,7 +642,6 @@ impl Store {
 
     /// Local path from the root to `inode`, empty for the root. `None` if the node is detached.
     pub fn path_of(&self, inode: Inode) -> Result<Option<Vec<String>>> {
-        const MAX_DEPTH: usize = 4096;
         let mut components = Vec::new();
         let mut current = inode;
         while current != ROOT_INODE {
@@ -693,21 +666,15 @@ impl Store {
 
     /// Folders to create on Drive, parents before children.
     pub fn pending_folders(&self) -> Result<Vec<Node>> {
-        self.pending("local_only = 1 AND kind = ?1", NodeKind::Directory)
+        self.pending(
+            "local_only = 1 AND kind = ?1",
+            [NodeKind::Directory.to_db()],
+        )
     }
 
     /// Items renamed or moved locally (already on Drive).
     pub fn pending_renames(&self) -> Result<Vec<Node>> {
-        let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT {NODE_COLUMNS} FROM nodes WHERE dirty_meta = 1 AND local_only = 0 \
-             AND ignored = 0 ORDER BY inode"
-        ))?;
-        let rows = stmt.query_map([], node_from_row)?;
-        Ok(rows
-            .collect::<rusqlite::Result<Vec<_>>>()?
-            .into_iter()
-            .filter(|n| is_visible(&self.conn, n.inode).unwrap_or(false))
-            .collect())
+        self.pending("dirty_meta = 1 AND local_only = 0", ())
     }
 
     pub fn pending_stats(&self) -> Result<PendingStats> {
@@ -737,22 +704,11 @@ impl Store {
 
     /// Files whose local content must be uploaded, idle since `idle_since` (no write after it).
     pub fn pending_uploads(&self, idle_since: SystemTime) -> Result<Vec<Node>> {
-        let mut nodes = self.pending(
-            "(local_only = 1 OR dirty_content = 1) AND kind = ?1",
-            NodeKind::File,
-        )?;
-        let limit = to_ns(idle_since) / 1_000_000;
-        let mut stmt = self
-            .conn
-            .prepare_cached("SELECT last_write FROM nodes WHERE inode = ?1")?;
-        let mut idle = Vec::with_capacity(nodes.len());
-        for node in nodes.drain(..) {
-            let last: Option<i64> = stmt.query_row([node.inode], |r| r.get(0))?;
-            if last.is_none_or(|t| t <= limit) {
-                idle.push(node);
-            }
-        }
-        Ok(idle)
+        self.pending(
+            "(local_only = 1 OR dirty_content = 1) AND kind = ?1 \
+             AND (last_write IS NULL OR last_write <= ?2)",
+            params![NodeKind::File.to_db(), to_ns(idle_since) / 1_000_000],
+        )
     }
 
     pub fn pin_stats(&self) -> Result<PinStats> {
@@ -848,25 +804,14 @@ impl Store {
     pub fn replace_content(&mut self, source: Inode, target: Inode) -> Result<()> {
         let tx = self.conn.transaction()?;
         let db = Db::new(&tx, &self.journal);
-        let get = |inode: Inode| {
-            tx.query_row(
-                &format!("SELECT {NODE_COLUMNS} FROM nodes WHERE inode = ?1"),
-                [inode],
-                node_from_row,
-            )
-            .optional()?
-            .ok_or(StoreError::UnknownNode(inode))
-        };
+        let get = |inode: Inode| node_by_inode(&tx, inode)?.ok_or(StoreError::UnknownNode(inode));
         let (dst, src) = (get(target)?, get(source)?);
         if dst.kind != NodeKind::File || src.kind != NodeKind::File {
             return Err(StoreError::UnknownNode(target));
         }
         let parent = dst.parent_inode.ok_or(StoreError::UnknownNode(target))?;
         if !src.local_only && !src.ignored {
-            tx.execute(
-                "INSERT OR REPLACE INTO tombstones (file_id, name, deleted_at) VALUES (?1, ?2, ?3)",
-                params![src.file_id, src.name, now_secs()],
-            )?;
+            add_tombstone(&tx, &src.file_id, &src.name)?;
         }
         let base = edit_base(&dst);
         db.write_nodes("DELETE FROM nodes WHERE inode = ?1", [target])?;
@@ -1002,14 +947,7 @@ impl Store {
     pub fn split_conflict(&mut self, conflict_name: &str, inode: Inode) -> Result<ApplyOutcome> {
         let tx = self.conn.transaction()?;
         let db = Db::new(&tx, &self.journal);
-        let node = tx
-            .query_row(
-                &format!("SELECT {NODE_COLUMNS} FROM nodes WHERE inode = ?1"),
-                [inode],
-                node_from_row,
-            )
-            .optional()?
-            .ok_or(StoreError::UnknownNode(inode))?;
+        let node = node_by_inode(&tx, inode)?.ok_or(StoreError::UnknownNode(inode))?;
         let parent = node.parent_inode.ok_or(StoreError::UnknownNode(inode))?;
         let mut outcome = ApplyOutcome::default();
         if let Some(old) = &node.local_name {
@@ -1033,14 +971,9 @@ impl Store {
 
     /// `inode` and everything below it.
     pub fn subtree(&self, inode: Inode) -> Result<Vec<Inode>> {
-        let mut stmt = self.conn.prepare_cached(
-            "WITH RECURSIVE sub(inode) AS (
-                 SELECT ?1
-                 UNION ALL
-                 SELECT n.inode FROM nodes n JOIN sub ON n.parent_inode = sub.inode
-             )
-             SELECT inode FROM sub",
-        )?;
+        let mut stmt = self
+            .conn
+            .prepare_cached(&format!("{SUBTREE} SELECT inode FROM sub"))?;
         let rows = stmt.query_map([inode], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -1179,11 +1112,12 @@ impl Store {
         Ok(Self { conn, journal })
     }
 
-    fn pending(&self, condition: &str, kind: NodeKind) -> Result<Vec<Node>> {
+    /// The visible, not ignored nodes that match `condition`, by inode.
+    fn pending(&self, condition: &str, values: impl rusqlite::Params) -> Result<Vec<Node>> {
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT {NODE_COLUMNS} FROM nodes WHERE {condition} AND ignored = 0 ORDER BY inode"
         ))?;
-        let rows = stmt.query_map([kind.to_db()], node_from_row)?;
+        let rows = stmt.query_map(values, node_from_row)?;
         Ok(rows
             .collect::<rusqlite::Result<Vec<_>>>()?
             .into_iter()
@@ -1352,6 +1286,15 @@ impl KnownItem {
     }
 }
 
+/// A local deletion for the uploader: it moves `file_id` to the Drive trash.
+fn add_tombstone(conn: &Connection, file_id: &str, name: &str) -> Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO tombstones (file_id, name, deleted_at) VALUES (?1, ?2, ?3)",
+        params![file_id, name, now_secs()],
+    )?;
+    Ok(())
+}
+
 /// Attaches detached nodes whose Drive parent is the given folder, oldest first.
 fn adopt_orphans(
     db: &Db<'_>,
@@ -1488,6 +1431,17 @@ fn ensure_root(db: &Db<'_>, root_id: &str) -> Result<()> {
     }
 }
 
+/// Copies the Drive ID of the parent of `inode`, after the parent got a new one.
+fn follow_parent_id(db: &Db<'_>, inode: Inode) -> Result<()> {
+    db.write_nodes(
+        "UPDATE nodes SET parent_file_id = \
+             (SELECT p.file_id FROM nodes p WHERE p.inode = nodes.parent_inode) \
+         WHERE inode = ?1",
+        [inode],
+    )?;
+    Ok(())
+}
+
 /// Deletes a local item and everything under it, with their cached contents.
 fn forget_subtree(db: &Db<'_>, outcome: &mut ApplyOutcome, top: Inode) -> Result<()> {
     let (parent, name): (Option<Inode>, Option<String>) = db.query_row(
@@ -1500,14 +1454,9 @@ fn forget_subtree(db: &Db<'_>, outcome: &mut ApplyOutcome, top: Inode) -> Result
         outcome.invalidate(Invalidation::Inode(parent));
     }
     let subtree: Vec<(Inode, bool)> = {
-        let mut stmt = db.prepare_cached(
-            "WITH RECURSIVE sub(inode) AS (
-                 SELECT ?1
-                 UNION ALL
-                 SELECT n.inode FROM nodes n JOIN sub ON n.parent_inode = sub.inode
-             )
-             SELECT n.inode, n.cached_key IS NOT NULL FROM nodes n JOIN sub USING (inode)",
-        )?;
+        let mut stmt = db.prepare_cached(&format!(
+            "{SUBTREE} SELECT n.inode, n.cached_key IS NOT NULL FROM nodes n JOIN sub USING (inode)"
+        ))?;
         let rows = stmt.query_map([top], |r| Ok((r.get(0)?, r.get(1)?)))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
@@ -1558,13 +1507,10 @@ fn get_meta(conn: &Connection, key: &str) -> Result<Option<String>> {
 /// Whether `inode` or anything below it holds data that exists only on this device.
 fn has_pending_work(conn: &Connection, inode: Inode) -> Result<bool> {
     Ok(conn.query_row(
-        "WITH RECURSIVE sub(inode) AS (
-             SELECT ?1
-             UNION ALL
-             SELECT n.inode FROM nodes n JOIN sub ON n.parent_inode = sub.inode
-         )
-         SELECT EXISTS (SELECT 1 FROM nodes WHERE inode IN sub
-                        AND (local_only = 1 OR dirty_content = 1))",
+        &format!(
+            "{SUBTREE} SELECT EXISTS (SELECT 1 FROM nodes WHERE inode IN sub \
+             AND (local_only = 1 OR dirty_content = 1))"
+        ),
         [inode],
         |r| r.get(0),
     )?)
@@ -1614,7 +1560,6 @@ fn insert_new(db: &Db<'_>, incoming: &Incoming<'_>, outcome: &mut ApplyOutcome) 
 
 /// Whether `inode` is `ancestor` or below it. Too deep counts as inside: a loop.
 fn inside(ancestor: Inode, conn: &Connection, inode: Inode) -> Result<bool> {
-    const MAX_DEPTH: usize = 4096;
     let mut current = inode;
     for _ in 0..MAX_DEPTH {
         if current == ancestor {
@@ -1671,7 +1616,7 @@ fn is_tombstoned(conn: &Connection, file_id: &str) -> Result<bool> {
 /// parent but is not).
 fn is_visible(conn: &Connection, inode: Inode) -> Result<bool> {
     let mut current = inode;
-    for _ in 0..4096 {
+    for _ in 0..MAX_DEPTH {
         if current == ROOT_INODE {
             return Ok(true);
         }
@@ -1716,7 +1661,7 @@ fn leave_drive(db: &Db<'_>, top: Inode) -> Result<()> {
         rows.collect::<rusqlite::Result<_>>()?
     };
     // Trashing a folder on Drive trashes its content: only the topmost Drive items count.
-    let mut on_drive = std::collections::HashSet::new();
+    let mut on_drive = HashSet::new();
     for (inode, parent, file_id, name, local_only, ignored) in &subtree {
         if *local_only || *ignored {
             continue;
@@ -1728,10 +1673,7 @@ fn leave_drive(db: &Db<'_>, top: Inode) -> Result<()> {
             params![inode, file_id],
         )?;
         if inode == &top || !parent.is_some_and(|p| on_drive.contains(&p)) {
-            db.execute(
-                "INSERT OR REPLACE INTO tombstones (file_id, name, deleted_at) VALUES (?1, ?2, ?3)",
-                params![file_id, name, now_secs()],
-            )?;
+            add_tombstone(db, file_id, name)?;
         }
     }
     for (inode, ..) in &subtree {
@@ -1748,12 +1690,7 @@ fn leave_drive(db: &Db<'_>, top: Inode) -> Result<()> {
         )?;
     }
     for (inode, ..) in subtree.iter().skip(1) {
-        db.write_nodes(
-            "UPDATE nodes SET parent_file_id = \
-                 (SELECT p.file_id FROM nodes p WHERE p.inode = nodes.parent_inode) \
-             WHERE inode = ?1",
-            [inode],
-        )?;
+        follow_parent_id(db, *inode)?;
     }
     refresh_pinned(db, top)?;
     Ok(())
@@ -1806,6 +1743,16 @@ fn node_by_file_id(conn: &Connection, file_id: &str) -> Result<Option<Node>> {
         .query_row(
             &format!("SELECT {NODE_COLUMNS} FROM nodes WHERE file_id = ?1"),
             [file_id],
+            node_from_row,
+        )
+        .optional()?)
+}
+
+fn node_by_inode(conn: &Connection, inode: Inode) -> Result<Option<Node>> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {NODE_COLUMNS} FROM nodes WHERE inode = ?1"),
+            [inode],
             node_from_row,
         )
         .optional()?)
@@ -1984,7 +1931,7 @@ fn take_back_from_desktop_trash(
     file_id: &str,
     outcome: &mut ApplyOutcome,
 ) -> Result<()> {
-    let (top, parent, local_name) = match db
+    let found = db
         .query_row(
             "SELECT inode, parent_inode, local_name FROM nodes WHERE trashed_from = ?1",
             [file_id],
@@ -1996,10 +1943,10 @@ fn take_back_from_desktop_trash(
                 ))
             },
         )
-        .optional()?
-    {
-        Some((top, parent, local_name)) => (top, parent, local_name),
-        _ => return Ok(()),
+        .optional()?;
+    let (top, parent, local_name) = match found {
+        None => return Ok(()),
+        Some(found) => found,
     };
     if let (Some(files), Some(name)) = (parent, local_name)
         && let Some(info) = trash_info_of(db, files, &name)?
@@ -2038,12 +1985,7 @@ fn take_back_from_desktop_trash(
         }
     }
     for (inode, _) in subtree.iter().skip(1) {
-        db.write_nodes(
-            "UPDATE nodes SET parent_file_id = \
-                 (SELECT p.file_id FROM nodes p WHERE p.inode = nodes.parent_inode) \
-             WHERE inode = ?1",
-            [inode],
-        )?;
+        follow_parent_id(db, *inode)?;
     }
     Ok(())
 }
