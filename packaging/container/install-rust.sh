@@ -13,12 +13,10 @@ url=https://static.rust-lang.org/dist/$name.tar.xz
 
 work=$(mktemp --directory)
 cd "$work"
-GNUPGHOME="$work/gnupg"
-export GNUPGHOME
+export GNUPGHOME="$work/gnupg"
 mkdir --mode=700 "$GNUPGHOME"
 
-# The keyring of gpgv gets the key with this fingerprint only (and its subkeys). Another key
-# in the key file is never exported, so it is never trusted.
+# Export only this key and its subkeys: gpgv then trusts no other key of the key file.
 gpg --batch --import --quiet "$key"
 gpg --batch --export --output rust.gpg "$fingerprint"
 if [[ ! -s rust.gpg ]]; then
@@ -28,7 +26,6 @@ fi
 
 curl --fail --output "$name.tar.xz" --show-error --silent "$url"
 curl --fail --output "$name.tar.xz.asc" --show-error --silent "$url.asc"
-# gpgv trusts only the keys of the keyring that it gets: here, the Rust key alone.
 gpgv --keyring "$work/rust.gpg" "$name.tar.xz.asc" "$name.tar.xz"
 
 tar --extract --file "$name.tar.xz" --xz

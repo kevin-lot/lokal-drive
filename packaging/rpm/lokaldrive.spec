@@ -57,18 +57,16 @@ cargo build --locked --package lokaldrive --package lokaldrive-gui --release
 
 %install
 # `install -D` (create the parent folders) has no long form.
-install -D --mode=0755 --preserve-timestamps ${CARGO_TARGET_DIR:-target}/release/lokaldrive \
-  %{buildroot}%{_bindir}/lokaldrive
-install -D --mode=0755 --preserve-timestamps ${CARGO_TARGET_DIR:-target}/release/lokaldrive-gui \
-  %{buildroot}%{_bindir}/lokaldrive-gui
+install -D --mode=0755 --preserve-timestamps --target-directory=%{buildroot}%{_bindir} \
+  ${CARGO_TARGET_DIR:-target}/release/lokaldrive \
+  ${CARGO_TARGET_DIR:-target}/release/lokaldrive-gui
 install -D --mode=0644 --preserve-timestamps packaging/files/lokaldrive.service \
   %{buildroot}%{_userunitdir}/lokaldrive.service
 install -D --mode=0644 --preserve-timestamps packaging/files/lokaldrive.xml \
   %{buildroot}%{_datadir}/mime/packages/lokaldrive.xml
-install -D --mode=0644 --preserve-timestamps packaging/files/lokaldrive-open.desktop \
-  %{buildroot}%{_datadir}/applications/lokaldrive-open.desktop
-install -D --mode=0644 --preserve-timestamps packaging/files/org.lokaldrive.LokalDrive.desktop \
-  %{buildroot}%{_datadir}/applications/org.lokaldrive.LokalDrive.desktop
+install -D --mode=0644 --preserve-timestamps \
+  --target-directory=%{buildroot}%{_datadir}/applications \
+  packaging/files/lokaldrive-open.desktop packaging/files/org.lokaldrive.LokalDrive.desktop
 install -D --mode=0644 --preserve-timestamps \
   --target-directory=%{buildroot}%{_datadir}/icons/hicolor/scalable/emblems \
   crates/lokaldrive/integrations/emblems/*.svg
@@ -79,7 +77,8 @@ install -D --mode=0644 --preserve-timestamps crates/lokaldrive/integrations/file
 # The folder doc/ keeps its name, so the links of README.md and of doc/DOC.md work. Each file by
 # name: an untracked file in doc/ does not go into the package.
 install -D --mode=0644 --preserve-timestamps README.md %{buildroot}%{_docdir}/%{name}/README.md
-install -D --mode=0644 --preserve-timestamps --target-directory=%{buildroot}%{_docdir}/%{name}/doc \
+install -D --mode=0644 --preserve-timestamps \
+  --target-directory=%{buildroot}%{_docdir}/%{name}/doc \
   doc/DOC.md doc/development.md doc/google-cloud-setup.md doc/manual.md doc/security-audit.md
 
 %files
