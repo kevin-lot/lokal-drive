@@ -451,7 +451,8 @@ impl<R: RemoteDrive> LokalFs<R> {
         }
     }
 
-    /// The visible node `name` in `parent`, hidden or not.
+    /// The visible node `name` in `parent`. The callers apply the reveal rules, each with its
+    /// own errno.
     fn find(&self, name: &str, parent: Inode) -> Result<Node, Errno> {
         let found = self.store().lookup(name, parent).eio()?;
         found.and_then(|n| self.visible(n)).ok_or(Errno::ENOENT)
@@ -501,7 +502,8 @@ impl<R: RemoteDrive> LokalFs<R> {
         self.shared.reveal.listed(names, dir.0);
     }
 
-    /// The entries of `dir` after `offset`. A listing from the start makes the new items revealable.
+    /// The entries of `dir` after `offset`. A listing from the start makes the new items
+    /// revealable.
     fn listing(&self, dir: INodeNo, offset: u64) -> Result<Vec<(u64, Node)>, Errno> {
         let mut entries = self.entries(dir)?;
         if offset == 0 {
