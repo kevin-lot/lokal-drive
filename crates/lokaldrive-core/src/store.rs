@@ -1118,11 +1118,14 @@ impl Store {
             "SELECT {NODE_COLUMNS} FROM nodes WHERE {condition} AND ignored = 0 ORDER BY inode"
         ))?;
         let rows = stmt.query_map(values, node_from_row)?;
-        Ok(rows
-            .collect::<rusqlite::Result<Vec<_>>>()?
-            .into_iter()
-            .filter(|n| is_visible(&self.conn, n.inode).unwrap_or(false))
-            .collect())
+        let mut visible = Vec::new();
+        for node in rows {
+            let node = node?;
+            if is_visible(&self.conn, node.inode)? {
+                visible.push(node);
+            }
+        }
+        Ok(visible)
     }
 
     /// Comparable metadata of every node, by file ID.
