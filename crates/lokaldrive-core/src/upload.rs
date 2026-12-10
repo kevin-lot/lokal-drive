@@ -11,7 +11,7 @@ use tokio::sync::Notify;
 use crate::cache::Downloads;
 use crate::connectivity::{PassFailures, Resume, RetryDelay};
 use crate::naming;
-use crate::remote::{RemoteChange, RemoteDrive, RemoteError};
+use crate::remote::{RemoteChange, RemoteDrive, RemoteError, RemoteItem};
 use crate::store::{ApplyOutcome, Node, Store, StoreError};
 
 /// Failures and conflicts kept for `status`.
@@ -241,10 +241,13 @@ impl<R: RemoteDrive> Uploader<R> {
         for (file, result) in results {
             match result {
                 Ok(Sent::Plain) => report.sent += 1,
-                Ok(Sent::Conflict { copy, outcome: o }) => {
+                Ok(Sent::Conflict {
+                    copy,
+                    outcome: conflict,
+                }) => {
                     report.sent += 1;
                     report.conflicts.insert(0, copy);
-                    merge(o, outcome);
+                    outcome.merge(conflict);
                 }
                 Err(e) => record(&e, &file, report),
             }
@@ -304,11 +307,7 @@ impl<R: RemoteDrive> Uploader<R> {
 
     /// Both sides changed: the local version becomes a conflict copy next to the original,
     /// which keeps the remote content. Nothing is overwritten.
-    async fn split_conflict(
-        &self,
-        file: &Node,
-        remote: crate::remote::RemoteItem,
-    ) -> Result<Sent, SendError> {
+    async fn split_conflict(&self, file: &Node, remote: RemoteItem) -> Result<Sent, SendError> {
         let date = jiff::ZonedDateTime::now()
             .strftime("%Y-%m-%d %Hh%M")
             .to_string();
@@ -320,33 +319,24 @@ impl<R: RemoteDrive> Uploader<R> {
             copy = conflict_name,
             "edited on both sides"
         );
-        let mut outcome = ApplyOutcome::default();
-        {
+        let outcome = {
             let mut store = self.store();
-            merge(
-                store.split_conflict(&conflict_name, file.inode)?,
-                &mut outcome,
-            );
-            merge(
-                store.apply_remote(&[RemoteChange::Changed(remote)])?,
-                &mut outcome,
-            );
-        }
+            let mut outcome = store.split_conflict(&conflict_name, file.inode)?;
+            outcome.merge(store.apply_remote(&[RemoteChange::Changed(remote)])?);
+            outcome
+        };
         let copy = self
             .store()
             .get(file.inode)?
             .ok_or(StoreError::UnknownNode(file.inode))?;
-        let copy_name = copy.local_name.clone().unwrap_or(conflict_name);
         let parent = self
             .store()
             .remote_parent(copy.inode)?
             .ok_or(SendError::ParentPending)?;
         let written_at = self.store().last_write(copy.inode)?;
-        let source = self.downloads.blob_path(copy.inode);
-        let item = self.remote.upload_new(&copy.name, &parent, &source).await?;
-        self.store().finish_upload(copy.inode, &item, written_at)?;
+        self.upload_new(&copy, &parent, written_at).await?;
         Ok(Sent::Conflict {
-            copy: copy_name,
+            copy: copy.local_name.unwrap_or(conflict_name),
             outcome,
         })
     }
@@ -361,11 +351,8 @@ impl<R: RemoteDrive> Uploader<R> {
             .remote_parent(file.inode)?
             .ok_or(SendError::ParentPending)?;
         let written_at = self.store().last_write(file.inode)?;
-        let source = self.downloads.blob_path(file.inode);
-
         if file.local_only {
-            let item = self.remote.upload_new(&file.name, &parent, &source).await?;
-            self.store().finish_upload(file.inode, &item, written_at)?;
+            self.upload_new(file, &parent, written_at).await?;
             tracing::info!(file = file.name, "created on Drive");
             return Ok(Sent::Plain);
         }
@@ -378,24 +365,33 @@ impl<R: RemoteDrive> Uploader<R> {
         let remote = match remote {
             None => {
                 // Gone from Drive meanwhile: the local version becomes a new file.
-                let item = self.remote.upload_new(&file.name, &parent, &source).await?;
-                self.store().finish_upload(file.inode, &item, written_at)?;
+                self.upload_new(file, &parent, written_at).await?;
                 tracing::warn!(file = file.name, "deleted on Drive: uploaded again as new");
                 return Ok(Sent::Plain);
             }
             Some(remote) => remote,
         };
-        let remote_key = remote
-            .md5
-            .clone()
-            .or_else(|| remote.version.map(|v| format!("v{v}")));
-        if file.base_key.is_some() && remote_key != file.base_key {
+        if file.base_key.is_some() && remote.content_key() != file.base_key {
             return self.split_conflict(file, remote).await;
         }
+        let source = self.downloads.blob_path(file.inode);
         let item = self.remote.upload_content(&file.file_id, &source).await?;
         self.store().finish_upload(file.inode, &item, written_at)?;
         tracing::info!(file = file.name, "uploaded");
         Ok(Sent::Plain)
+    }
+
+    /// Creates `file` on Drive with its local content, and records it.
+    async fn upload_new(
+        &self,
+        file: &Node,
+        parent: &str,
+        written_at: Option<i64>,
+    ) -> Result<(), SendError> {
+        let source = self.downloads.blob_path(file.inode);
+        let item = self.remote.upload_new(&file.name, parent, &source).await?;
+        self.store().finish_upload(file.inode, &item, written_at)?;
+        Ok(())
     }
 }
 
@@ -439,17 +435,8 @@ pub fn device_name() -> String {
         .unwrap_or_else(|| "this device".to_owned())
 }
 
-fn merge(from: ApplyOutcome, into: &mut ApplyOutcome) {
-    for invalidation in from.invalidations {
-        if !into.invalidations.contains(&invalidation) {
-            into.invalidations.push(invalidation);
-        }
-    }
-    into.dropped_blobs.extend(from.dropped_blobs);
-}
-
 fn record(error: &SendError, node: &Node, report: &mut UploadReport) {
-    let name = node.local_name.clone().unwrap_or_else(|| node.name.clone());
+    let name = node.local_name.as_ref().unwrap_or(&node.name).clone();
     tracing::debug!(name, "not sent: {error}");
     report
         .failed

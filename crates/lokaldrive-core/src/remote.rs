@@ -210,10 +210,21 @@ pub struct RemoteItem {
 }
 
 impl RemoteItem {
+    /// Identifies a content version, as [`crate::Node::content_key`] does.
+    pub(crate) fn content_key(&self) -> Option<String> {
+        content_key(self.md5.as_deref(), self.version)
+    }
+
     #[must_use]
     pub fn kind(&self) -> NodeKind {
         NodeKind::from_mime(&self.mime_type)
     }
+}
+
+/// Identifies a content version: the md5 when Drive provides one, else the version.
+pub(crate) fn content_key(md5: Option<&str>, version: Option<i64>) -> Option<String> {
+    md5.map(str::to_owned)
+        .or_else(|| version.map(|v| format!("v{v}")))
 }
 
 /// Content of the link file exposing a Google Docs item.

@@ -823,6 +823,65 @@ fn paths_are_resolved_through_local_names() {
     assert_eq!(store.path_of(b).unwrap(), None, "detached");
 }
 
+#[test]
+fn pending_items_give_the_errors_of_the_tree_walk() {
+    // A silent skip would leave the item out of each pass, with no error in the status.
+    let mut store = loaded(vec![
+        folder("f", "F", ROOT_ID, 1),
+        file("a", "a.pdf", "f", 2),
+    ]);
+    let (a, f) = (node("a", &store).inode, node("f", &store).inode);
+    store.rename_local(a, "b.pdf", f).unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE nodes SET parent_inode = 'bad' WHERE inode = ?1",
+            [f],
+        )
+        .unwrap();
+    assert!(store.pending_renames().is_err());
+}
+
+#[test]
+fn pending_renames_hold_the_drive_items_renamed_locally() {
+    let mut store = loaded(vec![file("a", "a.pdf", ROOT_ID, 1)]);
+    let a = node("a", &store).inode;
+    let new = store
+        .create_local(NodeKind::File, "new.txt", ROOT_INODE)
+        .unwrap();
+    store.rename_local(a, "b.pdf", ROOT_INODE).unwrap();
+    store
+        .rename_local(new.inode, "new2.txt", ROOT_INODE)
+        .unwrap();
+    let renames: Vec<Inode> = store
+        .pending_renames()
+        .unwrap()
+        .iter()
+        .map(|n| n.inode)
+        .collect();
+    // A local-only file goes to Drive with its new name: it is an upload, not a rename.
+    assert_eq!(renames, [a]);
+}
+
+#[test]
+fn pending_uploads_wait_until_the_last_write_is_old_enough() {
+    let mut store = loaded(vec![]);
+    let new = store
+        .create_local(NodeKind::File, "new.txt", ROOT_INODE)
+        .unwrap();
+    let uploads = |idle_since: SystemTime| -> Vec<Inode> {
+        store
+            .pending_uploads(idle_since)
+            .unwrap()
+            .iter()
+            .map(|n| n.inode)
+            .collect()
+    };
+    let hour = std::time::Duration::from_secs(3600);
+    assert_eq!(uploads(SystemTime::now() - hour), Vec::<Inode>::new());
+    assert_eq!(uploads(SystemTime::now() + hour), [new.inode]);
+}
+
 fn pin_op() -> impl Strategy<Value = PinOp> {
     prop_oneof![
         2 => any::<usize>().prop_map(|parent| PinOp::Folder { parent }),

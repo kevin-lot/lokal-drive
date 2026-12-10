@@ -1,6 +1,5 @@
 //! Remote → local metadata synchronisation.
 
-use std::collections::HashSet;
 use std::sync::{Mutex, PoisonError};
 
 use futures_util::stream::{self, StreamExt as _, TryStreamExt as _};
@@ -114,7 +113,7 @@ async fn confirm<R: RemoteDrive>(
             Some(item) => RemoteChange::Changed(item),
         })
         .collect();
-    let mut known: HashSet<String> = listed;
+    let mut known = listed;
     known.insert(root_id.to_owned());
     let mut pending = read_all(removed.into_iter(), remote).await?;
     // A folder made during the listing comes before its contents: repeat while one is found.
