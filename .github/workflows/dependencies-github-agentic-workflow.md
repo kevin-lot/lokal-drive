@@ -16,7 +16,8 @@ engine:
 env:
   # mise installs from mise.lock: the Java of hardening:check comes from github.com.
   MISE_LOCKED: "1"
-  # mise reads the versions from the GitHub API: the firewall blocks its own cache.
+  # mise reads the versions from the GitHub API: the firewall blocks the cache of mise
+  # (mise-versions.jdx.dev).
   MISE_USE_VERSIONS_HOST: "0"
 max-turns: 80
 network:
