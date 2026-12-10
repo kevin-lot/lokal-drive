@@ -35,33 +35,25 @@ pub fn source(file: PathBuf, present: Arc<AtomicBool>) -> CredentialSource {
 /// (`NameOwnerChanged`): no polling, no time limit.
 pub async fn watch() -> Arc<AtomicBool> {
     let present = Arc::new(AtomicBool::new(false));
-    let bus = match zbus::Connection::session().await {
-        Err(_) => {
-            return present; // no session bus: only the file can hold the login
-        }
-        Ok(bus) => bus,
-    };
-    let dbus = match zbus::fdo::DBusProxy::new(&bus).await {
-        Err(_) => return present,
-        Ok(dbus) => dbus,
-    };
+    // Without a session bus, only the file can hold the login: the flag stays false.
+    follow(&present).await.ok();
+    present
+}
+
+/// Sets `present` now, then follows the announcements of the secret service in a task.
+async fn follow(present: &Arc<AtomicBool>) -> zbus::Result<()> {
+    let bus = zbus::Connection::session().await?;
+    let dbus = zbus::fdo::DBusProxy::new(&bus).await?;
     // Subscribed before the first check, so an appearance in between is not missed.
-    let mut changes = match dbus
+    let mut changes = dbus
         .receive_name_owner_changed_with_args(&[(0, SECRET_SERVICE)])
-        .await
-    {
-        Err(_) => return present,
-        Ok(changes) => changes,
-    };
-    let name = match zbus::names::BusName::try_from(SECRET_SERVICE) {
-        Err(_) => return present,
-        Ok(name) => name,
-    };
+        .await?;
+    let name = zbus::names::BusName::try_from(SECRET_SERVICE)?;
     present.store(
         dbus.name_has_owner(name).await.unwrap_or(false),
         Ordering::SeqCst,
     );
-    let flag = Arc::clone(&present);
+    let flag = Arc::clone(present);
     tokio::spawn(async move {
         let _bus = bus; // the subscription lives as long as the connection
         while let Some(change) = changes.next().await {
@@ -74,7 +66,7 @@ pub async fn watch() -> Arc<AtomicBool> {
             }
         }
     });
-    present
+    Ok(())
 }
 
 #[cfg(test)]

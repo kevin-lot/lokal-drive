@@ -10,7 +10,7 @@ use anyhow::{Context as _, Result, bail};
 use lokaldrive_core::pins::PinKeeper;
 use lokaldrive_core::remote::RemoteDrive as _;
 use lokaldrive_core::upload::Uploader;
-use lokaldrive_core::{Inode, Pin, Store};
+use lokaldrive_core::{Inode, PendingStats, Pin, Store};
 use lokaldrive_gdrive::DriveClient;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
@@ -20,7 +20,6 @@ use zbus::{fdo, interface, proxy};
 pub const BUS_NAME: &str = "org.lokaldrive.Daemon";
 pub const OBJECT_PATH: &str = "/org/lokaldrive/Daemon";
 
-/// Connects to the running daemon, with a clear error when there is none.
 /// How long the command line waits for the daemon: a stuck daemon must not hang it.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -87,6 +86,11 @@ impl Api {
         }
     }
 
+    /// The inodes of `paths`, in their order (see `resolve`).
+    fn resolve_all(&self, paths: &[String]) -> fdo::Result<Vec<Inode>> {
+        paths.iter().map(|p| self.resolve(p)).collect()
+    }
+
     fn status_snapshot(&self) -> Result<Status> {
         let report = self.keeper.report();
         let sync = self.sync.lock().unwrap_or_else(PoisonError::into_inner);
@@ -131,7 +135,7 @@ impl Api {
     /// `count`: the number the user saw (`deletions_paused` of `Status`).
     fn confirm_deletions(&self, count: u64) -> fdo::Result<()> {
         match &self.uploader {
-            None => Err(fdo::Error::Failed("mounted read-only".to_owned())),
+            None => Err(failed("mounted read-only")),
             Some(uploader) => {
                 uploader.confirm_deletions(usize::try_from(count).unwrap_or(usize::MAX));
                 Ok(())
@@ -163,10 +167,7 @@ impl Api {
     /// Checks (`true`) or unchecks "Always keep on this device" for items given by absolute
     /// path; unchecking picks the setting that really stops keeping them.
     async fn set_kept(&self, paths: Vec<String>, kept: bool) -> fdo::Result<()> {
-        let inodes = paths
-            .iter()
-            .map(|p| self.resolve(p))
-            .collect::<fdo::Result<Vec<_>>>()?;
+        let inodes = self.resolve_all(&paths)?;
         let keeper = Arc::clone(&self.keeper);
         tokio::task::spawn_blocking(move || {
             inodes
@@ -174,17 +175,14 @@ impl Api {
                 .try_for_each(|inode| keeper.set_kept(inode, kept))
         })
         .await
-        .map_err(|e| fdo::Error::Failed(e.to_string()))?
-        .map_err(|e| fdo::Error::Failed(e.to_string()))
+        .map_err(failed)?
+        .map_err(failed)
     }
 
     /// Sets the pin state (`pinned`, `inherit` or `online-only`) of items given by absolute path.
     async fn set_pin(&self, paths: Vec<String>, state: String) -> fdo::Result<()> {
         let pin: Pin = state.parse().map_err(fdo::Error::InvalidArgs)?;
-        let inodes = paths
-            .iter()
-            .map(|p| self.resolve(p))
-            .collect::<fdo::Result<Vec<_>>>()?;
+        let inodes = self.resolve_all(&paths)?;
         let keeper = Arc::clone(&self.keeper);
         // Large subtrees mean many SQLite updates and file deletions: keep them off the loop.
         tokio::task::spawn_blocking(move || {
@@ -193,8 +191,8 @@ impl Api {
                 .try_for_each(|inode| keeper.set_pin(inode, pin))
         })
         .await
-        .map_err(|e| fdo::Error::Failed(e.to_string()))?
-        .map_err(|e| fdo::Error::Failed(e.to_string()))
+        .map_err(failed)?
+        .map_err(failed)
     }
 
     /// Saves and applies the preferences (JSON, see `settings::Prefs`); answers whether a
@@ -206,7 +204,7 @@ impl Api {
         // A smaller cache deletes files: off the async loop.
         let restart = tokio::task::spawn_blocking(move || settings.apply(&prefs))
             .await
-            .map_err(|e| fdo::Error::Failed(e.to_string()))?
+            .map_err(failed)?
             .map_err(|e| fdo::Error::Failed(format!("{e:#}")));
         self.changed.notify_one();
         restart
@@ -218,7 +216,7 @@ impl Api {
             .settings
             .current()
             .map_err(|e| fdo::Error::Failed(format!("{e:#}")))?;
-        serde_json::to_string(&prefs).map_err(|e| fdo::Error::Failed(e.to_string()))
+        serde_json::to_string(&prefs).map_err(failed)
     }
 
     /// The files whose state changed, by absolute path. A file manager reads their state again.
@@ -297,6 +295,7 @@ pub struct SyncState {
     pub last_sync: Option<SystemTime>,
 }
 
+/// Connects to the running daemon, with a clear error when there is none.
 pub async fn connect() -> Result<DaemonProxy<'static>> {
     let connection = zbus::connection::Builder::session()
         .method_timeout(call_timeout())
@@ -331,6 +330,11 @@ pub fn explained(error: anyhow::Error) -> anyhow::Error {
     )
 }
 
+/// Whether a sync error means Google revoked the login (expired in Testing mode, or removed).
+pub fn login_expired(error: &str) -> bool {
+    error.contains("invalid_grant")
+}
+
 /// Makes a path absolute and removes `.`/`..` without following symlinks (inside the mount,
 /// a symlink is a Drive shortcut: pinning it must not pin its target).
 pub fn normalise(path: &Path) -> Result<String> {
@@ -348,6 +352,11 @@ pub fn normalise(path: &Path) -> Result<String> {
     out.into_os_string()
         .into_string()
         .map_err(|p| anyhow::anyhow!("{}: not valid UTF-8", p.display()))
+}
+
+/// The local changes that wait to be sent to Drive.
+pub fn pending_count(stats: &PendingStats) -> u64 {
+    stats.folders + stats.uploads + stats.renames + stats.deletions
 }
 
 /// [`CALL_TIMEOUT`], shortened in debug builds by `LOKALDRIVE_TEST_CALL_TIMEOUT_MS` (the
@@ -377,9 +386,7 @@ fn inside_mount<'a>(path: &'a Path, real: &Path, typed: &Path) -> Option<&'a Pat
 /// Before the mount, a client that reads the status would see an empty folder.
 fn refused_before_mount(mounted: &AtomicBool) -> fdo::Result<()> {
     if !mounted.load(Ordering::Acquire) {
-        return Err(fdo::Error::Failed(
-            "the folder is not mounted yet".to_owned(),
-        ));
+        return Err(failed("the folder is not mounted yet"));
     }
     Ok(())
 }
@@ -412,6 +419,26 @@ mod tests {
         assert_eq!(inside("/var/home/u/Drive/a.txt"), Some(Path::new("a.txt")));
         assert_eq!(inside("/home/u/Drive/a.txt"), Some(Path::new("a.txt")));
         assert_eq!(inside("/home/u/Other/a.txt"), None);
+    }
+
+    #[test]
+    fn an_invalid_grant_means_the_login_expired() {
+        assert!(login_expired(
+            "OAuth error: invalid_grant: Token has been expired"
+        ));
+        assert!(!login_expired("network unreachable"));
+    }
+
+    #[test]
+    fn every_kind_of_local_change_counts_as_pending() {
+        let stats = PendingStats {
+            deletions: 1,
+            folders: 2,
+            renames: 3,
+            upload_bytes: 100,
+            uploads: 4,
+        };
+        assert_eq!(pending_count(&stats), 10, "bytes are not changes");
     }
 
     #[test]
