@@ -87,6 +87,7 @@ impl Parts {
         thumbnail_max_bytes: Arc<AtomicU64>,
         writable: bool,
     ) -> Result<LokalFs<DriveClient>> {
+        use std::os::unix::fs::MetadataExt as _;
         let owner = std::fs::metadata(mount_point)?;
         Ok(LokalFs::new(
             Arc::clone(&self.downloads),
@@ -95,11 +96,11 @@ impl Parts {
                 uploader: self.uploader.clone(),
             }),
             FsOptions {
-                gid: std::os::unix::fs::MetadataExt::gid(&owner),
+                gid: owner.gid(),
                 mount_point: mount_point.to_path_buf(),
                 thumbnail_max_bytes,
                 ttl: KERNEL_TTL,
-                uid: std::os::unix::fs::MetadataExt::uid(&owner),
+                uid: owner.uid(),
                 writable,
             },
             Arc::clone(&self.store),
@@ -256,7 +257,7 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
     let settings = Arc::new(settings::Live {
         config_path,
         downloads: Arc::clone(&parts.downloads),
-        mount_point: typed_mount_point.clone(),
+        mount_point: typed_mount_point,
         poll_interval_secs: Arc::clone(&poll_interval_secs),
         thumbnail_max_bytes: Arc::clone(&thumbnail_max_bytes),
         uploader: parts.uploader.clone(),
@@ -308,7 +309,7 @@ pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()
     let ejected = tokio::select! {
         _ = tokio::signal::ctrl_c() => false,
         _ = terminate.recv() => false,
-        () = wait_for_unmount(mount_point.clone()) => true,
+        () = wait_for_unmount(&mount_point) => true,
         result = sync_task => {
             ended = Some(result);
             false
@@ -431,7 +432,7 @@ async fn fetch_changes(
 /// meanwhile.
 async fn first_listing(remote: &DriveClient, store: &Mutex<Store>) -> Result<()> {
     println!("First start: listing My Drive (this can take a while)…");
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     let keepalive = tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(30));
         loop {
@@ -484,7 +485,6 @@ fn left_by_dead_daemon(mountinfo: &str, path: &Path) -> bool {
     mount_type(mountinfo, path) == Some(LOKALDRIVE_FS_TYPE)
 }
 
-/// Whether a sync error means Google revoked the login (expired in Testing mode, or removed).
 /// The state of the network in the systemd status. An error answer of Drive is not offline.
 fn link_status(online: bool) -> &'static str {
     if online {
@@ -493,21 +493,18 @@ fn link_status(online: bool) -> &'static str {
     "offline"
 }
 
-fn login_expired(error: &str) -> bool {
-    error.contains("invalid_grant")
-}
-
 /// Mounts `fs` at `mount_point`, served by its own threads.
 fn mount(
     fs: impl fuser::Filesystem + 'static,
     mount_point: &Path,
     writable: bool,
 ) -> Result<fuser::BackgroundSession> {
+    let (access_option, access_word) = access(writable);
     let mut fuse_config = fuser::Config::default();
     fuse_config.mount_options.extend([
         fuser::MountOption::FSName("lokaldrive".to_owned()),
         fuser::MountOption::Subtype("lokaldrive".to_owned()),
-        access(writable).0,
+        access_option,
         fuser::MountOption::NoAtime,
         fuser::MountOption::NoDev,
         fuser::MountOption::NoSuid,
@@ -517,8 +514,7 @@ fn mount(
     let session = fuser::spawn_mount(fs, mount_point, &fuse_config)
         .with_context(|| format!("cannot mount {}", mount_point.display()))?;
     println!(
-        "My Drive is mounted {} at {} (Ctrl+C to unmount).",
-        access(writable).1,
+        "My Drive is mounted {access_word} at {} (Ctrl+C to unmount).",
         mount_point.display()
     );
     Ok(session)
@@ -557,7 +553,7 @@ async fn notify_loop(
                     .unwrap_or_else(PoisonError::into_inner)
                     .last_error
                     .as_deref()
-                    .is_some_and(login_expired),
+                    .is_some_and(dbus::login_expired),
                 pin_failures: keeper.report().failures.len(),
                 upload_failures: uploads.failures.len(),
             };
@@ -724,7 +720,7 @@ async fn sync_loop(ctx: SyncLoop) -> Result<()> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .pending_stats()?;
-        let waiting = pending.folders + pending.uploads + pending.renames + pending.deletions;
+        let waiting = dbus::pending_count(&pending);
         let link = link_status(online);
         systemd(&[sd_notify::NotifyState::Status(&format!(
             "{link}, {waiting} local changes to send"
@@ -790,12 +786,12 @@ async fn wait_for_next_poll(ctx: &SyncLoop) {
 }
 
 /// Returns once `mount_point` is no longer mounted (checked every 2 seconds).
-async fn wait_for_unmount(mount_point: PathBuf) {
+async fn wait_for_unmount(mount_point: &Path) {
     let mut ticker = tokio::time::interval(Duration::from_secs(2));
     loop {
         ticker.tick().await;
         match std::fs::read_to_string("/proc/self/mountinfo") {
-            Ok(table) if !is_mounted(&table, &mount_point) => return,
+            Ok(table) if !is_mounted(&table, mount_point) => return,
             _ => {}
         }
     }

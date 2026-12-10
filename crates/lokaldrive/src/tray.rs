@@ -13,7 +13,7 @@ use lokaldrive_core::upload::Uploader;
 use lokaldrive_gdrive::DriveClient;
 use tokio::sync::watch;
 
-use crate::dbus::SyncState;
+use crate::dbus::{self, SyncState};
 use crate::notify::{french, pick};
 
 /// What the tray reads, after each change.
@@ -224,7 +224,7 @@ fn read(sources: &Sources) -> State {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .pending_stats()
-        .map_or(0, |p| p.folders + p.uploads + p.renames + p.deletions);
+        .map_or(0, |p| dbus::pending_count(&p));
     let sync = sources.sync.lock().unwrap_or_else(PoisonError::into_inner);
     let error = sync.last_error.as_deref().unwrap_or_default();
     State {
@@ -232,7 +232,7 @@ fn read(sources: &Sources) -> State {
             + uploads.failures.len()
             + usize::from(uploads.deletions_paused.is_some())
             + sources.keeper.report().failures.len(),
-        login_expired: error.contains("invalid_grant"),
+        login_expired: dbus::login_expired(error),
         online: sources.remote.connectivity().is_online(),
         pending,
         waiting_for_keyring: error.contains(crate::keyring::WAITING),

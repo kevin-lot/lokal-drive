@@ -71,7 +71,6 @@ const LINK_EXTENSIONS: &[&str] = &[
 ];
 
 const MIME_TYPE: &str = "application/x-lokaldrive-link";
-
 /// The launcher's name before the window existed, removed on install.
 const OLD_LAUNCHER_FILE: &str = "lokaldrive.desktop";
 /// Unit installed by the RPM and deb packages.
@@ -91,21 +90,9 @@ pub struct Layout {
 }
 
 impl Layout {
-    fn emblem(&self, file: &str) -> PathBuf {
-        self.data.join("icons/hicolor/scalable/emblems").join(file)
-    }
-
-    fn extension(&self, host: &str) -> PathBuf {
-        self.data
-            .join(format!("{host}-python/extensions"))
-            .join("lokaldrive.py")
-    }
-}
-
-impl Layout {
     /// Standard locations, honouring `XDG_CONFIG_HOME` and `XDG_DATA_HOME`.
     pub fn from_env() -> Result<Self> {
-        let home = PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?);
+        let home = crate::config::home()?;
         let xdg = |var: &str, fallback: &str| {
             std::env::var_os(var)
                 .filter(|v| !v.is_empty())
@@ -122,6 +109,16 @@ impl Layout {
             mime,
             unit: config.join("systemd/user").join(UNIT_NAME),
         })
+    }
+
+    fn emblem(&self, file: &str) -> PathBuf {
+        self.data.join("icons/hicolor/scalable/emblems").join(file)
+    }
+
+    fn extension(&self, host: &str) -> PathBuf {
+        self.data
+            .join(format!("{host}-python/extensions"))
+            .join("lokaldrive.py")
     }
 }
 
@@ -179,10 +176,10 @@ pub fn desktop_entry(bin: &Path) -> String {
 }
 
 pub fn install(layout: &Layout, options: &Options) -> Result<Report> {
-    let mut report = Report::default();
     if packaged() {
         return install_packaged(layout, options);
     }
+    let mut report = Report::default();
 
     let current = std::env::current_exe().context("cannot locate this program")?;
     if options.copy_binary {
@@ -204,10 +201,11 @@ pub fn install(layout: &Layout, options: &Options) -> Result<Report> {
             }
         }
     }
-    if !path_contains(layout.bin.parent().unwrap_or(Path::new("/"))) {
+    let bin_dir = layout.bin.parent().unwrap_or(Path::new("/"));
+    if !path_contains(bin_dir) {
         report.hints.push(format!(
             "{} is not in your PATH: add it to use the `lokaldrive` command",
-            layout.bin.parent().unwrap_or(Path::new("/")).display()
+            bin_dir.display()
         ));
     }
 
@@ -235,11 +233,7 @@ pub fn install(layout: &Layout, options: &Options) -> Result<Report> {
     report
         .done
         .push("\"Lokal Drive\" in the applications menu (opens the window)".to_owned());
-    run_optional(&[layout.mime.as_os_str()], "update-mime-database");
-    run_optional(
-        &[layout.applications.as_os_str()],
-        "update-desktop-database",
-    );
+    update_desktop_databases(layout);
     run_optional(
         &[
             "default".as_ref(),
@@ -390,11 +384,7 @@ pub fn uninstall(layout: &Layout, options: &Options) -> Result<Report> {
     if options.systemctl {
         systemctl(&["daemon-reload"])?;
     }
-    run_optional(&[layout.mime.as_os_str()], "update-mime-database");
-    run_optional(
-        &[layout.applications.as_os_str()],
-        "update-desktop-database",
-    );
+    update_desktop_databases(layout);
     report.hints.push(
         "kept: ~/.config/lokaldrive (settings), ~/.local/share/lokaldrive (state), \
          ~/.cache/lokaldrive (contents), and the programs themselves"
@@ -510,6 +500,15 @@ fn run_optional(args: &[&std::ffi::OsStr], program: &str) {
         Ok(status) => tracing::warn!("{program} failed ({status})"),
         Err(e) => tracing::debug!("{program} not available: {e}"),
     }
+}
+
+/// Makes the desktop read the MIME types and the desktop entries again.
+fn update_desktop_databases(layout: &Layout) {
+    run_optional(&[layout.mime.as_os_str()], "update-mime-database");
+    run_optional(
+        &[layout.applications.as_os_str()],
+        "update-desktop-database",
+    );
 }
 
 #[cfg(test)]

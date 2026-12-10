@@ -202,8 +202,7 @@ async fn daemon_client() -> Result<DriveClient> {
     let http = lokaldrive_gdrive::http_client(VERSION)?;
     let source = keyring::source(file, present);
     #[cfg(debug_assertions)]
-    if let Some(fake) = fake_google()? {
-        let (api_base, endpoints) = fake;
+    if let Some((api_base, endpoints)) = fake_google()? {
         return Ok(DriveClient::from_source_with_endpoints(
             api_base, endpoints, http, source,
         ));
@@ -223,6 +222,11 @@ fn daemon_error(error: zbus::Error) -> anyhow::Error {
         zbus::Error::MethodError(_, Some(detail), _) => anyhow::anyhow!(detail),
         other => other.into(),
     }
+}
+
+async fn daemon_status(daemon: &dbus::DaemonProxy<'_>) -> Result<dbus::Status> {
+    let json = daemon.status().await.map_err(daemon_error)?;
+    serde_json::from_str(&json).context("unexpected status from the daemon")
 }
 
 /// Folders end with a `/`, like `ls -F`.
@@ -517,10 +521,7 @@ fn prompt_line(prompt: &str) -> Result<String> {
 /// now, and no deletion that comes after.
 async fn resume() -> Result<()> {
     let daemon = dbus::connect().await?;
-    let json = daemon.status().await.map_err(daemon_error)?;
-    let s: dbus::Status =
-        serde_json::from_str(&json).context("unexpected status from the daemon")?;
-    let count = match s.deletions_paused {
+    let count = match daemon_status(&daemon).await?.deletions_paused {
         None => {
             println!("No deletions wait for confirmation.");
             return Ok(());
@@ -622,17 +623,11 @@ async fn set_pin(paths: &[PathBuf], state: &str) -> Result<()> {
 }
 
 async fn status() -> Result<()> {
-    let daemon = dbus::connect().await?;
-    let json = daemon.status().await.map_err(daemon_error)?;
-    let s: dbus::Status =
-        serde_json::from_str(&json).context("unexpected status from the daemon")?;
+    let s = daemon_status(&dbus::connect().await?).await?;
     println!("Mounted at   {} ({})", s.mount_point, access(s.read_only));
     println!("Items        {}", s.items);
     println!("Connection   {}", connection(&s));
-    if s.last_error
-        .as_deref()
-        .is_some_and(|e| e.contains("invalid_grant"))
-    {
+    if s.last_error.as_deref().is_some_and(dbus::login_expired) {
         println!("LOGIN        Google login expired: run `lokaldrive login` to reconnect");
     }
     println!("Full resync  {}", ago(s.last_full_sync));
