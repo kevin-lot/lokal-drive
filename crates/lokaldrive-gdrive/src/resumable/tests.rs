@@ -6,8 +6,7 @@ use wiremock::matchers::{body_bytes, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
-use crate::auth::{ClientCredentials, OAuthEndpoints};
-use crate::credentials::StoredCredentials;
+use crate::testing::client;
 
 const LEN: usize = 1000;
 
@@ -283,33 +282,6 @@ async fn an_expired_session_starts_a_new_session() {
             .transient
     );
     assert_eq!(upload(&drive, &server, &source).await.unwrap()["id"], "f");
-}
-
-async fn client(server: &MockServer) -> DriveClient {
-    Mock::given(method("POST"))
-        .and(path("/token"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "access_token": "at", "expires_in": 3599
-        })))
-        .mount(server)
-        .await;
-    let base = Url::parse(&server.uri()).unwrap();
-    DriveClient::with_endpoints(
-        base.join("/drive/v3/").unwrap(),
-        StoredCredentials {
-            client: ClientCredentials {
-                client_id: "id".into(),
-                client_secret: "cs".into(),
-            },
-            refresh_token: "rt".into(),
-        },
-        OAuthEndpoints {
-            authorize: base.join("/auth").unwrap(),
-            revoke: base.join("/revoke").unwrap(),
-            token: base.join("/token").unwrap(),
-        },
-        reqwest::Client::new(),
-    )
 }
 
 /// Bytes that differ at each position, so a wrong offset shows.

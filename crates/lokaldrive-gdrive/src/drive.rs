@@ -88,17 +88,7 @@ impl DriveClient {
         http: reqwest::Client,
         source: CredentialSource,
     ) -> Self {
-        Self {
-            api_base,
-            connectivity: Connectivity::default(),
-            credentials: Mutex::new(None),
-            endpoints,
-            http,
-            initial_backoff: Duration::from_millis(500),
-            reload: Some(source),
-            token: Mutex::new(None),
-            upload_sessions: Sessions::default(),
-        }
+        Self::build(api_base, None, endpoints, http, Some(source))
     }
 
     /// GET a Drive endpoint, retrying rate limits and server errors with exponential backoff.
@@ -108,8 +98,8 @@ impl DriveClient {
         endpoint: &str,
         query: &[(&str, &str)],
     ) -> Result<reqwest::Response> {
-        let url = self.api_base.join(endpoint)?;
-        self.send(None, reqwest::Method::GET, query, url).await
+        self.send(None, reqwest::Method::GET, query, self.api_url(endpoint)?)
+            .await
     }
 
     /// GET a Drive endpoint and parse its JSON response.
@@ -149,9 +139,9 @@ impl DriveClient {
             }
             let page: FileList = self.get_json("files", &query).await?;
             files.extend(page.files);
-            match page.next_page_token {
-                None => return Ok(files),
-                Some(next) => page_token = Some(next),
+            page_token = page.next_page_token;
+            if page_token.is_none() {
+                return Ok(files);
             }
         }
     }
@@ -334,17 +324,7 @@ impl DriveClient {
         endpoints: OAuthEndpoints,
         http: reqwest::Client,
     ) -> Self {
-        Self {
-            api_base,
-            connectivity: Connectivity::default(),
-            credentials: Mutex::new(Some(credentials)),
-            endpoints,
-            http,
-            initial_backoff: Duration::from_millis(500),
-            reload: None,
-            token: Mutex::new(None),
-            upload_sessions: Sessions::default(),
-        }
+        Self::build(api_base, Some(credentials), endpoints, http, None)
     }
 
     async fn access_token(&self) -> Result<String> {
@@ -381,6 +361,26 @@ impl DriveClient {
         Ok(fresh.access_token)
     }
 
+    fn build(
+        api_base: Url,
+        credentials: Option<StoredCredentials>,
+        endpoints: OAuthEndpoints,
+        http: reqwest::Client,
+        reload: Option<CredentialSource>,
+    ) -> Self {
+        Self {
+            api_base,
+            connectivity: Connectivity::default(),
+            credentials: Mutex::new(credentials),
+            endpoints,
+            http,
+            initial_backoff: Duration::from_millis(500),
+            reload,
+            token: Mutex::new(None),
+            upload_sessions: Sessions::default(),
+        }
+    }
+
     /// The credentials in `slot`, read from the source the first time.
     async fn current_credentials(
         &self,
@@ -396,11 +396,8 @@ impl DriveClient {
 
     /// The credentials from the source; an error until they are there.
     async fn load(&self) -> Result<StoredCredentials> {
-        let source = Arc::clone(self.reload.as_ref().ok_or(Error::NotLoggedIn)?);
-        tokio::task::spawn_blocking(move || source())
-            .await
-            .map_err(|e| Error::Credentials(e.to_string()))??
-            .ok_or(Error::NotLoggedIn)
+        let source = self.reload.as_ref().ok_or(Error::NotLoggedIn)?;
+        read_source(source).await?.ok_or(Error::NotLoggedIn)
     }
 
     async fn refresh(&self, credentials: &StoredCredentials) -> Result<auth::TokenResponse> {
@@ -415,18 +412,12 @@ impl DriveClient {
 
     /// Stored credentials that differ from `current`, if any.
     async fn reloaded(&self, current: &StoredCredentials) -> Option<StoredCredentials> {
-        let source = Arc::clone(self.reload.as_ref()?);
-        match tokio::task::spawn_blocking(move || source()).await {
-            Ok(Ok(Some(stored))) if stored != *current => Some(stored),
-            Ok(Ok(_)) => None,
-            Ok(Err(e)) => {
-                tracing::debug!("cannot read the credentials again: {e}");
-                None
-            }
+        match read_source(self.reload.as_ref()?).await {
             Err(e) => {
                 tracing::debug!("cannot read the credentials again: {e}");
                 None
             }
+            Ok(stored) => stored.filter(|stored| stored != current),
         }
     }
 
@@ -555,10 +546,18 @@ fn jittered(base: Duration) -> Duration {
     base + base.mul_f64(f64::from(byte[0]) / 255.0 / 4.0)
 }
 
+/// Reads the credentials from `source` on a blocking thread: the keyring blocks on D-Bus.
+async fn read_source(source: &CredentialSource) -> Result<Option<StoredCredentials>> {
+    let source = Arc::clone(source);
+    tokio::task::spawn_blocking(move || source())
+        .await
+        .map_err(|e| Error::Credentials(e.to_string()))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::ClientCredentials;
+    use crate::testing::{self, credentials};
     use wiremock::matchers::{
         body_string_contains, header, method, path, query_param, query_param_is_missing,
     };
@@ -591,15 +590,10 @@ mod tests {
             })))
             .mount(&server)
             .await;
-        let base = Url::parse(&server.uri()).unwrap();
         let client = DriveClient::with_endpoints(
-            base.join("/drive/v3/").unwrap(),
+            testing::api_base(&server),
             credentials("rt"),
-            OAuthEndpoints {
-                authorize: base.join("/auth").unwrap(),
-                revoke: base.join("/revoke").unwrap(),
-                token: base.join("/token").unwrap(),
-            },
+            testing::endpoints(&server),
             reqwest::Client::new(),
         );
         // Adding that lifetime to the time of now would overflow (a panic).
@@ -618,63 +612,20 @@ mod tests {
     }
 
     async fn client_for(server: &MockServer) -> DriveClient {
-        Mock::given(method("POST"))
-            .and(path("/token"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "access_token": "at", "expires_in": 3599
-            })))
-            .mount(server)
-            .await;
-        let base = Url::parse(&server.uri()).unwrap();
-        DriveClient::with_endpoints(
-            base.join("/drive/v3/").unwrap(),
-            StoredCredentials {
-                client: ClientCredentials {
-                    client_id: "id".to_owned(),
-                    client_secret: "cs".to_owned(),
-                },
-                refresh_token: "rt".to_owned(),
-            },
-            OAuthEndpoints {
-                authorize: base.join("/auth").unwrap(),
-                revoke: base.join("/revoke").unwrap(),
-                token: base.join("/token").unwrap(),
-            },
-            reqwest::Client::new(),
-        )
-        .with_initial_backoff(Duration::from_millis(1))
-    }
-
-    fn credentials(refresh_token: &str) -> StoredCredentials {
-        StoredCredentials {
-            client: ClientCredentials {
-                client_id: "id".to_owned(),
-                client_secret: "cs".to_owned(),
-            },
-            refresh_token: refresh_token.to_owned(),
-        }
+        testing::client(server)
+            .await
+            .with_initial_backoff(Duration::from_millis(1))
     }
 
     #[tokio::test]
     async fn credentials_are_read_when_first_needed_and_until_they_are_there() {
         let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/token"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "access_token": "at", "expires_in": 3599
-            })))
-            .mount(&server)
-            .await;
-        let base = Url::parse(&server.uri()).unwrap();
+        testing::mount_token(&server).await;
         let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let source_ready = Arc::clone(&ready);
         let client = DriveClient::from_source_with_endpoints(
-            base.join("/drive/v3/").unwrap(),
-            OAuthEndpoints {
-                authorize: base.join("/auth").unwrap(),
-                revoke: base.join("/revoke").unwrap(),
-                token: base.join("/token").unwrap(),
-            },
+            testing::api_base(&server),
+            testing::endpoints(&server),
             reqwest::Client::new(),
             Arc::new(move || {
                 if !source_ready.load(std::sync::atomic::Ordering::SeqCst) {
@@ -869,15 +820,10 @@ mod tests {
             })))
             .mount(server)
             .await;
-        let base = Url::parse(&server.uri()).unwrap();
         DriveClient::with_endpoints(
-            base.join("/drive/v3/").unwrap(),
+            testing::api_base(server),
             credentials("rt-old"),
-            OAuthEndpoints {
-                authorize: base.join("/auth").unwrap(),
-                revoke: base.join("/revoke").unwrap(),
-                token: base.join("/token").unwrap(),
-            },
+            testing::endpoints(server),
             reqwest::Client::new(),
         )
         .reload_credentials_from(Arc::new(move || Ok(Some(credentials(stored)))))

@@ -60,8 +60,8 @@ where
             in_flight.push(async move { (window, page.await) });
         }
         let (window, page) = match in_flight.next().await {
-            Some((window, page)) => (window, page),
-            _ => break,
+            None => break,
+            Some(done) => done,
         };
         let page = page?;
         let last_modified = page.items.last().map(|i| i.modified);
