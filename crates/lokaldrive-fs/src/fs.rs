@@ -322,8 +322,7 @@ impl<R: RemoteDrive> LokalFs<R> {
         if self.shared.reveal.hides(name, parent.0) {
             return Err(Errno::ENOENT);
         }
-        let found = self.store().lookup(name, parent.0).eio()?;
-        found.and_then(|n| self.visible(n)).ok_or(Errno::ENOENT)
+        self.find(name, parent.0)
     }
 
     fn do_remove(&self, directory: bool, name: &OsStr, parent: INodeNo) -> Result<(), Errno> {
@@ -452,6 +451,12 @@ impl<R: RemoteDrive> LokalFs<R> {
         }
     }
 
+    /// The visible node `name` in `parent`, hidden or not.
+    fn find(&self, name: &str, parent: Inode) -> Result<Node, Errno> {
+        let found = self.store().lookup(name, parent).eio()?;
+        found.and_then(|n| self.visible(n)).ok_or(Errno::ENOENT)
+    }
+
     /// The attributes of an old name, for the replay only: it removes or moves the name.
     fn ghost(&self, name: &OsStr, parent: INodeNo, req: &Request) -> Option<FileAttr> {
         let reveal = &self.shared.reveal;
@@ -483,10 +488,6 @@ impl<R: RemoteDrive> LokalFs<R> {
         self.shared.reveal.learn(Known::of(node), name, parent.0);
     }
 
-    fn link_target(&self, shortcut: &Node) -> Option<String> {
-        self.shared.link_target(shortcut)
-    }
-
     /// The kernel listed `dir`: the new items of `dir` can be revealed from now on.
     fn listed(&self, dir: INodeNo, entries: &[(u64, Node)]) {
         if !self.options.writable {
@@ -498,6 +499,16 @@ impl<R: RemoteDrive> LokalFs<R> {
             .map(|(_, node)| (node.local_name.clone().unwrap_or_default(), Known::of(node)))
             .collect();
         self.shared.reveal.listed(names, dir.0);
+    }
+
+    /// The entries of `dir` after `offset`. A listing from the start makes the new items revealable.
+    fn listing(&self, dir: INodeNo, offset: u64) -> Result<Vec<(u64, Node)>, Errno> {
+        let mut entries = self.entries(dir)?;
+        if offset == 0 {
+            self.listed(dir, &entries);
+        }
+        entries.retain(|(off, _)| *off > offset);
+        Ok(entries)
     }
 
     fn local_changed(&self, inode: Inode) {
@@ -635,11 +646,7 @@ impl<R: RemoteDrive> LokalFs<R> {
             }
         };
         let (start, data) = &*block.insert(current);
-        let from = usize::try_from(offset - start)
-            .unwrap_or(usize::MAX)
-            .min(data.len());
-        let to = from.saturating_add(size as usize).min(data.len());
-        Ok(data[from..to].to_vec())
+        Ok(window(data, offset - start, size).to_vec())
     }
 
     fn register(&self, file: OpenFile) -> u64 {
@@ -719,8 +726,7 @@ impl<R: RemoteDrive> LokalFs<R> {
         if !reveal.hides(name, parent.0) {
             return Err(Errno::EEXIST);
         }
-        let found = self.store().lookup(name, parent.0).eio()?;
-        let node = found.and_then(|n| self.visible(n)).ok_or(Errno::ENOENT)?;
+        let node = self.find(name, parent.0)?;
         // The kernel refuses an item of another kind than the system call asked for.
         if self.attr(&node).kind != kind {
             return Err(Errno::EEXIST);
@@ -777,10 +783,7 @@ impl<R: RemoteDrive> LokalFs<R> {
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {
-        self.shared
-            .store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        self.shared.store()
     }
 
     /// Modification and creation times; the root's are the mount time.
@@ -1077,30 +1080,26 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
             } => {
                 let total = node.size;
                 let end = offset.saturating_add(u64::from(size)).min(total);
-                let downloaded = Downloads::<R>::downloaded(transfer);
-                match downloaded {
+                // Blocks this FUSE worker only, until the requested range has arrived.
+                let wait_and_read = || {
+                    transfer
+                        .wait_until(end)
+                        .and_then(|()| read_at(file, offset, size))
+                };
+                match Downloads::<R>::downloaded(transfer) {
                     // Far ahead of the download (a seek): fetch that block directly, or wait
                     // for the download when that fails.
                     Some(done) if offset > done.saturating_add(AHEAD_THRESHOLD) => {
                         self.read_ahead(ahead, node, offset, size).or_else(|e| {
                             tracing::debug!("direct read failed, waiting for the download: {e}");
-                            transfer
-                                .wait_until(end)
-                                .and_then(|()| read_at(file, offset, size))
+                            wait_and_read()
                         })
                     }
-                    // Blocks this FUSE worker only, until the requested range has arrived.
-                    _ => transfer
-                        .wait_until(end)
-                        .and_then(|()| read_at(file, offset, size)),
+                    _ => wait_and_read(),
                 }
             }
             OpenFile::Local(file) | OpenFile::Writable { file, .. } => read_at(file, offset, size),
-            OpenFile::Memory(bytes) => {
-                let start = usize::try_from(offset).map_or(bytes.len(), |o| o.min(bytes.len()));
-                let end = start.saturating_add(size as usize).min(bytes.len());
-                Ok(bytes[start..end].to_vec())
-            }
+            OpenFile::Memory(bytes) => Ok(window(bytes, offset, size).to_vec()),
         };
         match data {
             Err(e) => {
@@ -1119,14 +1118,11 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         offset: u64,
         mut reply: ReplyDirectory,
     ) {
-        let entries = match self.entries(ino) {
+        let entries = match self.listing(ino, offset) {
             Err(e) => return reply.error(e),
             Ok(entries) => entries,
         };
-        if offset == 0 {
-            self.listed(ino, &entries);
-        }
-        for (off, node) in entries.iter().filter(|(off, _)| *off > offset) {
+        for (off, node) in &entries {
             let kind = self.attr(node).kind;
             if reply.add(
                 INodeNo(node.inode),
@@ -1148,14 +1144,11 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         offset: u64,
         mut reply: ReplyDirectoryPlus,
     ) {
-        let entries = match self.entries(ino) {
+        let entries = match self.listing(ino, offset) {
             Err(e) => return reply.error(e),
             Ok(entries) => entries,
         };
-        if offset == 0 {
-            self.listed(ino, &entries);
-        }
-        for (off, node) in entries.iter().filter(|(off, _)| *off > offset) {
+        for (off, node) in &entries {
             let attr = self.attr(node);
             let name = Self::entry_name(node, *off);
             if reply.add(
@@ -1175,10 +1168,12 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
     fn readlink(&self, _req: &Request, ino: INodeNo, reply: ReplyData) {
         let node = self.store().get(ino.0);
         match node {
-            Ok(Some(node)) if node.kind == NodeKind::Shortcut => match self.link_target(&node) {
-                None => reply.error(Errno::ENOENT),
-                Some(target) => reply.data(target.as_bytes()),
-            },
+            Ok(Some(node)) if node.kind == NodeKind::Shortcut => {
+                match self.shared.link_target(&node) {
+                    None => reply.error(Errno::ENOENT),
+                    Some(target) => reply.data(target.as_bytes()),
+                }
+            }
             Ok(Some(_)) => reply.error(Errno::EINVAL),
             Ok(None) => reply.error(Errno::ENOENT),
             Err(e) => reply.error(internal(&e)),
@@ -1487,6 +1482,13 @@ impl<T> ToErrno<T> for io::Result<T> {
     }
 }
 
+/// Up to `size` bytes of `bytes` at `offset`: empty past the end.
+pub(crate) fn window(bytes: &[u8], offset: u64, size: u32) -> &[u8] {
+    let start = usize::try_from(offset).map_or(bytes.len(), |o| o.min(bytes.len()));
+    let end = start.saturating_add(size as usize).min(bytes.len());
+    &bytes[start..end]
+}
+
 /// Classifies the process behind a request. Reads the program name from the command line:
 /// `comm` is truncated to 15 bytes.
 fn background_reader(pid: u32) -> Option<BackgroundReader> {
@@ -1588,7 +1590,7 @@ fn store_errno(error: &StoreError) -> Errno {
 
 #[cfg(test)]
 mod tests {
-    use super::relative_path;
+    use super::{relative_path, window};
 
     #[test]
     fn background_readers_are_recognised() {
@@ -1638,5 +1640,13 @@ mod tests {
 
     fn v(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|p| (*p).to_owned()).collect()
+    }
+
+    #[test]
+    fn windows_stop_at_the_end() {
+        assert_eq!(window(b"abcdef", 0, 3), b"abc");
+        assert_eq!(window(b"abcdef", 4, 3), b"ef");
+        assert_eq!(window(b"abcdef", 6, 3), b"");
+        assert_eq!(window(b"abcdef", u64::MAX, u32::MAX), b"");
     }
 }

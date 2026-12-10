@@ -88,9 +88,7 @@ impl Filesystem for CheckFs {
         if ino != FILE_INO {
             return reply.error(Errno::ENOENT);
         }
-        let start = usize::try_from(offset).map_or(PAYLOAD.len(), |o| o.min(PAYLOAD.len()));
-        let end = start.saturating_add(size as usize).min(PAYLOAD.len());
-        reply.data(&PAYLOAD[start..end]);
+        reply.data(crate::fs::window(PAYLOAD, offset, size));
     }
 }
 
