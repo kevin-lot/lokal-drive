@@ -823,6 +823,44 @@ fn paths_are_resolved_through_local_names() {
     assert_eq!(store.path_of(b).unwrap(), None, "detached");
 }
 
+#[test]
+fn pending_renames_hold_the_drive_items_renamed_locally() {
+    let mut store = loaded(vec![file("a", "a.pdf", ROOT_ID, 1)]);
+    let a = node("a", &store).inode;
+    let new = store
+        .create_local(NodeKind::File, "new.txt", ROOT_INODE)
+        .unwrap();
+    store.rename_local(a, "b.pdf", ROOT_INODE).unwrap();
+    store.rename_local(new.inode, "new2.txt", ROOT_INODE).unwrap();
+    let renames: Vec<Inode> = store
+        .pending_renames()
+        .unwrap()
+        .iter()
+        .map(|n| n.inode)
+        .collect();
+    // A local-only file goes to Drive with its new name: it is an upload, not a rename.
+    assert_eq!(renames, [a]);
+}
+
+#[test]
+fn pending_uploads_wait_until_the_last_write_is_old_enough() {
+    let mut store = loaded(vec![]);
+    let new = store
+        .create_local(NodeKind::File, "new.txt", ROOT_INODE)
+        .unwrap();
+    let hour = std::time::Duration::from_secs(3600);
+    let before = SystemTime::now() - hour;
+    assert!(store.pending_uploads(before).unwrap().is_empty());
+    let after = SystemTime::now() + hour;
+    let uploads: Vec<Inode> = store
+        .pending_uploads(after)
+        .unwrap()
+        .iter()
+        .map(|n| n.inode)
+        .collect();
+    assert_eq!(uploads, [new.inode]);
+}
+
 fn pin_op() -> impl Strategy<Value = PinOp> {
     prop_oneof![
         2 => any::<usize>().prop_map(|parent| PinOp::Folder { parent }),
