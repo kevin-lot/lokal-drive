@@ -28,6 +28,8 @@ network:
     - defaults
     # The RustSec advisories (mise run audit) and the downloads of the mise tools.
     - github
+    # mise lock reads the Java versions (Java of hardening:check) only from this host.
+    - mise-java.jdx.dev
     - rust
 on:
   # Each Monday at 09:51 UTC: gh aw spreads the time between repositories.
