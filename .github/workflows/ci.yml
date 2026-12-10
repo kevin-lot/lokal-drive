@@ -13,6 +13,9 @@ env:
   # Incremental builds only help a developer: in the CI they make the cache larger.
   CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: always
+  # Install only the files of mise.lock, with their checksums, in each step of jdx/mise-action.
+  # mise.lock also has the tools of the Hardening tasks: mise lock reads the includes of mise.toml.
+  MISE_LOCKED: "1"
 
 name: CI
 
@@ -114,6 +117,8 @@ jobs:
               apt-get --quiet=2 update
               apt-get --quiet=2 install --yes build-essential ca-certificates curl git \
                 libadwaita-1-dev libgtk-4-dev python3
+    # A cold cache on Fedora takes about 30 minutes.
+    timeout-minutes: 45
 
   # The rules of Hardening, with the order of the Rust code: mise run hardening:check. The
   # checkout gets the submodule tools/hardening.
@@ -125,11 +130,7 @@ jobs:
         with:
           persist-credentials: false
           submodules: true
-      - env:
-          # Install only the files of mise.lock, with their checksums. mise.lock also has the tools
-          # of the Hardening tasks: mise lock reads the includes of mise.toml.
-          MISE_LOCKED: "1"
-        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
           # order-check needs Rust. The task installs its own tools.
           install_args: rust
@@ -171,6 +172,7 @@ jobs:
           restore-keys: cargo-test-fuse-
       - name: Mount tests
         run: mise run test-fuse
+    timeout-minutes: 15
 
   # Makes the dnf and apt repositories of the packages. For a pull request, a temporary key
   # signs them. For a release, the real key signs them. The real key is a secret of the
@@ -195,11 +197,11 @@ jobs:
         with:
           cache: ${{ !inputs.release }}
           install: false
-      - name: Repositories
-        env:
+      - env:
           MISE_TASK_RUN_AUTO_INSTALL: false
           REPO_SIGNING_KEY: ${{ inputs.release && secrets.REPO_SIGNING_KEY || '' }}
           TEST_KEY: ${{ !inputs.release && '1' || '' }}
+        name: Repositories
         run: mise run sign-package-repos
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -210,6 +212,7 @@ jobs:
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: packaging/repo
+    timeout-minutes: 10
 
   # The packages installed in a clean official image of their distribution, as a user gets them:
   # from the signed repositories, with dnf or apt checking the signatures.
@@ -232,10 +235,10 @@ jobs:
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
           install: false
-      - name: Install and check
-        env:
+      - env:
           FROM_REPO: 1
           MISE_TASK_RUN_AUTO_INSTALL: false
+        name: Install and check
         run: mise run test-install
     strategy:
       fail-fast: false
@@ -253,6 +256,7 @@ jobs:
           - distro: fedora-45
             image: registry.fedoraproject.org/fedora:45@sha256:e61010c2e5b14f0805903f20f7f91d336c1a9fd9ecd064b9bc0821a4f2e968e3 # 2026-12-03
             setup: dnf --assumeyes --quiet install curl
+    timeout-minutes: 10
 
   # The only check that the ruleset of main needs, so a new job needs no change of the ruleset.
   # It always runs and fails if a job did not pass: a skipped required check counts as a pass.
@@ -261,9 +265,9 @@ jobs:
     needs: [audit, build-packages, check, hardening, sign-package-repos, test-fuse, test-install]
     runs-on: ubuntu-latest
     steps:
-      - name: Every job passed
-        env:
+      - env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
+        name: Every job passed
         run: |
           echo "Results: $RESULTS"
           for result in $RESULTS; do
@@ -271,3 +275,4 @@ jobs:
               exit 1
             fi
           done
+    timeout-minutes: 5
