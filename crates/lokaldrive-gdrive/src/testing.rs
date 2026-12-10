@@ -1,0 +1,59 @@
+//! Test helpers shared by the modules of the crate: a client on a local mock of Google.
+
+use url::Url;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use crate::auth::{ClientCredentials, OAuthEndpoints};
+use crate::credentials::StoredCredentials;
+use crate::drive::DriveClient;
+
+/// The Drive API of `server`.
+pub(crate) fn api_base(server: &MockServer) -> Url {
+    Url::parse(&server.uri())
+        .unwrap()
+        .join("/drive/v3/")
+        .unwrap()
+}
+
+/// A client of `server`, whose token endpoint gives the access token `at`.
+pub(crate) async fn client(server: &MockServer) -> DriveClient {
+    mount_token(server).await;
+    DriveClient::with_endpoints(
+        api_base(server),
+        credentials("rt"),
+        endpoints(server),
+        reqwest::Client::new(),
+    )
+}
+
+pub(crate) fn credentials(refresh_token: &str) -> StoredCredentials {
+    StoredCredentials {
+        client: ClientCredentials {
+            client_id: "id".to_owned(),
+            client_secret: "cs".to_owned(),
+        },
+        refresh_token: refresh_token.to_owned(),
+    }
+}
+
+/// The OAuth endpoints of `server`.
+pub(crate) fn endpoints(server: &MockServer) -> OAuthEndpoints {
+    let base = Url::parse(&server.uri()).unwrap();
+    OAuthEndpoints {
+        authorize: base.join("/auth").unwrap(),
+        revoke: base.join("/revoke").unwrap(),
+        token: base.join("/token").unwrap(),
+    }
+}
+
+/// Makes the token endpoint of `server` give the access token `at`.
+pub(crate) async fn mount_token(server: &MockServer) {
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "access_token": "at", "expires_in": 3599
+        })))
+        .mount(server)
+        .await;
+}

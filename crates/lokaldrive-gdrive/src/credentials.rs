@@ -177,9 +177,10 @@ fn write_private(data: &[u8], path: &Path) -> Result<()> {
         .create(dir)?;
     let tmp = path.with_extension("tmp");
     // A fresh file, never a leftover or a symbolic link placed there: created with its mode.
-    match fs::remove_file(&tmp) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-        _ => {}
+    if let Err(e) = fs::remove_file(&tmp)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(e.into());
     }
     let mut file = OpenOptions::new()
         .write(true)

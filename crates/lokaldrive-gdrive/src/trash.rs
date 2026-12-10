@@ -133,9 +133,9 @@ impl DriveClient {
                         trashed_time: e.trashed_time,
                     }),
             );
-            match page.next_page_token {
-                None => break,
-                Some(next) => page_token = Some(next),
+            page_token = page.next_page_token;
+            if page_token.is_none() {
+                break;
             }
         }
         // RFC 3339 times in UTC sort as text.
@@ -156,38 +156,9 @@ fn check_id(file_id: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::{ClientCredentials, OAuthEndpoints};
-    use crate::credentials::StoredCredentials;
-    use url::Url;
+    use crate::testing::client;
     use wiremock::matchers::{body_json, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
-
-    async fn client(server: &MockServer) -> DriveClient {
-        Mock::given(method("POST"))
-            .and(path("/token"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "access_token": "at", "expires_in": 3599
-            })))
-            .mount(server)
-            .await;
-        let base = Url::parse(&server.uri()).unwrap();
-        DriveClient::with_endpoints(
-            base.join("/drive/v3/").unwrap(),
-            StoredCredentials {
-                client: ClientCredentials {
-                    client_id: "id".to_owned(),
-                    client_secret: "cs".to_owned(),
-                },
-                refresh_token: "rt".to_owned(),
-            },
-            OAuthEndpoints {
-                authorize: base.join("/auth").unwrap(),
-                revoke: base.join("/revoke").unwrap(),
-                token: base.join("/token").unwrap(),
-            },
-            reqwest::Client::new(),
-        )
-    }
 
     #[tokio::test]
     async fn only_items_in_the_trash_are_deleted_for_good() {

@@ -9,6 +9,8 @@ pub mod remote;
 pub mod trash;
 
 mod resumable;
+#[cfg(test)]
+mod testing;
 
 pub use auth::{ClientCredentials, OAuthEndpoints};
 pub use credentials::{CredentialStore, StoredCredentials};

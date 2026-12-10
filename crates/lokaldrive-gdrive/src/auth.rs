@@ -321,6 +321,7 @@ async fn token_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing;
     use tokio::net::TcpStream;
     use wiremock::matchers::{body_string_contains, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -369,15 +370,6 @@ mod tests {
         assert!(shown.contains("3599"));
     }
 
-    fn endpoints_for(server: &MockServer) -> OAuthEndpoints {
-        let base = Url::parse(&server.uri()).unwrap();
-        OAuthEndpoints {
-            authorize: base.join("/auth").unwrap(),
-            revoke: base.join("/revoke").unwrap(),
-            token: base.join("/token").unwrap(),
-        }
-    }
-
     #[tokio::test]
     async fn exchange_code_sends_verifier_and_parses_tokens() {
         let server = MockServer::start().await;
@@ -394,7 +386,7 @@ mod tests {
         let tokens = exchange_code(
             &client(),
             "code",
-            &endpoints_for(&server),
+            &testing::endpoints(&server),
             &reqwest::Client::new(),
             &Pkce::from_verifier("verif".to_owned()),
             "http://127.0.0.1:1",
@@ -495,7 +487,7 @@ mod tests {
             .await;
         let err = refresh_access_token(
             &client(),
-            &endpoints_for(&server),
+            &testing::endpoints(&server),
             &reqwest::Client::new(),
             "rt",
         )

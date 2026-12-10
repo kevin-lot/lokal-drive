@@ -1,8 +1,7 @@
 //! [`RemoteDrive`] implementation over the Drive v3 REST API.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use lokaldrive_core::connectivity::Connectivity;
 use lokaldrive_core::remote::{
@@ -109,7 +108,7 @@ impl DriveClient {
         .into_bytes();
         body.extend_from_slice(&content);
         body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-        let item: ApiItem = self
+        let response = self
             .send_bytes(
                 &body,
                 &format!("multipart/related; boundary={boundary}"),
@@ -117,11 +116,8 @@ impl DriveClient {
                 &[("uploadType", "multipart"), ("fields", ITEM_FIELDS)],
                 url,
             )
-            .await?
-            .json()
-            .await
-            .map_err(Error::from)?;
-        Ok(item.into())
+            .await?;
+        read_item(response).await
     }
 }
 
@@ -170,18 +166,15 @@ impl RemoteDrive for DriveClient {
         let metadata = serde_json::json!({
             "name": name, "mimeType": FOLDER_MIME, "parents": [parent_id]
         });
-        let item: ApiItem = self
+        let response = self
             .send(
                 Some(&metadata),
                 Method::POST,
                 &[("fields", ITEM_FIELDS)],
                 self.api_url("files")?,
             )
-            .await?
-            .json()
-            .await
-            .map_err(Error::from)?;
-        Ok(item.into())
+            .await?;
+        read_item(response).await
     }
 
     async fn download(&self, file_id: &str, sink: Sink<'_>) -> Result<(), RemoteError> {
@@ -361,18 +354,15 @@ impl RemoteDrive for DriveClient {
             query.push(("removeParents", from));
             query.push(("addParents", to));
         }
-        let item: ApiItem = self
+        let response = self
             .send(
                 Some(&serde_json::json!({ "name": name })),
                 Method::PATCH,
                 &query,
                 self.api_url(&format!("files/{file_id}"))?,
             )
-            .await?
-            .json()
-            .await
-            .map_err(Error::from)?;
-        Ok(item.into())
+            .await?;
+        read_item(response).await
     }
 
     async fn upload_content(
@@ -477,6 +467,12 @@ fn read_change(value: serde_json::Value) -> Option<ApiChange> {
     }
 }
 
+/// The item in the JSON body of a successful answer.
+async fn read_item(response: reqwest::Response) -> Result<RemoteItem, RemoteError> {
+    let item: ApiItem = response.json().await.map_err(Error::from)?;
+    Ok(item.into())
+}
+
 /// `time` as Drive's queries write it: RFC 3339 in UTC, with milliseconds.
 fn rfc3339_millis(time: SystemTime) -> String {
     let timestamp = jiff::Timestamp::try_from(time).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
@@ -486,9 +482,7 @@ fn rfc3339_millis(time: SystemTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::{ClientCredentials, OAuthEndpoints};
-    use crate::credentials::StoredCredentials;
-    use url::Url;
+    use crate::testing::client;
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -577,33 +571,6 @@ mod tests {
             .unwrap_err();
         assert!(!err.transient);
         assert!(err.message.contains("File not found"));
-    }
-
-    async fn client(server: &MockServer) -> DriveClient {
-        Mock::given(method("POST"))
-            .and(path("/token"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "access_token": "at", "expires_in": 3599
-            })))
-            .mount(server)
-            .await;
-        let base = Url::parse(&server.uri()).unwrap();
-        DriveClient::with_endpoints(
-            base.join("/drive/v3/").unwrap(),
-            StoredCredentials {
-                client: ClientCredentials {
-                    client_id: "id".into(),
-                    client_secret: "cs".into(),
-                },
-                refresh_token: "rt".into(),
-            },
-            OAuthEndpoints {
-                authorize: base.join("/auth").unwrap(),
-                revoke: base.join("/revoke").unwrap(),
-                token: base.join("/token").unwrap(),
-            },
-            reqwest::Client::new(),
-        )
     }
 
     #[test]

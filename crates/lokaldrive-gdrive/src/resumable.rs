@@ -128,15 +128,12 @@ impl DriveClient {
         let (session, offset) = match resumed {
             None => {
                 let url = self.open_session(fields, metadata, method, url).await?;
-                let opened = Instant::now();
-                (
-                    OpenSession {
-                        opened,
-                        snapshot,
-                        url,
-                    },
-                    0,
-                )
+                let session = OpenSession {
+                    opened: Instant::now(),
+                    snapshot,
+                    url,
+                };
+                (session, 0)
             }
             Some(resumed) => resumed,
         };
@@ -209,14 +206,11 @@ impl DriveClient {
                 Method::PUT,
                 session.clone(),
             )
-            .await;
-        let response = match response {
-            Err(error) => match error.local_read() {
-                None => return Err(error.into()),
-                Some(local) => return Err(io(&local.0, source)),
-            },
-            Ok(response) => response,
-        };
+            .await
+            .map_err(|error| match error.local_read() {
+                None => error.into(),
+                Some(local) => io(&local.0, source),
+            })?;
         progress(response).await
     }
 
@@ -331,19 +325,13 @@ fn received_bytes(range: Option<&str>) -> Result<u64, RemoteError> {
         None => return Ok(0),
         Some(range) => range,
     };
-    let count = match range.strip_prefix("bytes=0-") {
-        None => None,
-        Some(last) => last
-            .parse::<u64>()
-            .ok()
-            .and_then(|last| last.checked_add(1)),
-    };
-    match count {
-        None => Err(RemoteError::permanent(format!(
-            "upload session: unexpected range {range:?}"
-        ))),
-        Some(count) => Ok(count),
-    }
+    range
+        .strip_prefix("bytes=0-")
+        .and_then(|last| last.parse::<u64>().ok())
+        .and_then(|last| last.checked_add(1))
+        .ok_or_else(|| {
+            RemoteError::permanent(format!("upload session: unexpected range {range:?}"))
+        })
 }
 
 #[cfg(test)]
