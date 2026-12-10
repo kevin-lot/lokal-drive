@@ -10,13 +10,12 @@ declare -A fedora_image=(
   [45]=registry.fedoraproject.org/fedora:45@sha256:e61010c2e5b14f0805903f20f7f91d336c1a9fd9ecd064b9bc0821a4f2e968e3 # 2026-12-03
 )
 
-# podman if it is installed, else docker. `command -v` has no long form.
-# Do not use `command -v podman docker | head`. If head stops before the second line, the pipe
-# fails with SIGPIPE.
+# podman, else docker. `command -v` has no long form. Not `command -v podman docker | head`:
+# when head stops first, SIGPIPE makes the pipe fail.
 engine=$(command -v podman || command -v docker || true)
 
 # Builds packaging/container/<name>.containerfile with NAME=value arguments, and prints its tag.
-# The tag has a hash of the files and the arguments: the image is built again only after a change.
+# The tag has a hash of the files and the arguments: only a change builds the image again.
 build_image() {
   local name=$1
   shift

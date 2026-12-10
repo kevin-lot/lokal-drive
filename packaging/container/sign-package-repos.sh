@@ -35,8 +35,9 @@ for rpm in "$out"/*.rpm; do
     echo "No .fc<release> in the name of $rpm" >&2
     exit 1
   fi
-  mkdir --parents "$site/rpm/${BASH_REMATCH[1]}"
-  cp "$rpm" "$site/rpm/${BASH_REMATCH[1]}/"
+  dir=$site/rpm/${BASH_REMATCH[1]}
+  mkdir --parents "$dir"
+  cp "$rpm" "$dir/"
 done
 for release in "$site"/rpm/*; do
   # Sign each RPM, then the index. rpmsign warns that there is no terminal: hide only this
@@ -77,4 +78,4 @@ REPO
   printf 'Types: deb\nURIs: %s/deb/\nSuites: ./\nSigned-By:\n' "$URL"
   sed 's/^$/./; s/^/ /' lokaldrive.asc
 } >lokaldrive.sources
-sed "s#@REF@#$REF#g" /packaging/github-pages/index.html >"$site/index.html"
+sed "s#@REF@#$REF#g" /packaging/github-pages/index.html >index.html
