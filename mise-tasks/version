@@ -33,17 +33,15 @@ uncommitted_changes() {
 }
 
 main() {
-  local changes commit commits release tag version=0.0.0
+  local changes commits range=HEAD release=1 tag version=0.0.0
   tag=$(last_release_tag)
-  commits=$(git rev-list --count HEAD)
   if [[ -n "$tag" ]]; then
+    range="$tag..HEAD"
     version=${tag#v}
-    commits=$(git rev-list --count "$tag..HEAD")
   fi
-  commit=$(git rev-parse --short HEAD)
-  release=1
+  commits=$(git rev-list --count "$range")
   if [[ -z "$tag" ]] || ((commits > 0)); then
-    release="1.$commits.g$commit"
+    release="1.$commits.g$(git rev-parse --short HEAD)"
   fi
   changes=$(uncommitted_changes)
   # One number, starting with the year: never a leading zero (valid for SemVer too).
