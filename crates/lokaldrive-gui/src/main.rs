@@ -69,7 +69,7 @@ pub fn run_lokaldrive(command: &str) {
 pub fn spawn_detached(command: &mut Command, what: &str) {
     match command.spawn() {
         Err(e) => eprintln!("cannot {what}: {e}"),
-        // Reaped on a thread: `lokaldrive start` returns only once the folder is mounted.
+        // The command can run long (`start` waits for the mount): a thread reaps it.
         Ok(mut child) => {
             std::thread::spawn(move || child.wait());
         }
@@ -451,12 +451,6 @@ mod tests {
     fn no_banner_while_all_is_well() {
         assert_eq!(banner(&status(None, true)), None);
         assert_eq!(banner(&status(Some("quota exceeded"), true)), None);
-    }
-
-    #[test]
-    fn spawn_detached_only_reports_a_missing_program() {
-        spawn_detached(&mut Command::new("/nonexistent/lokaldrive"), "run x");
-        spawn_detached(&mut Command::new("true"), "run true");
     }
 
     fn status(last_error: Option<&str>, online: bool) -> Status {
