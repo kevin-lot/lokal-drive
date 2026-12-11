@@ -1,3 +1,0 @@
-[submodule "tools/hardening"]
-	path = tools/hardening
-	url = https://github.com/kevin-lot/hardening.git

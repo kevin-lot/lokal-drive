@@ -5,7 +5,6 @@
 
 env:
   # Install only the files of mise.lock, with their checksums, in each step of jdx/mise-action.
-  # mise.lock also has the tools of the Hardening tasks: mise lock reads the includes of mise.toml.
   MISE_LOCKED: "1"
 
 name: Package
