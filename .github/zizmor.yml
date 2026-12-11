@@ -1,4 +1,4 @@
-# zizmor (mise run hardening:check): the exceptions of Lokal Drive. Hardening adds its own rules.
+# zizmor: the exceptions of Lokal Drive.
 rules:
   # gh aw generates the .lock.yml file: it installs Claude Code with npm at a fixed version
   # (NPM_CONFIG_MIN_RELEASE_AGE: a release is at least 3 days old), outside a lockfile.

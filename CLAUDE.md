@@ -22,8 +22,6 @@ from tracked files.
 - Only `mise-tasks/version` calculates the version. The packages use it, and
   `crates/lokaldrive/build.rs` uses it for builds from source (`lokaldrive-gui` too).
 - Before a commit, make sure that `mise run check` passes.
-- `mise run check` runs `mise run hardening:check`, from the submodule `tools/hardening`. After
-  a clone, run `git submodule update --init`.
 - When you change the FUSE layer or the mount, make sure that `mise run test-fuse` passes.
 - Run `mise run test-install` only in a container or in the CI.
 - `mise run audit` (RustSec, then OSV) is the `audit` job of the CI, apart from `check`. It

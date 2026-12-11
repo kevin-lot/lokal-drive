@@ -69,9 +69,6 @@ steps:
     run: |
       sudo apt-get --quiet=2 update
       sudo apt-get --quiet=2 install --yes libadwaita-1-dev libgtk-4-dev
-  # The rules of Hardening (tools/hardening), for `mise run check`. mise lock also reads its tasks.
-  - name: Hardening
-    run: git submodule update --depth=1 --init
   - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
 timeout-minutes: 60
 tools:
@@ -79,7 +76,6 @@ tools:
   bash:
     - "cargo check:*"
     - "cargo update:*"
-    - "git submodule update --depth=1 --init"
     - "mise install"
     - "mise latest:*"
     - "mise lock --platform linux-x64"
@@ -101,9 +97,6 @@ its parts one at a time.
    - If there is one, run `git checkout deps/github-agentic-workflow`, then
      `git merge origin/main`. You add your commits to this pull request.
    - If there is none, run `git checkout -B deps/github-agentic-workflow origin/main`.
-   - Then run `git submodule update --depth=1 --init`: the branch can pin another commit of
-     Hardening (`tools/hardening`), the rules of `mise run check`. Never change
-     `tools/hardening` yourself: only the merge of main moves it.
 2. For each tool in the [tools] of mise.toml, run `mise latest <tool>`. If this version is newer
    than the version in mise.toml, change it there (for rust, also `rust-version` in Cargo.toml:
    major.minor only). Run `mise lock --platform linux-x64` (the checksums of mise.lock), then
