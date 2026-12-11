@@ -98,7 +98,7 @@ install_packages() {
 # shellcheck disable=SC2329 # called through check
 libraries_found() {
   local program=$1
-  ! ldd "$program" | grep --quiet "not found"
+  ! grep --quiet "not found" <<<"$(ldd "$program")"
 }
 
 # Prints the repository file <name> of packaging/repo, with file:// addresses to this folder.
