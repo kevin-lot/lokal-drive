@@ -124,16 +124,16 @@ pub async fn list(client: &DriveClient) -> Result<Vec<TrashedItem>> {
         items.extend(
             page.files
                 .into_iter()
-                .filter(|error| return error.explicitly_trashed)
-                .map(|error| {
+                .filter(|file| return file.explicitly_trashed)
+                .map(|file| {
                     return TrashedItem {
-                        folder: error.mime_type == FOLDER_MIME,
-                        id: error.id,
-                        modified_time: error.modified_time,
-                        name: error.name,
-                        owned: error.owned_by_me,
-                        size: error.size.map(|size| return size.0),
-                        trashed_time: error.trashed_time,
+                        folder: file.mime_type == FOLDER_MIME,
+                        id: file.id,
+                        modified_time: file.modified_time,
+                        name: file.name,
+                        owned: file.owned_by_me,
+                        size: file.size.map(|size| return size.0),
+                        trashed_time: file.trashed_time,
                     };
                 }),
         );
