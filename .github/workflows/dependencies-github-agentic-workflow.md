@@ -70,6 +70,9 @@ steps:
       sudo apt-get --quiet=2 update
       sudo apt-get --quiet=2 install --yes libadwaita-1-dev libgtk-4-dev
   - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+  # The coding rules, in a file that the agent reads.
+  - name: Coding rules
+    run: mise run prompt apply-guidelines --output /tmp/gh-aw/agent/apply-guidelines.md
 timeout-minutes: 60
 tools:
   # Claude Code's syntax; gh-aw adds the git commands that a pull request needs.
@@ -81,6 +84,7 @@ tools:
     - "mise lock --platform linux-x64"
     - "mise run audit"
     - "mise run check"
+    - "mise run hardening:check-code"
   edit:
 ---
 
@@ -97,6 +101,10 @@ its parts one at a time.
    - If there is one, run `git checkout deps/github-agentic-workflow`, then
      `git merge origin/main`. You add your commits to this pull request.
    - If there is none, run `git checkout -B deps/github-agentic-workflow origin/main`.
+
+   Before you change code, read `/tmp/gh-aw/agent/apply-guidelines.md`, the coding rules, and
+   follow them. The task `hardening:fix-code` does not run here: fix each finding of
+   `mise run check` yourself.
 2. For each tool in the [tools] of mise.toml, run `mise latest <tool>`. If this version is newer
    than the version in mise.toml, change it there (for rust, also `rust-version` in Cargo.toml:
    major.minor only). Run `mise lock --platform linux-x64` (the checksums of mise.lock), then

@@ -8,7 +8,7 @@
 ```bash
 mise install            # Rust, actionlint, cargo-audit, osv-scanner, shellcheck, shfmt, zizmor
 mise run audit          # the RustSec and OSV advisories of the crates in Cargo.lock
-mise run check          # workflows, shell, format, clippy, tests
+mise run check          # workflows, shell, format, coding rules, clippy, tests
 mise run install        # install the last packages and restart the service (sudo)
 mise run package rpm    # or deb: the packages, built in a container (packaging/out)
 mise run test-fuse      # real FUSE mounts and the full daemon (needs fuse3, dbus)

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Format, lint (clippy, workflows, shell) and test everything, the extension too; the CI runs the same"
+#MISE description="Format, coding rules, lint (clippy, workflows, shell) and test everything, the extension too; the CI runs the same"
 set -o errexit -o nounset -o pipefail
 
 # The workflows and the shell of their steps (.github/actionlint.yaml leaves out the files that
@@ -12,6 +12,7 @@ shfmt --diff mise-tasks/* packaging/container/*.sh
 # The tests of check-tag (the Rust tests cover mise-tasks/version).
 bash mise-tasks/check-tag.test
 cargo fmt --all --check
+mise run hardening:check-code
 cargo clippy --all-targets --locked -- --deny warnings
 cargo test --locked --workspace
 # The Nautilus/Nemo extension, with a fake file manager and D-Bus (no other dependency).

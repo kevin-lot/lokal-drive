@@ -1,60 +1,44 @@
-[package]
-name = "lokaldrive"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-description = "On-demand Google Drive client: see everything, keep what you choose"
-rust-version.workspace = true
-
-[lints]
-workspace = true
-
 [dependencies]
 anyhow = "1"
-clap = { version = "4", features = ["derive", "env"] }
+clap = { features = ["derive", "env"], version = "4" }
 fuser = "0.19"
-futures-util = { version = "0.3", default-features = false }
+futures-util = { default-features = false, version = "0.3" }
 jiff = "1"
-ksni = { version = "0.3", default-features = false, features = ["tokio"] }
+ksni = { default-features = false, features = ["tokio"], version = "0.3" }
 lokaldrive-core = { path = "../lokaldrive-core" }
 lokaldrive-fs = { path = "../lokaldrive-fs" }
 lokaldrive-gdrive = { path = "../lokaldrive-gdrive" }
 rpassword = "7"
 sd-notify = "0.5"
-serde = { version = "1", features = ["derive"] }
+serde = { features = ["derive"], version = "1" }
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "signal", "sync"] }
+tokio = { features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"], version = "1" }
 toml = "1"
 toml_edit = "0.25.21"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber = { features = ["env-filter"], version = "0.3" }
 url = "2"
-zbus = { version = "6", default-features = false, features = ["tokio", "proxy", "service"] }
+zbus = { default-features = false, features = ["proxy", "service", "tokio"], version = "6" }
 
 [dev-dependencies]
-lokaldrive-core = { path = "../lokaldrive-core", features = ["testing"] }
+lokaldrive-core = { features = ["testing"], path = "../lokaldrive-core" }
 serde_json = "1"
 tempfile = "3"
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tokio = { features = ["macros", "rt-multi-thread"], version = "1" }
 wiremock = "0.6"
 
+[lints]
+workspace = true
+
+[package]
+description = "On-demand Google Drive client: see everything, keep what you choose"
+edition.workspace = true
+license.workspace = true
+name = "lokaldrive"
+rust-version.workspace = true
+version.workspace = true
 
 [package.metadata.deb]
-name = "lokaldrive"
-maintainer = "Lokal Drive <mail+lokaldrive@kevinlot.me>"
-copyright = "Lokal Drive contributors"
-license-file = ["../../LICENSE", "0"]
-section = "net"
-priority = "optional"
-depends = "fuse3, $auto"
-recommends = "xdg-utils"
-# Debian has no reverse dependency like RPM's Supplements: the integrations are suggested,
-# and `lokaldrive install` tells which one to add when a file manager is present.
-suggests = "lokaldrive-nautilus, lokaldrive-nemo"
-extended-description = """\
-Lokal Drive mounts the whole of My Drive as a folder. Contents are downloaded when \
-opened; pinned folders always stay on this device and work offline. Local changes are \
-sent back to Drive, with conflict copies instead of overwrites. Not affiliated with Google."""
 assets = [
     ["target/release/lokaldrive", "usr/bin/", "755"],
     # Built beforehand by `cargo build --release -p lokaldrive-gui` (mise run package).
@@ -74,22 +58,37 @@ assets = [
     ["../../doc/manual.md", "usr/share/doc/lokaldrive/doc/", "644"],
     ["../../doc/security-audit.md", "usr/share/doc/lokaldrive/doc/", "644"],
 ]
+copyright = "Lokal Drive contributors"
+depends = "fuse3, $auto"
+extended-description = """\
+Lokal Drive mounts the whole of My Drive as a folder. Contents are downloaded when \
+opened; pinned folders always stay on this device and work offline. Local changes are \
+sent back to Drive, with conflict copies instead of overwrites. Not affiliated with Google."""
+license-file = ["../../LICENSE", "0"]
+maintainer = "Lokal Drive <mail+lokaldrive@kevinlot.me>"
+name = "lokaldrive"
+priority = "optional"
+recommends = "xdg-utils"
+section = "net"
+# Debian has no reverse dependency like RPM's Supplements: the integrations are suggested,
+# and `lokaldrive install` tells which one to add when a file manager is present.
+suggests = "lokaldrive-nautilus, lokaldrive-nemo"
 
 # `@VERSION@`: this build's version, put in by `mise run package deb` (cargo-deb cannot).
 [package.metadata.deb.variants.nautilus]
-name = "lokaldrive-nautilus"
+assets = [["integrations/filemanager.py", "usr/share/nautilus-python/extensions/lokaldrive.py", "644"]]
 depends = "lokaldrive (= @VERSION@), python3-nautilus"
 enhances = "nautilus"
+extended-description = "Context menu and Availability column for the Lokal Drive folder in Nautilus."
+name = "lokaldrive-nautilus"
 recommends = ""
 suggests = ""
-extended-description = "Context menu and Availability column for the Lokal Drive folder in Nautilus."
-assets = [["integrations/filemanager.py", "usr/share/nautilus-python/extensions/lokaldrive.py", "644"]]
 
 [package.metadata.deb.variants.nemo]
-name = "lokaldrive-nemo"
+assets = [["integrations/filemanager.py", "usr/share/nemo-python/extensions/lokaldrive.py", "644"]]
 depends = "lokaldrive (= @VERSION@), nemo-python"
 enhances = "nemo"
+extended-description = "Context menu and Availability column for the Lokal Drive folder in Nemo."
+name = "lokaldrive-nemo"
 recommends = ""
 suggests = ""
-extended-description = "Context menu and Availability column for the Lokal Drive folder in Nemo."
-assets = [["integrations/filemanager.py", "usr/share/nemo-python/extensions/lokaldrive.py", "644"]]
