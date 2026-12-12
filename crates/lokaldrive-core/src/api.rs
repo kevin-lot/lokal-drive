@@ -1,6 +1,7 @@
 //! What the sync engine needs from Google Drive, independent of HTTP.
 
 use std::future::Future;
+use std::io;
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -11,7 +12,7 @@ pub const SHORTCUT_MIME: &str = "application/vnd.google-apps.shortcut";
 const GOOGLE_APPS_PREFIX: &str = "application/vnd.google-apps.";
 
 /// Receives downloaded bytes in order.
-pub type Sink<'a> = &'a mut (dyn FnMut(&[u8]) -> std::io::Result<()> + Send);
+pub type Sink<'sink> = &'sink mut (dyn FnMut(&[u8]) -> io::Result<()> + Send);
 
 #[derive(Debug, Clone, Default)]
 pub struct ChangesPage {
@@ -33,31 +34,31 @@ pub enum NodeKind {
 }
 
 impl NodeKind {
-    pub(crate) fn from_db(value: i64) -> Self {
+    pub(crate) const fn from_db(value: i64) -> Self {
         match value {
-            0 => Self::Directory,
-            2 => Self::GoogleDoc,
-            3 => Self::Shortcut,
-            _ => Self::File,
+            0 => return Self::Directory,
+            2 => return Self::GoogleDoc,
+            3 => return Self::Shortcut,
+            _ => return Self::File,
         }
     }
 
     #[must_use]
     pub fn from_mime(mime_type: &str) -> Self {
         match mime_type {
-            FOLDER_MIME => Self::Directory,
-            SHORTCUT_MIME => Self::Shortcut,
-            m if m.starts_with(GOOGLE_APPS_PREFIX) => Self::GoogleDoc,
-            _ => Self::File,
+            FOLDER_MIME => return Self::Directory,
+            SHORTCUT_MIME => return Self::Shortcut,
+            mime if mime.starts_with(GOOGLE_APPS_PREFIX) => return Self::GoogleDoc,
+            _ => return Self::File,
         }
     }
 
-    pub(crate) fn to_db(self) -> i64 {
+    pub(crate) const fn to_db(self) -> i64 {
         match self {
-            Self::Directory => 0,
-            Self::File => 1,
-            Self::GoogleDoc => 2,
-            Self::Shortcut => 3,
+            Self::Directory => return 0,
+            Self::File => return 1,
+            Self::GoogleDoc => return 2,
+            Self::Shortcut => return 3,
         }
     }
 }
@@ -167,28 +168,37 @@ pub struct RemoteError {
 
 impl RemoteError {
     /// The request got no answer from Drive.
-    pub fn no_answer(message: impl Into<String>) -> Self {
-        Self {
+    pub fn no_answer<T>(message: T) -> Self
+    where
+        T: Into<String>,
+    {
+        return Self {
             message: message.into(),
             no_answer: true,
             transient: true,
-        }
+        };
     }
 
-    pub fn permanent(message: impl Into<String>) -> Self {
-        Self {
+    pub fn permanent<T>(message: T) -> Self
+    where
+        T: Into<String>,
+    {
+        return Self {
             message: message.into(),
             no_answer: false,
             transient: false,
-        }
+        };
     }
 
-    pub fn transient(message: impl Into<String>) -> Self {
-        Self {
+    pub fn transient<T>(message: T) -> Self
+    where
+        T: Into<String>,
+    {
+        return Self {
             message: message.into(),
             no_answer: false,
             transient: true,
-        }
+        };
     }
 }
 
@@ -210,44 +220,45 @@ pub struct RemoteItem {
 }
 
 impl RemoteItem {
-    /// Identifies a content version, as [`crate::Node::content_key`] does.
+    /// Identifies a content version, as [`crate::store::Node::content_key`] does.
     pub(crate) fn content_key(&self) -> Option<String> {
-        content_key(self.md5.as_deref(), self.version)
+        return content_key(self.md5.as_deref(), self.version);
     }
 
     #[must_use]
     pub fn kind(&self) -> NodeKind {
-        NodeKind::from_mime(&self.mime_type)
+        return NodeKind::from_mime(&self.mime_type);
     }
 }
 
 /// Identifies a content version: the md5 when Drive provides one, else the version.
 pub(crate) fn content_key(md5: Option<&str>, version: Option<i64>) -> Option<String> {
-    md5.map(str::to_owned)
-        .or_else(|| version.map(|v| format!("v{v}")))
+    return md5
+        .map(str::to_owned)
+        .or_else(|| return version.map(|number| format!("v{number}")));
 }
 
 /// Content of the link file exposing a Google Docs item.
 #[must_use]
 pub fn google_doc_content(file_id: &str) -> Vec<u8> {
-    format!(
+    return format!(
         "{{\"url\": \"https://drive.google.com/open?id={file_id}\", \"doc_id\": \"{file_id}\"}}\n"
     )
-    .into_bytes()
+    .into_bytes();
 }
 
 /// Extension of the link file exposing a Google Docs item.
 #[must_use]
 pub fn google_doc_extension(mime_type: &str) -> &'static str {
     match mime_type.strip_prefix(GOOGLE_APPS_PREFIX) {
-        Some("document") => ".gdoc",
-        Some("spreadsheet") => ".gsheet",
-        Some("presentation") => ".gslides",
-        Some("drawing") => ".gdraw",
-        Some("form") => ".gform",
-        Some("jam") => ".gjam",
-        Some("map") => ".gmap",
-        Some("site") => ".gsite",
-        _ => ".glink",
+        Some("document") => return ".gdoc",
+        Some("spreadsheet") => return ".gsheet",
+        Some("presentation") => return ".gslides",
+        Some("drawing") => return ".gdraw",
+        Some("form") => return ".gform",
+        Some("jam") => return ".gjam",
+        Some("map") => return ".gmap",
+        Some("site") => return ".gsite",
+        _ => return ".glink",
     }
 }

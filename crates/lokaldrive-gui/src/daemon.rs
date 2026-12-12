@@ -11,6 +11,8 @@ use gtk::{gio, glib};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::console::log;
+
 const BUS_NAME: &str = "org.lokaldrive.Daemon";
 const DBUS: &str = "org.freedesktop.DBus";
 const INTERFACE: &str = "org.lokaldrive.Daemon1";
@@ -57,7 +59,7 @@ const UNIT_PATH: &str = "/org/freedesktop/systemd1/unit/lokaldrive_2eservice";
 
 /// What needs the user: shown on top of the status page, and counted on its tab.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Attention {
+pub(crate) struct Attention {
     pub conflicts: Vec<String>,
     pub deletions_paused: Option<usize>,
     pub pin_failures: Vec<(String, String)>,
@@ -67,62 +69,66 @@ pub struct Attention {
 impl Attention {
     /// Number of things to look at.
     #[must_use]
-    pub fn count(&self) -> usize {
-        self.conflicts.len()
-            + usize::from(self.deletions_paused.is_some())
-            + self.pin_failures.len()
-            + self.upload_failures.len()
+    pub(crate) fn count(&self) -> usize {
+        return self
+            .conflicts
+            .len()
+            .saturating_add(usize::from(self.deletions_paused.is_some()))
+            .saturating_add(self.pin_failures.len())
+            .saturating_add(self.upload_failures.len());
     }
 }
 
 #[derive(Clone)]
-pub struct Daemon {
+pub(crate) struct Daemon {
     bus: gio::DBusConnection,
 }
 
 impl Daemon {
     /// Sends the deletions held back by the safety limit to the Drive trash: `count`, the
     /// number shown. More deletions that came since stay paused.
-    pub async fn confirm_deletions(&self, count: usize) -> Result<(), String> {
+    pub(crate) async fn confirm_deletions(&self, count: usize) -> Result<(), String> {
         let count = u64::try_from(count).unwrap_or(u64::MAX);
-        self.call(
-            "ConfirmDeletions",
-            Some(&(count,).to_variant()),
-            None,
-            10_000,
-        )
-        .await
-        .map(drop)
-    }
-
-    pub async fn connect() -> Result<Self, glib::Error> {
-        Ok(Self {
-            bus: gio::bus_get_future(gio::BusType::Session).await?,
-        })
-    }
-
-    /// Irreversible: confirmed by the user first.
-    pub async fn delete_forever(&self, ids: Vec<String>) -> Result<(), String> {
-        self.call("DeleteForever", Some(&(ids,).to_variant()), None, 60_000)
+        return self
+            .call(
+                "ConfirmDeletions",
+                Some(&(count,).to_variant()),
+                None,
+                10_000,
+            )
             .await
-            .map(drop)
+            .map(drop);
+    }
+
+    pub(crate) async fn connect() -> Result<Self, glib::Error> {
+        return gio::bus_get_future(gio::BusType::Session)
+            .await
+            .map(|bus| return Self { bus });
     }
 
     /// Irreversible: confirmed by the user first.
-    pub async fn empty_trash(&self) -> Result<(), String> {
-        self.call("EmptyTrash", None, None, 120_000).await.map(drop)
+    pub(crate) async fn delete_forever(&self, ids: Vec<String>) -> Result<(), String> {
+        return self
+            .call("DeleteForever", Some(&(ids,).to_variant()), None, 60_000)
+            .await
+            .map(drop);
+    }
+
+    /// Irreversible: confirmed by the user first.
+    pub(crate) async fn empty_trash(&self) -> Result<(), String> {
+        return self.call("EmptyTrash", None, None, 120_000).await.map(drop);
     }
 
     /// Follows the daemon from now on. Subscribe first, then read the state: no change is lost.
     #[must_use]
-    pub fn events(&self) -> Events {
+    pub(crate) fn events(&self) -> Events {
         let (sender, receiver) = mpsc::unbounded();
         let subscriptions = SIGNALS
             .iter()
             .map(|signal| {
                 let sender = sender.clone();
                 let read = signal.read;
-                self.bus.subscribe_to_signal(
+                return self.bus.subscribe_to_signal(
                     Some(signal.sender),
                     Some(signal.interface),
                     Some(signal.member),
@@ -132,21 +138,21 @@ impl Daemon {
                     move |emitted| {
                         if let Some(event) = read(emitted.parameters) {
                             // A closed receiver also drops this subscription.
-                            let _ = sender.unbounded_send(event);
+                            sender.unbounded_send(event).unwrap_or_default();
                         }
                     },
-                )
+                );
             })
             .collect();
-        Events {
+        return Events {
             _subscriptions: subscriptions,
             receiver,
-        }
+        };
     }
 
     /// Asks systemd to send (`true`) or to stop the changes of its units. It sends them only to
     /// subscribers.
-    pub async fn follow_service(&self, follow: bool) {
+    pub(crate) async fn follow_service(&self, follow: bool) {
         let method = if follow { "Subscribe" } else { "Unsubscribe" };
         let answer = self
             .bus
@@ -162,49 +168,58 @@ impl Daemon {
             )
             .await;
         // Without systemd, nothing tells the failures of a start.
-        if let Err(e) = answer {
-            eprintln!("systemd {method}: {}", readable(e.message()));
+        if let Err(error) = answer {
+            log(&format!("systemd {method}: {}", readable(error.message())));
         }
     }
 
-    pub async fn restore(&self, ids: Vec<String>) -> Result<(), String> {
-        self.call("Restore", Some(&(ids,).to_variant()), None, 60_000)
+    pub(crate) async fn restore(&self, ids: Vec<String>) -> Result<(), String> {
+        return self
+            .call("Restore", Some(&(ids,).to_variant()), None, 60_000)
             .await
-            .map(drop)
+            .map(drop);
     }
 
     /// Checks or unchecks "Always keep on this device".
-    pub async fn set_kept(&self, kept: bool, paths: Vec<String>) -> Result<(), String> {
+    pub(crate) async fn set_kept(&self, kept: bool, paths: Vec<String>) -> Result<(), String> {
         let parameters = (paths, kept).to_variant();
-        self.call("SetKept", Some(&parameters), None, 60_000)
+        return self
+            .call("SetKept", Some(&parameters), None, 60_000)
             .await
-            .map(drop)
+            .map(drop);
     }
 
     /// Saves and applies `prefs`; tells whether a restart is needed for the rest.
-    pub async fn set_settings(&self, prefs: &Prefs) -> Result<bool, String> {
-        let json = serde_json::to_string(prefs).map_err(|e| e.to_string())?;
-        let reply = self
+    pub(crate) async fn set_settings(&self, prefs: &Prefs) -> Result<bool, String> {
+        let json = match serde_json::to_string(prefs).map_err(|error| return error.to_string()) {
+            Err(error) => return Err(error),
+            Ok(json) => json,
+        };
+        let reply = match self
             .call(
                 "SetSettings",
                 Some(&(json,).to_variant()),
                 Some(&<(bool,)>::static_variant_type()),
                 60_000,
             )
-            .await?;
-        let (restart,) = reply
+            .await
+        {
+            Err(error) => return Err(error),
+            Ok(reply) => reply,
+        };
+        return reply
             .get::<(bool,)>()
-            .ok_or_else(|| UNEXPECTED_REPLY.to_owned())?;
-        Ok(restart)
+            .map(|(restart,)| return restart)
+            .ok_or_else(|| return UNEXPECTED_REPLY.to_owned());
     }
 
-    pub async fn settings(&self) -> Result<Prefs, String> {
-        self.call_json("Settings", 10_000).await
+    pub(crate) async fn settings(&self) -> Result<Prefs, String> {
+        return self.call_json("Settings", 10_000).await;
     }
 
     /// Fails when the daemon is not running, or does not answer within 10 s.
-    pub async fn status(&self) -> Result<Status, StatusError> {
-        let reply = self
+    pub(crate) async fn status(&self) -> Result<Status, StatusError> {
+        let reply = match self
             .call_raw(
                 "Status",
                 None,
@@ -212,12 +227,16 @@ impl Daemon {
                 10_000,
             )
             .await
-            .map_err(|e| StatusError::from_call(&e))?;
-        from_json(&reply).map_err(StatusError::Stopped)
+            .map_err(|error| return StatusError::from_call(&error))
+        {
+            Err(error) => return Err(error),
+            Ok(reply) => reply,
+        };
+        return from_json(&reply).map_err(StatusError::Stopped);
     }
 
-    pub async fn trash(&self) -> Result<Vec<TrashItem>, String> {
-        self.call_json("Trash", 60_000).await
+    pub(crate) async fn trash(&self) -> Result<Vec<TrashItem>, String> {
+        return self.call_json("Trash", 60_000).await;
     }
 
     async fn call(
@@ -227,26 +246,30 @@ impl Daemon {
         reply_type: Option<&glib::VariantTy>,
         timeout_ms: i32,
     ) -> Result<glib::Variant, String> {
-        self.call_raw(method, parameters, reply_type, timeout_ms)
+        return self
+            .call_raw(method, parameters, reply_type, timeout_ms)
             .await
-            .map_err(|e| readable(e.message()).to_owned())
+            .map_err(|error| return readable(error.message()).to_owned());
     }
 
     /// Calls `method`, whose reply is one JSON string.
-    async fn call_json<T: DeserializeOwned>(
-        &self,
-        method: &str,
-        timeout_ms: i32,
-    ) -> Result<T, String> {
-        let reply = self
+    async fn call_json<T>(&self, method: &str, timeout_ms: i32) -> Result<T, String>
+    where
+        T: DeserializeOwned,
+    {
+        let reply = match self
             .call(
                 method,
                 None,
                 Some(&<(String,)>::static_variant_type()),
                 timeout_ms,
             )
-            .await?;
-        from_json(&reply)
+            .await
+        {
+            Err(error) => return Err(error),
+            Ok(reply) => reply,
+        };
+        return from_json(&reply);
     }
 
     async fn call_raw(
@@ -256,7 +279,8 @@ impl Daemon {
         reply_type: Option<&glib::VariantTy>,
         timeout_ms: i32,
     ) -> Result<glib::Variant, glib::Error> {
-        self.bus
+        return self
+            .bus
             .call_future(
                 Some(BUS_NAME),
                 OBJECT_PATH,
@@ -267,13 +291,13 @@ impl Daemon {
                 gio::DBusCallFlags::NONE,
                 timeout_ms,
             )
-            .await
+            .await;
     }
 }
 
 /// A change that the window follows.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Event {
+pub(crate) enum Event {
     /// systemd gave up on the service, or waits to restart it after a failure.
     Failed,
     /// The daemon came on the bus (`true`) or left it (`false`).
@@ -285,27 +309,27 @@ pub enum Event {
 }
 
 /// The changes, in the order of the bus. The subscriptions stop when this is dropped.
-pub struct Events {
+pub(crate) struct Events {
     _subscriptions: Vec<gio::SignalSubscription>,
     receiver: mpsc::UnboundedReceiver<Event>,
 }
 
 impl Events {
     /// Forgets the changes received so far.
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         while self.receiver.try_recv().is_ok() {}
     }
 
     /// The next change. `None` if the connection to the bus closed.
-    pub async fn next(&mut self) -> Option<Event> {
-        self.receiver.next().await
+    pub(crate) async fn next(&mut self) -> Option<Event> {
+        return self.receiver.next().await;
     }
 }
 
 /// The preferences, as the daemon's `Settings` gives them. Sizes in bytes (decimal units in
 /// `config.toml`), the interval in seconds.
 #[derive(Debug, Default, Clone, Deserialize, PartialEq, Eq, Serialize)]
-pub struct Prefs {
+pub(crate) struct Prefs {
     pub cache_max_bytes: u64,
     pub max_delete: u64,
     pub mount_point: String,
@@ -320,7 +344,7 @@ pub struct Prefs {
 /// The part of the daemon's `Status` the window shows. Unknown fields are ignored.
 #[derive(Debug, Default, Clone, Deserialize, PartialEq, Eq)]
 #[serde(default)]
-pub struct Status {
+pub(crate) struct Status {
     pub cache_max_bytes: u64,
     /// Conflict copies created recently (names).
     pub conflicts: Vec<String>,
@@ -353,40 +377,46 @@ pub struct Status {
 
 impl Status {
     #[must_use]
-    pub fn attention(&self) -> Attention {
-        Attention {
+    pub(crate) fn attention(&self) -> Attention {
+        return Attention {
             conflicts: self.conflicts.clone(),
             deletions_paused: self.deletions_paused,
             pin_failures: self.pin_failures.clone(),
             upload_failures: self.upload_failures.clone(),
-        }
+        };
     }
 
     /// Google revoked the login (7 days in Testing mode).
     #[must_use]
-    pub fn login_expired(&self) -> bool {
-        self.last_error
+    pub(crate) fn login_expired(&self) -> bool {
+        return self
+            .last_error
             .as_deref()
-            .is_some_and(|e| e.contains("invalid_grant"))
+            .is_some_and(|error| return error.contains("invalid_grant"));
     }
 
     #[must_use]
-    pub fn pending(&self) -> u64 {
-        self.pending_uploads + self.pending_renames + self.pending_deletions + self.pending_folders
+    pub(crate) const fn pending(&self) -> u64 {
+        return self
+            .pending_uploads
+            .saturating_add(self.pending_renames)
+            .saturating_add(self.pending_deletions)
+            .saturating_add(self.pending_folders);
     }
 
     /// The daemon is mounted but waits for the session's keyring to read the login.
     #[must_use]
-    pub fn waiting_for_keyring(&self) -> bool {
-        self.last_error
+    pub(crate) fn waiting_for_keyring(&self) -> bool {
+        return self
+            .last_error
             .as_deref()
-            .is_some_and(|e| e.contains("waiting for the session's keyring"))
+            .is_some_and(|error| return error.contains("waiting for the session's keyring"));
     }
 }
 
 /// Why the daemon's status is missing.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StatusError {
+pub(crate) enum StatusError {
     /// Running but silent: suspended, or too busy to answer.
     NotResponding,
     /// Not on the bus, or the reply made no sense.
@@ -398,13 +428,13 @@ impl StatusError {
         if error.matches(gio::IOErrorEnum::TimedOut) {
             return Self::NotResponding;
         }
-        Self::Stopped(readable(error.message()).to_owned())
+        return Self::Stopped(readable(error.message()).to_owned());
     }
 }
 
 /// An item of the Drive trash, as the daemon's `Trash` gives it.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-pub struct TrashItem {
+pub(crate) struct TrashItem {
     pub folder: bool,
     pub id: String,
     /// RFC 3339.
@@ -429,54 +459,67 @@ struct Signal {
 }
 
 /// The value of a reply or of a signal that holds one JSON string.
-fn from_json<T: DeserializeOwned>(parameters: &glib::Variant) -> Result<T, String> {
-    let (json,) = parameters
-        .get::<(String,)>()
-        .ok_or_else(|| UNEXPECTED_REPLY.to_owned())?;
-    serde_json::from_str(&json).map_err(|e| e.to_string())
+fn from_json<T>(parameters: &glib::Variant) -> Result<T, String>
+where
+    T: DeserializeOwned,
+{
+    let (json,) = match parameters.get::<(String,)>() {
+        None => return Err(UNEXPECTED_REPLY.to_owned()),
+        Some(value) => value,
+    };
+    return serde_json::from_str(&json).map_err(|error| return error.to_string());
 }
 
 /// `NameOwnerChanged(name, old owner, new owner)`: an empty owner means that the daemon left.
 fn owner_changed(parameters: &glib::Variant) -> Option<Event> {
-    let (_, _, owner) = parameters.get::<(String, String, String)>()?;
-    Some(Event::Running(!owner.is_empty()))
+    let (_, _, owner) = match parameters.get::<(String, String, String)>() {
+        None => return None,
+        Some(value) => value,
+    };
+    return Some(Event::Running(!owner.is_empty()));
 }
 
 /// Drops the `GDBus.Error:org.freedesktop.DBus.Error.Failed: ` prefix of remote errors.
 fn readable(message: &str) -> &str {
-    message
+    return message
         .strip_prefix("GDBus.Error:")
-        .and_then(|rest| rest.split_once(": "))
-        .map_or(message, |(_, text)| text)
+        .and_then(|rest| return rest.split_once(": "))
+        .map_or(message, |(_, text)| return text);
 }
 
 /// `StatesChanged(paths)`.
 fn states_changed(parameters: &glib::Variant) -> Option<Event> {
-    let (paths,) = parameters.get::<(Vec<String>,)>()?;
-    Some(Event::States(
+    let (paths,) = match parameters.get::<(Vec<String>,)>() {
+        None => return None,
+        Some(value) => value,
+    };
+    return Some(Event::States(
         paths.into_iter().map(PathBuf::from).collect(),
-    ))
+    ));
 }
 
 /// `StatusChanged(status)`, as JSON.
 fn status_changed(parameters: &glib::Variant) -> Option<Event> {
-    from_json(parameters)
+    return from_json(parameters)
         .ok()
-        .map(|status| Event::Status(Box::new(status)))
+        .map(|status| return Event::Status(Box::new(status)));
 }
 
 /// `PropertiesChanged` of the unit: only a failure is an event.
 fn unit_changed(parameters: &glib::Variant) -> Option<Event> {
     let (_, changed, _) =
-        parameters.get::<(String, HashMap<String, glib::Variant>, Vec<String>)>()?;
+        match parameters.get::<(String, HashMap<String, glib::Variant>, Vec<String>)>() {
+            None => return None,
+            Some(value) => value,
+        };
     let text = |name: &str| changed.get(name).and_then(glib::Variant::get::<String>);
-    unit_failed(text("ActiveState").as_deref(), text("SubState").as_deref())
-        .then_some(Event::Failed)
+    return unit_failed(text("ActiveState").as_deref(), text("SubState").as_deref())
+        .then_some(Event::Failed);
 }
 
 /// Whether systemd gave up on the service, or waits to restart it after a failure.
 fn unit_failed(active: Option<&str>, sub: Option<&str>) -> bool {
-    active == Some("failed") || sub == Some("auto-restart")
+    return active == Some("failed") || sub == Some("auto-restart");
 }
 
 #[cfg(test)]
@@ -490,14 +533,14 @@ mod tests {
                 ("ActiveState".to_owned(), active.to_variant()),
                 ("SubState".to_owned(), sub.to_variant()),
             ]);
-            unit_changed(
+            return unit_changed(
                 &(
                     "org.freedesktop.systemd1.Unit",
                     changed,
                     Vec::<String>::new(),
                 )
                     .to_variant(),
-            )
+            );
         };
         assert_eq!(unit("failed", "failed"), Some(Event::Failed));
         assert_eq!(unit("activating", "auto-restart"), Some(Event::Failed));
@@ -543,7 +586,7 @@ mod tests {
             from_json::<Prefs>(&(true,).to_variant()),
             Err(UNEXPECTED_REPLY.to_owned())
         );
-        assert!(from_json::<Prefs>(&("not json",).to_variant()).is_err());
+        from_json::<Prefs>(&("not json",).to_variant()).unwrap_err();
     }
 
     #[test]
@@ -557,7 +600,7 @@ mod tests {
 
     #[test]
     fn signals_of_the_daemon_and_of_the_bus_become_events() {
-        let owner = |new: &str| owner_changed(&(BUS_NAME, ":1.1", new).to_variant());
+        let owner = |new: &str| return owner_changed(&(BUS_NAME, ":1.1", new).to_variant());
         assert_eq!(owner(":1.2"), Some(Event::Running(true)));
         assert_eq!(owner(""), Some(Event::Running(false)));
         let paths = vec!["/home/u/Drive/a.txt".to_owned()];
@@ -588,7 +631,7 @@ mod tests {
 
     #[test]
     fn the_daemon_says_when_it_waits_for_the_keyring() {
-        // The daemon's message (`lokaldrive_gdrive::Error::NotYetAvailable`).
+        // The daemon's message (`lokaldrive_gdrive::DriveError::NotYetAvailable`).
         let status = Status {
             last_error: Some("waiting for the session's keyring".into()),
             ..Status::default()

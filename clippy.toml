@@ -1,3 +1,5 @@
-# Tests may panic: `expect()` or `unwrap()` there is how a test fails.
+# A test fails with a panic.
 allow-expect-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-panic-in-tests = true
 allow-unwrap-in-tests = true

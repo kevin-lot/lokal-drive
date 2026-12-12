@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 
-pub struct Sidebar {
+pub(crate) struct Sidebar {
     list: gtk::ListBox,
     /// Page name, its row's badge, and its title, in display order.
     pages: RefCell<Vec<(String, gtk::Label, String)>>,
@@ -13,7 +13,7 @@ pub struct Sidebar {
 
 impl Sidebar {
     /// Adds a row for the page `name`; the first one added is selected.
-    pub fn add(&self, icon: &str, name: &str, title: &str) {
+    pub(crate) fn add(&self, icon: &str, name: &str, title: &str) {
         let badge = gtk::Label::builder()
             .css_classes(["dim-label", "numeric"])
             .visible(false)
@@ -40,7 +40,7 @@ impl Sidebar {
     }
 
     /// A list that shows `stack`'s page when its row is selected, and its title in `title`.
-    pub fn new(stack: &adw::ViewStack, title: &adw::WindowTitle) -> Rc<Self> {
+    pub(crate) fn new(stack: &adw::ViewStack, title: &adw::WindowTitle) -> Rc<Self> {
         let list = gtk::ListBox::builder()
             .css_classes(["navigation-sidebar"])
             .selection_mode(gtk::SelectionMode::Single)
@@ -53,28 +53,28 @@ impl Sidebar {
         let stack = stack.clone();
         let title = title.clone();
         this.list.connect_row_selected(move |_, row| {
-            let (this, row) = match (weak.upgrade(), row) {
-                (Some(this), Some(row)) => (this, row),
+            let (sidebar, row) = match (weak.upgrade(), row) {
+                (Some(sidebar), Some(row)) => (sidebar, row),
                 _ => return,
             };
             let index = usize::try_from(row.index()).unwrap_or(0);
-            if let Some((name, _, page_title)) = this.pages.borrow().get(index) {
+            if let Some((name, _, page_title)) = sidebar.pages.borrow().get(index) {
                 stack.set_visible_child_name(name);
                 title.set_title(page_title);
             }
         });
-        this
+        return this;
     }
 
     /// Shows `count` next to the page `name`, or nothing for zero.
-    pub fn set_badge(&self, count: usize, name: &str) {
-        if let Some((_, badge, _)) = self.pages.borrow().iter().find(|(n, ..)| n == name) {
+    pub(crate) fn set_badge(&self, count: usize, name: &str) {
+        if let Some((_, badge, _)) = self.pages.borrow().iter().find(|(n, ..)| return n == name) {
             badge.set_label(&count.to_string());
             badge.set_visible(count > 0);
         }
     }
 
-    pub fn widget(&self) -> &gtk::ListBox {
-        &self.list
+    pub(crate) const fn widget(&self) -> &gtk::ListBox {
+        return &self.list;
     }
 }

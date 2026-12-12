@@ -1,12 +1,17 @@
 use std::time::SystemTime;
+use std::{fs, thread};
 
 use futures_util::FutureExt as _;
+use tokio::runtime::Handle;
+use tokio::time;
+use tokio::time::Instant;
 
 use super::*;
-use crate::remote::NodeKind;
-use crate::store::{Inode, ROOT_INODE};
-use crate::sync::{initial_sync, poll_changes};
-use crate::testing::{FakeDrive, ROOT_ID};
+use crate::api::NodeKind;
+use crate::connectivity::after;
+use crate::store::{Inode, Node, PendingStats, ROOT_INODE, StateError};
+use crate::sync::{self, initial_load, poll_changes};
+use crate::testing::{self, FakeDrive, ROOT_ID};
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -33,21 +38,44 @@ impl Fixture {
             .create_local(kind, name, parent)
             .unwrap();
         if kind == NodeKind::File {
-            std::fs::write(self.downloads.blob_path(node.inode), b"").unwrap();
+            fs::write(self.downloads.blob_path(node.inode), b"").unwrap();
         }
-        node.inode
+        return node.inode;
+    }
+
+    fn find(&self, path: &[&str]) -> Option<Node> {
+        return self.store.lock().unwrap().resolve(path).unwrap();
     }
 
     fn inode(&self, path: &[&str]) -> Inode {
-        self.node(path).inode
+        return self.node(path).inode;
+    }
+
+    /// What Nautilus and Nemo do on "Move to Trash": a `.Trash-1000/files` folder at the root
+    /// of the filesystem, then a rename into it.
+    fn move_to_trash(&self, path: &[&str]) -> Result<(), StateError> {
+        // Bound first: the store lock must be released before `create` takes it.
+        let existing = self.find(&[".Trash-1000", "files"]);
+        let files = existing.map_or_else(
+            || {
+                let trash = self.create(NodeKind::Directory, ".Trash-1000", ROOT_INODE);
+                return self.create(NodeKind::Directory, "files", trash);
+            },
+            |node| return node.inode,
+        );
+        let node = self.node(path);
+        let name = node.local_name.unwrap_or(node.name);
+        return locked(&self.store, |store| {
+            return store.rename_local(node.inode, &name, files);
+        });
     }
 
     fn node(&self, path: &[&str]) -> Node {
-        self.store.lock().unwrap().resolve(path).unwrap().unwrap()
+        return self.find(path).unwrap();
     }
 
-    fn pending(&self) -> crate::store::PendingStats {
-        self.store.lock().unwrap().pending_stats().unwrap()
+    fn pending(&self) -> PendingStats {
+        return self.store.lock().unwrap().pending_stats().unwrap();
     }
 
     async fn poll(&self) {
@@ -55,104 +83,96 @@ impl Fixture {
     }
 
     fn remote_names(&self, parent: &str) -> Vec<String> {
-        self.drive
+        return self
+            .drive
             .children(parent)
             .into_iter()
-            .map(|i| i.name)
-            .collect()
+            .map(|i| return i.name)
+            .collect();
     }
 
     /// What the filesystem does on a write.
     fn write(&self, data: &[u8], inode: Inode) {
-        std::fs::write(self.downloads.blob_path(inode), data).unwrap();
+        fs::write(self.downloads.blob_path(inode), data).unwrap();
         self.store
             .lock()
             .unwrap()
-            .local_write(inode, SystemTime::now(), data.len() as u64)
+            .local_write(inode, SystemTime::now(), u64::try_from(data.len()).unwrap())
             .unwrap();
-    }
-}
-
-impl Fixture {
-    /// What Nautilus and Nemo do on "Move to Trash": a `.Trash-1000/files` folder at the root
-    /// of the filesystem, then a rename into it.
-    fn move_to_trash(&self, path: &[&str]) -> Result<(), crate::store::StoreError> {
-        // Bound first: the store lock must be released before `create` takes it.
-        let existing = self
-            .store
-            .lock()
-            .unwrap()
-            .resolve(&[".Trash-1000", "files"])
-            .unwrap();
-        let files = existing.map_or_else(
-            || {
-                let trash = self.create(NodeKind::Directory, ".Trash-1000", ROOT_INODE);
-                self.create(NodeKind::Directory, "files", trash)
-            },
-            |node| node.inode,
-        );
-        let node = self.node(path);
-        let name = node.local_name.unwrap();
-        self.store
-            .lock()
-            .unwrap()
-            .rename_local(node.inode, &name, files)
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_confirmation_covers_only_the_deletions_it_counted() {
-    let f = fixture().await;
-    let docs = f.inode(&["Documents"]);
+    let fixture = fixture().await;
+    let docs = fixture.inode(&["Documents"]);
     let names = ["w", "x", "y", "z"];
     for name in names {
-        let inode = f.create(NodeKind::File, name, docs);
-        f.write(name.as_bytes(), inode);
+        let inode = fixture.create(NodeKind::File, name, docs);
+        fixture.write(name.as_bytes(), inode);
     }
-    f.uploader.pass().await;
-    let nodes: Vec<_> = names.iter().map(|n| f.node(&["Documents", n])).collect();
-    let delete = |node: &crate::store::Node| {
-        f.store.lock().unwrap().delete_local(node.inode).unwrap();
+    fixture.uploader.pass().await;
+    let nodes: Vec<_> = names
+        .iter()
+        .map(|n| return fixture.node(&["Documents", n]))
+        .collect();
+    let delete = |node: &Node| {
+        fixture
+            .store
+            .lock()
+            .unwrap()
+            .delete_local(node.inode)
+            .unwrap();
     };
     nodes[1..].iter().for_each(delete);
-    f.uploader.pass().await;
-    assert_eq!(f.uploader.report().deletions_paused, Some(3));
+    fixture.uploader.pass().await;
+    assert_eq!(fixture.uploader.report().deletions_paused, Some(3));
 
     // The user confirms the 3 deletions shown; one more comes before the next pass.
-    f.uploader.confirm_deletions(3);
+    fixture.uploader.confirm_deletions(3);
     delete(&nodes[0]);
-    f.uploader.pass().await;
-    assert_eq!(f.uploader.report().deletions_paused, Some(4));
+    fixture.uploader.pass().await;
+    assert_eq!(fixture.uploader.report().deletions_paused, Some(4));
     assert!(
         nodes
             .iter()
-            .all(|n| !f.drive.item(&n.file_id).unwrap().trashed),
+            .all(|n| return !fixture.drive.item(&n.file_id).unwrap().trashed),
         "nothing trashed yet"
     );
 
-    f.uploader.confirm_deletions(4);
-    f.uploader.pass().await;
-    assert_eq!(f.uploader.report().deletions_paused, None);
+    fixture.uploader.confirm_deletions(4);
+    fixture.uploader.pass().await;
+    assert_eq!(fixture.uploader.report().deletions_paused, None);
     assert!(
         nodes
             .iter()
-            .all(|n| f.drive.item(&n.file_id).unwrap().trashed)
+            .all(|n| return fixture.drive.item(&n.file_id).unwrap().trashed)
     );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_deleted_item_is_not_resurrected_before_the_trash_is_sent() {
-    let f = fixture().await;
-    let a = f.node(&["Documents", "a.txt"]);
-    f.store.lock().unwrap().delete_local(a.inode).unwrap();
-    f.drive.rename(&a.file_id, "renamed remotely.txt");
-    f.poll().await;
-    crate::sync::full_resync(&*f.drive, &f.store).await.unwrap();
+    let fixture = fixture().await;
+    let file_a = fixture.node(&["Documents", "a.txt"]);
+    fixture
+        .store
+        .lock()
+        .unwrap()
+        .delete_local(file_a.inode)
+        .unwrap();
+    fixture
+        .drive
+        .rename(&file_a.file_id, "renamed remotely.txt");
+    fixture.poll().await;
+    sync::full_resync(&*fixture.drive, &fixture.store)
+        .await
+        .unwrap();
     assert!(
-        f.store
+        fixture
+            .store
             .lock()
             .unwrap()
-            .get_by_file_id(&a.file_id)
+            .get_by_file_id(&file_a.file_id)
             .unwrap()
             .is_none()
     );
@@ -160,177 +180,215 @@ async fn a_deleted_item_is_not_resurrected_before_the_trash_is_sent() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_folder_moved_to_the_desktop_trash_counts_as_one_deletion() {
-    let f = fixture().await;
-    let docs = f.inode(&["Documents"]);
-    let project = f.create(NodeKind::Directory, "Projet", docs);
+    let fixture = fixture().await;
+    let docs = fixture.inode(&["Documents"]);
+    let project = fixture.create(NodeKind::Directory, "Projet", docs);
     for name in ["x", "y", "z"] {
-        let inode = f.create(NodeKind::File, name, project);
-        f.write(name.as_bytes(), inode);
+        let inode = fixture.create(NodeKind::File, name, project);
+        fixture.write(name.as_bytes(), inode);
     }
-    f.uploader.pass().await;
-    let project_id = f.node(&["Documents", "Projet"]).file_id;
+    fixture.uploader.pass().await;
+    let project_id = fixture.node(&["Documents", "Projet"]).file_id;
 
-    f.move_to_trash(&["Documents", "Projet"]).unwrap();
-    f.uploader.pass().await;
+    fixture.move_to_trash(&["Documents", "Projet"]).unwrap();
+    fixture.uploader.pass().await;
     // Below the limit of 2: Drive trashes the folder with its content.
-    assert_eq!(f.uploader.report().deletions_paused, None);
-    assert!(f.drive.item(&project_id).unwrap().trashed);
-    let inside = f.node(&[".Trash-1000", "files", "Projet", "x"]);
-    assert!(inside.ignored && inside.local_only);
+    assert_eq!(fixture.uploader.report().deletions_paused, None);
+    assert!(fixture.drive.item(&project_id).unwrap().trashed);
+    let inside = fixture.node(&[".Trash-1000", "files", "Projet", "x"]);
+    assert!(inside.ignored && inside.edits.local_only);
     // New items in the desktop trash (its .trashinfo files) stay local too.
-    let info = f.create(NodeKind::Directory, "info", f.inode(&[".Trash-1000"]));
-    let note = f.create(NodeKind::File, "Projet.trashinfo", info);
-    f.write(b"[Trash Info]", note);
-    f.uploader.pass().await;
-    assert_eq!(f.pending(), crate::store::PendingStats::default());
+    let info = fixture.create(NodeKind::Directory, "info", fixture.inode(&[".Trash-1000"]));
+    let note = fixture.create(NodeKind::File, "Projet.trashinfo", info);
+    fixture.write(b"[Trash Info]", note);
+    fixture.uploader.pass().await;
+    assert_eq!(fixture.pending(), PendingStats::default());
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_higher_deletion_limit_applies_at_once() {
-    let f = fixture().await;
-    let docs = f.inode(&["Documents"]);
+    let fixture = fixture().await;
+    let docs = fixture.inode(&["Documents"]);
     for name in ["x", "y", "z"] {
-        let inode = f.create(NodeKind::File, name, docs);
-        f.write(name.as_bytes(), inode);
+        let inode = fixture.create(NodeKind::File, name, docs);
+        fixture.write(name.as_bytes(), inode);
     }
-    f.uploader.pass().await;
+    fixture.uploader.pass().await;
     for name in ["x", "y", "z"] {
-        let node = f.node(&["Documents", name]);
-        f.store.lock().unwrap().delete_local(node.inode).unwrap();
+        let node = fixture.node(&["Documents", name]);
+        fixture
+            .store
+            .lock()
+            .unwrap()
+            .delete_local(node.inode)
+            .unwrap();
     }
-    f.uploader.pass().await;
-    assert_eq!(f.uploader.report().deletions_paused, Some(3), "limit of 2");
-    f.uploader.set_max_delete(10);
-    f.uploader.pass().await;
-    assert_eq!(f.uploader.report().deletions_paused, None);
-    assert_eq!(f.pending().deletions, 0);
+    fixture.uploader.pass().await;
+    assert_eq!(
+        fixture.uploader.report().deletions_paused,
+        Some(3),
+        "limit of 2"
+    );
+    fixture.uploader.set_max_delete(10);
+    fixture.uploader.pass().await;
+    assert_eq!(fixture.uploader.report().deletions_paused, None);
+    assert_eq!(fixture.pending().deletions, 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pending_local_rename_wins_over_a_remote_one() {
-    let f = fixture().await;
-    let a = f.node(&["Documents", "a.txt"]);
-    f.store
+    let fixture = fixture().await;
+    let file_a = fixture.node(&["Documents", "a.txt"]);
+    fixture
+        .store
         .lock()
         .unwrap()
-        .rename_local(a.inode, "local.txt", a.parent_inode.unwrap())
+        .rename_local(file_a.inode, "local.txt", file_a.parent_inode.unwrap())
         .unwrap();
-    f.drive.rename(&a.file_id, "remote.txt");
-    f.poll().await;
-    assert_eq!(f.node(&["Documents", "local.txt"]).inode, a.inode);
-    f.uploader.pass().await;
-    assert_eq!(f.drive.item(&a.file_id).unwrap().name, "local.txt");
+    fixture.drive.rename(&file_a.file_id, "remote.txt");
+    fixture.poll().await;
+    assert_eq!(
+        fixture.node(&["Documents", "local.txt"]).inode,
+        file_a.inode
+    );
+    fixture.uploader.pass().await;
+    assert_eq!(
+        fixture.drive.item(&file_a.file_id).unwrap().name,
+        "local.txt"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sent_deletion_wakes_the_events_task() {
-    let f = fixture().await;
-    let docs = f.inode(&["Documents"]);
-    let inode = f.create(NodeKind::File, "gone.txt", docs);
-    f.write(b"gone", inode);
-    f.uploader.pass().await;
-    f.store.lock().unwrap().delete_local(inode).unwrap();
-    let woken = || f.changed.notified().now_or_never().is_some();
-    let _ = woken();
+    let fixture = fixture().await;
+    let docs = fixture.inode(&["Documents"]);
+    let inode = fixture.create(NodeKind::File, "gone.txt", docs);
+    fixture.write(b"gone", inode);
+    fixture.uploader.pass().await;
+    fixture.store.lock().unwrap().delete_local(inode).unwrap();
+    let woken = || return fixture.changed.notified().now_or_never().is_some();
+    // The creation of the fixture can wake it already.
+    let _woken: bool = woken();
 
-    f.uploader.pass().await;
-    assert_eq!(f.pending().deletions, 0);
+    fixture.uploader.pass().await;
+    assert_eq!(fixture.pending().deletions, 0);
     assert!(woken(), "the count of pending deletions changed");
-    f.uploader.pass().await;
+    fixture.uploader.pass().await;
     assert!(!woken(), "nothing sent: nothing new to show");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_atomic_save_from_a_drive_file_trashes_the_source() {
-    let f = fixture().await;
-    f.cache(&["Documents", "a.txt"]).await;
-    let docs = f.inode(&["Documents"]);
-    let a = f.node(&["Documents", "a.txt"]);
-    let source = f.create(NodeKind::File, "b.txt", docs);
-    f.write(b"new content", source);
-    f.uploader.pass().await;
-    let b = f.node(&["Documents", "b.txt"]);
-    f.store
+    let fixture = fixture().await;
+    fixture.cache(&["Documents", "a.txt"]).await;
+    let docs = fixture.inode(&["Documents"]);
+    let file_a = fixture.node(&["Documents", "a.txt"]);
+    let source = fixture.create(NodeKind::File, "b.txt", docs);
+    fixture.write(b"new content", source);
+    fixture.uploader.pass().await;
+    let file_b = fixture.node(&["Documents", "b.txt"]);
+    fixture
+        .store
         .lock()
         .unwrap()
-        .replace_content(b.inode, a.inode)
+        .replace_content(file_b.inode, file_a.inode)
         .unwrap();
 
-    f.uploader.pass().await;
-    assert_eq!(f.drive.content(&a.file_id).unwrap(), b"new content");
+    fixture.uploader.pass().await;
+    assert_eq!(
+        fixture.drive.content(&file_a.file_id).unwrap(),
+        b"new content"
+    );
     assert!(
-        f.drive.item(&b.file_id).unwrap().trashed,
+        fixture.drive.item(&file_b.file_id).unwrap().trashed,
         "the source goes to the Drive trash"
     );
-    assert_eq!(f.remote_names(&f.docs_id), ["a.txt"]);
+    assert_eq!(fixture.remote_names(&fixture.docs_id), ["a.txt"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn atomic_saves_update_the_original_file() {
-    let f = fixture().await;
-    f.cache(&["Documents", "a.txt"]).await;
-    let docs = f.inode(&["Documents"]);
-    let a = f.node(&["Documents", "a.txt"]);
+    let fixture = fixture().await;
+    fixture.cache(&["Documents", "a.txt"]).await;
+    let docs = fixture.inode(&["Documents"]);
+    let file_a = fixture.node(&["Documents", "a.txt"]);
     // Editor: write a temporary file, then rename it over the original.
-    let temp = f.create(NodeKind::File, ".a.txt.tmp123", docs);
-    f.write(b"saved atomically", temp);
-    f.store
+    let temp = fixture.create(NodeKind::File, ".a.txt.tmp123", docs);
+    fixture.write(b"saved atomically", temp);
+    fixture
+        .store
         .lock()
         .unwrap()
-        .replace_content(temp, a.inode)
+        .replace_content(temp, file_a.inode)
         .unwrap();
-    let saved = f.node(&["Documents", "a.txt"]);
+    let saved = fixture.node(&["Documents", "a.txt"]);
     assert_eq!(
         saved.inode, temp,
         "the name now designates the temporary file's inode"
     );
-    assert_eq!(saved.file_id, a.file_id, "with the original Drive identity");
-
-    f.uploader.pass().await;
-    assert_eq!(f.drive.content(&a.file_id).unwrap(), b"saved atomically");
     assert_eq!(
-        f.drive.writes(),
-        [format!("update:{}", a.file_id)],
+        saved.file_id, file_a.file_id,
+        "with the original Drive identity"
+    );
+
+    fixture.uploader.pass().await;
+    assert_eq!(
+        fixture.drive.content(&file_a.file_id).unwrap(),
+        b"saved atomically"
+    );
+    assert_eq!(
+        fixture.drive.writes(),
+        [format!("update:{}", file_a.file_id)],
         "no temporary file on Drive"
     );
-    assert_eq!(f.remote_names(&f.docs_id), ["a.txt"]);
+    assert_eq!(fixture.remote_names(&fixture.docs_id), ["a.txt"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn deletions_go_to_the_trash_and_mass_deletions_wait_for_confirmation() {
-    let f = fixture().await;
-    let docs = f.inode(&["Documents"]);
+    let fixture = fixture().await;
+    let docs = fixture.inode(&["Documents"]);
     let mut ids = Vec::new();
     for name in ["x", "y", "z"] {
-        let inode = f.create(NodeKind::File, name, docs);
-        f.write(name.as_bytes(), inode);
+        let inode = fixture.create(NodeKind::File, name, docs);
+        fixture.write(name.as_bytes(), inode);
     }
-    f.uploader.pass().await;
+    fixture.uploader.pass().await;
     for name in ["x", "y", "z"] {
-        let node = f.node(&["Documents", name]);
+        let node = fixture.node(&["Documents", name]);
         ids.push(node.file_id);
-        f.store.lock().unwrap().delete_local(node.inode).unwrap();
+        fixture
+            .store
+            .lock()
+            .unwrap()
+            .delete_local(node.inode)
+            .unwrap();
     }
-    f.uploader.pass().await;
-    assert_eq!(f.uploader.report().deletions_paused, Some(3));
+    fixture.uploader.pass().await;
+    assert_eq!(fixture.uploader.report().deletions_paused, Some(3));
     assert!(
-        ids.iter().all(|id| !f.drive.item(id).unwrap().trashed),
+        ids.iter()
+            .all(|id| return !fixture.drive.item(id).unwrap().trashed),
         "nothing trashed yet"
     );
 
-    f.uploader.confirm_deletions(3);
-    f.uploader.pass().await;
-    assert_eq!(f.uploader.report().deletions_paused, None);
+    fixture.uploader.confirm_deletions(3);
+    fixture.uploader.pass().await;
+    assert_eq!(fixture.uploader.report().deletions_paused, None);
     assert!(
-        ids.iter().all(|id| f.drive.item(id).unwrap().trashed),
+        ids.iter()
+            .all(|id| return fixture.drive.item(id).unwrap().trashed),
         "in the Drive trash"
     );
-    assert_eq!(f.pending().deletions, 0);
+    assert_eq!(fixture.pending().deletions, 0);
     // Not resurrected by the change log or a full resync.
-    f.poll().await;
-    crate::sync::full_resync(&*f.drive, &f.store).await.unwrap();
+    fixture.poll().await;
+    sync::full_resync(&*fixture.drive, &fixture.store)
+        .await
+        .unwrap();
     assert!(
-        f.store
+        fixture
+            .store
             .lock()
             .unwrap()
             .resolve(&["Documents", "x"])
@@ -341,113 +399,126 @@ async fn deletions_go_to_the_trash_and_mass_deletions_wait_for_confirmation() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn editor_temporary_files_never_reach_drive() {
-    let f = fixture().await;
-    let docs = f.inode(&["Documents"]);
+    let fixture = fixture().await;
+    let docs = fixture.inode(&["Documents"]);
     for name in [".~lock.a.odt#", "a.txt~", ".a.txt.swp", "4913"] {
-        let inode = f.create(NodeKind::File, name, docs);
-        f.write(b"temp", inode);
+        let inode = fixture.create(NodeKind::File, name, docs);
+        fixture.write(b"temp", inode);
     }
-    f.uploader.pass().await;
-    assert_eq!(f.drive.writes(), Vec::<String>::new());
-    assert_eq!(f.pending(), crate::store::PendingStats::default());
+    fixture.uploader.pass().await;
+    assert_eq!(fixture.drive.writes(), Vec::<String>::new());
+    assert_eq!(fixture.pending(), PendingStats::default());
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn edits_on_both_sides_produce_a_conflict_copy() {
-    let f = fixture().await;
-    f.cache(&["Documents", "a.txt"]).await;
-    let a = f.node(&["Documents", "a.txt"]);
-    f.write(b"local edit", a.inode);
-    f.drive.update_content(b"remote edit", &a.file_id);
-    f.poll().await;
+    let fixture = fixture().await;
+    fixture.cache(&["Documents", "a.txt"]).await;
+    let file_a = fixture.node(&["Documents", "a.txt"]);
+    fixture.write(b"local edit", file_a.inode);
+    fixture
+        .drive
+        .update_content(b"remote edit", &file_a.file_id);
+    fixture.poll().await;
     // The pending local content is still what the filesystem shows.
-    assert_eq!(f.node(&["Documents", "a.txt"]).size, 10);
+    assert_eq!(fixture.node(&["Documents", "a.txt"]).size, 10);
 
-    let outcome = f.uploader.pass().await;
-    let report = f.uploader.report();
+    let outcome = fixture.uploader.pass().await;
+    let report = fixture.uploader.report();
     assert_eq!(report.conflicts.len(), 1);
     let copy_name = &report.conflicts[0];
     // `a (conflict laptop 2026-12-03 14h05).txt`: the local date and time.
     let date = copy_name
         .strip_prefix("a (conflict laptop ")
-        .and_then(|rest| rest.strip_suffix(").txt"))
+        .and_then(|rest| return rest.strip_suffix(").txt"))
         .unwrap_or_default();
     let shape: String = date
         .chars()
-        .map(|c| match c {
-            '0'..='9' => '9',
-            other => other,
+        .map(|character| match character {
+            '0'..='9' => return '9',
+            other => return other,
         })
         .collect();
     assert_eq!(shape, "9999-99-99 99h99", "{copy_name}");
     assert_ne!(outcome.invalidations, []);
 
     // The original keeps the remote edit, the copy holds the local one: nothing lost.
-    assert_eq!(f.drive.content(&a.file_id).unwrap(), b"remote edit");
-    let copy = f.node(&["Documents", copy_name]);
-    assert_eq!(copy.inode, a.inode, "the local file keeps its inode");
-    assert_eq!(f.drive.content(&copy.file_id).unwrap(), b"local edit");
-    let original = f.node(&["Documents", "a.txt"]);
-    assert_eq!(original.file_id, a.file_id);
-    assert_ne!(original.inode, a.inode);
+    assert_eq!(
+        fixture.drive.content(&file_a.file_id).unwrap(),
+        b"remote edit"
+    );
+    let copy = fixture.node(&["Documents", copy_name]);
+    assert_eq!(copy.inode, file_a.inode, "the local file keeps its inode");
+    assert_eq!(fixture.drive.content(&copy.file_id).unwrap(), b"local edit");
+    let original = fixture.node(&["Documents", "a.txt"]);
+    assert_eq!(original.file_id, file_a.file_id);
+    assert_ne!(original.inode, file_a.inode);
     assert_eq!(original.size, 11);
-    let mut names = f.remote_names(&f.docs_id);
+    let mut names = fixture.remote_names(&fixture.docs_id);
     names.sort();
     assert_eq!(names.len(), 2);
 }
 
 /// Waits until `check` holds, for 5 s at most.
-async fn eventually(check: impl Fn() -> bool) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+async fn eventually<F>(check: F)
+where
+    F: Fn() -> bool,
+{
+    let deadline = after(Duration::from_secs(5));
     while !check() {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "still not true after 5 s"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert!(Instant::now() < deadline, "still not true after 5 s");
+        time::sleep(Duration::from_millis(10)).await;
     }
+    return;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn files_being_written_wait_for_the_idle_delay() {
-    let mut f = fixture().await;
-    f.uploader.config.idle = Duration::from_secs(3600);
-    let docs = f.inode(&["Documents"]);
-    let new = f.create(NodeKind::File, "busy.txt", docs);
-    f.write(b"still typing", new);
-    f.uploader.pass().await;
-    assert_eq!(f.pending().uploads, 1, "written just now: not uploaded yet");
+    let mut fixture = fixture().await;
+    fixture.uploader.config.idle = Duration::from_secs(3600);
+    let docs = fixture.inode(&["Documents"]);
+    let new = fixture.create(NodeKind::File, "busy.txt", docs);
+    fixture.write(b"still typing", new);
+    fixture.uploader.pass().await;
+    assert_eq!(
+        fixture.pending().uploads,
+        1,
+        "written just now: not uploaded yet"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn files_deleted_remotely_with_local_edits_are_kept() {
-    let f = fixture().await;
-    f.cache(&["Documents", "a.txt"]).await;
-    let a = f.node(&["Documents", "a.txt"]);
-    f.write(b"precious", a.inode);
-    f.drive.delete(&a.file_id);
-    f.poll().await;
-    let kept = f.node(&["Documents", "a.txt"]);
-    assert!(kept.local_only, "kept locally, to be uploaded as new");
+    let fixture = fixture().await;
+    fixture.cache(&["Documents", "a.txt"]).await;
+    let file_a = fixture.node(&["Documents", "a.txt"]);
+    fixture.write(b"precious", file_a.inode);
+    fixture.drive.delete(&file_a.file_id);
+    fixture.poll().await;
+    let kept = fixture.node(&["Documents", "a.txt"]);
+    assert!(kept.edits.local_only, "kept locally, to be uploaded as new");
 
-    f.uploader.pass().await;
-    let uploaded = f.node(&["Documents", "a.txt"]);
-    assert!(!uploaded.local_only);
-    assert_ne!(uploaded.file_id, a.file_id);
-    assert_eq!(f.drive.content(&uploaded.file_id).unwrap(), b"precious");
+    fixture.uploader.pass().await;
+    let uploaded = fixture.node(&["Documents", "a.txt"]);
+    assert!(!uploaded.edits.local_only);
+    assert_ne!(uploaded.file_id, file_a.file_id);
+    assert_eq!(
+        fixture.drive.content(&uploaded.file_id).unwrap(),
+        b"precious"
+    );
 }
 
 async fn fixture() -> Fixture {
     let drive = Arc::new(FakeDrive::default());
-    let docs_id = drive.create_folder("Documents", ROOT_ID);
+    let docs_id = drive.add_folder("Documents", ROOT_ID);
     drive.create_file(b"v1", "a.txt", &docs_id);
     let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
-    initial_sync(&*drive, &store).await.unwrap();
+    initial_load(&*drive, &store).await.unwrap();
     let dir = tempfile::tempdir().unwrap();
     let downloads = Arc::new(
         Downloads::new(
             dir.path().to_path_buf(),
-            tokio::runtime::Handle::current(),
+            Handle::current(),
             1 << 20,
             Arc::clone(&drive),
             Arc::clone(&store),
@@ -466,7 +537,7 @@ async fn fixture() -> Fixture {
         Arc::clone(&drive),
         Arc::clone(&store),
     );
-    Fixture {
+    return Fixture {
         _dir: dir,
         changed,
         docs_id,
@@ -474,179 +545,203 @@ async fn fixture() -> Fixture {
         drive,
         store,
         uploader,
-    }
+    };
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn folders_deleted_remotely_with_local_work_are_recreated() {
-    let f = fixture().await;
-    let docs = f.inode(&["Documents"]);
-    let new = f.create(NodeKind::File, "new.txt", docs);
-    f.write(b"draft", new);
-    f.drive.delete(&f.docs_id);
-    f.poll().await;
-    assert!(f.node(&["Documents"]).local_only);
+    let fixture = fixture().await;
+    let docs = fixture.inode(&["Documents"]);
+    let new = fixture.create(NodeKind::File, "new.txt", docs);
+    fixture.write(b"draft", new);
+    fixture.drive.delete(&fixture.docs_id);
+    fixture.poll().await;
+    assert!(fixture.node(&["Documents"]).edits.local_only);
 
-    f.uploader.pass().await;
-    let docs_node = f.node(&["Documents"]);
-    assert_ne!(docs_node.file_id, f.docs_id);
-    assert_eq!(f.remote_names(&docs_node.file_id), ["new.txt"]);
+    fixture.uploader.pass().await;
+    let docs_node = fixture.node(&["Documents"]);
+    assert_ne!(docs_node.file_id, fixture.docs_id);
+    assert_eq!(fixture.remote_names(&docs_node.file_id), ["new.txt"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn local_edits_become_new_revisions() {
-    let f = fixture().await;
-    f.cache(&["Documents", "a.txt"]).await;
-    let a = f.node(&["Documents", "a.txt"]);
-    f.write(b"v2 local", a.inode);
-    f.uploader.pass().await;
-    assert_eq!(f.drive.content(&a.file_id).unwrap(), b"v2 local");
-    assert_eq!(f.drive.writes(), [format!("update:{}", a.file_id)]);
+    let fixture = fixture().await;
+    fixture.cache(&["Documents", "a.txt"]).await;
+    let file_a = fixture.node(&["Documents", "a.txt"]);
+    fixture.write(b"v2 local", file_a.inode);
+    fixture.uploader.pass().await;
+    assert_eq!(fixture.drive.content(&file_a.file_id).unwrap(), b"v2 local");
     assert_eq!(
-        f.node(&["Documents", "a.txt"]).file_id,
-        a.file_id,
+        fixture.drive.writes(),
+        [format!("update:{}", file_a.file_id)]
+    );
+    assert_eq!(
+        fixture.node(&["Documents", "a.txt"]).file_id,
+        file_a.file_id,
         "same Drive file"
     );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn new_folders_and_files_are_created_parents_first() {
-    let f = fixture().await;
-    let docs = f.inode(&["Documents"]);
-    let project = f.create(NodeKind::Directory, "Projet", docs);
-    let sub = f.create(NodeKind::Directory, "Sub", project);
-    let note = f.create(NodeKind::File, "note.txt", sub);
-    f.write(b"hello", note);
-    assert_eq!(f.pending().folders, 2);
+    let fixture = fixture().await;
+    let docs = fixture.inode(&["Documents"]);
+    let project = fixture.create(NodeKind::Directory, "Projet", docs);
+    let sub = fixture.create(NodeKind::Directory, "Sub", project);
+    let note = fixture.create(NodeKind::File, "note.txt", sub);
+    fixture.write(b"hello", note);
+    assert_eq!(fixture.pending().folders, 2);
 
-    f.uploader.pass().await;
-    assert_eq!(f.uploader.report().failures, []);
-    let project_id = f.node(&["Documents", "Projet"]).file_id;
-    let sub_id = f.node(&["Documents", "Projet", "Sub"]).file_id;
-    assert_eq!(f.remote_names(&f.docs_id), ["Projet", "a.txt"]);
-    assert_eq!(f.remote_names(&project_id), ["Sub"]);
-    let note_node = f.node(&["Documents", "Projet", "Sub", "note.txt"]);
-    assert!(!note_node.local_only && !note_node.dirty_content);
+    fixture.uploader.pass().await;
+    assert_eq!(fixture.uploader.report().failures, []);
+    let project_id = fixture.node(&["Documents", "Projet"]).file_id;
+    let sub_id = fixture.node(&["Documents", "Projet", "Sub"]).file_id;
+    assert_eq!(fixture.remote_names(&fixture.docs_id), ["Projet", "a.txt"]);
+    assert_eq!(fixture.remote_names(&project_id), ["Sub"]);
+    let note_node = fixture.node(&["Documents", "Projet", "Sub", "note.txt"]);
+    assert!(!note_node.edits.local_only && !note_node.edits.dirty_content);
     assert!(
         note_node.is_cached(),
         "the uploaded content is the cached copy"
     );
-    assert_eq!(f.drive.content(&note_node.file_id).unwrap(), b"hello");
-    assert_eq!(f.drive.item(&note_node.file_id).unwrap().parents, [sub_id]);
-    assert_eq!(f.pending(), crate::store::PendingStats::default());
+    assert_eq!(fixture.drive.content(&note_node.file_id).unwrap(), b"hello");
+    assert_eq!(
+        fixture.drive.item(&note_node.file_id).unwrap().parents,
+        [sub_id]
+    );
+    assert_eq!(fixture.pending(), PendingStats::default());
 
     // The change log echoes our own writes: nothing changes locally.
-    let before = f.node(&["Documents", "Projet", "Sub", "note.txt"]);
-    f.poll().await;
-    assert_eq!(f.node(&["Documents", "Projet", "Sub", "note.txt"]), before);
-    let writes = f.drive.writes().len();
-    f.uploader.pass().await;
-    assert_eq!(f.drive.writes().len(), writes, "nothing left to send");
+    let before = fixture.node(&["Documents", "Projet", "Sub", "note.txt"]);
+    fixture.poll().await;
+    assert_eq!(
+        fixture.node(&["Documents", "Projet", "Sub", "note.txt"]),
+        before
+    );
+    let writes = fixture.drive.writes().len();
+    fixture.uploader.pass().await;
+    assert_eq!(fixture.drive.writes().len(), writes, "nothing left to send");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn offline_changes_wait_and_are_sent_later() {
-    let f = fixture().await;
-    let docs = f.inode(&["Documents"]);
-    let new = f.create(NodeKind::File, "offline.txt", docs);
-    f.write(b"written offline", new);
-    f.drive.fail_uploads(true);
-    f.uploader.pass().await;
-    assert_eq!(f.uploader.report().failures.len(), 1);
-    assert_eq!(f.pending().uploads, 1);
-    let woken = || f.changed.notified().now_or_never().is_some();
+    let fixture = fixture().await;
+    let docs = fixture.inode(&["Documents"]);
+    let new = fixture.create(NodeKind::File, "offline.txt", docs);
+    fixture.write(b"written offline", new);
+    fixture.drive.fail_uploads(true);
+    fixture.uploader.pass().await;
+    assert_eq!(fixture.uploader.report().failures.len(), 1);
+    assert_eq!(fixture.pending().uploads, 1);
+    let woken = || return fixture.changed.notified().now_or_never().is_some();
     assert!(woken(), "a new failure is shown");
-    f.uploader.pass().await;
+    fixture.uploader.pass().await;
     assert!(!woken(), "the same failure: nothing new to show");
 
-    f.drive.fail_uploads(false);
-    f.uploader.pass().await;
-    assert_eq!(f.uploader.report().failures, []);
+    fixture.drive.fail_uploads(false);
+    fixture.uploader.pass().await;
+    assert_eq!(fixture.uploader.report().failures, []);
     assert!(woken(), "the failure is gone");
-    assert_eq!(f.pending().uploads, 0);
-    let node = f.node(&["Documents", "offline.txt"]);
-    assert_eq!(f.drive.content(&node.file_id).unwrap(), b"written offline");
+    assert_eq!(fixture.pending().uploads, 0);
+    let node = fixture.node(&["Documents", "offline.txt"]);
+    assert_eq!(
+        fixture.drive.content(&node.file_id).unwrap(),
+        b"written offline"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn renames_and_moves_are_sent() {
-    let f = fixture().await;
-    let docs = f.inode(&["Documents"]);
-    let a = f.node(&["Documents", "a.txt"]);
-    f.store
+    let fixture = fixture().await;
+    let file_a = fixture.node(&["Documents", "a.txt"]);
+    fixture
+        .store
         .lock()
         .unwrap()
-        .rename_local(a.inode, "b.txt", crate::ROOT_INODE)
+        .rename_local(file_a.inode, "b.txt", ROOT_INODE)
         .unwrap();
-    assert_eq!(f.pending().renames, 1);
-    f.uploader.pass().await;
-    let item = f.drive.item(&a.file_id).unwrap();
+    assert_eq!(fixture.pending().renames, 1);
+    fixture.uploader.pass().await;
+    let item = fixture.drive.item(&file_a.file_id).unwrap();
     assert_eq!(item.name, "b.txt");
     assert_eq!(item.parents, [ROOT_ID]);
-    assert_eq!(f.pending().renames, 0);
+    assert_eq!(fixture.pending().renames, 0);
     // The echo of our own rename changes nothing.
-    f.poll().await;
-    assert_eq!(f.node(&["b.txt"]).inode, a.inode);
+    fixture.poll().await;
+    assert_eq!(fixture.node(&["b.txt"]).inode, file_a.inode);
     assert!(
-        f.store
+        fixture
+            .store
             .lock()
             .unwrap()
             .resolve(&["Documents", "a.txt"])
             .unwrap()
             .is_none()
     );
-    let _ = docs;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_desktop_trash_sends_items_to_the_drive_trash_and_keeps_them_here() {
-    let f = fixture().await;
-    f.cache(&["Documents", "a.txt"]).await;
-    let a = f.node(&["Documents", "a.txt"]);
-    f.move_to_trash(&["Documents", "a.txt"]).unwrap();
-    assert_eq!(f.pending().deletions, 1);
-    assert_eq!(f.pending().folders, 0, "the trash folder stays local");
+    let fixture = fixture().await;
+    fixture.cache(&["Documents", "a.txt"]).await;
+    let file_a = fixture.node(&["Documents", "a.txt"]);
+    fixture.move_to_trash(&["Documents", "a.txt"]).unwrap();
+    assert_eq!(fixture.pending().deletions, 1);
+    assert_eq!(fixture.pending().folders, 0, "the trash folder stays local");
 
-    f.uploader.pass().await;
+    fixture.uploader.pass().await;
     assert!(
-        f.drive.item(&a.file_id).unwrap().trashed,
+        fixture.drive.item(&file_a.file_id).unwrap().trashed,
         "in the Drive trash"
     );
-    assert_eq!(f.pending(), crate::store::PendingStats::default());
+    assert_eq!(fixture.pending(), PendingStats::default());
     assert!(
-        !f.drive
+        !fixture
+            .drive
             .writes()
             .iter()
-            .any(|w| w.contains("Trash") || w.starts_with("create")),
+            .any(|w| return w.contains("Trash") || w.starts_with("create")),
         "nothing created on Drive: {:?}",
-        f.drive.writes()
+        fixture.drive.writes()
     );
     // Still here, readable, and not removed by the change log nor a full resync.
-    f.poll().await;
-    crate::sync::full_resync(&*f.drive, &f.store).await.unwrap();
-    let trashed = f.node(&[".Trash-1000", "files", "a.txt"]);
-    assert_eq!(trashed.inode, a.inode);
+    fixture.poll().await;
+    sync::full_resync(&*fixture.drive, &fixture.store)
+        .await
+        .unwrap();
+    let trashed = fixture.node(&[".Trash-1000", "files", "a.txt"]);
+    assert_eq!(trashed.inode, file_a.inode);
     assert_eq!(
-        std::fs::read(f.downloads.blob_path(a.inode)).unwrap(),
+        fs::read(fixture.downloads.blob_path(file_a.inode)).unwrap(),
         b"v1"
     );
 
     // Restoring goes through the Drive trash, not the desktop one.
-    let docs = f.inode(&["Documents"]);
-    let restore = f.store.lock().unwrap().rename_local(a.inode, "a.txt", docs);
-    assert!(matches!(restore, Err(crate::store::StoreError::InTrash)));
+    let docs = fixture.inode(&["Documents"]);
+    let restore = fixture
+        .store
+        .lock()
+        .unwrap()
+        .rename_local(file_a.inode, "a.txt", docs);
+    assert!(matches!(restore, Err(StateError::InTrash)));
     // Emptying the desktop trash leaves Drive alone.
-    f.store.lock().unwrap().delete_local(a.inode).unwrap();
-    assert_eq!(f.pending().deletions, 0);
+    fixture
+        .store
+        .lock()
+        .unwrap()
+        .delete_local(file_a.inode)
+        .unwrap();
+    assert_eq!(fixture.pending().deletions, 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_return_of_the_network_sends_the_waiting_changes() {
-    let f = fixture().await;
-    let docs = f.inode(&["Documents"]);
-    let new = f.create(NodeKind::File, "offline.txt", docs);
-    f.write(b"written offline", new);
-    f.drive.fail_uploads(true);
+    let fixture = fixture().await;
+    let docs = fixture.inode(&["Documents"]);
+    let new = fixture.create(NodeKind::File, "offline.txt", docs);
+    fixture.write(b"written offline", new);
+    fixture.drive.fail_uploads(true);
     let uploader = Arc::new(Uploader::new(
         Arc::default(),
         UploaderConfig {
@@ -654,36 +749,40 @@ async fn the_return_of_the_network_sends_the_waiting_changes() {
             idle: Duration::ZERO,
             max_delete: 2,
         },
-        Arc::clone(&f.downloads),
-        Arc::clone(&f.drive),
-        Arc::clone(&f.store),
+        Arc::clone(&fixture.downloads),
+        Arc::clone(&fixture.drive),
+        Arc::clone(&fixture.store),
     ));
     let running = tokio::spawn(Arc::clone(&uploader).run(|_| {}));
-    eventually(|| !f.drive.connectivity().is_online()).await;
-    assert_eq!(f.pending().uploads, 1);
+    eventually(|| return !fixture.drive.connectivity().is_online()).await;
+    assert_eq!(fixture.pending().uploads, 1);
     // No timer: the return of the network starts the next pass at once.
-    f.drive.fail_uploads(false);
-    eventually(|| f.pending().uploads == 0).await;
+    fixture.drive.fail_uploads(false);
+    eventually(|| return fixture.pending().uploads == 0).await;
     running.abort();
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn writes_during_an_upload_trigger_another_one() {
-    let f = fixture().await;
-    let docs = f.inode(&["Documents"]);
-    let new = f.create(NodeKind::File, "n.txt", docs);
-    f.write(b"first", new);
-    let stale = f.store.lock().unwrap().last_write(new).unwrap();
-    std::thread::sleep(Duration::from_millis(5));
-    f.write(b"second", new);
+    let fixture = fixture().await;
+    let docs = fixture.inode(&["Documents"]);
+    let new = fixture.create(NodeKind::File, "n.txt", docs);
+    fixture.write(b"first", new);
+    let stale = fixture.store.lock().unwrap().last_write(new).unwrap();
+    thread::sleep(Duration::from_millis(5));
+    fixture.write(b"second", new);
     // Simulate an upload that started before the second write.
-    let item = crate::testing::item("remote-n", "text/plain", "n.txt", &f.docs_id, 99);
-    f.store
+    let item = testing::item("remote-n", "text/plain", "n.txt", &fixture.docs_id, 99);
+    fixture
+        .store
         .lock()
         .unwrap()
         .finish_upload(new, &item, stale)
         .unwrap();
-    let node = f.node(&["Documents", "n.txt"]);
-    assert!(node.dirty_content, "written again since: upload again");
-    assert!(!node.local_only);
+    let node = fixture.node(&["Documents", "n.txt"]);
+    assert!(
+        node.edits.dirty_content,
+        "written again since: upload again"
+    );
+    assert!(!node.edits.local_only);
 }

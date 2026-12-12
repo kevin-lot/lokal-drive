@@ -1,6 +1,6 @@
 [dependencies]
 anyhow = "1"
-clap = { features = ["derive", "env"], version = "4" }
+clap = { features = ["env"], version = "4" }
 fuser = "0.19"
 futures-util = { default-features = false, version = "0.3" }
 jiff = "1"

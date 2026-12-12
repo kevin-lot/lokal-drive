@@ -1,32 +1,37 @@
 //! `lokaldrive mount`: the daemon.
 
+use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result, bail};
-use lokaldrive_core::Store;
+use lokaldrive_core::api::{Quota, RemoteDrive as _};
 use lokaldrive_core::cache::Downloads;
 use lokaldrive_core::pins::PinKeeper;
-use lokaldrive_core::remote::{Quota, RemoteDrive as _};
-use lokaldrive_core::store::ApplyOutcome;
-use lokaldrive_core::sync::{SyncError, full_resync, initial_sync, poll_changes};
+use lokaldrive_core::store::{ApplyOutcome, Inode, Pin, Store, locked};
+use lokaldrive_core::sync::{PullError, full_resync, initial_load, poll_changes};
 use lokaldrive_core::upload::{Uploader, UploaderConfig, device_name};
-use lokaldrive_core::{Inode, Pin};
-use lokaldrive_fs::{FsOptions, Hooks, Invalidator, LokalFs};
-use lokaldrive_gdrive::DriveClient;
+use lokaldrive_fs::filesystem::{FsOptions, Hooks, Invalidator, LokalFs};
+use lokaldrive_fs::unmount::{self, Unmounted};
+use lokaldrive_gdrive::files::DriveClient;
+use tokio::runtime::Handle;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{Notify, watch};
+use tokio::task::{AbortHandle, JoinError, JoinHandle};
+use tokio::{signal, task, time};
 use zbus::fdo::{RequestNameFlags, RequestNameReply};
 use zbus::object_server::InterfaceRef;
 
 use crate::config::{self, Config};
+use crate::console;
 use crate::dbus::{self, Api, SyncState};
 use crate::events::Events;
 use crate::notify::{Notifier, Snapshot};
-use crate::settings;
-use crate::tray;
+use crate::{settings, tray};
 
 const ENOTCONN: i32 = 107;
 /// After a full resync that failed, the changes are polled, and the next full resync waits
@@ -60,8 +65,34 @@ impl Hooks for DaemonHooks {
     }
 
     fn set_pin(&self, inode: Inode, pin: Pin) -> Result<(), String> {
-        self.keeper.set_pin(inode, pin).map_err(|e| e.to_string())
+        return self
+            .keeper
+            .set_pin(inode, pin)
+            .map_err(|error| return error.to_string());
     }
+}
+
+/// Why the daemon stops.
+enum End {
+    /// Something else unmounted the folder.
+    Ejected,
+    /// Ctrl+C, or the stop of systemd.
+    Signal,
+    /// The loop only ends on an internal failure.
+    SyncLoop(Result<Result<()>, JoinError>),
+}
+
+/// A mounted folder, and what its daemon needs to run.
+struct Mounted {
+    api: InterfaceRef<Api>,
+    /// Holds the bus name: a second daemon cannot start.
+    bus: zbus::Connection,
+    full_resync_interval: Duration,
+    invalidator: Invalidator<DriveClient>,
+    mount_point: PathBuf,
+    parts: Parts,
+    poll_interval_secs: Arc<AtomicU64>,
+    session: fuser::BackgroundSession,
 }
 
 /// What runs inside the daemon, shared by the filesystem, the D-Bus interface, the tray icon
@@ -88,8 +119,11 @@ impl Parts {
         writable: bool,
     ) -> Result<LokalFs<DriveClient>> {
         use std::os::unix::fs::MetadataExt as _;
-        let owner = std::fs::metadata(mount_point)?;
-        Ok(LokalFs::new(
+        let owner = match fs::metadata(mount_point) {
+            Err(error) => return Err(error.into()),
+            Ok(owner) => owner,
+        };
+        return Ok(LokalFs::new(
             Arc::clone(&self.downloads),
             Arc::new(DaemonHooks {
                 keeper: Arc::clone(&self.keeper),
@@ -104,20 +138,32 @@ impl Parts {
                 writable,
             },
             Arc::clone(&self.store),
-        ))
+        ));
     }
 
     fn new(config: &Config, remote: Arc<DriveClient>, store: Arc<Mutex<Store>>) -> Result<Self> {
-        let downloads = Arc::new(Downloads::new(
-            config::cache_dir()?.join("blobs"),
-            tokio::runtime::Handle::current(),
-            config.cache_max_bytes()?,
+        let cache_dir = match config::cache_dir() {
+            Err(error) => return Err(error),
+            Ok(cache_dir) => cache_dir,
+        };
+        let cache_max_bytes = match config.cache_max_bytes() {
+            Err(error) => return Err(error),
+            Ok(bytes) => bytes,
+        };
+        let cache = match Downloads::new(
+            cache_dir.join("blobs"),
+            Handle::current(),
+            cache_max_bytes,
             Arc::clone(&remote),
             Arc::clone(&store),
-        )?);
+        ) {
+            Err(error) => return Err(error.into()),
+            Ok(cache) => cache,
+        };
+        let downloads = Arc::new(cache);
         // The budget may have shrunk since the last run.
-        if let Err(e) = downloads.evict(0) {
-            tracing::warn!("cannot trim the cache: {e}");
+        if let Err(error) = downloads.evict(0) {
+            tracing::warn!("cannot trim the cache: {error}");
         }
         let changed = Arc::new(Notify::new());
         follow_changes(&changed, &store);
@@ -128,7 +174,7 @@ impl Parts {
             Arc::clone(&store),
         ));
         let uploader = (!config.read_only).then(|| {
-            Arc::new(Uploader::new(
+            return Arc::new(Uploader::new(
                 Arc::clone(&changed),
                 UploaderConfig {
                     device: device_name(),
@@ -138,9 +184,9 @@ impl Parts {
                 Arc::clone(&downloads),
                 Arc::clone(&remote),
                 Arc::clone(&store),
-            ))
+            ));
         });
-        Ok(Self {
+        return Ok(Self {
             changed,
             downloads,
             keeper,
@@ -149,7 +195,7 @@ impl Parts {
             store,
             sync: Arc::default(),
             uploader,
-        })
+        });
     }
 
     /// Publishes the D-Bus interface (`org.lokaldrive.Daemon1`), and gives it for its signals.
@@ -172,8 +218,13 @@ impl Parts {
             uploader: self.uploader.clone(),
         };
         let server = bus.object_server();
-        server.at(dbus::OBJECT_PATH, api).await?;
-        Ok(server.interface(dbus::OBJECT_PATH).await?)
+        if let Err(error) = server.at(dbus::OBJECT_PATH, api).await {
+            return Err(error.into());
+        }
+        return server
+            .interface(dbus::OBJECT_PATH)
+            .await
+            .map_err(Into::into);
     }
 
     /// The tasks that follow the changes: the D-Bus signals, the notifications and the tray.
@@ -182,9 +233,9 @@ impl Parts {
         api: InterfaceRef<Api>,
         bus: &zbus::Connection,
         mount_point: &Path,
-    ) -> Vec<tokio::task::AbortHandle> {
+    ) -> Vec<AbortHandle> {
         let (updated, _) = watch::channel(());
-        vec![
+        return vec![
             tokio::spawn(notify_loop(
                 Arc::clone(&self.keeper),
                 Notifier::new(bus).await,
@@ -215,7 +266,22 @@ impl Parts {
                 .run(),
             )
             .abort_handle(),
-        ]
+        ];
+    }
+
+    /// The tasks that do the work: the downloads of the pinned files, the watchdog of systemd
+    /// and the uploads.
+    fn spawn_workers(
+        &self,
+        invalidator: &Invalidator<DriveClient>,
+        notifier: &fuser::Notifier,
+    ) -> Vec<AbortHandle> {
+        let mut tasks = vec![tokio::spawn(Arc::clone(&self.keeper).run()).abort_handle()];
+        tasks.extend(spawn_watchdog().map(|task| return task.abort_handle()));
+        tasks.extend(self.uploader.as_ref().map(|uploader| {
+            return spawn_uploader(invalidator.clone(), notifier.clone(), uploader);
+        }));
+        return tasks;
     }
 }
 
@@ -233,121 +299,108 @@ struct SyncLoop {
     store: Arc<Mutex<Store>>,
 }
 
-pub async fn run(client: DriveClient, mount_point: Option<PathBuf>) -> Result<()> {
-    let config_path = config::config_dir()?.join("config.toml");
-    let config = Config::load(&config_path)?;
-    let mount_point = match mount_point {
-        None => config.mount_point()?,
+pub(crate) async fn run(client: DriveClient, chosen_mount_point: Option<PathBuf>) -> Result<()> {
+    let dir = match config::config_dir() {
+        Err(error) => return Err(error),
+        Ok(dir) => dir,
+    };
+    let config_path = dir.join("config.toml");
+    let config = match Config::load(&config_path) {
+        Err(error) => return Err(error),
+        Ok(config) => config,
+    };
+    let typed_mount_point = match chosen_mount_point {
+        None => match config.mount_point() {
+            Err(error) => return Err(error),
+            Ok(path) => path,
+        },
         Some(path) => path,
     };
-    let full_resync_interval = config.full_resync_interval()?;
-    let writable = !config.read_only;
+    let full_resync_interval = match config.full_resync_interval() {
+        Err(error) => return Err(error),
+        Ok(interval) => interval,
+    };
 
-    let bus = claim_bus_name().await?;
+    let bus = match claim_bus_name().await {
+        Err(error) => return Err(error),
+        Ok(bus) => bus,
+    };
     // The mount table and the file managers give the real path: the checks and signals use it.
-    let typed_mount_point = mount_point;
     let mount_point = config::real_path(&typed_mount_point);
-    prepare_mount_point(&mount_point)?;
+    if let Err(error) = prepare_mount_point(&mount_point) {
+        return Err(error);
+    }
     let remote = Arc::new(client);
-    let store = open_state(&remote).await?;
-    let parts = Parts::new(&config, remote, store)?;
-    // Changed live by the preferences.
-    let poll_interval_secs = Arc::new(AtomicU64::new(config.poll_interval()?.as_secs()));
-    let thumbnail_max_bytes = Arc::new(AtomicU64::new(config.thumbnail_max_bytes()?));
-    let settings = Arc::new(settings::Live {
-        config_path,
-        downloads: Arc::clone(&parts.downloads),
-        mount_point: typed_mount_point,
-        poll_interval_secs: Arc::clone(&poll_interval_secs),
-        thumbnail_max_bytes: Arc::clone(&thumbnail_max_bytes),
-        uploader: parts.uploader.clone(),
-        writable,
-    });
+    let store = match open_state(&remote).await {
+        Err(error) => return Err(error),
+        Ok(store) => store,
+    };
+    let parts = match Parts::new(&config, remote, store) {
+        Err(error) => return Err(error),
+        Ok(parts) => parts,
+    };
+    let settings = match live_settings(&config, config_path, typed_mount_point, &parts) {
+        Err(error) => return Err(error),
+        Ok(settings) => Arc::new(settings),
+    };
+    let poll_interval_secs = Arc::clone(&settings.poll_interval_secs);
+    let thumbnail_max_bytes = Arc::clone(&settings.thumbnail_max_bytes);
     // Before the mount: the file managers can act on the folder as soon as they see it.
-    let api = parts.serve(&bus, &mount_point, settings).await?;
+    let api = match parts.serve(&bus, &mount_point, settings).await {
+        Err(error) => return Err(error),
+        Ok(api) => api,
+    };
 
-    let fs = parts.filesystem(&mount_point, thumbnail_max_bytes, writable)?;
+    let writable = !config.read_only;
+    let fs = match parts.filesystem(&mount_point, thumbnail_max_bytes, writable) {
+        Err(error) => return Err(error),
+        Ok(fs) => fs,
+    };
     let invalidator = fs.invalidator();
-    let session = mount(fs, &mount_point, writable)?;
+    let session = match mount(fs, &mount_point, writable) {
+        Err(error) => return Err(error),
+        Ok(session) => session,
+    };
+    if let Err(error) = announce_mount(&api, &invalidator, &mount_point).await {
+        return Err(error);
+    }
+    return serve_until_end(Mounted {
+        api,
+        bus,
+        full_resync_interval,
+        invalidator,
+        mount_point,
+        parts,
+        poll_interval_secs,
+        session,
+    })
+    .await;
+}
+
+/// The mount option and the word for writing or not.
+const fn access(writable: bool) -> (fuser::MountOption, &'static str) {
+    if writable {
+        return (fuser::MountOption::RW, "read-write");
+    }
+    return (fuser::MountOption::RO, "read-only");
+}
+
+/// Lets the clients in: the files are there, so a client that reads the status sees them.
+async fn announce_mount(
+    api: &InterfaceRef<Api>,
+    invalidator: &Invalidator<DriveClient>,
+    mount_point: &Path,
+) -> Result<()> {
     let mounted = invalidator.clone();
-    tokio::task::spawn_blocking(move || mounted.mounted()).await?;
-    // A client that reads the status then sees the files.
+    if let Err(error) = task::spawn_blocking(move || mounted.mounted()).await {
+        return Err(error.into());
+    }
     api.get().await.mounted.store(true, Ordering::Release);
-    let notifier = session.notifier();
     systemd(&[
         sd_notify::NotifyState::Ready,
         sd_notify::NotifyState::Status(&format!("mounted at {}", mount_point.display())),
     ]);
-    let notifier_for_eject = Notifier::new(&bus).await;
-    // Stopped with the daemon. The uploader's pending changes are in the local state: they
-    // are sent at the next start.
-    let mut tasks = parts.spawn_followers(api, &bus, &mount_point).await;
-    tasks.push(tokio::spawn(Arc::clone(&parts.keeper).run()).abort_handle());
-    tasks.extend(spawn_watchdog().map(|task| task.abort_handle()));
-    tasks.extend(
-        parts
-            .uploader
-            .as_ref()
-            .map(|uploader| spawn_uploader(invalidator.clone(), notifier.clone(), uploader)),
-    );
-    let replay = invalidator.clone();
-    // In its own task so that a long full resync never delays shutdown.
-    let sync_task = tokio::spawn(sync_loop(SyncLoop {
-        changed: parts.changed,
-        full_resync_interval,
-        invalidator,
-        keeper: parts.keeper,
-        notifier,
-        poll_interval_secs,
-        quota: parts.quota,
-        remote: parts.remote,
-        state: parts.sync,
-        store: parts.store,
-    }));
-    let mut terminate = signal(SignalKind::terminate())?;
-    let mut ended = None;
-    let ejected = tokio::select! {
-        _ = tokio::signal::ctrl_c() => false,
-        _ = terminate.recv() => false,
-        () = wait_for_unmount(&mount_point) => true,
-        result = sync_task => {
-            ended = Some(result);
-            false
-        }
-    };
-
-    systemd(&[sd_notify::NotifyState::Stopping]);
-    for task in &tasks {
-        task.abort();
-    }
-    // An abort does not stop a replay that runs, and the replay keeps the mount busy.
-    tokio::task::spawn_blocking(move || replay.stop()).await?;
-    // The loop only ends on an internal failure.
-    if let Some(result) = ended {
-        result??;
-    }
-    if ejected {
-        // Unmounted from outside (the file manager's eject button): stop for good, with
-        // success, so that systemd does not mount it again behind the user's back.
-        println!(
-            "{} was unmounted from outside: stopping.",
-            mount_point.display()
-        );
-        notifier_for_eject.ejected().await;
-        drop(bus);
-        tokio::task::spawn_blocking(move || session.join()).await??;
-        return Ok(());
-    }
-    drop(bus);
-    unmount(&mount_point, session).await
-}
-
-/// The mount option and the word for writing or not.
-fn access(writable: bool) -> (fuser::MountOption, &'static str) {
-    if writable {
-        return (fuser::MountOption::RW, "read-write");
-    }
-    (fuser::MountOption::RO, "read-only")
+    return Ok(());
 }
 
 async fn apply(
@@ -366,42 +419,52 @@ async fn apply(
     let invalidator = invalidator.clone();
     let notifier = notifier.clone();
     // Kernel notifications are blocking writes to /dev/fuse.
-    tokio::task::spawn_blocking(move || invalidator.apply(&notifier, &outcome)).await?;
+    if let Err(error) = task::spawn_blocking(move || invalidator.apply(&notifier, &outcome)).await {
+        return Err(error.into());
+    }
     // New or edited files may be in pinned folders.
     keeper.wake();
-    Ok(())
+    return Ok(());
 }
 
 /// Claims the daemon's bus name, first: a second daemon must fail before touching anything.
 /// Exclusive ownership, without stealing it from a running daemon.
 async fn claim_bus_name() -> Result<zbus::Connection> {
-    let bus = zbus::Connection::session()
+    let bus = match zbus::Connection::session()
         .await
-        .context("cannot reach the D-Bus session bus")?;
+        .context("cannot reach the D-Bus session bus")
+    {
+        Err(error) => return Err(error),
+        Ok(bus) => bus,
+    };
     match bus
         .request_name_with_flags(dbus::BUS_NAME, RequestNameFlags::DO_NOT_QUEUE)
         .await
     {
-        Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => Ok(bus),
-        Ok(_) | Err(zbus::Error::NameTaken) => {
+        Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => return Ok(bus),
+        Err(zbus::Error::NameTaken) | Ok(_) => {
             bail!("Lokal Drive is already running (see `lokaldrive status`)")
         }
-        Err(e) => Err(e).context("cannot register on the D-Bus session bus"),
+        Err(error) => return Err(error).context("cannot register on the D-Bus session bus"),
     }
 }
 
 fn clear_stale_mount(path: &Path) -> Result<()> {
     tracing::warn!("clearing a stale mount at {}", path.display());
     // Unmount, lazily (fusermount3 has no long options).
-    let status = std::process::Command::new("fusermount3")
+    let status = match Command::new("fusermount3")
         .args(["-u", "-z"])
         .arg(path)
         .status()
-        .context("cannot run fusermount3 (is the fuse3 package installed?)")?;
+        .context("cannot run fusermount3 (is the fuse3 package installed?)")
+    {
+        Err(error) => return Err(error),
+        Ok(status) => status,
+    };
     if !status.success() {
         bail!("cannot clear the stale mount at {}", path.display());
     }
-    Ok(())
+    return Ok(());
 }
 
 /// A full resync when it is due, else a poll of the changes. A failed resync is followed
@@ -410,20 +473,22 @@ async fn fetch_changes(
     ctx: &SyncLoop,
     due: bool,
     resync_failed_at: &mut Option<Instant>,
-) -> Result<ApplyOutcome, SyncError> {
+) -> Result<ApplyOutcome, PullError> {
     if !due {
         return poll_changes(&*ctx.remote, &ctx.store).await;
     }
     tracing::info!("full resync");
     match full_resync(&*ctx.remote, &ctx.store).await {
-        Err(e) => {
-            tracing::warn!("full resync failed, the changes are polled; next try in an hour: {e}");
+        Err(error) => {
+            tracing::warn!(
+                "full resync failed, the changes are polled; next try in an hour: {error}"
+            );
             *resync_failed_at = Some(Instant::now());
-            poll_changes(&*ctx.remote, &ctx.store).await
+            return poll_changes(&*ctx.remote, &ctx.store).await;
         }
         Ok(outcome) => {
             *resync_failed_at = None;
-            Ok(outcome)
+            return Ok(outcome);
         }
     }
 }
@@ -431,10 +496,10 @@ async fn fetch_changes(
 /// Lists the whole Drive: minutes on a large one, so systemd's start timeout is pushed back
 /// meanwhile.
 async fn first_listing(remote: &DriveClient, store: &Mutex<Store>) -> Result<()> {
-    println!("First start: listing My Drive (this can take a while)…");
+    console::line("First start: listing My Drive (this can take a while)…");
     let started = Instant::now();
     let keepalive = tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(Duration::from_secs(30));
+        let mut ticker = time::interval(Duration::from_secs(30));
         loop {
             ticker.tick().await;
             let status = format!(
@@ -447,9 +512,9 @@ async fn first_listing(remote: &DriveClient, store: &Mutex<Store>) -> Result<()>
             ]);
         }
     });
-    let listed = initial_sync(remote, store).await;
+    let listed = initial_load(remote, store).await;
     keepalive.abort();
-    Ok(listed?)
+    return listed.map_err(Into::into);
 }
 
 /// Sends the writes of `store` to the events task, from now on.
@@ -468,29 +533,67 @@ fn full_resync_due(
     last: Option<SystemTime>,
     now: SystemTime,
 ) -> bool {
-    if failed_ago.is_some_and(|ago| ago < FULL_RESYNC_RETRY) {
+    if failed_ago.is_some_and(|ago| return ago < FULL_RESYNC_RETRY) {
         return false;
     }
-    last.is_none_or(|last| now.duration_since(last).is_ok_and(|age| age >= interval))
+    return last.is_none_or(|last| {
+        return now
+            .duration_since(last)
+            .is_ok_and(|age| return age >= interval);
+    });
 }
 
 /// Whether `mountinfo` lists `path` as a FUSE mount point.
 fn is_mounted(mountinfo: &str, path: &Path) -> bool {
-    mount_type(mountinfo, path).is_some_and(|t| t.starts_with("fuse"))
+    return mount_type(mountinfo, path).is_some_and(|kind| return kind.starts_with("fuse"));
+}
+
+/// Waits for the threads of a mount that is already gone.
+async fn join(session: fuser::BackgroundSession) -> Result<()> {
+    match task::spawn_blocking(move || return session.join()).await {
+        Err(error) => return Err(error.into()),
+        Ok(joined) => return joined.map_err(Into::into),
+    }
 }
 
 /// Whether `path` is still a Lokal Drive mount. The caller holds the D-Bus name, so a dead daemon
 /// left it. The mount table decides: the root can still answer `stat` from the kernel cache.
 fn left_by_dead_daemon(mountinfo: &str, path: &Path) -> bool {
-    mount_type(mountinfo, path) == Some(LOKALDRIVE_FS_TYPE)
+    return mount_type(mountinfo, path) == Some(LOKALDRIVE_FS_TYPE);
 }
 
 /// The state of the network in the systemd status. An error answer of Drive is not offline.
-fn link_status(online: bool) -> &'static str {
+const fn link_status(online: bool) -> &'static str {
     if online {
         return "online";
     }
-    "offline"
+    return "offline";
+}
+
+/// What the preferences change while the daemon runs.
+fn live_settings(
+    config: &Config,
+    config_path: PathBuf,
+    mount_point: PathBuf,
+    parts: &Parts,
+) -> Result<settings::Live> {
+    let interval = match config.poll_interval() {
+        Err(error) => return Err(error),
+        Ok(interval) => interval,
+    };
+    let thumbnail_max_bytes = match config.thumbnail_max_bytes() {
+        Err(error) => return Err(error),
+        Ok(bytes) => bytes,
+    };
+    return Ok(settings::Live {
+        config_path,
+        downloads: Arc::clone(&parts.downloads),
+        mount_point,
+        poll_interval_secs: Arc::new(AtomicU64::new(interval.as_secs())),
+        thumbnail_max_bytes: Arc::new(AtomicU64::new(thumbnail_max_bytes)),
+        uploader: parts.uploader.clone(),
+        writable: !config.read_only,
+    });
 }
 
 /// Mounts `fs` at `mount_point`, served by its own threads.
@@ -511,26 +614,36 @@ fn mount(
         fuser::MountOption::DefaultPermissions,
     ]);
     fuse_config.n_threads = Some(FUSE_THREADS);
-    let session = fuser::spawn_mount(fs, mount_point, &fuse_config)
-        .with_context(|| format!("cannot mount {}", mount_point.display()))?;
-    println!(
+    let session = match fuser::spawn_mount(fs, mount_point, &fuse_config)
+        .with_context(|| format!("cannot mount {}", mount_point.display()))
+    {
+        Err(error) => return Err(error),
+        Ok(session) => session,
+    };
+    console::line(&format!(
         "My Drive is mounted {access_word} at {} (Ctrl+C to unmount).",
         mount_point.display()
-    );
-    Ok(session)
+    ));
+    return Ok(session);
 }
 
 /// The filesystem type mounted at `path`, per `mountinfo` (the last mount wins).
-fn mount_type<'a>(mountinfo: &'a str, path: &Path) -> Option<&'a str> {
-    mountinfo
+fn mount_type<'table>(mountinfo: &'table str, path: &Path) -> Option<&'table str> {
+    return mountinfo
         .lines()
         .rev()
         .filter(|line| {
-            line.split(' ')
+            return line
+                .split(' ')
                 .nth(4)
-                .is_some_and(|point| Path::new(&unescape_mountinfo(point)) == path)
+                .is_some_and(|point| return Path::new(&unescape_mountinfo(point)) == path);
         })
-        .find_map(|line| line.split(" - ").nth(1)?.split(' ').next())
+        .find_map(|line| {
+            return line
+                .split(" - ")
+                .nth(1)
+                .and_then(|source| return source.split(' ').next());
+        });
 }
 
 /// Shows desktop notifications when something needs the user's attention.
@@ -544,7 +657,9 @@ async fn notify_loop(
     let watch = async {
         let mut before = Snapshot::default();
         while updated.changed().await.is_ok() {
-            let uploads = uploader.as_ref().map_or_default(|u| u.report());
+            let uploads = uploader
+                .as_ref()
+                .map_or_default(|uploader| return uploader.report());
             let now = Snapshot {
                 conflicts: uploads.conflicts,
                 deletions_paused: uploads.deletions_paused,
@@ -564,69 +679,98 @@ async fn notify_loop(
     tokio::join!(notifier.handle_actions(), watch);
 }
 
-/// The byte of a `\ooo` escape starting at `i`, if there is one.
-fn octal_escape(field: &str, i: usize) -> Option<u8> {
-    let bytes = field.as_bytes();
-    if bytes[i] != b'\\' || i + 3 >= bytes.len() {
-        return None;
-    }
-    u8::from_str_radix(field.get(i + 1..i + 4)?, 8).ok()
+/// The byte of the `\ooo` escape at the start of `field`, and what follows it.
+fn octal_escape(field: &[u8]) -> Option<(u8, &[u8])> {
+    let (digits, rest) = match field
+        .strip_prefix(b"\\")
+        .and_then(|escape| return escape.split_at_checked(3))
+    {
+        None => return None,
+        Some(parts) => parts,
+    };
+    return str::from_utf8(digits)
+        .ok()
+        .and_then(|text| return u8::from_str_radix(text, 8).ok())
+        .map(|byte| return (byte, rest));
 }
 
 /// The local state of the Drive, listed in full at the first start.
 async fn open_state(remote: &DriveClient) -> Result<Arc<Mutex<Store>>> {
-    let data_dir = config::data_dir()?;
-    lokaldrive_core::create_private_dir(&data_dir)?;
-    let store = Store::open(&data_dir.join("state.db")).context("cannot open the local state")?;
-    let store = Arc::new(Mutex::new(store));
-    let initialised = store
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .is_initialised()?;
-    if !initialised {
-        first_listing(remote, &store).await?;
+    let data_dir = match config::data_dir() {
+        Err(error) => return Err(error),
+        Ok(data_dir) => data_dir,
+    };
+    if let Err(error) = lokaldrive_core::create_private_dir(&data_dir) {
+        return Err(error.into());
     }
-    let count = store
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .attached_count()?;
-    println!("{count} items known.");
-    Ok(store)
+    let opened =
+        match Store::open(&data_dir.join("state.db")).context("cannot open the local state") {
+            Err(error) => return Err(error),
+            Ok(opened) => opened,
+        };
+    let store = Arc::new(Mutex::new(opened));
+    match locked(&store, |state| return state.is_initialised()) {
+        Err(error) => return Err(error.into()),
+        Ok(false) => {
+            if let Err(error) = first_listing(remote, &store).await {
+                return Err(error);
+            }
+        }
+        Ok(true) => {}
+    }
+    match locked(&store, |state| return state.attached_count()) {
+        Err(error) => return Err(error.into()),
+        Ok(count) => console::line(&format!("{count} items known.")),
+    }
+    return Ok(store);
 }
 
 /// Creates the mount point, clears a stale mount left by a crash, and refuses to hide files.
 fn prepare_mount_point(path: &Path) -> Result<()> {
-    let table = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
-    if left_by_dead_daemon(&table, path) {
-        clear_stale_mount(path)?;
+    let table = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    if left_by_dead_daemon(&table, path)
+        && let Err(error) = clear_stale_mount(path)
+    {
+        return Err(error);
     }
-    match std::fs::metadata(path) {
+    match fs::metadata(path) {
         // Another FUSE filesystem that died there (an old rclone mount, say).
-        Err(e) if e.raw_os_error() == Some(ENOTCONN) => clear_stale_mount(path)?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            std::fs::create_dir_all(path)?;
+        Err(error) if error.raw_os_error() == Some(ENOTCONN) => {
+            if let Err(failure) = clear_stale_mount(path) {
+                return Err(failure);
+            }
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            if let Err(failure) = fs::create_dir_all(path) {
+                return Err(failure.into());
+            }
             return Ok(());
         }
-        Err(e) => return Err(e).with_context(|| format!("cannot access {}", path.display())),
+        Err(error) => {
+            return Err(error).with_context(|| format!("cannot access {}", path.display()));
+        }
         Ok(meta) if !meta.is_dir() => bail!("{} is not a directory", path.display()),
         Ok(_) => {}
     }
     let mut entries =
-        std::fs::read_dir(path).with_context(|| format!("cannot list {}", path.display()))?;
+        match fs::read_dir(path).with_context(|| format!("cannot list {}", path.display())) {
+            Err(error) => return Err(error),
+            Ok(entries) => entries,
+        };
     if entries.next().is_some() {
         bail!(
             "{} is not empty: refusing to hide its content under the mount",
             path.display()
         );
     }
-    Ok(())
+    return Ok(());
 }
 
 /// Keeps the result of a poll for the status. `Connectivity` logs the changes of the network.
-fn record(result: &Result<ApplyOutcome, SyncError>, state: &Mutex<SyncState>) {
+fn record(result: &Result<ApplyOutcome, PullError>, state: &Mutex<SyncState>) {
     let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Err(e) = result {
-        record_failure(e, &mut state);
+    if let Err(error) = result {
+        record_failure(error, &mut state);
         return;
     }
     state.last_sync = Some(SystemTime::now());
@@ -635,7 +779,7 @@ fn record(result: &Result<ApplyOutcome, SyncError>, state: &Mutex<SyncState>) {
 
 /// Each failure is logged once until it changes: an offline laptop or a revoked login fails at
 /// every poll, and must not flood the log.
-fn record_failure(error: &SyncError, state: &mut SyncState) {
+fn record_failure(error: &PullError, state: &mut SyncState) {
     let message = error.to_string();
     if state.last_error.as_deref() == Some(message.as_str()) {
         return;
@@ -649,41 +793,106 @@ fn record_failure(error: &SyncError, state: &mut SyncState) {
     state.last_error = Some(message);
 }
 
+/// Runs the daemon on a mounted folder until something stops it, then unmounts the folder.
+async fn serve_until_end(mounted: Mounted) -> Result<()> {
+    let Mounted {
+        api,
+        bus,
+        full_resync_interval,
+        invalidator,
+        mount_point,
+        parts,
+        poll_interval_secs,
+        session,
+    } = mounted;
+    let notifier = session.notifier();
+    let notifier_for_eject = Notifier::new(&bus).await;
+    // Stopped with the daemon. The uploader's pending changes are in the local state: they
+    // are sent at the next start.
+    let mut tasks = parts.spawn_followers(api, &bus, &mount_point).await;
+    tasks.extend(parts.spawn_workers(&invalidator, &notifier));
+    let replay = invalidator.clone();
+    // In its own task so that a long full resync never delays shutdown.
+    let sync_task = tokio::spawn(sync_loop(SyncLoop {
+        changed: parts.changed,
+        full_resync_interval,
+        invalidator,
+        keeper: parts.keeper,
+        notifier,
+        poll_interval_secs,
+        quota: parts.quota,
+        remote: parts.remote,
+        state: parts.sync,
+        store: parts.store,
+    }));
+    let end = match wait_for_end(&mount_point, sync_task).await {
+        Err(error) => return Err(error),
+        Ok(end) => end,
+    };
+
+    systemd(&[sd_notify::NotifyState::Stopping]);
+    for task in &tasks {
+        task.abort();
+    }
+    // An abort does not stop a replay that runs, and the replay keeps the mount busy.
+    if let Err(error) = task::spawn_blocking(move || replay.stop()).await {
+        return Err(error.into());
+    }
+    match end {
+        End::Ejected => {
+            // Unmounted from outside (the file manager's eject button): stop for good, with
+            // success, so that systemd does not mount it again behind the user's back.
+            console::line(&format!(
+                "{} was unmounted from outside: stopping.",
+                mount_point.display()
+            ));
+            notifier_for_eject.ejected().await;
+            drop(bus);
+            return join(session).await;
+        }
+        End::Signal | End::SyncLoop(Ok(Ok(()))) => {}
+        End::SyncLoop(Err(error)) => return Err(error.into()),
+        End::SyncLoop(Ok(Err(error))) => return Err(error),
+    }
+    drop(bus);
+    return unmount(&mount_point, session).await;
+}
+
 /// Sends the local changes to Drive until the daemon stops.
 fn spawn_uploader(
     invalidator: Invalidator<DriveClient>,
     notifier: fuser::Notifier,
     uploader: &Arc<Uploader<DriveClient>>,
-) -> tokio::task::AbortHandle {
-    tokio::spawn(Arc::clone(uploader).run(
+) -> AbortHandle {
+    return tokio::spawn(Arc::clone(uploader).run(
         // Conflict copies renamed local files: the kernel must forget the old names.
         // The replay waits for FUSE: it must not block a worker of the runtime.
         move |outcome| {
             let invalidator = invalidator.clone();
             let notifier = notifier.clone();
-            tokio::task::spawn_blocking(move || invalidator.apply(&notifier, &outcome));
+            task::spawn_blocking(move || invalidator.apply(&notifier, &outcome));
         },
     ))
-    .abort_handle()
+    .abort_handle();
 }
 
 /// Pings systemd's watchdog from the async runtime, when enabled: a stuck runtime gets the
 /// daemon restarted.
-fn spawn_watchdog() -> Option<tokio::task::JoinHandle<()>> {
-    sd_notify::watchdog_enabled().map(|period| {
-        tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(period / 2);
+fn spawn_watchdog() -> Option<JoinHandle<()>> {
+    return sd_notify::watchdog_enabled().map(|period| {
+        return tokio::spawn(async move {
+            let mut ticker = time::interval(period.checked_div(2).unwrap_or(period));
             loop {
                 ticker.tick().await;
                 systemd(&[sd_notify::NotifyState::Watchdog]);
             }
-        })
-    })
+        });
+    });
 }
 
 /// Polls the change log, with a complete listing when one is due.
 async fn sync_loop(ctx: SyncLoop) -> Result<()> {
-    let mut polls = 0u32;
+    let mut polls = 0_u32;
     let mut resync_failed_at: Option<Instant> = None;
     loop {
         if polls > 0 {
@@ -691,7 +900,7 @@ async fn sync_loop(ctx: SyncLoop) -> Result<()> {
         }
         if polls.is_multiple_of(QUOTA_EVERY) {
             match ctx.remote.quota().await {
-                Err(e) => tracing::debug!("cannot read the quota: {e}"),
+                Err(error) => tracing::debug!("cannot read the quota: {error}"),
                 Ok(quota) => {
                     *ctx.quota.lock().unwrap_or_else(PoisonError::into_inner) = Some(quota);
                     ctx.invalidator.set_quota(quota);
@@ -700,13 +909,12 @@ async fn sync_loop(ctx: SyncLoop) -> Result<()> {
             }
         }
         polls = polls.wrapping_add(1);
-        let last = ctx
-            .store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .last_full_sync()?;
+        let last = match locked(&ctx.store, |store| return store.last_full_sync()) {
+            Err(error) => return Err(error.into()),
+            Ok(last) => last,
+        };
         let due = full_resync_due(
-            resync_failed_at.map(|at| at.elapsed()),
+            resync_failed_at.map(|at| return at.elapsed()),
             ctx.full_resync_interval,
             last,
             SystemTime::now(),
@@ -715,71 +923,87 @@ async fn sync_loop(ctx: SyncLoop) -> Result<()> {
         let online = ctx.remote.connectivity().is_online();
         record(&result, &ctx.state);
         ctx.changed.notify_one();
-        let pending = ctx
-            .store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pending_stats()?;
+        let pending = match locked(&ctx.store, |store| return store.pending_stats()) {
+            Err(error) => return Err(error.into()),
+            Ok(pending) => pending,
+        };
         let waiting = dbus::pending_count(&pending);
         let link = link_status(online);
         systemd(&[sd_notify::NotifyState::Status(&format!(
             "{link}, {waiting} local changes to send"
         ))]);
-        if let Ok(outcome) = result {
-            apply(&ctx.invalidator, &ctx.keeper, &ctx.notifier, outcome).await?;
+        if let Ok(outcome) = result
+            && let Err(error) = apply(&ctx.invalidator, &ctx.keeper, &ctx.notifier, outcome).await
+        {
+            return Err(error);
         }
     }
 }
 
 /// Tells systemd about the daemon's state; a no-op outside systemd.
 fn systemd(states: &[sd_notify::NotifyState<'_>]) {
-    if let Err(e) = sd_notify::notify(states) {
-        tracing::debug!("cannot notify systemd: {e}");
+    if let Err(error) = sd_notify::notify(states) {
+        tracing::debug!("cannot notify systemd: {error}");
     }
 }
 
 /// Undoes the octal escapes of `/proc/self/mountinfo` (`\040` for a space…).
 fn unescape_mountinfo(field: &str) -> String {
-    let bytes = field.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if let Some(code) = octal_escape(field, i) {
-            out.push(code);
-            i += 4;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
+    let mut out = Vec::with_capacity(field.len());
+    let mut rest = field.as_bytes();
+    while let Some((&byte, tail)) = rest.split_first() {
+        let (decoded, after) = octal_escape(rest).unwrap_or((byte, tail));
+        out.push(decoded);
+        rest = after;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    return String::from_utf8_lossy(&out).into_owned();
 }
 
 /// Unmounts at the end of a normal stop; files still open are detached.
 async fn unmount(mount_point: &Path, session: fuser::BackgroundSession) -> Result<()> {
-    println!("Unmounting…");
-    let unmounted = tokio::task::spawn_blocking(move || lokaldrive_fs::unmount(session))
-        .await?
-        .with_context(|| format!("cannot unmount {}", mount_point.display()))?;
-    if unmounted == lokaldrive_fs::Unmounted::Detached {
+    console::line("Unmounting…");
+    let outcome = match task::spawn_blocking(move || return unmount::unmount(session)).await {
+        Err(error) => return Err(error.into()),
+        Ok(outcome) => outcome,
+    };
+    let unmounted =
+        match outcome.with_context(|| format!("cannot unmount {}", mount_point.display())) {
+            Err(error) => return Err(error),
+            Ok(unmounted) => unmounted,
+        };
+    if unmounted == Unmounted::Detached {
         tracing::warn!(
             "files were still open in {}: detached, they stop working now",
             mount_point.display()
         );
     }
-    Ok(())
+    return Ok(());
+}
+
+/// Waits for the reason to stop the daemon.
+async fn wait_for_end(mount_point: &Path, sync_task: JoinHandle<Result<()>>) -> Result<End> {
+    let mut terminate = match signal(SignalKind::terminate()) {
+        Err(error) => return Err(error.into()),
+        Ok(terminate) => terminate,
+    };
+    return Ok(tokio::select! {
+        _ = signal::ctrl_c() => End::Signal,
+        _ = terminate.recv() => End::Signal,
+        () = wait_for_unmount(mount_point) => End::Ejected,
+        result = sync_task => End::SyncLoop(result),
+    });
 }
 
 /// Waits for the interval of the preferences while Drive answers. Offline: `OFFLINE_PROBE`.
 async fn wait_for_next_poll(ctx: &SyncLoop) {
     let connectivity = ctx.remote.connectivity();
     if !connectivity.is_online() {
-        tokio::time::sleep(OFFLINE_PROBE).await;
+        time::sleep(OFFLINE_PROBE).await;
         return;
     }
     let interval = Duration::from_secs(ctx.poll_interval_secs.load(Ordering::Relaxed));
     tokio::select! {
-        () = tokio::time::sleep(interval) => {}
+        () = time::sleep(interval) => {}
         // A request elsewhere found Drive out of reach: probe from now on.
         () = connectivity.offline() => {}
     }
@@ -787,12 +1011,13 @@ async fn wait_for_next_poll(ctx: &SyncLoop) {
 
 /// Returns once `mount_point` is no longer mounted (checked every 2 seconds).
 async fn wait_for_unmount(mount_point: &Path) {
-    let mut ticker = tokio::time::interval(Duration::from_secs(2));
+    let mut ticker = time::interval(Duration::from_secs(2));
     loop {
         ticker.tick().await;
-        match std::fs::read_to_string("/proc/self/mountinfo") {
+        match fs::read_to_string("/proc/self/mountinfo") {
+            Err(error) => tracing::debug!("cannot read the mount table: {error}"),
             Ok(table) if !is_mounted(&table, mount_point) => return,
-            _ => {}
+            Ok(_) => {}
         }
     }
 }
@@ -863,12 +1088,12 @@ mod tests {
         assert!(target.is_dir());
         prepare_mount_point(&target).unwrap();
 
-        std::fs::write(target.join("file"), b"x").unwrap();
+        fs::write(target.join("file"), b"x").unwrap();
         let err = prepare_mount_point(&target).unwrap_err();
         assert!(err.to_string().contains("not empty"));
 
         let file = dir.path().join("plain");
-        std::fs::write(&file, b"x").unwrap();
+        fs::write(&file, b"x").unwrap();
         assert!(prepare_mount_point(&file).is_err());
     }
 
@@ -888,8 +1113,7 @@ mod tests {
 
     #[test]
     fn the_first_listing_is_not_sent_to_the_clients() {
-        use lokaldrive_core::Pin;
-        use lokaldrive_core::remote::FOLDER_MIME;
+        use lokaldrive_core::api::FOLDER_MIME;
         use lokaldrive_core::testing::{ROOT_ID, item};
 
         let mut store = Store::open_in_memory().unwrap();
@@ -899,7 +1123,7 @@ mod tests {
         let changed = Arc::new(Notify::new());
         follow_changes(&changed, &store);
         let mut store = store.into_inner().unwrap();
-        assert_eq!(store.take_changed(), [0u64; 0], "before the mount");
+        assert_eq!(store.take_changed(), [0_u64; 0], "before the mount");
 
         let folder = store.get_by_file_id("d").unwrap().unwrap().inode;
         store.set_pin(folder, Pin::Pinned).unwrap();

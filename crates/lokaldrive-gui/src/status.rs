@@ -14,7 +14,7 @@ use crate::daemon::{Attention, Daemon, Status};
 /// "2 min ago" changes with time only: the daemon sends a status when something changes.
 const CLOCK_SECS: u32 = 30;
 
-pub struct StatusPage {
+pub(crate) struct StatusPage {
     /// Rebuilt when what needs attention changes; absent when nothing does.
     attention: RefCell<Option<adw::PreferencesGroup>>,
     connection: adw::ActionRow,
@@ -34,7 +34,7 @@ pub struct StatusPage {
 }
 
 impl StatusPage {
-    pub fn new(daemon: &Daemon, toasts: &adw::ToastOverlay) -> Rc<Self> {
+    pub(crate) fn new(daemon: &Daemon, toasts: &adw::ToastOverlay) -> Rc<Self> {
         let sync = adw::PreferencesGroup::builder()
             .title(tr("Sync", "Synchronisation"))
             .build();
@@ -42,8 +42,8 @@ impl StatusPage {
         let last_sync = row(tr("Last check for changes", "Dernière vérification"));
         let to_send = row(tr("To send to Drive", "À envoyer sur Drive"));
         let kept = row(tr("Kept on this device", "Gardé sur cet appareil"));
-        for r in [&connection, &last_sync, &to_send, &kept] {
-            sync.add(r);
+        for line in [&connection, &last_sync, &to_send, &kept] {
+            sync.add(line);
         }
         let space = adw::PreferencesGroup::builder()
             .title(tr("Space", "Espace"))
@@ -77,16 +77,16 @@ impl StatusPage {
         });
         let weak = Rc::downgrade(&status_page);
         glib::timeout_add_seconds_local(CLOCK_SECS, move || match weak.upgrade() {
-            None => glib::ControlFlow::Break,
-            Some(page) => {
-                page.show_last_sync();
-                glib::ControlFlow::Continue
+            None => return glib::ControlFlow::Break,
+            Some(this) => {
+                this.show_last_sync();
+                return glib::ControlFlow::Continue;
             }
         });
-        status_page
+        return status_page;
     }
 
-    pub fn update(&self, status: &Status) {
+    pub(crate) fn update(&self, status: &Status) {
         self.connection.set_subtitle(&connection(status));
         self.last_sync_secs.set(status.last_sync);
         self.show_last_sync();
@@ -112,8 +112,8 @@ impl StatusPage {
         }
     }
 
-    pub fn widget(&self) -> &adw::PreferencesPage {
-        &self.page
+    pub(crate) const fn widget(&self) -> &adw::PreferencesPage {
+        return &self.page;
     }
 
     fn deletions_row(&self, count: usize) -> adw::ActionRow {
@@ -140,13 +140,13 @@ impl StatusPage {
             let daemon = daemon.clone();
             let toasts = toasts.clone();
             glib::spawn_future_local(async move {
-                if let Err(e) = daemon.confirm_deletions(count).await {
-                    toasts.add_toast(adw::Toast::new(&e));
+                if let Err(error) = daemon.confirm_deletions(count).await {
+                    toasts.add_toast(adw::Toast::new(&error));
                 }
             });
         });
         row.add_suffix(&send);
-        row
+        return row;
     }
 
     /// Puts the "Needs attention" group on top, or removes it.
@@ -173,7 +173,7 @@ impl StatusPage {
                 copy,
             ));
         }
-        let failures = [
+        let problems = [
             (
                 tr("Not sent yet:", "Pas encore envoyé :"),
                 &attention.upload_failures,
@@ -183,7 +183,7 @@ impl StatusPage {
                 &attention.pin_failures,
             ),
         ];
-        for (label, failures) in failures {
+        for (label, failures) in problems {
             for (name, error) in failures {
                 group.add(&problem_row(
                     "network-error-symbolic",
@@ -215,13 +215,13 @@ fn ago(now: u64, then: Option<u64>) -> String {
     };
     let elapsed = match now.saturating_sub(then) {
         0..60 => return tr("Just now", "À l'instant").to_owned(),
-        s @ 60..3600 => format!("{} min", s / 60),
-        s => format!("{} h", s / 3600),
+        secs @ 60..3600 => format!("{} min", secs.div_euclid(60)),
+        secs => format!("{} h", secs.div_euclid(3600)),
     };
     if french() {
         return format!("il y a {elapsed}");
     }
-    format!("{elapsed} ago")
+    return format!("{elapsed} ago");
 }
 
 fn connection(status: &Status) -> String {
@@ -229,7 +229,7 @@ fn connection(status: &Status) -> String {
     if !status.read_only {
         return link.to_owned();
     }
-    format!("{link} · {}", tr("read-only", "lecture seule"))
+    return format!("{link} · {}", tr("read-only", "lecture seule"));
 }
 
 fn kept(status: &Status) -> String {
@@ -242,12 +242,12 @@ fn kept(status: &Status) -> String {
     if status.pinned_missing_files == 0 {
         return all;
     }
-    format!(
+    return format!(
         "{all} · {} {} ({})",
         status.pinned_missing_files,
         tr("to download", "à télécharger"),
         glib::format_size(status.pinned_missing_bytes)
-    )
+    );
 }
 
 /// The state of the link to Google.
@@ -258,17 +258,17 @@ fn link(status: &Status) -> &'static str {
     if status.waiting_for_keyring() {
         return tr("Waiting for the keyring", "En attente du trousseau");
     }
-    either(
+    return either(
         status.online,
         tr("Offline", "Hors ligne"),
         tr("Online", "En ligne"),
-    )
+    );
 }
 
 fn now_secs() -> u64 {
-    SystemTime::now()
+    return SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
+        .map_or(0, |elapsed| return elapsed.as_secs());
 }
 
 fn problem_row(icon: &str, subtitle: &str, title: &str) -> adw::ActionRow {
@@ -278,26 +278,30 @@ fn problem_row(icon: &str, subtitle: &str, title: &str) -> adw::ActionRow {
         .subtitle_lines(2)
         .build();
     row.add_prefix(&gtk::Image::from_icon_name(icon));
-    row
+    return row;
 }
 
 fn row(title: &str) -> adw::ActionRow {
-    adw::ActionRow::builder().title(title).build()
+    return adw::ActionRow::builder().title(title).build();
 }
 
 fn to_send(status: &Status) -> String {
     match status.pending() {
-        0 => tr("Nothing, all sent", "Rien, tout est envoyé").to_owned(),
-        1 => format!(
-            "{} ({})",
-            tr("1 change", "1 modification"),
-            glib::format_size(status.pending_upload_bytes)
-        ),
-        n => format!(
-            "{n} {} ({})",
-            tr("changes", "modifications"),
-            glib::format_size(status.pending_upload_bytes)
-        ),
+        0 => return tr("Nothing, all sent", "Rien, tout est envoyé").to_owned(),
+        1 => {
+            return format!(
+                "{} ({})",
+                tr("1 change", "1 modification"),
+                glib::format_size(status.pending_upload_bytes)
+            );
+        }
+        n => {
+            return format!(
+                "{n} {} ({})",
+                tr("changes", "modifications"),
+                glib::format_size(status.pending_upload_bytes)
+            );
+        }
     }
 }
 

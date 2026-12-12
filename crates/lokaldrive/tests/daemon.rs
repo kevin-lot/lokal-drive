@@ -4,14 +4,20 @@
 // In a test module: clippy.toml then allows `expect()` and `unwrap()` in the helpers too.
 #[cfg(test)]
 mod tests {
-    use std::io::{BufRead as _, BufReader};
+    use std::io::{self, BufRead as _, BufReader, Write as _};
+    use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Output, Stdio};
+    use std::sync::mpsc;
     use std::time::{Duration, Instant};
+    use std::{fs, thread};
 
     use futures_util::StreamExt as _;
+    use tokio::runtime::Handle;
+    use tokio::{task, time};
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+    use zbus::message::{Body, Type};
 
     const ROOT: &str = "root-id";
 
@@ -20,8 +26,12 @@ mod tests {
 
     impl Drop for Process {
         fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
+            if let Err(error) = self.0.kill() {
+                report(&format!("cannot stop a process: {error}"));
+            }
+            if let Err(error) = self.0.wait() {
+                report(&format!("cannot wait for a process: {error}"));
+            }
         }
     }
 
@@ -31,10 +41,13 @@ mod tests {
     impl Drop for Unmount {
         fn drop(&mut self) {
             if mounted(&self.0) {
-                let _ = Command::new("fusermount3")
+                let detached = Command::new("fusermount3")
                     .args(["-u", "-z"])
                     .arg(&self.0)
                     .status();
+                if let Err(error) = detached {
+                    report(&format!("cannot run fusermount3: {error}"));
+                }
             }
         }
     }
@@ -46,24 +59,24 @@ mod tests {
             .await
             .unwrap();
         let rule = zbus::MatchRule::builder()
-            .msg_type(zbus::message::Type::Signal)
+            .msg_type(Type::Signal)
             .interface("org.lokaldrive.Daemon1")
             .build()
             .unwrap();
-        zbus::MessageStream::for_match_rule(rule, &bus, None)
+        return zbus::MessageStream::for_match_rule(rule, &bus, None)
             .await
-            .unwrap()
+            .unwrap();
     }
 
     /// Google, as far as the daemon goes at start: a token, the root, one file in it, no change.
     async fn fake_google() -> MockServer {
         let google = MockServer::start().await;
-        let json = |body: serde_json::Value| ResponseTemplate::new(200).set_body_json(body);
+        let json = |body: serde_json::Value| return ResponseTemplate::new(200).set_body_json(body);
         let mocks = [
             Mock::given(method("POST"))
                 .and(path("/token"))
                 .respond_with(json(
-                    serde_json::json!({ "access_token": "at", "expires_in": 3599 }),
+                    serde_json::json!({ "access_token": "at", "expires_in": 3599_i32 }),
                 )),
             Mock::given(path("/drive/v3/files/root"))
                 .respond_with(json(serde_json::json!({ "id": ROOT }))),
@@ -92,7 +105,7 @@ mod tests {
         for mock in mocks {
             mock.mount(&google).await;
         }
-        google
+        return google;
     }
 
     /// `lokaldrive` with the test's home, bus and Google.
@@ -106,29 +119,34 @@ mod tests {
             .env("XDG_CONFIG_HOME", home.join("config"))
             .env("XDG_DATA_HOME", home.join("data"))
             .env_remove("NOTIFY_SOCKET");
-        command
+        return command;
     }
 
     fn mounted(mount_point: &Path) -> bool {
-        std::fs::read_to_string("/proc/self/mountinfo").is_ok_and(|table| {
-            table.lines().any(|line| {
-                line.split(' ').nth(4) == Some(&*mount_point.to_string_lossy())
-                    && line.contains(" - fuse.lokaldrive ")
-            })
-        })
+        return fs::read_to_string("/proc/self/mountinfo").is_ok_and(|table| {
+            return table.lines().any(|line| {
+                return line.split(' ').nth(4) == Some(&*mount_point.to_string_lossy())
+                    && line.contains(" - fuse.lokaldrive ");
+            });
+        });
     }
 
     /// The member and the body of the next signal of the daemon.
-    async fn next_signal(signals: &mut zbus::MessageStream) -> (String, zbus::message::Body) {
-        let message = tokio::time::timeout(Duration::from_secs(20), signals.next())
+    async fn next_signal(signals: &mut zbus::MessageStream) -> (String, Body) {
+        let message = time::timeout(Duration::from_secs(20), signals.next())
             .await
             .expect("no signal of the daemon")
             .unwrap()
             .unwrap();
-        (
+        return (
             message.header().member().unwrap().to_string(),
             message.body(),
-        )
+        );
+    }
+
+    /// Tells a failure of the cleanup. A panic there would stop the whole test program.
+    fn report(message: &str) {
+        writeln!(io::stderr(), "{message}").unwrap_or_default();
     }
 
     /// Runs `command` to the end, failing after `limit`: a stuck D-Bus call must fail the test,
@@ -140,19 +158,19 @@ mod tests {
             .spawn()
             .unwrap();
         let pid = child.id();
-        let (sender, receiver) = std::sync::mpsc::channel();
-        std::thread::spawn(move || sender.send(child.wait_with_output()));
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || return sender.send(child.wait_with_output()));
         let output = match receiver.recv_timeout(limit) {
             Err(_) => {
-                let _ = Command::new("kill")
+                let killed = Command::new("kill")
                     .args(["--signal", "KILL"])
                     .arg(pid.to_string())
                     .status();
-                panic!("{command:?} did not answer within {limit:?}");
+                panic!("{command:?} did not answer within {limit:?} (kill: {killed:?})");
             }
             Ok(output) => output,
         };
-        output.unwrap()
+        return output.unwrap();
     }
 
     /// A private session bus (`dbus-daemon`), so the test never meets a running Lokal Drive.
@@ -167,7 +185,7 @@ mod tests {
         BufReader::new(bus.stdout.take().unwrap())
             .read_line(&mut address)
             .unwrap();
-        (Process(bus), address.trim().to_owned())
+        return (Process(bus), address.trim().to_owned());
     }
 
     fn signal(name: &str, process: &Process) {
@@ -180,11 +198,11 @@ mod tests {
     }
 
     fn text(output: &Output) -> String {
-        format!(
+        return format!(
             "{}{}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
-        )
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -192,17 +210,17 @@ mod tests {
     async fn the_daemon_mounts_answers_and_stops_cleanly() {
         let google = fake_google().await;
         let dir = tempfile::tempdir().unwrap();
-        let real_dir = std::fs::canonicalize(dir.path()).unwrap();
+        let real_dir = fs::canonicalize(dir.path()).unwrap();
         let home = real_dir.join("home");
         let mount_point: PathBuf = real_dir.join("Drive");
-        std::fs::create_dir_all(home.join("config/lokaldrive")).unwrap();
-        std::fs::create_dir(&mount_point).unwrap();
+        fs::create_dir_all(home.join("config/lokaldrive")).unwrap();
+        fs::create_dir_all(&mount_point).unwrap();
         // The daemon gets the folder through a symbolic link, and works with its real path.
         let link = real_dir.join("link");
-        std::os::unix::fs::symlink(&real_dir, &link).unwrap();
+        symlink(&real_dir, &link).unwrap();
         let typed_mount_point = link.join("Drive");
         // No keyring on the private bus: the login is read from the file.
-        std::fs::write(
+        fs::write(
             home.join("config/lokaldrive/credentials.json"),
             r#"{"client":{"client_id":"id","client_secret":"cs"},"refresh_token":"rt"}"#,
         )
@@ -221,9 +239,9 @@ mod tests {
             .spawn()
             .unwrap();
         let mut daemon = Process(daemon);
-        tokio::task::block_in_place(|| {
-            wait_for(&mut daemon, || mounted(&mount_point), "the mount");
-            let runtime = tokio::runtime::Handle::current();
+        task::block_in_place(|| {
+            wait_for(&mut daemon, || return mounted(&mount_point), "the mount");
+            let runtime = Handle::current();
             let (member, _) = runtime.block_on(next_signal(&mut signals));
             assert_eq!(
                 member, "StatusChanged",
@@ -231,7 +249,7 @@ mod tests {
             );
 
             // The folder serves Drive's content.
-            let content = std::fs::read_to_string(mount_point.join("hello.txt")).unwrap();
+            let content = fs::read_to_string(mount_point.join("hello.txt")).unwrap();
             assert_eq!(content, "hello");
 
             // The D-Bus interface answers, with the real path.
@@ -273,13 +291,16 @@ mod tests {
 
             // SIGTERM, as systemd stops it: a normal exit, the folder released.
             signal("TERM", &daemon);
-            let deadline = Instant::now() + Duration::from_secs(30);
+            let stopping = Instant::now();
             let exit = loop {
-                if let Some(status) = daemon.0.try_wait().unwrap() {
-                    break status;
+                if let Some(exit) = daemon.0.try_wait().unwrap() {
+                    break exit;
                 }
-                assert!(Instant::now() < deadline, "the daemon did not stop");
-                std::thread::sleep(Duration::from_millis(100));
+                assert!(
+                    stopping.elapsed() < Duration::from_secs(30),
+                    "the daemon did not stop"
+                );
+                thread::sleep(Duration::from_millis(100));
             };
             assert!(exit.success(), "stopped with {exit}");
             assert!(!mounted(&mount_point), "still mounted after the stop");
@@ -288,13 +309,16 @@ mod tests {
 
     /// Waits for `done`, failing with the daemon's output if it exits or takes too long.
     fn wait_for(daemon: &mut Process, done: impl Fn() -> bool, what: &str) {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let start = Instant::now();
         while !done() {
             if let Some(status) = daemon.0.try_wait().unwrap() {
                 panic!("the daemon exited ({status}) before {what}");
             }
-            assert!(Instant::now() < deadline, "timed out waiting for {what}");
-            std::thread::sleep(Duration::from_millis(100));
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "timed out waiting for {what}"
+            );
+            thread::sleep(Duration::from_millis(100));
         }
     }
 
@@ -306,15 +330,16 @@ mod tests {
             match member.as_str() {
                 "StatesChanged" => {
                     let paths = body.deserialize::<Vec<String>>().unwrap();
-                    path_sent |= paths.iter().any(|path| path == hello);
+                    path_sent |= paths.iter().any(|path| return path == hello);
                 }
                 "StatusChanged" => {
                     let status: serde_json::Value =
                         serde_json::from_str(body.deserialize::<&str>().unwrap()).unwrap();
-                    status_sent |= status["pinned_files"] == 1;
+                    status_sent |= status["pinned_files"] == 1_i32;
                 }
                 other => panic!("unknown signal {other}"),
             }
         }
+        return;
     }
 }

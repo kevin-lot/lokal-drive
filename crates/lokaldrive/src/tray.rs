@@ -4,20 +4,22 @@
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::{env, thread};
 
 use ksni::TrayMethods as _;
-use lokaldrive_core::Store;
+use lokaldrive_core::api::RemoteDrive as _;
 use lokaldrive_core::pins::PinKeeper;
-use lokaldrive_core::remote::RemoteDrive as _;
+use lokaldrive_core::store::{Store, locked};
 use lokaldrive_core::upload::Uploader;
-use lokaldrive_gdrive::DriveClient;
+use lokaldrive_gdrive::files::DriveClient;
 use tokio::sync::watch;
 
 use crate::dbus::{self, SyncState};
+use crate::keyring;
 use crate::notify::{french, pick};
 
 /// What the tray reads, after each change.
-pub struct Sources {
+pub(crate) struct Sources {
     pub keeper: Arc<PinKeeper<DriveClient>>,
     pub mount_point: PathBuf,
     pub remote: Arc<DriveClient>,
@@ -30,7 +32,7 @@ pub struct Sources {
 
 /// What the icon shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct State {
+pub(crate) struct State {
     /// Conflicts, failures, held-back deletions: something in the window's Status tab.
     pub attention: usize,
     pub login_expired: bool,
@@ -42,7 +44,7 @@ pub struct State {
 impl State {
     /// One line for the menu and the tooltip.
     #[must_use]
-    pub fn summary(&self, fr: bool) -> String {
+    pub(crate) fn summary(&self, fr: bool) -> String {
         if self.login_expired {
             return pick(
                 "Google login expired: open Lokal Drive to sign in again",
@@ -57,15 +59,15 @@ impl State {
             (0, true) => "tout est envoyé".to_owned(),
             (1, false) => "1 change to send".to_owned(),
             (1, true) => "1 modification à envoyer".to_owned(),
-            (n, false) => format!("{n} changes to send"),
-            (n, true) => format!("{n} modifications à envoyer"),
+            (count, false) => format!("{count} changes to send"),
+            (count, true) => format!("{count} modifications à envoyer"),
         };
         let problems = match (self.attention, fr) {
             (0, _) => String::new(),
-            (n, true) => format!(" · {n} à regarder"),
-            (n, false) => format!(" · {n} to look at"),
+            (count, true) => format!(" · {count} à regarder"),
+            (count, false) => format!(" · {count} to look at"),
         };
-        format!("{link} · {pending}{problems}")
+        return format!("{link} · {pending}{problems}");
     }
 
     /// The state of the link to Google, the login aside.
@@ -76,11 +78,11 @@ impl State {
         if self.online {
             return pick("Online", fr, "En ligne");
         }
-        pick("Offline", fr, "Hors ligne")
+        return pick("Offline", fr, "Hors ligne");
     }
 
-    fn needs_attention(&self) -> bool {
-        self.login_expired || self.attention > 0
+    const fn needs_attention(&self) -> bool {
+        return self.login_expired || self.attention > 0;
     }
 }
 
@@ -98,16 +100,16 @@ impl Tray {
     }
 
     fn open_window() {
-        let program = std::env::current_exe()
+        let program = env::current_exe()
             .ok()
-            .map(|exe| exe.with_file_name("lokaldrive-gui"))
-            .filter(|p| p.exists())
-            .unwrap_or_else(|| PathBuf::from("lokaldrive-gui"));
+            .map(|exe| return exe.with_file_name("lokaldrive-gui"))
+            .filter(|path| return path.exists())
+            .unwrap_or_else(|| return PathBuf::from("lokaldrive-gui"));
         spawn(Command::new(program));
     }
 
-    fn t(&self, en: &str, fr: &str) -> String {
-        pick(en, self.fr, fr).to_owned()
+    fn text(&self, en: &str, fr: &str) -> String {
+        return pick(en, self.fr, fr).to_owned();
     }
 }
 
@@ -117,24 +119,24 @@ impl ksni::Tray for Tray {
     }
 
     fn attention_icon_name(&self) -> String {
-        "dialog-warning-symbolic".to_owned()
+        return "dialog-warning-symbolic".to_owned();
     }
 
     fn category(&self) -> ksni::Category {
-        ksni::Category::ApplicationStatus
+        return ksni::Category::ApplicationStatus;
     }
 
     fn icon_name(&self) -> String {
-        "folder-remote-symbolic".to_owned()
+        return "folder-remote-symbolic".to_owned();
     }
 
     fn id(&self) -> String {
-        "lokaldrive".to_owned()
+        return "lokaldrive".to_owned();
     }
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         use ksni::menu::StandardItem;
-        vec![
+        return vec![
             StandardItem {
                 enabled: false,
                 label: self.state.summary(self.fr),
@@ -145,42 +147,42 @@ impl ksni::Tray for Tray {
             StandardItem {
                 activate: Box::new(|_: &mut Self| Self::open_window()),
                 icon_name: "folder-remote-symbolic".to_owned(),
-                label: self.t("Open Lokal Drive", "Ouvrir Lokal Drive"),
+                label: self.text("Open Lokal Drive", "Ouvrir Lokal Drive"),
                 ..StandardItem::default()
             }
             .into(),
             StandardItem {
                 activate: Box::new(|tray: &mut Self| tray.open_folder()),
                 icon_name: "folder-open-symbolic".to_owned(),
-                label: self.t("Open the Drive folder", "Ouvrir le dossier Drive"),
+                label: self.text("Open the Drive folder", "Ouvrir le dossier Drive"),
                 ..StandardItem::default()
             }
             .into(),
-        ]
+        ];
     }
 
     fn status(&self) -> ksni::Status {
         if self.state.needs_attention() {
             return ksni::Status::NeedsAttention;
         }
-        ksni::Status::Active
+        return ksni::Status::Active;
     }
 
     fn title(&self) -> String {
-        "Lokal Drive".to_owned()
+        return "Lokal Drive".to_owned();
     }
 
     fn tool_tip(&self) -> ksni::ToolTip {
-        ksni::ToolTip {
+        return ksni::ToolTip {
             description: self.state.summary(self.fr),
             title: "Lokal Drive".to_owned(),
             ..ksni::ToolTip::default()
-        }
+        };
     }
 
     fn watcher_offline(&self, reason: ksni::OfflineReason) -> bool {
         tracing::info!("no tray host yet, the icon waits for it: {reason:?}");
-        true
+        return true;
     }
 
     fn watcher_online(&self) {
@@ -190,15 +192,15 @@ impl ksni::Tray for Tray {
 
 /// Shows the icon and keeps it up to date. At login, the tray host often starts after the service:
 /// the icon then waits for the host. Other errors, for example no session bus, are only logged.
-pub async fn run(mut sources: Sources) {
+pub(crate) async fn run(mut sources: Sources) {
     let tray = Tray {
         fr: french(),
         mount_point: sources.mount_point.clone(),
         state: State::default(),
     };
     let handle = match tray.assume_sni_available(true).spawn().await {
-        Err(e) => {
-            tracing::info!("no system tray: {e}");
+        Err(error) => {
+            tracing::info!("no system tray: {error}");
             return;
         }
         Ok(handle) => handle,
@@ -208,7 +210,9 @@ pub async fn run(mut sources: Sources) {
         let state = read(&sources);
         if shown.as_ref() != Some(&state) {
             let next = state.clone();
-            handle.update(move |tray| tray.state = next).await;
+            handle
+                .update(move |shown_tray| shown_tray.state = next)
+                .await;
             shown = Some(state);
         }
         if sources.updated.changed().await.is_err() {
@@ -218,33 +222,49 @@ pub async fn run(mut sources: Sources) {
 }
 
 fn read(sources: &Sources) -> State {
-    let uploads = sources.uploader.as_ref().map_or_default(|u| u.report());
-    let pending = sources
-        .store
+    let uploads = sources
+        .uploader
+        .as_ref()
+        .map_or_default(|uploader| return uploader.report());
+    let pending = match locked(&sources.store, |store| return store.pending_stats()) {
+        Err(error) => {
+            tracing::warn!("cannot read the pending changes: {error}");
+            0
+        }
+        Ok(stats) => dbus::pending_count(&stats),
+    };
+    let error = sources
+        .sync
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .pending_stats()
-        .map_or(0, |p| dbus::pending_count(&p));
-    let sync = sources.sync.lock().unwrap_or_else(PoisonError::into_inner);
-    let error = sync.last_error.as_deref().unwrap_or_default();
-    State {
-        attention: uploads.conflicts.len()
-            + uploads.failures.len()
-            + usize::from(uploads.deletions_paused.is_some())
-            + sources.keeper.report().failures.len(),
-        login_expired: dbus::login_expired(error),
+        .last_error
+        .clone()
+        .unwrap_or_default();
+    let attention = [
+        uploads.conflicts.len(),
+        uploads.failures.len(),
+        usize::from(uploads.deletions_paused.is_some()),
+        sources.keeper.report().failures.len(),
+    ];
+    return State {
+        attention: attention.into_iter().sum(),
+        login_expired: dbus::login_expired(&error),
         online: sources.remote.connectivity().is_online(),
         pending,
-        waiting_for_keyring: error.contains(crate::keyring::WAITING),
-    }
+        waiting_for_keyring: error.contains(keyring::WAITING),
+    };
 }
 
 /// Starts `command` and reaps it in the background.
 fn spawn(mut command: Command) {
     match command.spawn() {
-        Err(e) => tracing::warn!("cannot start {command:?}: {e}"),
+        Err(error) => tracing::warn!("cannot start {command:?}: {error}"),
         Ok(mut child) => {
-            std::thread::spawn(move || child.wait());
+            thread::spawn(move || {
+                if let Err(error) = child.wait() {
+                    tracing::debug!("cannot wait for a program: {error}");
+                }
+            });
         }
     }
 }

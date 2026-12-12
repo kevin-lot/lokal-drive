@@ -5,6 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::HashSet;
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 
@@ -22,14 +23,14 @@ type Rows = Rc<Refresher>;
 /// Reads the rows again when the daemon signals a change of their file. The window gives it
 /// the events of its one subscription.
 #[derive(Default)]
-pub struct Follower {
+pub(crate) struct Follower {
     /// A new daemon mounts after it takes its name: its first status says that it is ready.
     restarted: bool,
     rows: Weak<Refresher>,
 }
 
 impl Follower {
-    pub fn follow(&mut self, event: &Event) {
+    pub(crate) fn follow(&mut self, event: &Event) {
         let rows = match self.rows.upgrade() {
             None => return,
             Some(rows) => rows,
@@ -42,15 +43,15 @@ impl Follower {
     /// The rows that `event` makes read again.
     fn wanted(&mut self, event: &Event) -> Option<Wanted> {
         match event {
-            Event::Failed => None,
+            Event::Failed => return None,
             // The folder is gone: each state too.
-            Event::Running(false) => Some(Wanted::All),
+            Event::Running(false) => return Some(Wanted::All),
             Event::Running(true) => {
                 self.restarted = true;
-                None
+                return None;
             }
-            Event::States(paths) => Some(Wanted::Paths(paths.iter().cloned().collect())),
-            Event::Status(_) => std::mem::take(&mut self.restarted).then_some(Wanted::All),
+            Event::States(paths) => return Some(Wanted::Paths(paths.iter().cloned().collect())),
+            Event::Status(_) => return mem::take(&mut self.restarted).then_some(Wanted::All),
         }
     }
 }
@@ -70,7 +71,7 @@ impl Batches {
             return true;
         }
         self.running.set(false);
-        false
+        return false;
     }
 
     /// Whether to start a batch now.
@@ -80,7 +81,7 @@ impl Batches {
             return false;
         }
         self.running.set(true);
-        true
+        return true;
     }
 }
 
@@ -99,7 +100,9 @@ impl Refresher {
     }
 
     async fn read_batch(&self) {
-        self.rows.borrow_mut().retain(|row| row.strong_count() > 0);
+        self.rows
+            .borrow_mut()
+            .retain(|row| return row.strong_count() > 0);
         let wanted = self.wanted.take();
         let (rows, paths): (Vec<Rc<Row>>, Vec<PathBuf>) = self
             .rows
@@ -107,23 +110,24 @@ impl Refresher {
             .iter()
             .filter_map(Weak::upgrade)
             .filter_map(|row| {
-                let path = row.path.borrow().clone()?;
-                wanted.contains(&path).then_some((row, path))
+                let path = match row.path.borrow().clone() {
+                    None => return None,
+                    Some(path) => path,
+                };
+                return wanted.contains(&path).then_some((row, path));
             })
             .unzip();
         let read = gio::spawn_blocking(move || {
-            paths
+            return paths
                 .into_iter()
-                .map(|path| (Availability::read(&path), path))
-                .collect::<Vec<_>>()
+                .map(|path| return (Availability::read(&path), path))
+                .collect::<Vec<_>>();
         });
         let states = match read.await {
             Err(_) => return,
             Ok(states) => states,
         };
-        for (row, (state, path)) in rows.iter().zip(states) {
-            row.show_availability(state, &path);
-        }
+        show_states(&rows, states);
     }
 
     fn request(self: &Rc<Self>, wanted: Wanted) {
@@ -168,7 +172,7 @@ impl Row {
         let tree_row = match self
             .list_item
             .upgrade()
-            .and_then(|item| item.item())
+            .and_then(|item| return item.item())
             .and_downcast::<gtk::TreeListRow>()
         {
             None => {
@@ -190,12 +194,12 @@ impl Row {
         self.icon.set_from_gicon(
             &info
                 .symbolic_icon()
-                .unwrap_or_else(|| gio::ThemedIcon::new("text-x-generic-symbolic").upcast()),
+                .unwrap_or_else(|| return gio::ThemedIcon::new("text-x-generic-symbolic").upcast()),
         );
         self.folder
             .set(info.file_type() == gio::FileType::Directory);
         self.size.set(u64::try_from(info.size()).unwrap_or(0));
-        let path = file_of(&info).and_then(|f| f.path());
+        let path = file_of(&info).and_then(|file| return file.path());
         if *self.path.borrow() == path {
             return; // the same item: keep its state until the next read
         }
@@ -220,8 +224,8 @@ impl Row {
             async move {
                 let target = path.to_string_lossy().into_owned();
                 // When it works, the daemon signals the new states, also of the children.
-                if let Err(e) = daemon.set_kept(kept, vec![target]).await {
-                    toasts.add_toast(adw::Toast::new(&e));
+                if let Err(error) = daemon.set_kept(kept, vec![target]).await {
+                    toasts.add_toast(adw::Toast::new(&error));
                     rows.request(Wanted::Paths(HashSet::from([path])));
                 }
             }
@@ -325,10 +329,10 @@ impl Row {
             #[strong]
             weak,
             move |_| {
-                if let Some(row) = weak.upgrade()
-                    && !row.updating.get()
+                if let Some(this) = weak.upgrade()
+                    && !this.updating.get()
                 {
-                    row.flip(&daemon, &rows, &toasts);
+                    this.flip(&daemon, &rows, &toasts);
                 }
             }
         ));
@@ -344,7 +348,7 @@ impl Row {
                 }
             }
         ));
-        row
+        return row;
     }
 
     /// The state read for `path`, unless the row shows another item by now.
@@ -383,7 +387,7 @@ impl Row {
             .watch
             .borrow()
             .as_ref()
-            .is_some_and(|watch| &watch.tree_row == tree_row)
+            .is_some_and(|watch| return &watch.tree_row == tree_row)
         {
             return;
         }
@@ -422,15 +426,15 @@ impl Wanted {
 
     fn contains(&self, path: &Path) -> bool {
         match self {
-            Self::All => true,
-            Self::Paths(paths) => paths.contains(path),
+            Self::All => return true,
+            Self::Paths(paths) => return paths.contains(path),
         }
     }
 }
 
 impl Default for Wanted {
     fn default() -> Self {
-        Self::Paths(HashSet::new())
+        return Self::Paths(HashSet::new());
     }
 }
 
@@ -443,17 +447,24 @@ struct Watch {
 
 /// The tree of the folder mounted at `mount`, and what reads its rows again after the events
 /// of the daemon.
-pub fn view(daemon: &Daemon, mount: &Path, toasts: &adw::ToastOverlay) -> (gtk::Widget, Follower) {
+pub(crate) fn view(
+    daemon: &Daemon,
+    mount: &Path,
+    toasts: &adw::ToastOverlay,
+) -> (gtk::Widget, Follower) {
     let tree = gtk::TreeListModel::new(
         directory(&gio::File::for_path(mount)),
         false,
         false,
         |item| {
-            let info = item.downcast_ref::<gio::FileInfo>()?;
+            let info = match item.downcast_ref::<gio::FileInfo>() {
+                None => return None,
+                Some(info) => info,
+            };
             if info.file_type() != gio::FileType::Directory {
                 return None;
             }
-            file_of(info).map(|file| directory(&file))
+            return file_of(info).map(|file| return directory(&file));
         },
     );
 
@@ -490,14 +501,20 @@ pub fn view(daemon: &Daemon, mount: &Path, toasts: &adw::ToastOverlay) -> (gtk::
         restarted: false,
         rows: Rc::downgrade(&rows),
     };
-    (view, follower)
+    return (view, follower);
 }
 
 /// Folders first, then names in a case-insensitive order.
-fn compare(a: (bool, &str), b: (bool, &str)) -> Ordering {
-    b.0.cmp(&a.0)
-        .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
-        .then_with(|| a.1.cmp(b.1))
+fn compare(
+    (left_folder, left_name): (bool, &str),
+    (right_folder, right_name): (bool, &str),
+) -> Ordering {
+    return right_folder
+        .cmp(&left_folder)
+        .then_with(|| {
+            return left_name.to_lowercase().cmp(&right_name.to_lowercase());
+        })
+        .then_with(|| return left_name.cmp(right_name));
 }
 
 /// "12 MB · On this device", or only the state for a folder; nothing while unknown.
@@ -509,55 +526,66 @@ fn detail(availability: Option<Availability>, folder: bool, size: u64) -> String
     if folder {
         return availability.label().to_owned();
     }
-    format!("{} · {}", glib::format_size(size), availability.label())
+    return format!("{} · {}", glib::format_size(size), availability.label());
 }
 
 /// A folder's content, folders first, then by name.
 fn directory(file: &gio::File) -> gio::ListModel {
     let list = gtk::DirectoryList::new(Some(ATTRIBUTES), Some(file));
     list.set_monitored(false);
-    let sorter = gtk::CustomSorter::new(|a, b| {
-        let (a, b) = match (
-            a.downcast_ref::<gio::FileInfo>(),
-            b.downcast_ref::<gio::FileInfo>(),
+    let sorter = gtk::CustomSorter::new(|left, right| {
+        let (left, right) = match (
+            left.downcast_ref::<gio::FileInfo>(),
+            right.downcast_ref::<gio::FileInfo>(),
         ) {
-            (Some(a), Some(b)) => (a, b),
+            (Some(left), Some(right)) => (left, right),
             _ => return gtk::Ordering::Equal,
         };
-        compare(
-            (a.file_type() == gio::FileType::Directory, &a.display_name()),
-            (b.file_type() == gio::FileType::Directory, &b.display_name()),
+        return compare(
+            (
+                left.file_type() == gio::FileType::Directory,
+                &left.display_name(),
+            ),
+            (
+                right.file_type() == gio::FileType::Directory,
+                &right.display_name(),
+            ),
         )
-        .into()
+        .into();
     });
     // Like the file manager: no hidden items (such as the desktop trash, `.Trash-1000`).
     let visible = gtk::CustomFilter::new(|item| {
-        item.downcast_ref::<gio::FileInfo>()
-            .is_some_and(|info| !info.is_hidden())
+        return item
+            .downcast_ref::<gio::FileInfo>()
+            .is_some_and(|info| return !info.is_hidden());
     });
     let shown = gtk::FilterListModel::new(Some(list), Some(visible));
-    gtk::SortListModel::new(Some(shown), Some(sorter)).upcast()
+    return gtk::SortListModel::new(Some(shown), Some(sorter)).upcast();
 }
 
 /// The file behind a `DirectoryList` entry.
 fn file_of(info: &gio::FileInfo) -> Option<gio::File> {
-    info.attribute_object("standard::file")?
-        .downcast::<gio::File>()
-        .ok()
+    return info
+        .attribute_object("standard::file")
+        .and_downcast::<gio::File>();
 }
 
 /// The listing behind an expanded folder (see `directory`).
 fn listing(tree_row: &gtk::TreeListRow) -> Option<gtk::DirectoryList> {
-    tree_row
-        .children()?
-        .downcast::<gtk::SortListModel>()
-        .ok()?
-        .model()?
-        .downcast::<gtk::FilterListModel>()
-        .ok()?
-        .model()?
-        .downcast::<gtk::DirectoryList>()
-        .ok()
+    return tree_row
+        .children()
+        .and_downcast::<gtk::SortListModel>()
+        .and_then(|sorted| return sorted.model())
+        .and_downcast::<gtk::FilterListModel>()
+        .and_then(|shown| return shown.model())
+        .and_downcast::<gtk::DirectoryList>();
+}
+
+/// Gives each row the state read for its path.
+fn show_states(rows: &[Rc<Row>], states: Vec<(Option<Availability>, PathBuf)>) {
+    for (row, (state, path)) in rows.iter().zip(states) {
+        row.show_availability(state, &path);
+    }
 }
 
 #[cfg(test)]
@@ -567,7 +595,7 @@ mod tests {
     #[test]
     fn a_new_daemon_makes_all_rows_read_again_once_it_is_ready() {
         let mut follower = Follower::default();
-        let status = || Event::Status(Box::default());
+        let status = || return Event::Status(Box::default());
         assert_eq!(
             follower.wanted(&status()),
             None,
@@ -590,7 +618,7 @@ mod tests {
 
     #[test]
     fn a_signal_reads_its_files_again_and_a_restart_reads_all() {
-        let path = |name: &str| PathBuf::from(format!("/home/u/Drive/{name}"));
+        let path = |name: &str| return PathBuf::from(format!("/home/u/Drive/{name}"));
         let mut wanted = Wanted::default();
         assert!(!wanted.contains(&path("a.txt")), "nothing until a change");
         wanted.add(Wanted::Paths(HashSet::from([path("a.txt")])));
@@ -628,7 +656,7 @@ mod tests {
             (true, "archives"),
             (false, "a.txt"),
         ];
-        items.sort_by(|a, b| compare(*a, *b));
+        items.sort_by(|left, right| return compare(*left, *right));
         assert_eq!(
             items,
             [

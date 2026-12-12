@@ -2,13 +2,16 @@
 //! It mounts a filesystem with one file, reads the file through the kernel, then unmounts.
 
 use std::ffi::OsStr;
-use std::io::{self, Read};
+use std::os::unix::fs::MetadataExt as _;
 use std::time::{Duration, SystemTime};
+use std::{fs, io};
 
 use fuser::{
     Config, Errno, FileAttr, FileHandle, FileType, Filesystem, INodeNo, LockOwner, MountOption,
     OpenFlags, ReplyAttr, ReplyData, ReplyEntry, Request,
 };
+
+use crate::filesystem;
 
 const FILE_INO: INodeNo = INodeNo(2);
 const FILE_NAME: &str = "check";
@@ -17,7 +20,7 @@ const TTL: Duration = Duration::ZERO;
 
 /// Why FUSE is unusable for this user.
 #[derive(Debug, thiserror::Error)]
-pub enum MountCheckError {
+pub enum CheckError {
     #[error("data read through the FUSE mount is corrupted")]
     DataMismatch,
     #[error("cannot mount a FUSE filesystem: {0} (is the fuse3 package installed?)")]
@@ -33,13 +36,19 @@ pub enum MountCheckError {
 struct CheckFs {
     gid: u32,
     mounted_at: SystemTime,
+    payload_bytes: u64,
     uid: u32,
 }
 
 impl CheckFs {
     fn attr(&self, ino: INodeNo) -> FileAttr {
-        let (kind, size, perm, nlink) = shape(ino);
-        FileAttr {
+        // A read-only root with one read-only file.
+        let (kind, size, perm, nlink) = if ino == INodeNo::ROOT {
+            (FileType::Directory, 0, 0o500, 2)
+        } else {
+            (FileType::RegularFile, self.payload_bytes, 0o400, 1)
+        };
+        return FileAttr {
             atime: self.mounted_at,
             blksize: 4096,
             blocks: size.div_ceil(512),
@@ -55,7 +64,7 @@ impl CheckFs {
             rdev: 0,
             size,
             uid: self.uid,
-        }
+        };
     }
 }
 
@@ -88,49 +97,66 @@ impl Filesystem for CheckFs {
         if ino != FILE_INO {
             return reply.error(Errno::ENOENT);
         }
-        reply.data(crate::fs::window(PAYLOAD, offset, size));
+        reply.data(filesystem::window(PAYLOAD, offset, size));
     }
 }
 
 /// Mounts a throwaway filesystem in a temporary directory and reads a file through it.
-pub fn check() -> Result<(), MountCheckError> {
-    let dir = tempfile::Builder::new()
+///
+/// # Errors
+/// Fails when the mount, the read or the unmount fails, or when the data is not correct.
+pub fn check() -> Result<(), CheckError> {
+    let dir = match tempfile::Builder::new()
         .prefix("lokaldrive-check-")
-        .tempdir()?;
+        .tempdir()
+    {
+        Err(error) => return Err(error.into()),
+        Ok(dir) => dir,
+    };
     let mount_point = dir.path().join("mnt");
-    std::fs::create_dir(&mount_point)?;
-    let owner = std::fs::metadata(&mount_point)?;
+    if let Err(error) = fs::create_dir_all(&mount_point) {
+        return Err(error.into());
+    }
+    let owner = match fs::metadata(&mount_point) {
+        Err(error) => return Err(error.into()),
+        Ok(owner) => owner,
+    };
 
-    let fs = CheckFs {
-        gid: std::os::unix::fs::MetadataExt::gid(&owner),
+    let payload_bytes = match u64::try_from(PAYLOAD.len()) {
+        Err(error) => return Err(io::Error::other(error).into()),
+        Ok(payload_bytes) => payload_bytes,
+    };
+
+    let check_fs = CheckFs {
+        gid: owner.gid(),
         mounted_at: SystemTime::now(),
-        uid: std::os::unix::fs::MetadataExt::uid(&owner),
+        payload_bytes,
+        uid: owner.uid(),
     };
     let mut config = Config::default();
     config
         .mount_options
         .push(MountOption::FSName("lokaldrive-check".to_owned()));
-    let session = fuser::spawn_mount(fs, &mount_point, &config).map_err(MountCheckError::Mount)?;
+    let session =
+        match fuser::spawn_mount(check_fs, &mount_point, &config).map_err(CheckError::Mount) {
+            Err(error) => return Err(error),
+            Ok(session) => session,
+        };
 
-    let mut seen = Vec::new();
-    let read =
-        std::fs::File::open(mount_point.join(FILE_NAME)).and_then(|mut f| f.read_to_end(&mut seen));
+    let read = fs::read(mount_point.join(FILE_NAME));
     // Unmount before reporting, so a failed read never leaves a stale mount behind.
     let unmounted = session.umount_and_join();
-    read.map_err(MountCheckError::Read)?;
-    unmounted.map_err(MountCheckError::Unmount)?;
+    let seen = match read.map_err(CheckError::Read) {
+        Err(error) => return Err(error),
+        Ok(seen) => seen,
+    };
+    if let Err(error) = unmounted.map_err(CheckError::Unmount) {
+        return Err(error);
+    }
     if seen != PAYLOAD {
-        return Err(MountCheckError::DataMismatch);
+        return Err(CheckError::DataMismatch);
     }
-    Ok(())
-}
-
-/// Kind, size, permissions and link count: a read-only root holding one read-only file.
-fn shape(ino: INodeNo) -> (FileType, u64, u16, u32) {
-    if ino == INodeNo::ROOT {
-        return (FileType::Directory, 0, 0o500, 2);
-    }
-    (FileType::RegularFile, PAYLOAD.len() as u64, 0o400, 1)
+    return Ok(());
 }
 
 #[cfg(test)]

@@ -3,19 +3,78 @@ members = ["crates/*"]
 resolver = "3"
 
 [workspace.lints.clippy]
-# A panic stops the daemon: no `expect()` or `unwrap()` outside the tests (clippy.toml allows
-# them there).
+# All the groups are on. Each `allow` gives its reason: a lint that contradicts a different rule, or
+# that has no use here. The code has no `#[allow]` and no `#[expect]`.
+# Hardening has its own order (order-rust).
+arbitrary_source_item_ordering = "allow"
+# It refuses the full `restriction` group.
+blanket_clippy_restriction_lints = "allow"
+cargo = { level = "deny", priority = -1 }
+# For the published crates.
+cargo_common_metadata = "allow"
+# For the published crates.
+exhaustive_enums = "allow"
+# For the published crates.
+exhaustive_structs = "allow"
 expect_used = "deny"
-# No `else`, not even `let … else`: a `match` names each case.
+# The calculations use decimal numbers.
+float_arithmetic = "allow"
+# The GTK widgets stay in the thread of the window: their futures cannot be `Send`.
+future_not_send = "allow"
+indexing_slicing = "forbid"
+# For the cryptography code.
+integer_division_remainder_used = "allow"
+# It asks for `let … else` (no-else).
 manual_let_else = "allow"
-missing_errors_doc = "allow"
-missing_panics_doc = "allow"
-module_name_repetitions = "allow"
-pedantic = { level = "warn", priority = -1 }
+# It asks for comments that repeat the code (short-comments).
+missing_docs_in_private_items = "allow"
+# For the published crates.
+missing_inline_in_public_items = "allow"
+# It refuses the default methods of a trait.
+missing_trait_methods = "allow"
+# The dependencies choose their versions.
+multiple_crate_versions = "allow"
+# The opposite of implicit_return.
+needless_return = "allow"
+# The texts have accents and symbols.
+non_ascii_literal = "allow"
+nursery = { level = "deny", priority = -1 }
+# It replaces a `match` that names each case.
+option_if_let_else = "allow"
+panic = "forbid"
+# It refuses the usual patterns on references.
+pattern_type_mismatch = "allow"
+pedantic = { level = "deny", priority = -1 }
+# The opposite of pub_without_shorthand.
+pub_with_shorthand = "allow"
+# The opposite of question_mark_used.
+question_mark = "allow"
+# The opposite of unreachable_pub.
+redundant_pub_crate = "allow"
+restriction = { level = "deny", priority = -1 }
+# The opposite of mod_module_files.
+self_named_module_files = "allow"
+# The opposite of semicolon_inside_block.
+semicolon_outside_block = "allow"
+# The opposite of unseparated_literal_suffix.
+separated_literal_suffix = "allow"
+# It refuses `Some(path) => path`.
+shadow_reuse = "allow"
+# It refuses to divide a long function.
+single_call_fn = "allow"
+# It asks for `else` (no-else).
+single_match_else = "allow"
+# For the code without an operating system.
+std_instead_of_alloc = "allow"
+# For the code without an operating system.
+std_instead_of_core = "allow"
+# It makes the calculations difficult to read.
+suboptimal_flops = "allow"
 unwrap_used = "deny"
 
 [workspace.lints.rust]
-unsafe_code = "deny"
+unreachable_pub = "deny"
+unsafe_code = "forbid"
 
 [workspace.package]
 edition = "2024"

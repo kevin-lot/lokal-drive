@@ -2,9 +2,10 @@
 //! Limits and the check interval apply at once; the folder and writing need a restart.
 
 use std::cell::RefCell;
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::process::Command;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::glib;
@@ -18,7 +19,7 @@ const GB: f64 = 1e9;
 const INTERVALS: [u64; 5] = [15, 30, 60, 300, 900];
 const MB: f64 = 1e6;
 
-pub struct PrefsPage {
+pub(crate) struct PrefsPage {
     apply: gtk::Button,
     cache: adw::SpinRow,
     daemon: Daemon,
@@ -37,9 +38,11 @@ pub struct PrefsPage {
 
 impl PrefsPage {
     /// Reads the saved preferences into the form.
-    pub async fn load(&self) {
+    pub(crate) async fn load(&self) {
         match self.daemon.settings().await {
-            Err(e) => self.toasts.add_toast(adw::Toast::new(&e)),
+            Err(error) => {
+                self.toasts.add_toast(adw::Toast::new(&error));
+            }
             Ok(prefs) => {
                 self.fill(&prefs);
                 self.restart.set_revealed(prefs.restart_needed);
@@ -52,7 +55,7 @@ impl PrefsPage {
         }
     }
 
-    pub fn new(
+    pub(crate) fn new(
         daemon: &Daemon,
         toasts: &adw::ToastOverlay,
         window: &adw::ApplicationWindow,
@@ -100,33 +103,36 @@ impl PrefsPage {
             writing,
         });
         this.connect(&choose, window);
-        this
+        return this;
     }
 
-    pub fn widget(&self) -> &gtk::Box {
-        &self.root
+    pub(crate) const fn widget(&self) -> &gtk::Box {
+        return &self.root;
     }
 
     fn connect(self: &Rc<Self>, choose: &gtk::Button, window: &adw::ApplicationWindow) {
-        let weak = Rc::downgrade(self);
+        let edited = Rc::downgrade(self);
         let changed = move || {
-            if let Some(page) = weak.upgrade() {
+            if let Some(page) = edited.upgrade() {
                 page.update_apply();
             }
         };
-        let c = changed.clone();
-        self.cache.connect_value_notify(move |_| c());
-        let c = changed.clone();
-        self.thumbnails.connect_value_notify(move |_| c());
-        let c = changed.clone();
-        self.max_delete.connect_value_notify(move |_| c());
-        let c = changed.clone();
-        self.interval.connect_selected_notify(move |_| c());
+        let cache_changed = changed.clone();
+        self.cache.connect_value_notify(move |_| cache_changed());
+        let thumbnails_changed = changed.clone();
+        self.thumbnails
+            .connect_value_notify(move |_| thumbnails_changed());
+        let max_delete_changed = changed.clone();
+        self.max_delete
+            .connect_value_notify(move |_| max_delete_changed());
+        let interval_changed = changed.clone();
+        self.interval
+            .connect_selected_notify(move |_| interval_changed());
         self.writing.connect_active_notify(move |_| changed());
 
-        let weak = Rc::downgrade(self);
+        let applied = Rc::downgrade(self);
         self.apply.connect_clicked(move |_| {
-            if let Some(page) = weak.upgrade() {
+            if let Some(page) = applied.upgrade() {
                 glib::spawn_future_local(async move { page.save().await });
             }
         });
@@ -134,15 +140,15 @@ impl PrefsPage {
             banner.set_revealed(false);
             restart_service();
         });
-        let weak = Rc::downgrade(self);
+        let moved = Rc::downgrade(self);
         choose.connect_clicked(glib::clone!(
             #[weak]
             window,
             move |_| {
-                let weak = weak.clone();
+                let moved = Weak::clone(&moved);
                 glib::spawn_future_local(async move {
                     if let Some(path) = choose_folder(&window).await
-                        && let Some(page) = weak.upgrade()
+                        && let Some(page) = moved.upgrade()
                     {
                         page.set_folder(&path.display().to_string());
                         page.update_apply();
@@ -158,34 +164,34 @@ impl PrefsPage {
             .set_value(from_bytes(prefs.thumbnail_max_bytes, MB));
         self.interval
             .set_selected(u32::try_from(closest_interval(prefs.poll_interval_secs)).unwrap_or(0));
-        #[allow(clippy::cast_precision_loss)] // limits far below 2^52
-        self.max_delete.set_value(prefs.max_delete as f64);
+        self.max_delete.set_value(to_float(prefs.max_delete));
         self.set_folder(&prefs.mount_point);
         self.writing.set_active(!prefs.read_only);
     }
 
     /// The preferences as the form shows them.
     fn form(&self) -> Prefs {
-        Prefs {
+        return Prefs {
             cache_max_bytes: to_bytes(GB, self.cache.value()),
             max_delete: to_bytes(1.0, self.max_delete.value()),
             mount_point: self.folder_path.borrow().clone(),
-            poll_interval_secs: INTERVALS
-                .get(self.interval.selected() as usize)
+            poll_interval_secs: usize::try_from(self.interval.selected())
+                .ok()
+                .and_then(|position| return INTERVALS.get(position))
                 .copied()
                 .unwrap_or(INTERVALS[0]),
             read_only: !self.writing.is_active(),
             restart_needed: false,
             thumbnail_max_bytes: to_bytes(MB, self.thumbnails.value()),
-        }
+        };
     }
 
     async fn save(&self) {
         let prefs = self.form();
         self.apply.set_sensitive(false);
         match self.daemon.set_settings(&prefs).await {
-            Err(e) => {
-                self.toasts.add_toast(adw::Toast::new(&e));
+            Err(error) => {
+                self.toasts.add_toast(adw::Toast::new(&error));
                 self.update_apply();
             }
             Ok(restart) => {
@@ -209,22 +215,25 @@ impl PrefsPage {
             .loaded
             .borrow()
             .as_ref()
-            .is_some_and(|loaded| *loaded != self.form());
+            .is_some_and(|loaded| return *loaded != self.form());
         self.apply.set_sensitive(changed);
     }
 }
 
 /// Asks for the Drive folder; `None` when the user cancels.
-pub async fn choose_folder(window: &adw::ApplicationWindow) -> Option<PathBuf> {
+pub(crate) async fn choose_folder(window: &adw::ApplicationWindow) -> Option<PathBuf> {
     let dialog = gtk::FileDialog::builder()
         .title(tr("Drive folder", "Dossier Drive"))
         .build();
-    dialog.select_folder_future(Some(window)).await.ok()?.path()
+    match dialog.select_folder_future(Some(window)).await {
+        Err(_) => return None,
+        Ok(folder) => return folder.path(),
+    }
 }
 
 /// The rows of the Drive folder, with its "Change…" button, and of writing.
 /// The first-start assistant shows them too.
-pub fn folder_rows() -> (adw::ActionRow, gtk::Button, adw::SwitchRow) {
+pub(crate) fn folder_rows() -> (adw::ActionRow, gtk::Button, adw::SwitchRow) {
     let folder = adw::ActionRow::builder()
         .title(tr("Drive folder", "Dossier Drive"))
         .build();
@@ -243,22 +252,22 @@ pub fn folder_rows() -> (adw::ActionRow, gtk::Button, adw::SwitchRow) {
             "Désactivé : le dossier est en lecture seule",
         ))
         .build();
-    (folder, choose, writing)
+    return (folder, choose, writing);
 }
 
 /// The choice closest to a configured interval.
 fn closest_interval(secs: u64) -> usize {
-    INTERVALS
+    return INTERVALS
         .iter()
         .enumerate()
-        .min_by_key(|(_, s)| s.abs_diff(secs))
-        .map_or(0, |(i, _)| i)
+        .min_by_key(|(_, choice)| return choice.abs_diff(secs))
+        .map_or(0, |(i, _)| return i);
 }
 
 /// "On this device": the size of the temporary copies and of the previews.
 fn device_group() -> (adw::PreferencesGroup, adw::SpinRow, adw::SpinRow) {
     let cache = spin_row(
-        1.0..=10_000.0,
+        1.0_f64..=10_000.0_f64,
         tr(
             "Files opened recently; the oldest go first. Kept files do not count.",
             "Fichiers ouverts récemment ; les plus anciens partent en premier. Les fichiers gardés ne comptent pas.",
@@ -266,7 +275,7 @@ fn device_group() -> (adw::PreferencesGroup, adw::SpinRow, adw::SpinRow) {
         tr("Temporary copies (GB)", "Copies temporaires (Go)"),
     );
     let thumbnails = spin_row(
-        0.0..=10_000.0,
+        0.0_f64..=10_000.0_f64,
         tr(
             "Largest file a preview may download; 0: never",
             "Plus gros fichier qu'un aperçu peut télécharger ; 0 : jamais",
@@ -281,7 +290,7 @@ fn device_group() -> (adw::PreferencesGroup, adw::SpinRow, adw::SpinRow) {
         .build();
     group.add(&cache);
     group.add(&thumbnails);
-    (group, cache, thumbnails)
+    return (group, cache, thumbnails);
 }
 
 /// "Folder": where the Drive is mounted and whether it is writable (both need a restart).
@@ -301,12 +310,11 @@ fn folder_group() -> (
         .build();
     group.add(&folder);
     group.add(&writing);
-    (group, folder, choose, writing)
+    return (group, folder, choose, writing);
 }
 
-#[allow(clippy::cast_precision_loss)] // displayed with a few digits
 fn from_bytes(bytes: u64, unit: f64) -> f64 {
-    bytes as f64 / unit
+    return to_float(bytes) / unit;
 }
 
 /// "30 s", "5 min": a non-breaking space before the unit, in English and French alike.
@@ -314,7 +322,7 @@ fn interval_label(secs: u64) -> String {
     if secs < 60 {
         return format!("{secs}\u{a0}s");
     }
-    format!("{}\u{a0}min", secs / 60)
+    return format!("{}\u{a0}min", secs.div_euclid(60));
 }
 
 /// Restarts the service, which mounts the folder again with the saved settings.
@@ -326,8 +334,8 @@ fn restart_service() {
 }
 
 /// A number entry with steps of 1 (10 with Page Up/Down).
-fn spin_row(range: std::ops::RangeInclusive<f64>, subtitle: &str, title: &str) -> adw::SpinRow {
-    adw::SpinRow::builder()
+fn spin_row(range: RangeInclusive<f64>, subtitle: &str, title: &str) -> adw::SpinRow {
+    return adw::SpinRow::builder()
         .title(title)
         .subtitle(subtitle)
         .adjustment(&gtk::Adjustment::new(
@@ -338,12 +346,15 @@ fn spin_row(range: std::ops::RangeInclusive<f64>, subtitle: &str, title: &str) -
             10.0,
             0.0,
         ))
-        .build()
+        .build();
 }
 
 /// "Sync": how often Drive is checked, and the safety limit on deletions.
 fn sync_group() -> (adw::PreferencesGroup, adw::ComboRow, adw::SpinRow) {
-    let labels: Vec<String> = INTERVALS.iter().map(|s| interval_label(*s)).collect();
+    let labels: Vec<String> = INTERVALS
+        .iter()
+        .map(|secs| return interval_label(*secs))
+        .collect();
     let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
     let interval = adw::ComboRow::builder()
         .title(tr(
@@ -353,7 +364,7 @@ fn sync_group() -> (adw::PreferencesGroup, adw::ComboRow, adw::SpinRow) {
         .model(&gtk::StringList::new(&labels))
         .build();
     let max_delete = spin_row(
-        1.0..=100_000.0,
+        1.0_f64..=100_000.0_f64,
         tr(
             "More at once wait for your confirmation in the Status tab",
             "Au-delà, elles attendent votre confirmation dans l'onglet État",
@@ -368,12 +379,21 @@ fn sync_group() -> (adw::PreferencesGroup, adw::ComboRow, adw::SpinRow) {
         .build();
     group.add(&interval);
     group.add(&max_delete);
-    (group, interval, max_delete)
+    return (group, interval, max_delete);
 }
 
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // from bounded spin rows
+/// The nearest whole number of bytes. Out of range, it stops at 0 or at the largest size.
 fn to_bytes(unit: f64, value: f64) -> u64 {
-    (value * unit).round().max(0.0) as u64
+    // The text of a whole number is exact. `abs` removes the sign of `-0`, that `parse` refuses.
+    let bytes = (value * unit).round().max(0.0).abs();
+    return format!("{bytes:.0}").parse().unwrap_or(u64::MAX);
+}
+
+/// The nearest decimal number. The two halves are exact: only their sum rounds.
+fn to_float(value: u64) -> f64 {
+    let high = u32::try_from(value >> 32_u32).unwrap_or(u32::MAX);
+    let low = u32::try_from(value & u64::from(u32::MAX)).unwrap_or(u32::MAX);
+    return f64::from(high) * 4_294_967_296.0 + f64::from(low);
 }
 
 #[cfg(test)]
@@ -387,6 +407,34 @@ mod tests {
         assert_eq!(INTERVALS[closest_interval(3600)], 900);
         assert_eq!(interval_label(30), "30\u{a0}s");
         assert_eq!(interval_label(300), "5\u{a0}min");
+    }
+
+    #[test]
+    fn large_numbers_round_to_the_nearest_float() {
+        assert_eq!(to_float(0).to_bits(), 0.0_f64.to_bits());
+        assert_eq!(to_float(100_000).to_bits(), 100_000.0_f64.to_bits());
+        assert_eq!(
+            to_float(10_000_000_000).to_bits(),
+            10_000_000_000.0_f64.to_bits()
+        );
+        // 2^53 + 1 is between two floats: the even one wins.
+        assert_eq!(
+            to_float(0x0020_0000_0000_0001).to_bits(),
+            9_007_199_254_740_992.0_f64.to_bits()
+        );
+        // 2^64.
+        assert_eq!(to_float(u64::MAX).to_bits(), 0x43f0_0000_0000_0000);
+    }
+
+    #[test]
+    fn sizes_out_of_range_stop_at_the_limits() {
+        assert_eq!(to_bytes(1.0, -0.0), 0);
+        assert_eq!(to_bytes(1.0, -0.4), 0);
+        assert_eq!(to_bytes(GB, -5.0), 0);
+        assert_eq!(to_bytes(1.0, 2.5), 3);
+        assert_eq!(to_bytes(1.0, f64::NAN), 0);
+        assert_eq!(to_bytes(1.0, f64::INFINITY), u64::MAX);
+        assert_eq!(to_bytes(GB, 1e15), u64::MAX);
     }
 
     #[test]

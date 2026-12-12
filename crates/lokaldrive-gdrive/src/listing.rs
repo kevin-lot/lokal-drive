@@ -6,7 +6,7 @@ use std::future::Future;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::stream::{FuturesUnordered, StreamExt as _};
-use lokaldrive_core::RemoteItem;
+use lokaldrive_core::api::RemoteItem;
 
 /// Narrower windows are paginated instead of split (all their items share about the same
 /// timestamp).
@@ -27,6 +27,9 @@ pub struct Window {
 }
 
 /// Lists everything with up to `parallel` requests in flight.
+///
+/// # Errors
+/// Gives the first error of `fetch`.
 pub async fn list_parallel<F, Fut, E>(
     fetch: F,
     now: SystemTime,
@@ -36,19 +39,10 @@ where
     F: Fn(Window) -> Fut,
     Fut: Future<Output = Result<Page, E>>,
 {
-    // As many equal windows as requests in flight. Clients can set old modification times,
-    // so they start at the epoch. They end a little in the future, for clock skew.
-    let end = now + Duration::from_hours(24);
-    let span = end.duration_since(UNIX_EPOCH).unwrap_or_default();
+    // They end a little in the future, for clock skew.
+    let end = now.checked_add(Duration::from_hours(24)).unwrap_or(now);
     let parallel = parallel.max(1);
-    let slices = u32::try_from(parallel).unwrap_or(u32::MAX);
-    let mut queue: VecDeque<Window> = (0..slices)
-        .map(|i| Window {
-            from: UNIX_EPOCH + span / slices * i,
-            page_token: None,
-            to: window_end(end, i, slices, span),
-        })
-        .collect();
+    let mut queue = first_windows(end, parallel);
 
     let mut items: HashMap<String, RemoteItem> = HashMap::new();
     let mut in_flight = FuturesUnordered::new();
@@ -57,14 +51,17 @@ where
             && let Some(window) = queue.pop_front()
         {
             let page = fetch(window.clone());
-            in_flight.push(async move { (window, page.await) });
+            in_flight.push(async move { return (window, page.await) });
         }
         let (window, page) = match in_flight.next().await {
             None => break,
             Some(done) => done,
         };
-        let page = page?;
-        let last_modified = page.items.last().map(|i| i.modified);
+        let page = match page {
+            Err(error) => return Err(error),
+            Ok(page) => page,
+        };
+        let last_modified = page.items.last().map(|i| return i.modified);
         for item in page.items {
             items.insert(item.id.clone(), item);
         }
@@ -72,61 +69,103 @@ where
             None => continue,
             Some(token) => token,
         };
-        match last_modified {
-            // Progress was made and the rest is wide enough: split it.
-            Some(reached)
-                if reached > window.from
-                    && window.to.duration_since(reached).unwrap_or_default() > MIN_SPLIT =>
-            {
-                let mid = reached + window.to.duration_since(reached).unwrap_or_default() / 2;
-                queue.push_back(Window {
-                    from: reached,
-                    page_token: None,
-                    to: mid,
-                });
-                queue.push_back(Window {
-                    from: mid,
-                    page_token: None,
-                    to: window.to,
-                });
-            }
+        match last_modified.and_then(|reached| return split(reached, &window)) {
             // A dense instant: keep paginating this window.
-            _ => queue.push_back(Window {
+            None => queue.push_back(Window {
                 page_token: Some(token),
                 ..window
             }),
+            Some(halves) => queue.extend(halves),
         }
     }
-    Ok(items.into_values().collect())
+    return Ok(items.into_values().collect());
 }
 
-/// End of the `i`th of `slices` equal windows over `span`: the last one ends exactly at `end`,
-/// whatever the rounding.
-fn window_end(end: SystemTime, i: u32, slices: u32, span: Duration) -> SystemTime {
-    if i + 1 == slices {
-        return end;
+/// As many equal windows as requests in flight, from the epoch to `end`: clients can set old
+/// modification times. The windows touch each other, so that no item is between two of them.
+fn first_windows(end: SystemTime, parallel: usize) -> VecDeque<Window> {
+    let slices = u32::try_from(parallel).unwrap_or(u32::MAX);
+    let slice = end
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .checked_div(slices)
+        .unwrap_or_default();
+    let mut from = UNIX_EPOCH;
+    let mut windows = VecDeque::new();
+    for index in 1..slices {
+        if let Some(edge) = slice
+            .checked_mul(index)
+            .and_then(|start| return UNIX_EPOCH.checked_add(start))
+        {
+            windows.push_back(Window {
+                from,
+                page_token: None,
+                to: edge,
+            });
+            from = edge;
+        }
     }
-    UNIX_EPOCH + span / slices * (i + 1)
+    // The last one ends exactly at `end`, whatever the rounding.
+    windows.push_back(Window {
+        from,
+        page_token: None,
+        to: end,
+    });
+    return windows;
+}
+
+/// The two halves of `window` after `reached`, if progress was made and the rest is wide enough.
+fn split(reached: SystemTime, window: &Window) -> Option<[Window; 2]> {
+    let rest = window.to.duration_since(reached).unwrap_or_default();
+    if reached <= window.from || rest <= MIN_SPLIT {
+        return None;
+    }
+    let mid = match rest
+        .checked_div(2)
+        .and_then(|half| return reached.checked_add(half))
+    {
+        None => return None,
+        Some(mid) => mid,
+    };
+    return Some([
+        Window {
+            from: reached,
+            page_token: None,
+            to: mid,
+        },
+        Window {
+            from: mid,
+            page_token: None,
+            to: window.to,
+        },
+    ]);
 }
 
 #[cfg(test)]
 mod tests {
+    use std::iter;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
-    use super::*;
     use lokaldrive_core::testing::item;
+    use tokio::task;
+
+    use super::*;
+
+    fn at(secs: u64) -> SystemTime {
+        return UNIX_EPOCH.checked_add(Duration::from_secs(secs)).unwrap();
+    }
 
     fn drive(timestamps: impl IntoIterator<Item = u64>) -> Vec<RemoteItem> {
-        timestamps
+        return timestamps
             .into_iter()
             .enumerate()
             .map(|(n, secs)| {
                 let mut i = item(&format!("id{n}"), "text/plain", &format!("f{n}"), "root", 0);
-                i.modified = UNIX_EPOCH + Duration::from_secs(secs);
-                i
+                i.modified = at(secs);
+                return i;
             })
-            .collect()
+            .collect();
     }
 
     #[tokio::test]
@@ -139,9 +178,11 @@ mod tests {
     #[tokio::test]
     async fn every_item_is_listed_once_despite_clusters() {
         // A spread-out history, a dense day of 3000 uploads, and 500 items sharing one instant.
-        let mut timestamps: Vec<u64> = (0..2000).map(|n| 1_000_000_000 + n * 86_400).collect();
-        timestamps.extend((0..3000).map(|n| 1_700_000_000 + n * 7));
-        timestamps.extend(std::iter::repeat_n(1_750_000_000, 500));
+        let mut timestamps: Vec<u64> = (0..2000)
+            .map(|n| return 1_000_000_000 + n * 86_400)
+            .collect();
+        timestamps.extend((0..3000).map(|n| return 1_700_000_000 + n * 7));
+        timestamps.extend(iter::repeat_n(1_750_000_000, 500));
         let all = drive(timestamps);
         let (listed, requests, max_in_flight) = list(all.clone(), 100).await;
         assert_eq!(listed.len(), all.len(), "no duplicates, nothing missing");
@@ -152,17 +193,17 @@ mod tests {
     }
 
     fn ids(items: &[RemoteItem]) -> Vec<String> {
-        let mut ids: Vec<_> = items.iter().map(|i| i.id.clone()).collect();
+        let mut ids: Vec<_> = items.iter().map(|i| return i.id.clone()).collect();
         ids.sort();
-        ids
+        return ids;
     }
 
     async fn list(items: Vec<RemoteItem>, page_size: usize) -> (Vec<RemoteItem>, usize, usize) {
-        let items = Arc::new(items);
+        let items: Arc<[RemoteItem]> = Arc::from(items);
         let stats = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0), Mutex::new(0)));
-        let now = UNIX_EPOCH + Duration::from_secs(2_000_000_000);
+        let now = at(2_000_000_000);
         let listed = list_parallel(
-            |w| serve(Arc::clone(&items), page_size, Arc::clone(&stats), w),
+            |w| return serve(Arc::clone(&items), page_size, Arc::clone(&stats), w),
             now,
             8,
         )
@@ -170,39 +211,44 @@ mod tests {
         .unwrap();
         let requests = stats.1.load(Ordering::SeqCst);
         let max = *stats.2.lock().unwrap();
-        (listed, requests, max)
+        return (listed, requests, max);
     }
 
     /// A Drive of `items`, served like the API: filtered by window, sorted by modification
     /// time, `page_size` per page.
     async fn serve(
-        items: Arc<Vec<RemoteItem>>,
+        items: Arc<[RemoteItem]>,
         page_size: usize,
         stats: Arc<(AtomicUsize, AtomicUsize, Mutex<usize>)>,
         window: Window,
     ) -> Result<Page, String> {
-        let current = stats.0.fetch_add(1, Ordering::SeqCst) + 1;
+        let current = stats.0.fetch_add(1, Ordering::SeqCst).saturating_add(1);
         {
             let mut max = stats.2.lock().unwrap();
             *max = (*max).max(current);
         }
         stats.1.fetch_add(1, Ordering::SeqCst);
-        tokio::task::yield_now().await;
+        task::yield_now().await;
         let mut matching: Vec<_> = items
             .iter()
-            .filter(|i| i.modified >= window.from && i.modified < window.to)
+            .filter(|i| return i.modified >= window.from && i.modified < window.to)
             .cloned()
             .collect();
-        matching.sort_by(|a, b| a.modified.cmp(&b.modified).then(a.id.cmp(&b.id)));
+        matching.sort_by(|first, second| {
+            return first
+                .modified
+                .cmp(&second.modified)
+                .then(first.id.cmp(&second.id));
+        });
         let start: usize = window
             .page_token
             .as_deref()
-            .map_or(0, |t| t.parse().unwrap());
-        let end = (start + page_size).min(matching.len());
+            .map_or(0, |token| return token.parse().unwrap());
+        let end = start.saturating_add(page_size).min(matching.len());
         stats.0.fetch_sub(1, Ordering::SeqCst);
-        Ok(Page {
+        return Ok(Page {
             items: matching[start..end].to_vec(),
-            next_page_token: (end < matching.len()).then(|| end.to_string()),
-        })
+            next_page_token: (end < matching.len()).then(|| return end.to_string()),
+        });
     }
 }

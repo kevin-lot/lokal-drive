@@ -33,7 +33,7 @@ pub fn base_name(drive_name: &str, extension: Option<&str>) -> String {
         None => escaped,
         Some(ext) => format!("{escaped}{ext}"),
     };
-    fit(&full, "")
+    return fit(&full, "");
 }
 
 /// Whether `local` is `base` itself or one of its suffixed variants.
@@ -52,41 +52,47 @@ pub fn derives_from(base: &str, local: &str) -> bool {
         Some(open) => open,
     };
     let (local_stem, suffix) = rest.split_at(open);
-    let digits = match suffix.strip_prefix(" (").and_then(|s| s.strip_suffix(')')) {
+    let digits = match suffix
+        .strip_prefix(" (")
+        .and_then(|inner| return inner.strip_suffix(')'))
+    {
         None => return false,
         Some(digits) => digits,
     };
     // The stem may have been truncated to make room for the suffix.
-    !digits.is_empty()
-        && digits.bytes().all(|b| b.is_ascii_digit())
+    return !digits.is_empty()
+        && digits.bytes().all(|byte| return byte.is_ascii_digit())
         && !digits.starts_with('0')
         && stem.starts_with(local_stem)
-        && local == with_suffix(base, digits.parse().unwrap_or(u32::MAX))
+        && local == with_suffix(base, digits.parse().unwrap_or(u32::MAX));
 }
 
 /// The Drive name for a name typed locally: the inverse of [`base_name`]'s escaping.
 #[must_use]
 pub fn drive_name(local_name: &str) -> String {
     match local_name {
-        "\u{2024}" => ".".to_owned(),
-        "\u{2025}" => "..".to_owned(),
-        name => name.replace('\u{2215}', "/"),
+        "\u{2024}" => return ".".to_owned(),
+        "\u{2025}" => return "..".to_owned(),
+        name => return name.replace('\u{2215}', "/"),
     }
 }
 
 /// Returns the first candidate among `base`, `base (2)`, `base (3)`… that is not taken.
 /// Terminates: only finitely many names are taken.
-pub fn first_free(base: &str, mut is_taken: impl FnMut(&str) -> bool) -> String {
+pub fn first_free<F>(base: &str, mut is_taken: F) -> String
+where
+    F: FnMut(&str) -> bool,
+{
     if !is_taken(base) {
         return base.to_owned();
     }
-    let mut n = 2;
+    let mut n = 2_u32;
     loop {
         let candidate = with_suffix(base, n);
         if !is_taken(&candidate) {
             return candidate;
         }
-        n += 1;
+        n = n.saturating_add(1);
     }
 }
 
@@ -97,57 +103,63 @@ pub fn is_ignored(name: &str) -> bool {
     const SUFFIXES: &[&str] = &["~", ".swp", ".swo", ".swx", ".part", ".crdownload"];
     // Vim probes a directory's writability with a file named 4913.
     const EXACT: &[&str] = &["4913", ".directory", ".DS_Store", "Thumbs.db"];
-    PREFIXES.iter().any(|p| name.starts_with(p))
-        || SUFFIXES.iter().any(|x| name.ends_with(x))
-        || EXACT.contains(&name)
+    return PREFIXES
+        .iter()
+        .any(|prefix| return name.starts_with(prefix))
+        || SUFFIXES.iter().any(|x| return name.ends_with(x))
+        || EXACT.contains(&name);
 }
 
 /// `name` with a ` (label)` inserted before its extension (conflict copies).
 #[must_use]
 pub fn with_label(label: &str, name: &str) -> String {
-    fit(name, &format!(" ({label})"))
+    return fit(name, &format!(" ({label})"));
 }
 
 /// `base` with a ` (n)` disambiguation suffix inserted before its extension.
 #[must_use]
 pub fn with_suffix(base: &str, n: u32) -> String {
-    fit(base, &format!(" ({n})"))
+    return fit(base, &format!(" ({n})"));
 }
 
 /// Builds `stem + suffix + extension`, truncating the stem so the result fits in
 /// [`MAX_NAME_BYTES`].
 fn fit(name: &str, suffix: &str) -> String {
     let (stem, ext) = split_extension(name);
-    let budget = MAX_NAME_BYTES.saturating_sub(suffix.len() + ext.len());
-    format!("{}{suffix}{ext}", truncate_utf8(budget, stem))
+    let budget = MAX_NAME_BYTES.saturating_sub(suffix.len().saturating_add(ext.len()));
+    return format!("{}{suffix}{ext}", truncate_utf8(budget, stem));
 }
 
 /// Splits `name` into stem and extension (`archive.tar.gz` → `archive`, `.tar.gz`).
 /// Hidden files without extension (`.bashrc`) have an empty extension.
 fn split_extension(name: &str) -> (&str, &str) {
     let lower = name.to_ascii_lowercase();
-    for ext in COMPOUND_EXTENSIONS {
-        if lower.len() > ext.len() && lower.ends_with(ext) {
-            return name.split_at(name.len() - ext.len());
+    // The lowercase name has the same length in bytes: only the ASCII letters change.
+    let compound = COMPOUND_EXTENSIONS
+        .iter()
+        .find_map(|ext| {
+            return lower
+                .strip_suffix(ext)
+                .filter(|stem| return !stem.is_empty());
+        })
+        .map(str::len);
+    let parts = compound
+        .or_else(|| return name.rfind('.'))
+        .and_then(|dot| return name.split_at_checked(dot));
+    match parts {
+        Some((stem, ext))
+            if compound.is_some()
+                || (!stem.is_empty() && ext.len() > 1 && ext.len() <= MAX_EXTENSION_BYTES) =>
+        {
+            return (stem, ext);
         }
-    }
-    match name.rfind('.') {
-        Some(dot) if dot > 0 && dot < name.len() - 1 && name.len() - dot <= MAX_EXTENSION_BYTES => {
-            name.split_at(dot)
-        }
-        _ => (name, ""),
+        _ => return (name, ""),
     }
 }
 
-fn truncate_utf8(max_bytes: usize, s: &str) -> &str {
-    if s.len() <= max_bytes {
-        return s;
-    }
-    let mut end = max_bytes;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
+const fn truncate_utf8(max_bytes: usize, text: &str) -> &str {
+    let (kept, _) = text.split_at(text.floor_char_boundary(max_bytes));
+    return kept;
 }
 
 #[cfg(test)]
@@ -193,8 +205,11 @@ mod tests {
     #[test]
     fn first_free_skips_taken_names() {
         let taken = ["a.txt", "a (2).txt"];
-        assert_eq!(first_free("a.txt", |n| taken.contains(&n)), "a (3).txt");
-        assert_eq!(first_free("b.txt", |n| taken.contains(&n)), "b.txt");
+        assert_eq!(
+            first_free("a.txt", |n| return taken.contains(&n)),
+            "a (3).txt"
+        );
+        assert_eq!(first_free("b.txt", |n| return taken.contains(&n)), "b.txt");
     }
 
     #[test]

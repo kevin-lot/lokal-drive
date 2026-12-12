@@ -1,18 +1,20 @@
 //! Sends the local changes to Drive. The filesystem records them in the store.
 //! The uploader sends a state, not a log of operations: ten saves of a file are one upload.
 
+use std::fs;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use futures_util::stream::{self, StreamExt as _};
 use tokio::sync::Notify;
+use tokio::time;
 
+use crate::api::{RemoteChange, RemoteDrive, RemoteError, RemoteItem};
 use crate::cache::Downloads;
 use crate::connectivity::{PassFailures, Resume, RetryDelay};
 use crate::naming;
-use crate::remote::{RemoteChange, RemoteDrive, RemoteError, RemoteItem};
-use crate::store::{ApplyOutcome, Node, Store, StoreError};
+use crate::store::{ApplyOutcome, Node, StateError, Store, locked};
 
 /// Failures and conflicts kept for `status`.
 const MAX_REPORTED: usize = 20;
@@ -22,7 +24,7 @@ const MAX_SETTLE: Duration = Duration::from_secs(10);
 const PARALLEL: usize = 8;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct UploadReport {
+pub struct PassReport {
     /// Conflict copies created (local names), most recent passes first.
     pub conflicts: Vec<String>,
     /// Local deletions held back by the safety limit, awaiting confirmation.
@@ -46,7 +48,7 @@ pub struct Uploader<R> {
     /// Starts as `config.max_delete`; changed live by the preferences.
     max_delete: AtomicUsize,
     remote: Arc<R>,
-    report: Mutex<UploadReport>,
+    report: Mutex<PassReport>,
     store: Arc<Mutex<Store>>,
     wake: Notify,
 }
@@ -67,7 +69,7 @@ impl<R: RemoteDrive> Uploader<R> {
         store: Arc<Mutex<Store>>,
     ) -> Self {
         let max_delete = AtomicUsize::new(config.max_delete);
-        Self {
+        return Self {
             changed,
             config,
             deletions_confirmed: AtomicUsize::new(0),
@@ -77,23 +79,23 @@ impl<R: RemoteDrive> Uploader<R> {
             report: Mutex::default(),
             store,
             wake: Notify::new(),
-        }
+        };
     }
 
     /// Sends every pending local change once.
     pub async fn pass(&self) -> ApplyOutcome {
-        let mut report = UploadReport {
+        let mut report = PassReport {
             conflicts: self.report().conflicts,
             last_pass: Some(SystemTime::now()),
-            ..UploadReport::default()
+            ..PassReport::default()
         };
         let mut outcome = ApplyOutcome::default();
-        if let Err(e) = self.send_all(&mut outcome, &mut report).await {
-            tracing::error!("upload pass failed: {e}");
+        if let Err(error) = self.send_all(&mut outcome, &mut report).await {
+            tracing::error!("upload pass failed: {error}");
             report.failed.add(false);
             report
                 .failures
-                .push(("(local state)".to_owned(), e.to_string()));
+                .push(("(local state)".to_owned(), error.to_string()));
         }
         report.conflicts.truncate(MAX_REPORTED);
         // The uploads run in parallel: without a sort, the same failures differ at each pass.
@@ -116,20 +118,24 @@ impl<R: RemoteDrive> Uploader<R> {
         if shown {
             self.changed.notify_one();
         }
-        outcome
+        return outcome;
     }
 
     #[must_use]
-    pub fn report(&self) -> UploadReport {
-        self.report
+    pub fn report(&self) -> PassReport {
+        return self
+            .report
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+            .clone();
     }
 
     /// Runs the passes for ever: after each wake-up, and after failures when a new try can
     /// work. The kernel invalidations of the conflicts go to `on_outcome`.
-    pub async fn run(self: Arc<Self>, on_outcome: impl Fn(ApplyOutcome)) {
+    pub async fn run<F>(self: Arc<Self>, on_outcome: F) -> !
+    where
+        F: Fn(ApplyOutcome),
+    {
         let mut delay = RetryDelay::default();
         loop {
             let outcome = self.pass().await;
@@ -142,7 +148,7 @@ impl<R: RemoteDrive> Uploader<R> {
             if failures == PassFailures::Clean
                 && let Some(wait) = self.settle_delay()
             {
-                tokio::time::sleep(wait).await;
+                time::sleep(wait).await;
                 continue;
             }
             let resume = self
@@ -152,7 +158,7 @@ impl<R: RemoteDrive> Uploader<R> {
                 .await;
             // A wake-up comes with a write: wait for the end of the burst of writes.
             if resume == Resume::WakeUp {
-                tokio::time::sleep(self.settle_delay().unwrap_or(self.config.idle)).await;
+                time::sleep(self.settle_delay().unwrap_or(self.config.idle)).await;
             }
         }
     }
@@ -169,22 +175,43 @@ impl<R: RemoteDrive> Uploader<R> {
     }
 
     async fn create_folder(&self, folder: &Node) -> Result<(), SendError> {
-        let parent = self
-            .store()
-            .remote_parent(folder.inode)?
-            .ok_or(SendError::ParentPending)?;
-        let item = self.remote.create_folder(&folder.name, &parent).await?;
-        self.store().finish_upload(folder.inode, &item, None)?;
+        let parent_id = match locked(&self.store, |store| {
+            return store.remote_parent(folder.inode);
+        }) {
+            Err(error) => return Err(error.into()),
+            Ok(parent_id) => parent_id,
+        };
+        let parent = match parent_id.ok_or(SendError::ParentPending) {
+            Err(error) => return Err(error),
+            Ok(parent) => parent,
+        };
+        let item = match self.remote.create_folder(&folder.name, &parent).await {
+            Err(error) => return Err(error.into()),
+            Ok(item) => item,
+        };
+        if let Err(error) = locked(&self.store, |store| {
+            return store.finish_upload(folder.inode, &item, None);
+        }) {
+            return Err(error.into());
+        }
         tracing::info!(folder = folder.name, "created on Drive");
-        Ok(())
+        return Ok(());
     }
 
     async fn rename(&self, node: &Node) -> Result<(), SendError> {
-        let parent = self
-            .store()
-            .remote_parent(node.inode)?
-            .ok_or(SendError::ParentPending)?;
-        let remote = match self.remote.get_item(&node.file_id).await? {
+        let parent_id = match locked(&self.store, |store| return store.remote_parent(node.inode)) {
+            Err(error) => return Err(error.into()),
+            Ok(parent_id) => parent_id,
+        };
+        let parent = match parent_id.ok_or(SendError::ParentPending) {
+            Err(error) => return Err(error),
+            Ok(parent) => parent,
+        };
+        let on_drive = match self.remote.get_item(&node.file_id).await {
+            Err(error) => return Err(error.into()),
+            Ok(on_drive) => on_drive,
+        };
+        let remote = match on_drive {
             None => {
                 // Deleted on Drive: the change log will report it.
                 return Ok(());
@@ -193,75 +220,47 @@ impl<R: RemoteDrive> Uploader<R> {
         };
         let old_parent = remote.parents.first().cloned().unwrap_or_default();
         let moving = (old_parent != parent).then_some((old_parent.as_str(), parent.as_str()));
-        let item = self
+        let item = match self
             .remote
             .update_metadata(&node.file_id, moving, &node.name)
-            .await?;
-        self.store().finish_rename(node.inode, &item)?;
+            .await
+        {
+            Err(error) => return Err(error.into()),
+            Ok(item) => item,
+        };
+        if let Err(error) = locked(&self.store, |store| {
+            return store.finish_rename(node.inode, &item);
+        }) {
+            return Err(error.into());
+        }
         tracing::info!(name = node.name, "renamed or moved on Drive");
-        Ok(())
+        return Ok(());
     }
 
+    /// Sends the folders, the contents, the renames, then the deletions.
     async fn send_all(
         &self,
         outcome: &mut ApplyOutcome,
-        report: &mut UploadReport,
-    ) -> Result<(), StoreError> {
-        // Folders first, parents before children: repeat while some got created.
-        loop {
-            let folders = self.store().pending_folders()?;
-            let mut progress = false;
-            for folder in folders {
-                match self.create_folder(&folder).await {
-                    Ok(()) => {
-                        progress = true;
-                        report.sent += 1;
-                    }
-                    Err(SendError::ParentPending) => {}
-                    Err(e) => record(&e, &folder, report),
-                }
-            }
-            if !progress {
-                break;
-            }
+        report: &mut PassReport,
+    ) -> Result<(), StateError> {
+        if let Err(error) = self.send_folders(report).await {
+            return Err(error);
         }
-
-        let idle_since = SystemTime::now()
-            .checked_sub(self.config.idle)
-            .unwrap_or(SystemTime::UNIX_EPOCH);
-        let uploads = self.store().pending_uploads(idle_since)?;
-        let results: Vec<_> = stream::iter(uploads)
-            .map(|file| async move {
-                let result = self.upload(&file).await;
-                (file, result)
-            })
-            .buffer_unordered(PARALLEL)
-            .collect()
-            .await;
-        for (file, result) in results {
-            match result {
-                Ok(Sent::Plain) => report.sent += 1,
-                Ok(Sent::Conflict {
-                    copy,
-                    outcome: conflict,
-                }) => {
-                    report.sent += 1;
-                    report.conflicts.insert(0, copy);
-                    outcome.merge(conflict);
-                }
-                Err(e) => record(&e, &file, report),
-            }
+        if let Err(error) = self.send_uploads(outcome, report).await {
+            return Err(error);
         }
-
-        let renames = self.store().pending_renames()?;
-        for node in renames {
-            match self.rename(&node).await {
-                Err(e) => record(&e, &node, report),
-                Ok(()) => report.sent += 1,
-            }
+        if let Err(error) = self.send_renames(report).await {
+            return Err(error);
         }
+        return self.send_deletions(report).await;
+    }
 
-        let tombstones = self.store().tombstones()?;
+    /// Moves the items deleted locally to the Drive trash. Too many of them wait for the user.
+    async fn send_deletions(&self, report: &mut PassReport) -> Result<(), StateError> {
+        let tombstones = match locked(&self.store, |store| return store.tombstones()) {
+            Err(error) => return Err(error),
+            Ok(tombstones) => tombstones,
+        };
         let confirmed = self.deletions_confirmed.swap(0, Ordering::SeqCst);
         if tombstones.len() > self.max_delete.load(Ordering::Relaxed)
             && tombstones.len() > confirmed
@@ -274,35 +273,138 @@ impl<R: RemoteDrive> Uploader<R> {
             return Ok(());
         }
         let results: Vec<_> = stream::iter(tombstones)
-            .map(|tombstone| async move {
-                let result = self.remote.trash(&tombstone.file_id).await;
-                (tombstone, result)
+            .map(|tombstone| {
+                return async move {
+                    let result = self.remote.trash(&tombstone.file_id).await;
+                    return (tombstone, result);
+                };
             })
             .buffer_unordered(PARALLEL)
             .collect()
             .await;
         for (tombstone, result) in results {
-            if let Err(e) = result {
-                report.failed.add(e.no_answer);
-                report.failures.push((tombstone.name, e.to_string()));
+            if let Err(error) = result {
+                report.failed.add(error.no_answer);
+                report.failures.push((tombstone.name, error.to_string()));
                 continue;
             }
-            self.store().clear_tombstone(&tombstone.file_id)?;
-            report.sent += 1;
+            if let Err(error) = locked(&self.store, |store| {
+                return store.clear_tombstone(&tombstone.file_id);
+            }) {
+                return Err(error);
+            }
+            report.sent = report.sent.saturating_add(1);
         }
-        Ok(())
+        return Ok(());
+    }
+
+    /// Creates the folders, parents before children: repeats while some got created.
+    async fn send_folders(&self, report: &mut PassReport) -> Result<(), StateError> {
+        loop {
+            let folders = match locked(&self.store, |store| return store.pending_folders()) {
+                Err(error) => return Err(error),
+                Ok(folders) => folders,
+            };
+            let mut progress = false;
+            for folder in folders {
+                match self.create_folder(&folder).await {
+                    Ok(()) => {
+                        progress = true;
+                        report.sent = report.sent.saturating_add(1);
+                    }
+                    Err(SendError::ParentPending) => {}
+                    Err(error) => record(&error, &folder, report),
+                }
+            }
+            if !progress {
+                break;
+            }
+        }
+        return Ok(());
+    }
+
+    async fn send_renames(&self, report: &mut PassReport) -> Result<(), StateError> {
+        let renames = match locked(&self.store, |store| return store.pending_renames()) {
+            Err(error) => return Err(error),
+            Ok(renames) => renames,
+        };
+        for node in renames {
+            match self.rename(&node).await {
+                Err(error) => record(&error, &node, report),
+                Ok(()) => report.sent = report.sent.saturating_add(1),
+            }
+        }
+        return Ok(());
+    }
+
+    async fn send_uploads(
+        &self,
+        outcome: &mut ApplyOutcome,
+        report: &mut PassReport,
+    ) -> Result<(), StateError> {
+        let idle_since = SystemTime::now()
+            .checked_sub(self.config.idle)
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        let uploads = match locked(&self.store, |store| {
+            return store.pending_uploads(idle_since);
+        }) {
+            Err(error) => return Err(error),
+            Ok(uploads) => uploads,
+        };
+        let results: Vec<_> = stream::iter(uploads)
+            .map(|file| {
+                return async move {
+                    let result = self.upload(&file).await;
+                    return (file, result);
+                };
+            })
+            .buffer_unordered(PARALLEL)
+            .collect()
+            .await;
+        for (file, result) in results {
+            match result {
+                Ok(Sent::Plain) => report.sent = report.sent.saturating_add(1),
+                Ok(Sent::Conflict {
+                    copy,
+                    outcome: conflict,
+                }) => {
+                    report.sent = report.sent.saturating_add(1);
+                    report.conflicts.insert(0, copy);
+                    outcome.merge(conflict);
+                }
+                Err(error) => record(&error, &file, report),
+            }
+        }
+        return Ok(());
     }
 
     /// Time until the last pending write is idle. A cap stops a busy file from delaying the others.
     /// `None` when nothing waits for an upload.
     fn settle_delay(&self) -> Option<Duration> {
-        let last_ms = self.store().last_pending_write().ok()??;
-        let last = SystemTime::UNIX_EPOCH + Duration::from_millis(u64::try_from(last_ms).ok()?);
-        let quiet_at = last + self.config.idle;
+        let last_ms = match locked(&self.store, |store| return store.last_pending_write()) {
+            Err(error) => {
+                tracing::warn!("cannot read the time of the last write: {error}");
+                return None;
+            }
+            Ok(None) => return None,
+            Ok(Some(last_ms)) => last_ms,
+        };
+        let since_epoch = match u64::try_from(last_ms) {
+            // Before 1970: the file is idle.
+            Err(_) => return None,
+            Ok(millis) => Duration::from_millis(millis),
+        };
+        let quiet_at = match SystemTime::UNIX_EPOCH
+            .checked_add(since_epoch)
+            .and_then(|last| return last.checked_add(self.config.idle))
+        {
+            None => return Some(MAX_SETTLE),
+            Some(quiet_at) => quiet_at,
+        };
         let wait = quiet_at
             .duration_since(SystemTime::now())
             .unwrap_or(Duration::ZERO);
-        Some(wait.min(MAX_SETTLE))
+        return Some(wait.min(MAX_SETTLE));
     }
 
     /// Both sides changed: the local version becomes a conflict copy next to the original,
@@ -321,51 +423,83 @@ impl<R: RemoteDrive> Uploader<R> {
         );
         let outcome = {
             let mut store = self.store();
-            let mut outcome = store.split_conflict(&conflict_name, file.inode)?;
-            outcome.merge(store.apply_remote(&[RemoteChange::Changed(remote)])?);
-            outcome
+            let mut split = match store.split_conflict(&conflict_name, file.inode) {
+                Err(error) => return Err(error.into()),
+                Ok(split) => split,
+            };
+            let restored = match store.apply_remote(&[RemoteChange::Changed(remote)]) {
+                Err(error) => return Err(error.into()),
+                Ok(restored) => restored,
+            };
+            drop(store);
+            split.merge(restored);
+            split
         };
-        let copy = self
-            .store()
-            .get(file.inode)?
-            .ok_or(StoreError::UnknownNode(file.inode))?;
-        let parent = self
-            .store()
-            .remote_parent(copy.inode)?
-            .ok_or(SendError::ParentPending)?;
-        let written_at = self.store().last_write(copy.inode)?;
-        self.upload_new(&copy, &parent, written_at).await?;
-        Ok(Sent::Conflict {
+        let node = match locked(&self.store, |store| return store.get(file.inode)) {
+            Err(error) => return Err(error.into()),
+            Ok(node) => node,
+        };
+        let copy = match node.ok_or(StateError::UnknownNode(file.inode)) {
+            Err(error) => return Err(error.into()),
+            Ok(copy) => copy,
+        };
+        let parent_id = match locked(&self.store, |store| return store.remote_parent(copy.inode)) {
+            Err(error) => return Err(error.into()),
+            Ok(parent_id) => parent_id,
+        };
+        let parent = match parent_id.ok_or(SendError::ParentPending) {
+            Err(error) => return Err(error),
+            Ok(parent) => parent,
+        };
+        let written_at = match locked(&self.store, |store| return store.last_write(copy.inode)) {
+            Err(error) => return Err(error.into()),
+            Ok(written_at) => written_at,
+        };
+        if let Err(error) = self.upload_new(&copy, &parent, written_at).await {
+            return Err(error);
+        }
+        return Ok(Sent::Conflict {
             copy: copy.local_name.unwrap_or(conflict_name),
             outcome,
-        })
+        });
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {
-        self.store.lock().unwrap_or_else(PoisonError::into_inner)
+        return self.store.lock().unwrap_or_else(PoisonError::into_inner);
     }
 
     async fn upload(&self, file: &Node) -> Result<Sent, SendError> {
-        let parent = self
-            .store()
-            .remote_parent(file.inode)?
-            .ok_or(SendError::ParentPending)?;
-        let written_at = self.store().last_write(file.inode)?;
-        if file.local_only {
-            self.upload_new(file, &parent, written_at).await?;
+        let parent_id = match locked(&self.store, |store| return store.remote_parent(file.inode)) {
+            Err(error) => return Err(error.into()),
+            Ok(parent_id) => parent_id,
+        };
+        let parent = match parent_id.ok_or(SendError::ParentPending) {
+            Err(error) => return Err(error),
+            Ok(parent) => parent,
+        };
+        let written_at = match locked(&self.store, |store| return store.last_write(file.inode)) {
+            Err(error) => return Err(error.into()),
+            Ok(written_at) => written_at,
+        };
+        if file.edits.local_only {
+            if let Err(error) = self.upload_new(file, &parent, written_at).await {
+                return Err(error);
+            }
             tracing::info!(file = file.name, "created on Drive");
             return Ok(Sent::Plain);
         }
 
-        let remote = self
-            .remote
-            .get_item(&file.file_id)
-            .await?
-            .filter(|item| !item.trashed);
+        let on_drive = match self.remote.get_item(&file.file_id).await {
+            Err(error) => return Err(error.into()),
+            Ok(on_drive) => on_drive,
+        };
+        let remote = on_drive.filter(|item| return !item.trashed);
         let remote = match remote {
             None => {
                 // Gone from Drive meanwhile: the local version becomes a new file.
-                self.upload_new(file, &parent, written_at).await?;
+                if let Err(error) = self.upload_new(file, &parent, written_at).await {
+                    return Err(error);
+                }
                 tracing::warn!(file = file.name, "deleted on Drive: uploaded again as new");
                 return Ok(Sent::Plain);
             }
@@ -375,10 +509,17 @@ impl<R: RemoteDrive> Uploader<R> {
             return self.split_conflict(file, remote).await;
         }
         let source = self.downloads.blob_path(file.inode);
-        let item = self.remote.upload_content(&file.file_id, &source).await?;
-        self.store().finish_upload(file.inode, &item, written_at)?;
+        let item = match self.remote.upload_content(&file.file_id, &source).await {
+            Err(error) => return Err(error.into()),
+            Ok(item) => item,
+        };
+        if let Err(error) = locked(&self.store, |store| {
+            return store.finish_upload(file.inode, &item, written_at);
+        }) {
+            return Err(error.into());
+        }
         tracing::info!(file = file.name, "uploaded");
-        Ok(Sent::Plain)
+        return Ok(Sent::Plain);
     }
 
     /// Creates `file` on Drive with its local content, and records it.
@@ -389,9 +530,16 @@ impl<R: RemoteDrive> Uploader<R> {
         written_at: Option<i64>,
     ) -> Result<(), SendError> {
         let source = self.downloads.blob_path(file.inode);
-        let item = self.remote.upload_new(&file.name, parent, &source).await?;
-        self.store().finish_upload(file.inode, &item, written_at)?;
-        Ok(())
+        let item = match self.remote.upload_new(&file.name, parent, &source).await {
+            Err(error) => return Err(error.into()),
+            Ok(item) => item,
+        };
+        if let Err(error) = locked(&self.store, |store| {
+            return store.finish_upload(file.inode, &item, written_at);
+        }) {
+            return Err(error.into());
+        }
+        return Ok(());
     }
 }
 
@@ -412,7 +560,7 @@ enum SendError {
     #[error(transparent)]
     Remote(#[from] RemoteError),
     #[error(transparent)]
-    Store(#[from] StoreError),
+    Store(#[from] StateError),
 }
 
 /// What sending one file did.
@@ -428,19 +576,19 @@ enum Sent {
 /// Name of this machine, for conflict copies.
 #[must_use]
 pub fn device_name() -> String {
-    std::fs::read_to_string("/proc/sys/kernel/hostname")
+    return fs::read_to_string("/proc/sys/kernel/hostname")
         .ok()
-        .map(|h| h.trim().to_owned())
-        .filter(|h| !h.is_empty())
-        .unwrap_or_else(|| "this device".to_owned())
+        .map(|name| return name.trim().to_owned())
+        .filter(|name| return !name.is_empty())
+        .unwrap_or_else(|| return "this device".to_owned());
 }
 
-fn record(error: &SendError, node: &Node, report: &mut UploadReport) {
+fn record(error: &SendError, node: &Node, report: &mut PassReport) {
     let name = node.local_name.as_ref().unwrap_or(&node.name).clone();
     tracing::debug!(name, "not sent: {error}");
     report
         .failed
-        .add(matches!(error, SendError::Remote(e) if e.no_answer));
+        .add(matches!(error, SendError::Remote(error) if error.no_answer));
     report.failures.push((name, error.to_string()));
 }
 

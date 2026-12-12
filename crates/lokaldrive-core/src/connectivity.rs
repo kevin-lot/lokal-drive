@@ -2,11 +2,12 @@
 //! The remote sets it after each request. The uploader, the keeper and the poll wait on it.
 
 use std::time::Duration;
+use std::{future, mem};
 
 use tokio::sync::{Notify, watch};
-use tokio::time::Instant;
+use tokio::time::{self, Instant};
 
-use crate::remote::RemoteError;
+use crate::api::RemoteError;
 
 /// The first wait after a pass with failures, while Drive can be reached.
 const FIRST_RETRY: Duration = Duration::from_secs(30);
@@ -29,7 +30,7 @@ pub struct Connectivity {
 impl Connectivity {
     #[must_use]
     pub fn is_online(&self) -> bool {
-        *self.online.borrow()
+        return *self.online.borrow();
     }
 
     /// Waits until a request finds Drive out of reach. Returns at once when it is.
@@ -45,7 +46,7 @@ impl Connectivity {
     pub fn set_offline(&self) {
         if self
             .online
-            .send_if_modified(|online| std::mem::replace(online, false))
+            .send_if_modified(|online| return mem::replace(online, false))
         {
             tracing::warn!("Drive cannot be reached: offline");
         }
@@ -54,7 +55,7 @@ impl Connectivity {
     pub fn set_online(&self) {
         if self
             .online
-            .send_if_modified(|online| !std::mem::replace(online, true))
+            .send_if_modified(|online| return !mem::replace(online, true))
         {
             tracing::info!("back online");
         }
@@ -63,7 +64,7 @@ impl Connectivity {
     /// Follows the changes of the state, for the status that the daemon shows.
     #[must_use]
     pub fn subscribe(&self) -> watch::Receiver<bool> {
-        self.online.subscribe()
+        return self.online.subscribe();
     }
 
     /// After `error` on a request that a user waits for: waits for the network, at most
@@ -72,12 +73,12 @@ impl Connectivity {
         if !error.no_answer || Instant::now() >= deadline {
             return false;
         }
-        let step = (Instant::now() + PROBE_STEP).min(deadline);
+        let step = after(PROBE_STEP).min(deadline);
         tokio::select! {
             () = self.online() => {}
-            () = tokio::time::sleep_until(step) => {}
+            () = time::sleep_until(step) => {}
         }
-        true
+        return true;
     }
 
     /// Waits before the next pass of a loop, as `failures` and the network tell. A wake-up and
@@ -105,30 +106,36 @@ impl Connectivity {
         };
         let timer = async {
             match wait {
-                None => std::future::pending().await,
-                Some(wait) => tokio::time::sleep(wait).await,
+                None => future::pending().await,
+                Some(wait) => time::sleep(wait).await,
             }
         };
-        tokio::select! {
+        return tokio::select! {
             () = back_online(changes) => Resume::Network,
             () = timer => Resume::Delay,
             () = wake.notified() => Resume::WakeUp,
-        }
+        };
     }
 
     async fn wait_for(&self, online: bool) {
         let mut receiver = self.online.subscribe();
-        // `Err`: the sender is gone, so the state does not change any more.
-        let _ = receiver.wait_for(|state| *state == online).await;
+        if receiver
+            .wait_for(|state| return *state == online)
+            .await
+            .is_err()
+        {
+            // The sender is gone, so the state does not change any more.
+            tracing::debug!("the state of the network has no sender");
+        }
     }
 }
 
 impl Default for Connectivity {
     /// Online until a request says otherwise.
     fn default() -> Self {
-        Self {
+        return Self {
             online: watch::Sender::new(true),
-        }
+        };
     }
 }
 
@@ -176,33 +183,42 @@ impl RetryDelay {
     pub fn next_wait(&mut self) -> Duration {
         let wait = self.next;
         self.next = self.next.saturating_mul(2).min(MAX_RETRY);
-        wait
+        return wait;
     }
 
-    pub fn reset(&mut self) {
+    pub const fn reset(&mut self) {
         self.next = FIRST_RETRY;
     }
 }
 
 impl Default for RetryDelay {
     fn default() -> Self {
-        Self { next: FIRST_RETRY }
+        return Self { next: FIRST_RETRY };
     }
+}
+
+/// The moment `wait` after now.
+pub(crate) fn after(wait: Duration) -> Instant {
+    let now = Instant::now();
+    return now.checked_add(wait).unwrap_or(now);
 }
 
 /// Waits until Drive is out of reach, then back. Out of reach now: only the return.
 async fn back_online(mut changes: watch::Receiver<bool>) {
     // `Err`: the sender is gone, so the state does not change any more.
-    let lost = changes.wait_for(|online| !*online).await.is_ok();
-    if lost && changes.wait_for(|online| *online).await.is_ok() {
+    let lost = changes.wait_for(|online| return !*online).await.is_ok();
+    if lost && changes.wait_for(|online| return *online).await.is_ok() {
         return;
     }
-    std::future::pending::<()>().await;
+    future::pending::<()>().await;
 }
 
 #[cfg(test)]
 mod tests {
+    use std::iter;
     use std::sync::Arc;
+
+    use tokio::task;
 
     use super::*;
 
@@ -216,15 +232,15 @@ mod tests {
             let wake = Arc::clone(&wake);
             tokio::spawn(async move {
                 let mut delay = RetryDelay::default();
-                connectivity
+                return connectivity
                     .wait_for_retry(&mut delay, PassFailures::NoAnswer, &wake)
-                    .await
+                    .await;
             })
         };
-        tokio::task::yield_now().await;
+        task::yield_now().await;
         assert!(!waiting.is_finished());
         connectivity.set_online();
-        let resume = tokio::time::timeout(Duration::from_secs(5), waiting)
+        let resume = time::timeout(Duration::from_secs(5), waiting)
             .await
             .unwrap()
             .unwrap();
@@ -287,14 +303,14 @@ mod tests {
             let connectivity = Arc::clone(&connectivity);
             tokio::spawn(async move {
                 let mut delay = RetryDelay::default();
-                connectivity
+                return connectivity
                     .wait_for_retry(&mut delay, PassFailures::Answered, &Notify::new())
-                    .await
+                    .await;
             })
         };
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        time::sleep(Duration::from_secs(1)).await;
         connectivity.set_offline();
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        time::sleep(Duration::from_secs(1)).await;
         assert!(!waiting.is_finished());
         let returned = Instant::now();
         connectivity.set_online();
@@ -306,7 +322,7 @@ mod tests {
     #[tokio::test]
     async fn a_user_request_is_tried_again_only_without_an_answer() {
         let connectivity = Connectivity::default();
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = after(Duration::from_secs(15));
         let answer = RemoteError::transient("server error");
         assert!(!connectivity.wait_before_retry(deadline, &answer).await);
         let no_answer = RemoteError::no_answer("network unreachable");
@@ -324,7 +340,7 @@ mod tests {
         let connectivity = Connectivity::default();
         connectivity.set_offline();
         let started = Instant::now();
-        let deadline = started + Duration::from_secs(15);
+        let deadline = after(Duration::from_secs(15));
         let error = RemoteError::no_answer("network unreachable");
         assert!(connectivity.wait_before_retry(deadline, &error).await);
         assert_eq!(started.elapsed(), PROBE_STEP);
@@ -358,7 +374,9 @@ mod tests {
     #[test]
     fn the_retry_delay_doubles_up_to_its_limit_and_starts_again() {
         let mut delay = RetryDelay::default();
-        let waits: Vec<u64> = (0..7).map(|_| delay.next_wait().as_secs()).collect();
+        let waits: Vec<u64> = iter::repeat_with(|| return delay.next_wait().as_secs())
+            .take(7)
+            .collect();
         assert_eq!(waits, [30, 60, 120, 240, 480, 900, 900]);
         delay.reset();
         assert_eq!(delay.next_wait(), FIRST_RETRY);

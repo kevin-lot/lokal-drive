@@ -1,29 +1,39 @@
 //! D-Bus control interface of the daemon, and its client side.
 //! The CLI, the window and the file manager extensions use it. None changes the state directly.
 
-use std::path::{Component, Path, PathBuf};
+#[cfg(debug_assertions)]
+use std::env;
+use std::fmt::Display;
+use std::io::ErrorKind;
+use std::path::{self, Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
+use lokaldrive_core::api::{Quota, RemoteDrive as _};
 use lokaldrive_core::pins::PinKeeper;
-use lokaldrive_core::remote::RemoteDrive as _;
+use lokaldrive_core::store::{Inode, PendingStats, Pin, Store, locked};
 use lokaldrive_core::upload::Uploader;
-use lokaldrive_core::{Inode, PendingStats, Pin, Store};
-use lokaldrive_gdrive::DriveClient;
+use lokaldrive_gdrive::files::DriveClient;
+use lokaldrive_gdrive::trash;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
+use tokio::task;
 use zbus::object_server::SignalEmitter;
-use zbus::{fdo, interface, proxy};
+use zbus::{fdo, interface};
 
-pub const BUS_NAME: &str = "org.lokaldrive.Daemon";
-pub const OBJECT_PATH: &str = "/org/lokaldrive/Daemon";
+use crate::settings::{Live, Prefs};
+
+pub(crate) const BUS_NAME: &str = "org.lokaldrive.Daemon";
+pub(crate) const OBJECT_PATH: &str = "/org/lokaldrive/Daemon";
 
 /// How long the command line waits for the daemon: a stuck daemon must not hang it.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// The interface of `Api`.
+const INTERFACE: &str = "org.lokaldrive.Daemon1";
 
-pub struct Api {
+pub(crate) struct Api {
     /// Wakes the events task: the preferences change the status.
     pub changed: Arc<Notify>,
     pub keeper: Arc<PinKeeper<DriveClient>>,
@@ -31,102 +41,14 @@ pub struct Api {
     pub mount_point: PathBuf,
     /// Set after the mount. Before it, `Status` fails: a client would see an empty folder.
     pub mounted: AtomicBool,
-    pub quota: Arc<Mutex<Option<lokaldrive_core::remote::Quota>>>,
+    pub quota: Arc<Mutex<Option<Quota>>>,
     /// For the trash, which the sync engine does not handle.
     pub remote: Arc<DriveClient>,
-    pub settings: Arc<crate::settings::Live>,
+    pub settings: Arc<Live>,
     pub store: Arc<Mutex<Store>>,
     pub sync: Arc<Mutex<SyncState>>,
     /// `None` when mounted read-only.
     pub uploader: Option<Arc<Uploader<DriveClient>>>,
-}
-
-impl Api {
-    /// The current state of the daemon, as JSON (see `Status`).
-    pub fn status_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self.status_snapshot()?)?)
-    }
-
-    /// Maps an absolute path inside the mount to its inode. A client can give the path through
-    /// the mount point as the config writes it, for example through a symbolic link.
-    fn resolve(&self, path: &str) -> fdo::Result<Inode> {
-        let relative = inside_mount(
-            Path::new(path),
-            &self.mount_point,
-            &self.settings.mount_point,
-        )
-        .ok_or_else(|| {
-            fdo::Error::InvalidArgs(format!(
-                "{path} is not inside {}",
-                self.mount_point.display()
-            ))
-        })?;
-        let mut components = Vec::new();
-        for component in relative.components() {
-            match component {
-                Component::Normal(name) => {
-                    components.push(name.to_str().ok_or_else(|| {
-                        fdo::Error::InvalidArgs(format!("{path}: not valid UTF-8"))
-                    })?);
-                }
-                _ => {
-                    return Err(fdo::Error::InvalidArgs(format!(
-                        "{path}: not a normalised path"
-                    )));
-                }
-            }
-        }
-        let store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
-        match store.resolve(&components) {
-            Ok(Some(node)) => Ok(node.inode),
-            Ok(None) => Err(fdo::Error::InvalidArgs(format!(
-                "{path}: no such item in Drive"
-            ))),
-            Err(e) => Err(fdo::Error::Failed(e.to_string())),
-        }
-    }
-
-    /// The inodes of `paths`, in their order (see `resolve`).
-    fn resolve_all(&self, paths: &[String]) -> fdo::Result<Vec<Inode>> {
-        paths.iter().map(|p| self.resolve(p)).collect()
-    }
-
-    fn status_snapshot(&self) -> Result<Status> {
-        let report = self.keeper.report();
-        let sync = self.sync.lock().unwrap_or_else(PoisonError::into_inner);
-        let store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
-        let pins = store.pin_stats()?;
-        let pending = store.pending_stats()?;
-        let uploads = self.uploader.as_ref().map_or_default(|u| u.report());
-        let quota = *self.quota.lock().unwrap_or_else(PoisonError::into_inner);
-        Ok(Status {
-            cache_bytes: store.cache_usage()?,
-            cache_max_bytes: self.settings.downloads.max_bytes(),
-            conflicts: uploads.conflicts,
-            deletions_paused: uploads.deletions_paused,
-            evictable_bytes: store.evictable_usage()?,
-            items: store.attached_count()?,
-            last_error: sync.last_error.clone(),
-            last_full_sync: store.last_full_sync()?.map(unix_secs),
-            last_sync: sync.last_sync.map(unix_secs),
-            mount_point: self.mount_point.display().to_string(),
-            online: self.remote.connectivity().is_online(),
-            pending_deletions: pending.deletions,
-            pending_folders: pending.folders,
-            pending_renames: pending.renames,
-            pending_upload_bytes: pending.upload_bytes,
-            pending_uploads: pending.uploads,
-            pin_failures: report.failures,
-            pinned_bytes: pins.bytes,
-            pinned_files: pins.files,
-            pinned_missing_bytes: pins.missing_bytes,
-            pinned_missing_files: pins.missing_files,
-            quota_limit: quota.and_then(|q| q.limit),
-            quota_used: quota.map(|q| q.used),
-            read_only: self.uploader.is_none(),
-            upload_failures: uploads.failures,
-        })
-    }
 }
 
 #[interface(name = "org.lokaldrive.Daemon1")]
@@ -135,10 +57,10 @@ impl Api {
     /// `count`: the number the user saw (`deletions_paused` of `Status`).
     fn confirm_deletions(&self, count: u64) -> fdo::Result<()> {
         match &self.uploader {
-            None => Err(failed("mounted read-only")),
+            None => return Err(failed("mounted read-only")),
             Some(uploader) => {
                 uploader.confirm_deletions(usize::try_from(count).unwrap_or(usize::MAX));
-                Ok(())
+                return Ok(());
             }
         }
     }
@@ -146,77 +68,113 @@ impl Api {
     /// Deletes items of the Drive trash for good. Irreversible: the window confirms first.
     async fn delete_forever(&self, ids: Vec<String>) -> fdo::Result<()> {
         for id in &ids {
-            self.remote.delete_forever(id).await.map_err(failed)?;
+            if let Err(error) = trash::delete_forever(&self.remote, id)
+                .await
+                .map_err(failed)
+            {
+                return Err(error);
+            }
         }
-        Ok(())
+        return Ok(());
     }
 
     /// Deletes everything in the Drive trash for good. Irreversible: the window confirms first.
     async fn empty_trash(&self) -> fdo::Result<()> {
-        self.remote.empty_trash().await.map_err(failed)
+        return trash::empty(&self.remote).await.map_err(failed);
     }
 
     /// Takes items out of the Drive trash; they come back with the next check for changes.
     async fn restore(&self, ids: Vec<String>) -> fdo::Result<()> {
         for id in &ids {
-            self.remote.restore(id).await.map_err(failed)?;
+            if let Err(error) = trash::restore(&self.remote, id).await.map_err(failed) {
+                return Err(error);
+            }
         }
-        Ok(())
+        return Ok(());
     }
 
     /// Checks (`true`) or unchecks "Always keep on this device" for items given by absolute
     /// path; unchecking picks the setting that really stops keeping them.
     async fn set_kept(&self, paths: Vec<String>, kept: bool) -> fdo::Result<()> {
-        let inodes = self.resolve_all(&paths)?;
+        let inodes = match resolve_all(self, &paths) {
+            Err(error) => return Err(error),
+            Ok(inodes) => inodes,
+        };
         let keeper = Arc::clone(&self.keeper);
-        tokio::task::spawn_blocking(move || {
-            inodes
+        let outcome = match task::spawn_blocking(move || {
+            return inodes
                 .into_iter()
-                .try_for_each(|inode| keeper.set_kept(inode, kept))
+                .try_for_each(|inode| return keeper.set_kept(inode, kept));
         })
         .await
-        .map_err(failed)?
         .map_err(failed)
+        {
+            Err(error) => return Err(error),
+            Ok(outcome) => outcome,
+        };
+        return outcome.map_err(failed);
     }
 
     /// Sets the pin state (`pinned`, `inherit` or `online-only`) of items given by absolute path.
     async fn set_pin(&self, paths: Vec<String>, state: String) -> fdo::Result<()> {
-        let pin: Pin = state.parse().map_err(fdo::Error::InvalidArgs)?;
-        let inodes = self.resolve_all(&paths)?;
+        let pin: Pin = match state.parse().map_err(fdo::Error::InvalidArgs) {
+            Err(error) => return Err(error),
+            Ok(pin) => pin,
+        };
+        let inodes = match resolve_all(self, &paths) {
+            Err(error) => return Err(error),
+            Ok(inodes) => inodes,
+        };
         let keeper = Arc::clone(&self.keeper);
         // Large subtrees mean many SQLite updates and file deletions: keep them off the loop.
-        tokio::task::spawn_blocking(move || {
-            inodes
+        let outcome = match task::spawn_blocking(move || {
+            return inodes
                 .into_iter()
-                .try_for_each(|inode| keeper.set_pin(inode, pin))
+                .try_for_each(|inode| return keeper.set_pin(inode, pin));
         })
         .await
-        .map_err(failed)?
         .map_err(failed)
+        {
+            Err(error) => return Err(error),
+            Ok(outcome) => outcome,
+        };
+        return outcome.map_err(failed);
     }
 
     /// Saves and applies the preferences (JSON, see `settings::Prefs`); answers whether a
     /// restart is needed for the rest (the folder, writing).
     async fn set_settings(&self, prefs: String) -> fdo::Result<bool> {
-        let prefs: crate::settings::Prefs =
-            serde_json::from_str(&prefs).map_err(|e| fdo::Error::InvalidArgs(e.to_string()))?;
+        let prefs: Prefs = match serde_json::from_str(&prefs)
+            .map_err(|error| return fdo::Error::InvalidArgs(error.to_string()))
+        {
+            Err(error) => return Err(error),
+            Ok(prefs) => prefs,
+        };
         let settings = Arc::clone(&self.settings);
         // A smaller cache deletes files: off the async loop.
-        let restart = tokio::task::spawn_blocking(move || settings.apply(&prefs))
+        let outcome = match task::spawn_blocking(move || return settings.apply(&prefs))
             .await
-            .map_err(failed)?
-            .map_err(|e| fdo::Error::Failed(format!("{e:#}")));
+            .map_err(failed)
+        {
+            Err(error) => return Err(error),
+            Ok(outcome) => outcome,
+        };
+        let restart = outcome.map_err(|error| return fdo::Error::Failed(format!("{error:#}")));
         self.changed.notify_one();
-        restart
+        return restart;
     }
 
     /// The preferences, as JSON (see `settings::Prefs`).
     fn settings(&self) -> fdo::Result<String> {
-        let prefs = self
+        let prefs = match self
             .settings
             .current()
-            .map_err(|e| fdo::Error::Failed(format!("{e:#}")))?;
-        serde_json::to_string(&prefs).map_err(failed)
+            .map_err(|error| return fdo::Error::Failed(format!("{error:#}")))
+        {
+            Err(error) => return Err(error),
+            Ok(prefs) => prefs,
+        };
+        return serde_json::to_string(&prefs).map_err(failed);
     }
 
     /// The files whose state changed, by absolute path. A file manager reads their state again.
@@ -228,35 +186,48 @@ impl Api {
 
     /// Current state of the daemon, as JSON (see `Status`).
     fn status(&self) -> fdo::Result<String> {
-        refused_before_mount(&self.mounted)?;
-        self.status_json().map_err(failed)
+        if let Err(error) = refused_before_mount(&self.mounted) {
+            return Err(error);
+        }
+        return status_json(self).map_err(failed);
     }
 
     /// The new state of the daemon, as JSON (see `Status`), when it changes.
     #[zbus(signal)]
     pub async fn status_changed(emitter: &SignalEmitter<'_>, status: &str) -> zbus::Result<()>;
 
-    /// The items of the Drive trash, as JSON (see `lokaldrive_gdrive::TrashedItem`).
+    /// The items of the Drive trash, as JSON (see `lokaldrive_gdrive::trash::TrashedItem`).
     async fn trash(&self) -> fdo::Result<String> {
-        let items = self.remote.trashed().await.map_err(failed)?;
-        serde_json::to_string(&items).map_err(failed)
+        let items = match trash::list(&self.remote).await.map_err(failed) {
+            Err(error) => return Err(error),
+            Ok(items) => items,
+        };
+        return serde_json::to_string(&items).map_err(failed);
     }
 }
 
-#[proxy(
-    interface = "org.lokaldrive.Daemon1",
-    default_service = "org.lokaldrive.Daemon",
-    default_path = "/org/lokaldrive/Daemon"
-)]
-pub trait Daemon {
-    async fn set_pin(&self, paths: Vec<String>, state: &str) -> zbus::Result<()>;
-    async fn status(&self) -> zbus::Result<String>;
-    async fn confirm_deletions(&self, count: u64) -> zbus::Result<()>;
+/// The running daemon, for the command line. The `proxy` macro of zbus does not pass the lints.
+pub(crate) struct Daemon {
+    proxy: zbus::Proxy<'static>,
+}
+
+impl Daemon {
+    pub(crate) async fn confirm_deletions(&self, count: u64) -> zbus::Result<()> {
+        return self.proxy.call("ConfirmDeletions", &(count,)).await;
+    }
+
+    pub(crate) async fn set_pin(&self, paths: &[String], state: &str) -> zbus::Result<()> {
+        return self.proxy.call("SetPin", &(paths, state)).await;
+    }
+
+    pub(crate) async fn status(&self) -> zbus::Result<String> {
+        return self.proxy.call("Status", &()).await;
+    }
 }
 
 /// Snapshot returned by `Status`, serialised as JSON so the interface can evolve freely.
 #[derive(Debug, Default, Serialize, Deserialize)]
-pub struct Status {
+pub(crate) struct Status {
     pub cache_bytes: u64,
     pub cache_max_bytes: u64,
     /// Conflict copies created recently.
@@ -290,97 +261,137 @@ pub struct Status {
 
 /// The result of the last poll. `Connectivity` holds the state of the network.
 #[derive(Debug, Default)]
-pub struct SyncState {
+pub(crate) struct SyncState {
     pub last_error: Option<String>,
     pub last_sync: Option<SystemTime>,
 }
 
 /// Connects to the running daemon, with a clear error when there is none.
-pub async fn connect() -> Result<DaemonProxy<'static>> {
-    let connection = zbus::connection::Builder::session()
+pub(crate) async fn connect() -> Result<Daemon> {
+    let connection = match zbus::connection::Builder::session()
         .method_timeout(call_timeout())
         .build()
         .await
-        .context("cannot reach the D-Bus session bus")?;
-    let running = fdo::DBusProxy::new(&connection)
-        .await?
-        .name_has_owner(BUS_NAME.try_into()?)
-        .await?;
+        .context("cannot reach the D-Bus session bus")
+    {
+        Err(error) => return Err(error),
+        Ok(connection) => connection,
+    };
+    let bus = match fdo::DBusProxy::new(&connection).await {
+        Err(error) => return Err(error.into()),
+        Ok(bus) => bus,
+    };
+    let name = match zbus::names::BusName::try_from(BUS_NAME) {
+        Err(error) => return Err(error.into()),
+        Ok(name) => name,
+    };
+    let running = match bus.name_has_owner(name).await {
+        Err(error) => return Err(error.into()),
+        Ok(running) => running,
+    };
     if !running {
         bail!("the Lokal Drive daemon is not running: start it with `lokaldrive mount`");
     }
-    Ok(DaemonProxy::new(&connection).await?)
+    match zbus::Proxy::new(&connection, BUS_NAME, OBJECT_PATH, INTERFACE).await {
+        Err(error) => return Err(error.into()),
+        Ok(proxy) => return Ok(Daemon { proxy }),
+    }
 }
 
 /// Says that the daemon does not answer, rather than the I/O error of a call that timed out.
-pub fn explained(error: anyhow::Error) -> anyhow::Error {
+pub(crate) fn explained(error: anyhow::Error) -> anyhow::Error {
     let timed_out = error.chain().any(|cause| {
-        matches!(
+        return matches!(
             cause.downcast_ref::<zbus::Error>(),
-            Some(zbus::Error::InputOutput(io)) if io.kind() == std::io::ErrorKind::TimedOut
-        )
+            Some(zbus::Error::InputOutput(io)) if io.kind() == ErrorKind::TimedOut
+        );
     });
     if !timed_out {
         return error;
     }
-    anyhow::anyhow!(
+    return anyhow::anyhow!(
         "Lokal Drive is not responding (no answer within {} s): it may be busy or stuck; \
          see `journalctl --user -u lokaldrive`",
         call_timeout().as_secs()
-    )
+    );
 }
 
 /// Whether a sync error means Google revoked the login (expired in Testing mode, or removed).
-pub fn login_expired(error: &str) -> bool {
-    error.contains("invalid_grant")
+pub(crate) fn login_expired(error: &str) -> bool {
+    return error.contains("invalid_grant");
 }
 
 /// Makes a path absolute and removes `.`/`..` without following symlinks (inside the mount,
 /// a symlink is a Drive shortcut: pinning it must not pin its target).
-pub fn normalise(path: &Path) -> Result<String> {
-    let absolute = std::path::absolute(path)?;
+pub(crate) fn normalise(path: &Path) -> Result<String> {
+    let absolute = match path::absolute(path) {
+        Err(error) => return Err(error.into()),
+        Ok(absolute) => absolute,
+    };
     let mut out = PathBuf::new();
     for component in absolute.components() {
         match component {
             Component::CurDir => {}
+            Component::Normal(_) | Component::Prefix(_) | Component::RootDir => {
+                out.push(component);
+            }
             Component::ParentDir => {
                 out.pop();
             }
-            other => out.push(other),
         }
     }
-    out.into_os_string()
+    return out
+        .into_os_string()
         .into_string()
-        .map_err(|p| anyhow::anyhow!("{}: not valid UTF-8", p.display()))
+        .map_err(|text| return anyhow::anyhow!("{}: not valid UTF-8", text.display()));
 }
 
 /// The local changes that wait to be sent to Drive.
-pub fn pending_count(stats: &PendingStats) -> u64 {
-    stats.folders + stats.uploads + stats.renames + stats.deletions
+pub(crate) const fn pending_count(stats: &PendingStats) -> u64 {
+    return stats
+        .folders
+        .saturating_add(stats.uploads)
+        .saturating_add(stats.renames)
+        .saturating_add(stats.deletions);
+}
+
+/// The current state of the daemon, as JSON (see `Status`).
+pub(crate) fn status_json(api: &Api) -> Result<String> {
+    let snapshot = match status_snapshot(api) {
+        Err(error) => return Err(error),
+        Ok(snapshot) => snapshot,
+    };
+    return serde_json::to_string(&snapshot).map_err(Into::into);
 }
 
 /// [`CALL_TIMEOUT`], shortened in debug builds by `LOKALDRIVE_TEST_CALL_TIMEOUT_MS` (the
 /// daemon's tests).
+#[cfg(debug_assertions)]
 fn call_timeout() -> Duration {
-    #[cfg(debug_assertions)]
-    if let Some(ms) = std::env::var("LOKALDRIVE_TEST_CALL_TIMEOUT_MS")
+    if let Some(millis) = env::var("LOKALDRIVE_TEST_CALL_TIMEOUT_MS")
         .ok()
-        .and_then(|v| v.parse().ok())
+        .and_then(|text| return text.parse().ok())
     {
-        return Duration::from_millis(ms);
+        return Duration::from_millis(millis);
     }
-    CALL_TIMEOUT
+    return CALL_TIMEOUT;
 }
 
-fn failed(error: impl std::fmt::Display) -> fdo::Error {
-    fdo::Error::Failed(error.to_string())
+#[cfg(not(debug_assertions))]
+const fn call_timeout() -> Duration {
+    return CALL_TIMEOUT;
+}
+
+fn failed(error: impl Display) -> fdo::Error {
+    return fdo::Error::Failed(error.to_string());
 }
 
 /// The part of `path` under the mount: the real path of the mount, or the path in the config.
-fn inside_mount<'a>(path: &'a Path, real: &Path, typed: &Path) -> Option<&'a Path> {
-    path.strip_prefix(real)
-        .or_else(|_| path.strip_prefix(typed))
-        .ok()
+fn inside_mount<'path>(path: &'path Path, real: &Path, typed: &Path) -> Option<&'path Path> {
+    return path
+        .strip_prefix(real)
+        .or_else(|_| return path.strip_prefix(typed))
+        .ok();
 }
 
 /// Before the mount, a client that reads the status would see an empty folder.
@@ -388,21 +399,135 @@ fn refused_before_mount(mounted: &AtomicBool) -> fdo::Result<()> {
     if !mounted.load(Ordering::Acquire) {
         return Err(failed("the folder is not mounted yet"));
     }
-    Ok(())
+    return Ok(());
+}
+
+/// Maps an absolute path inside the mount to its inode. A client can give the path through
+/// the mount point as the config writes it, for example through a symbolic link.
+fn resolve(api: &Api, path: &str) -> fdo::Result<Inode> {
+    let relative = match inside_mount(Path::new(path), &api.mount_point, &api.settings.mount_point)
+    {
+        None => {
+            return Err(fdo::Error::InvalidArgs(format!(
+                "{path} is not inside {}",
+                api.mount_point.display()
+            )));
+        }
+        Some(relative) => relative,
+    };
+    let mut components = Vec::new();
+    for component in relative.components() {
+        match component {
+            Component::CurDir
+            | Component::ParentDir
+            | Component::Prefix(_)
+            | Component::RootDir => {
+                return Err(fdo::Error::InvalidArgs(format!(
+                    "{path}: not a normalised path"
+                )));
+            }
+            Component::Normal(name) => match name.to_str() {
+                None => {
+                    return Err(fdo::Error::InvalidArgs(format!("{path}: not valid UTF-8")));
+                }
+                Some(text) => components.push(text),
+            },
+        }
+    }
+    match locked(&api.store, |store| return store.resolve(&components)) {
+        Err(error) => return Err(failed(error)),
+        Ok(None) => {
+            return Err(fdo::Error::InvalidArgs(format!(
+                "{path}: no such item in Drive"
+            )));
+        }
+        Ok(Some(node)) => return Ok(node.inode),
+    }
+}
+
+/// The inodes of `paths`, in their order (see `resolve`).
+fn resolve_all(api: &Api, paths: &[String]) -> fdo::Result<Vec<Inode>> {
+    return paths.iter().map(|path| return resolve(api, path)).collect();
+}
+
+fn status_snapshot(api: &Api) -> Result<Status> {
+    let report = api.keeper.report();
+    let sync = api.sync.lock().unwrap_or_else(PoisonError::into_inner);
+    let store = api.store.lock().unwrap_or_else(PoisonError::into_inner);
+    let pins = match store.pin_stats() {
+        Err(error) => return Err(error.into()),
+        Ok(pins) => pins,
+    };
+    let pending = match store.pending_stats() {
+        Err(error) => return Err(error.into()),
+        Ok(pending) => pending,
+    };
+    let uploads = api
+        .uploader
+        .as_ref()
+        .map_or_default(|uploader| return uploader.report());
+    let quota = *api.quota.lock().unwrap_or_else(PoisonError::into_inner);
+    let cache_bytes = match store.cache_usage() {
+        Err(error) => return Err(error.into()),
+        Ok(bytes) => bytes,
+    };
+    let evictable_bytes = match store.evictable_usage() {
+        Err(error) => return Err(error.into()),
+        Ok(bytes) => bytes,
+    };
+    let items = match store.attached_count() {
+        Err(error) => return Err(error.into()),
+        Ok(count) => count,
+    };
+    let last_full_sync = match store.last_full_sync() {
+        Err(error) => return Err(error.into()),
+        Ok(time) => time,
+    };
+    drop(store);
+    return Ok(Status {
+        cache_bytes,
+        cache_max_bytes: api.settings.downloads.max_bytes(),
+        conflicts: uploads.conflicts,
+        deletions_paused: uploads.deletions_paused,
+        evictable_bytes,
+        items,
+        last_error: sync.last_error.clone(),
+        last_full_sync: last_full_sync.map(unix_secs),
+        last_sync: sync.last_sync.map(unix_secs),
+        mount_point: api.mount_point.display().to_string(),
+        online: api.remote.connectivity().is_online(),
+        pending_deletions: pending.deletions,
+        pending_folders: pending.folders,
+        pending_renames: pending.renames,
+        pending_upload_bytes: pending.upload_bytes,
+        pending_uploads: pending.uploads,
+        pin_failures: report.failures,
+        pinned_bytes: pins.bytes,
+        pinned_files: pins.files,
+        pinned_missing_bytes: pins.missing_bytes,
+        pinned_missing_files: pins.missing_files,
+        quota_limit: quota.and_then(|quota| return quota.limit),
+        quota_used: quota.map(|quota| return quota.used),
+        read_only: api.uploader.is_none(),
+        upload_failures: uploads.failures,
+    });
 }
 
 fn unix_secs(time: SystemTime) -> u64 {
-    time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    return time
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| return duration.as_secs());
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+
     use super::*;
 
     #[test]
     fn a_call_that_timed_out_says_the_daemon_does_not_answer() {
-        let timed_out =
-            zbus::Error::InputOutput(Arc::new(std::io::Error::from(std::io::ErrorKind::TimedOut)));
+        let timed_out = zbus::Error::InputOutput(Arc::new(io::Error::from(ErrorKind::TimedOut)));
         let error = anyhow::Error::new(timed_out).context("status");
         assert!(explained(error).to_string().contains("not responding"));
         let other = anyhow::anyhow!("the Lokal Drive daemon is not running");
@@ -415,7 +540,7 @@ mod tests {
     #[test]
     fn a_path_through_the_typed_mount_point_is_inside_the_mount() {
         let (real, typed) = (Path::new("/var/home/u/Drive"), Path::new("/home/u/Drive"));
-        let inside = |path: &'static str| inside_mount(Path::new(path), real, typed);
+        let inside = |path: &'static str| return inside_mount(Path::new(path), real, typed);
         assert_eq!(inside("/var/home/u/Drive/a.txt"), Some(Path::new("a.txt")));
         assert_eq!(inside("/home/u/Drive/a.txt"), Some(Path::new("a.txt")));
         assert_eq!(inside("/home/u/Other/a.txt"), None);
@@ -455,6 +580,6 @@ mod tests {
         let refused = refused_before_mount(&mounted).unwrap_err();
         assert!(refused.to_string().contains("not mounted yet"), "{refused}");
         mounted.store(true, Ordering::Release);
-        assert!(refused_before_mount(&mounted).is_ok());
+        refused_before_mount(&mounted).unwrap();
     }
 }

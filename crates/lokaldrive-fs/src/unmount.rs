@@ -16,10 +16,15 @@ pub enum Unmounted {
 
 /// Unmounts and waits for the filesystem to end. fuser always unmounts lazily.
 /// `EBUSY` some seconds later is a normal stop: the folder is already free.
+///
+/// # Errors
+/// Fails when the unmount gives another error.
 pub fn unmount(session: BackgroundSession) -> io::Result<Unmounted> {
     match session.umount_and_join() {
-        Ok(()) => Ok(Unmounted::Clean),
-        Err(e) if e.kind() == io::ErrorKind::ResourceBusy => Ok(Unmounted::Detached),
-        Err(e) => Err(e),
+        Ok(()) => return Ok(Unmounted::Clean),
+        Err(error) if error.kind() == io::ErrorKind::ResourceBusy => {
+            return Ok(Unmounted::Detached);
+        }
+        Err(error) => return Err(error),
     }
 }

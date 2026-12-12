@@ -2,6 +2,7 @@
 //! It only reads the folder and calls the daemon over D-Bus, so closing it stops nothing.
 
 mod availability;
+mod console;
 mod daemon;
 mod prefs;
 mod setup;
@@ -11,9 +12,12 @@ mod trash;
 mod tree;
 
 use std::cell::RefCell;
+use std::env;
+use std::future;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
+use std::thread;
 use std::time::Duration;
 
 use adw::prelude::*;
@@ -21,6 +25,7 @@ use futures_channel::oneshot;
 use gtk::glib;
 
 use crate::availability::tr;
+use crate::console::log;
 use crate::daemon::{Daemon, Event, Events, Status, StatusError};
 
 const APP_ID: &str = "org.lokaldrive.LokalDrive";
@@ -50,11 +55,11 @@ struct Ui {
 /// `lokaldrive` next to this program, or from `PATH`.
 #[must_use]
 pub fn lokaldrive_program() -> PathBuf {
-    std::env::current_exe()
+    return env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("lokaldrive")))
-        .filter(|path| path.exists())
-        .unwrap_or_else(|| PathBuf::from("lokaldrive"))
+        .and_then(|exe| return exe.parent().map(|dir| return dir.join("lokaldrive")))
+        .filter(|path| return path.exists())
+        .unwrap_or_else(|| return PathBuf::from("lokaldrive"));
 }
 
 /// Runs `lokaldrive <command>` in the background.
@@ -68,10 +73,10 @@ pub fn run_lokaldrive(command: &str) {
 /// Runs `command` in the background; `what` names it in the error message.
 pub fn spawn_detached(command: &mut Command, what: &str) {
     match command.spawn() {
-        Err(e) => eprintln!("cannot {what}: {e}"),
+        Err(error) => log(&format!("cannot {what}: {error}")),
         // The command can run long (`start` waits for the mount): a thread reaps it.
         Ok(mut child) => {
-            std::thread::spawn(move || child.wait());
+            thread::spawn(move || return child.wait());
         }
     }
 }
@@ -112,7 +117,7 @@ fn banner(status: &Status) -> Option<(&'static str, Option<&'static str>)> {
             None,
         ));
     }
-    None
+    return None;
 }
 
 fn build_window(app: &adw::Application) {
@@ -179,14 +184,14 @@ fn build_window(app: &adw::Application) {
 }
 
 fn error_page(message: &str) -> adw::StatusPage {
-    adw::StatusPage::builder()
+    return adw::StatusPage::builder()
         .icon_name("dialog-error-symbolic")
         .title(tr(
             "Cannot reach the session bus",
             "Bus de session injoignable",
         ))
         .description(message)
-        .build()
+        .build();
 }
 
 /// The page of a failed start. The receiver ends when the user asks to try again.
@@ -200,7 +205,8 @@ fn failed_page() -> (adw::StatusPage, oneshot::Receiver<()>) {
     let sender = RefCell::new(Some(sender));
     button.connect_clicked(move |_| {
         if let Some(sender) = sender.take() {
-            let _ = sender.send(());
+            // Nobody waits any more: nothing to tell.
+            sender.send(()).unwrap_or_default();
         }
     });
     let page = adw::StatusPage::builder()
@@ -217,7 +223,7 @@ fn failed_page() -> (adw::StatusPage, oneshot::Receiver<()>) {
         ))
         .child(&button)
         .build();
-    (page, retry)
+    return (page, retry);
 }
 
 fn main() -> glib::ExitCode {
@@ -228,15 +234,21 @@ fn main() -> glib::ExitCode {
         }
         build_window(app);
     });
-    app.run()
+    return app.run();
 }
 
 /// The daemon's next status, from its signals. Says meanwhile when it stops, and gives each
 /// event to the tree. `None` once the window is closed or the bus is gone.
 async fn next_status(events: &mut Events, tree: &mut tree::Follower, ui: &Ui) -> Option<Status> {
     loop {
-        let event = events.next().await?;
-        ui.window.root()?; // closed
+        let event = match events.next().await {
+            None => return None,
+            Some(event) => event,
+        };
+        // Closed.
+        if ui.window.root().is_none() {
+            return None;
+        }
         tree.follow(&event);
         match event {
             Event::Failed | Event::States(_) => {}
@@ -265,7 +277,7 @@ async fn running_status(daemon: &Daemon, events: &mut Events, ui: &Ui) -> Status
     if !setup::logged_in().await {
         setup::run(&ui.toasts, &ui.toolbar, &ui.window).await;
     }
-    start_daemon(daemon, events, ui).await
+    return start_daemon(daemon, events, ui).await;
 }
 
 fn show_banner(button: Option<&str>, title: &str, ui: &Ui) {
@@ -284,14 +296,15 @@ fn show_status(status: &Status, ui: &Ui) {
 /// Waits for the daemon, shows the tree, then follows the daemon's status.
 async fn start(ui: Ui) {
     let daemon = match Daemon::connect().await {
-        Err(e) => {
-            ui.toolbar.set_content(Some(&error_page(&e.to_string())));
+        Err(error) => {
+            ui.toolbar
+                .set_content(Some(&error_page(&error.to_string())));
             return;
         }
         Ok(daemon) => daemon,
     };
     // To look at or test the assistant on a set-up machine.
-    if std::env::var_os("LOKALDRIVE_SHOW_SETUP").is_some() {
+    if env::var_os("LOKALDRIVE_SHOW_SETUP").is_some() {
         setup::run(&ui.toasts, &ui.toolbar, &ui.window).await;
     }
     // Before the first read of the status: no change is lost.
@@ -374,7 +387,7 @@ async fn start_daemon(daemon: &Daemon, events: &mut Events, ui: &Ui) -> Status {
         ui.toolbar.set_content(Some(&page));
         // A closed window drops the button: then nothing more to do.
         if retry.await.is_err() {
-            std::future::pending::<()>().await;
+            future::pending::<()>().await;
         }
     }
 }
@@ -386,7 +399,7 @@ fn starting_page() -> adw::StatusPage {
         .height_request(32)
         .halign(gtk::Align::Center)
         .build();
-    adw::StatusPage::builder()
+    return adw::StatusPage::builder()
         .icon_name("folder-remote-symbolic")
         .title(tr("Starting Lokal Drive…", "Démarrage de Lokal Drive…"))
         .description(tr(
@@ -394,7 +407,7 @@ fn starting_page() -> adw::StatusPage {
             "Le premier démarrage liste tout le Drive : environ une minute pour 100 000 éléments.",
         ))
         .child(&spinner)
-        .build()
+        .build();
 }
 
 /// The daemon's status, showing "not responding" when it takes a while.
@@ -412,7 +425,7 @@ async fn status_or_silence(daemon: &Daemon, ui: &Ui) -> Result<Status, StatusErr
         ),
         ui,
     );
-    call.await
+    return call.await;
 }
 
 /// The status of the started daemon, or `None` when systemd says that the start failed.
@@ -422,7 +435,11 @@ async fn wait_for_start(daemon: &Daemon, events: &mut Events) -> Option<Status> 
         return Some(status);
     }
     loop {
-        match events.next().await? {
+        let event = match events.next().await {
+            None => return None,
+            Some(event) => event,
+        };
+        match event {
             Event::Failed => return None,
             Event::Running(false) | Event::States(_) => {}
             // On the bus while its first listing goes on: the status comes after it.
@@ -454,11 +471,11 @@ mod tests {
     }
 
     fn status(last_error: Option<&str>, online: bool) -> Status {
-        Status {
+        return Status {
             last_error: last_error.map(str::to_owned),
             online,
             ..Status::default()
-        }
+        };
     }
 
     #[test]
