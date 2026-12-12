@@ -177,10 +177,13 @@ impl KeyringEntry {
 
 impl Drop for KeyringEntry {
     fn drop(&mut self) {
-        if let Some(entry) = self.0.take() {
-            // Joined, so the connection is closed when the store is gone.
-            if thread::spawn(move || drop(entry)).join().is_err() {
-                tracing::warn!("the connection to the keyring did not close correctly");
+        match self.0.take() {
+            None => {}
+            Some(entry) => {
+                // Joined, so the connection is closed when the store is gone.
+                if thread::spawn(move || drop(entry)).join().is_err() {
+                    tracing::warn!("the connection to the keyring did not close correctly");
+                }
             }
         }
     }
@@ -204,13 +207,14 @@ impl Debug for StoredLogin {
 }
 
 fn warn_if_readable_by_others(path: &Path) {
-    if let Ok(meta) = fs::metadata(path)
-        && meta.permissions().mode() & 0o077 != 0
-    {
-        tracing::warn!(
-            "{} is accessible by other users; run `chmod 600` on it",
-            path.display()
-        );
+    match fs::metadata(path) {
+        Ok(meta) if meta.permissions().mode() & 0o077 != 0 => {
+            tracing::warn!(
+                "{} is accessible by other users; run `chmod 600` on it",
+                path.display()
+            );
+        }
+        Err(_) | Ok(_) => {}
     }
 }
 
@@ -218,19 +222,19 @@ fn warn_if_readable_by_others(path: &Path) {
 /// A folder that this creates is open to the owner only.
 fn write_private(data: &[u8], path: &Path) -> Result<()> {
     let dir = path.parent().unwrap_or_else(|| return Path::new("."));
-    if let Err(error) = fs::DirBuilder::new()
+    match fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(dir)
     {
-        return Err(error.into());
+        Err(error) => return Err(error.into()),
+        Ok(()) => {}
     }
     let tmp = path.with_extension("tmp");
     // A fresh file, never a leftover or a symbolic link placed there: created with its mode.
-    if let Err(error) = fs::remove_file(&tmp)
-        && error.kind() != ErrorKind::NotFound
-    {
-        return Err(error.into());
+    match fs::remove_file(&tmp) {
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
+        Err(_) | Ok(()) => {}
     }
     let mut file = match OpenOptions::new()
         .write(true)
@@ -241,14 +245,17 @@ fn write_private(data: &[u8], path: &Path) -> Result<()> {
         Err(error) => return Err(error.into()),
         Ok(file) => file,
     };
-    if let Err(error) = file.write_all(data) {
-        return Err(error.into());
+    match file.write_all(data) {
+        Err(error) => return Err(error.into()),
+        Ok(()) => {}
     }
-    if let Err(error) = file.sync_all() {
-        return Err(error.into());
+    match file.sync_all() {
+        Err(error) => return Err(error.into()),
+        Ok(()) => {}
     }
-    if let Err(error) = fs::rename(&tmp, path) {
-        return Err(error.into());
+    match fs::rename(&tmp, path) {
+        Err(error) => return Err(error.into()),
+        Ok(()) => {}
     }
     return Ok(());
 }

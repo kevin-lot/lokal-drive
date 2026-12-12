@@ -85,8 +85,9 @@ impl Config {
             Err(error) => return Err(error.into()),
             Ok(config) => config,
         };
-        if let Err(error) = config.validate() {
-            return Err(error);
+        match config.validate() {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
         return Ok(config);
     }
@@ -109,17 +110,21 @@ impl Config {
     }
 
     fn validate(&self) -> Result<()> {
-        if let Err(error) = self.thumbnail_max_bytes() {
-            return Err(error);
+        match self.thumbnail_max_bytes() {
+            Err(error) => return Err(error),
+            Ok(_) => {}
         }
-        if let Err(error) = self.poll_interval() {
-            return Err(error);
+        match self.poll_interval() {
+            Err(error) => return Err(error),
+            Ok(_) => {}
         }
-        if let Err(error) = self.full_resync_interval() {
-            return Err(error);
+        match self.full_resync_interval() {
+            Err(error) => return Err(error),
+            Ok(_) => {}
         }
-        if let Err(error) = self.cache_max_bytes() {
-            return Err(error);
+        match self.cache_max_bytes() {
+            Err(error) => return Err(error),
+            Ok(_) => {}
         }
         return Ok(());
     }
@@ -204,11 +209,14 @@ pub(crate) fn real_path(path: &Path) -> PathBuf {
     let mut rest = Vec::new();
     let mut existing = path;
     loop {
-        if let Ok(real) = fs::canonicalize(existing) {
-            return rest
-                .iter()
-                .rev()
-                .fold(real, |real, name| return real.join(name));
+        match fs::canonicalize(existing) {
+            Err(_) => {}
+            Ok(real) => {
+                return rest
+                    .iter()
+                    .rev()
+                    .fold(real, |real, name| return real.join(name));
+            }
         }
         match (existing.parent(), existing.file_name()) {
             (Some(parent), Some(name)) => {
@@ -292,8 +300,9 @@ const fn unit_base(binary: bool) -> u64 {
 }
 
 fn xdg(fallback: &str, var: &str) -> Result<PathBuf> {
-    if let Some(dir) = env::var_os(var).filter(|value| return !value.is_empty()) {
-        return Ok(PathBuf::from(dir).join("lokaldrive"));
+    match env::var_os(var).filter(|value| return !value.is_empty()) {
+        None => {}
+        Some(dir) => return Ok(PathBuf::from(dir).join("lokaldrive")),
     }
     match home() {
         Err(error) => return Err(error),

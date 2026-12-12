@@ -158,8 +158,9 @@ impl RemoteDrive for DriveClient {
     }
 
     async fn download(&self, file_id: &str, sink: Sink<'_>) -> Result<(), RemoteError> {
-        if let Err(error) = check_file_id(file_id) {
-            return Err(error);
+        match check_file_id(file_id) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
         let mut response = match self
             .get(&format!("files/{file_id}"), &[("alt", "media")])
@@ -177,17 +178,19 @@ impl RemoteDrive for DriveClient {
                 None => return Ok(()),
                 Some(chunk) => chunk,
             };
-            if let Err(error) = sink(&chunk)
+            match sink(&chunk)
                 .map_err(|error| return RemoteError::permanent(format!("cache write: {error}")))
             {
-                return Err(error);
+                Err(error) => return Err(error),
+                Ok(()) => {}
             }
         }
     }
 
     async fn get_item(&self, file_id: &str) -> Result<Option<RemoteItem>, RemoteError> {
-        if let Err(error) = check_file_id(file_id) {
-            return Err(error);
+        match check_file_id(file_id) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
         match self
             .get_json::<ApiItem>(&format!("files/{file_id}"), &[("fields", ITEM_FIELDS)])
@@ -218,8 +221,11 @@ impl RemoteDrive for DriveClient {
                         ("spaces", "drive"),
                         ("corpora", "user"),
                     ];
-                    if let Some(token) = window.page_token.as_deref() {
-                        query.push(("pageToken", token));
+                    match window.page_token.as_deref() {
+                        None => {}
+                        Some(token) => {
+                            query.push(("pageToken", token));
+                        }
                     }
                     let page: ItemList = match self.get_json("files", &query).await {
                         Err(error) => return Err(error.into()),
@@ -274,8 +280,9 @@ impl RemoteDrive for DriveClient {
         len: u64,
         offset: u64,
     ) -> Result<Vec<u8>, RemoteError> {
-        if let Err(error) = check_file_id(file_id) {
-            return Err(error);
+        match check_file_id(file_id) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
         let wanted = match len.checked_sub(1) {
             None => return Ok(Vec::new()),
@@ -360,8 +367,9 @@ impl RemoteDrive for DriveClient {
     }
 
     async fn trash(&self, file_id: &str) -> Result<(), RemoteError> {
-        if let Err(error) = check_file_id(file_id) {
-            return Err(error);
+        match check_file_id(file_id) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
         let url = match self.api_url(&format!("files/{file_id}")) {
             Err(error) => return Err(error.into()),
@@ -388,13 +396,17 @@ impl RemoteDrive for DriveClient {
         move_from_to: Option<(&str, &str)>,
         name: &str,
     ) -> Result<RemoteItem, RemoteError> {
-        if let Err(error) = check_file_id(file_id) {
-            return Err(error);
+        match check_file_id(file_id) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
         let mut query = vec![("fields", ITEM_FIELDS)];
-        if let Some((from, to)) = move_from_to {
-            query.push(("removeParents", from));
-            query.push(("addParents", to));
+        match move_from_to {
+            None => {}
+            Some((from, to)) => {
+                query.push(("removeParents", from));
+                query.push(("addParents", to));
+            }
         }
         let url = match self.api_url(&format!("files/{file_id}")) {
             Err(error) => return Err(error.into()),
@@ -420,8 +432,9 @@ impl RemoteDrive for DriveClient {
         file_id: &str,
         source: &Path,
     ) -> Result<RemoteItem, RemoteError> {
-        if let Err(error) = check_file_id(file_id) {
-            return Err(error);
+        match check_file_id(file_id) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
         let base = match self.upload_base() {
             Err(error) => return Err(error.into()),

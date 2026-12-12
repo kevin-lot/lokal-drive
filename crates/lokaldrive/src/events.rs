@@ -71,8 +71,11 @@ impl Events {
         let paths = read_changes(&self.mount_point, shown, &self.store).await;
         let emitter = self.api.signal_emitter();
         for signal in paths.chunks(PATHS_PER_SIGNAL) {
-            if let Err(error) = Api::states_changed(emitter, signal.to_vec()).await {
-                tracing::warn!("cannot send StatesChanged: {error}");
+            match Api::states_changed(emitter, signal.to_vec()).await {
+                Err(error) => {
+                    tracing::warn!("cannot send StatesChanged: {error}");
+                }
+                Ok(()) => {}
             }
         }
         return;
@@ -86,8 +89,11 @@ impl Events {
             Ok(status) if status == *sent_status => {}
             Ok(status) => {
                 let emitter = self.api.signal_emitter();
-                if let Err(error) = Api::status_changed(emitter, &status).await {
-                    tracing::warn!("cannot send StatusChanged: {error}");
+                match Api::status_changed(emitter, &status).await {
+                    Err(error) => {
+                        tracing::warn!("cannot send StatusChanged: {error}");
+                    }
+                    Ok(()) => {}
                 }
                 *sent_status = status;
             }

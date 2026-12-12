@@ -260,10 +260,11 @@ fn spawn(mut command: Command) {
     match command.spawn() {
         Err(error) => tracing::warn!("cannot start {command:?}: {error}"),
         Ok(mut child) => {
-            thread::spawn(move || {
-                if let Err(error) = child.wait() {
+            thread::spawn(move || match child.wait() {
+                Err(error) => {
                     tracing::debug!("cannot wait for a program: {error}");
                 }
+                Ok(_) => {}
             });
         }
     }

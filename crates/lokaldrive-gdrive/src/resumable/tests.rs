@@ -384,8 +384,11 @@ async fn read_request(limit: Option<usize>, stream: &mut TcpStream) -> (String, 
         let read = stream.read(&mut buffer).await.unwrap();
         assert_ne!(read, 0, "the client closed before the end of the head");
         data.extend_from_slice(&buffer[..read]);
-        if let Some(end) = data.windows(4).position(|w| return w == b"\r\n\r\n") {
-            break end.checked_add(4).unwrap();
+        match data.windows(4).position(|w| return w == b"\r\n\r\n") {
+            None => {}
+            Some(end) => {
+                break end.checked_add(4).unwrap();
+            }
         }
     };
     let head = String::from_utf8_lossy(&data[..end]).into_owned();

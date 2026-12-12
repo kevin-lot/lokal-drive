@@ -205,9 +205,12 @@ fn failed_page() -> (adw::StatusPage, oneshot::Receiver<()>) {
     let (sender, retry) = oneshot::channel();
     let sender = RefCell::new(Some(sender));
     button.connect_clicked(move |_| {
-        if let Some(sender) = sender.take() {
-            // Nobody waits any more: nothing to tell.
-            sender.send(()).unwrap_or_default();
+        match sender.take() {
+            None => {}
+            Some(sender) => {
+                // Nobody waits any more: nothing to tell.
+                sender.send(()).unwrap_or_default();
+            }
         }
     });
     let page = adw::StatusPage::builder()
@@ -230,8 +233,9 @@ fn failed_page() -> (adw::StatusPage, oneshot::Receiver<()>) {
 fn main() -> glib::ExitCode {
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_activate(|app| {
-        if let Some(window) = app.active_window() {
-            return window.present();
+        match app.active_window() {
+            None => {}
+            Some(window) => return window.present(),
         }
         build_window(app);
     });
@@ -271,8 +275,9 @@ async fn next_status(events: &mut Events, tree: &mut tree::Follower, ui: &Ui) ->
 
 /// The daemon's status, after starting it (and the first-start assistant) when needed.
 async fn running_status(daemon: &Daemon, events: &mut Events, ui: &Ui) -> Status {
-    if let Ok(status) = status_or_silence(daemon, ui).await {
-        return status;
+    match status_or_silence(daemon, ui).await {
+        Err(_) => {}
+        Ok(status) => return status,
     }
     // Not running: never set up yet means the first-start assistant.
     if !setup::logged_in().await {
@@ -380,9 +385,12 @@ async fn start_daemon(daemon: &Daemon, events: &mut Events, ui: &Ui) -> Status {
         // A failure of the last try must not end this one.
         events.clear();
         run_lokaldrive("start");
-        if let Some(status) = wait_for_start(daemon, events).await {
-            daemon.follow_service(false).await;
-            return status;
+        match wait_for_start(daemon, events).await {
+            None => {}
+            Some(status) => {
+                daemon.follow_service(false).await;
+                return status;
+            }
         }
         let (page, retry) = failed_page();
         ui.toolbar.set_content(Some(&page));
@@ -415,8 +423,9 @@ fn starting_page() -> adw::StatusPage {
 async fn status_or_silence(daemon: &Daemon, ui: &Ui) -> Result<Status, StatusError> {
     let call = daemon.status();
     let mut call = std::pin::pin!(call);
-    if let Ok(answer) = glib::future_with_timeout(STATUS_SLOW, call.as_mut()).await {
-        return answer;
+    match glib::future_with_timeout(STATUS_SLOW, call.as_mut()).await {
+        Err(_) => {}
+        Ok(answer) => return answer,
     }
     show_banner(
         None,
@@ -432,8 +441,9 @@ async fn status_or_silence(daemon: &Daemon, ui: &Ui) -> Result<Status, StatusErr
 /// The status of the started daemon, or `None` when systemd says that the start failed.
 async fn wait_for_start(daemon: &Daemon, events: &mut Events) -> Option<Status> {
     // The daemon can be on the bus before the subscription.
-    if let Ok(status) = daemon.status().await {
-        return Some(status);
+    match daemon.status().await {
+        Err(_) => {}
+        Ok(status) => return Some(status),
     }
     loop {
         let event = match events.next().await {
@@ -444,11 +454,10 @@ async fn wait_for_start(daemon: &Daemon, events: &mut Events) -> Option<Status> 
             Event::Failed => return None,
             Event::Running(false) | Event::States(_) => {}
             // On the bus while its first listing goes on: the status comes after it.
-            Event::Running(true) => {
-                if let Ok(status) = daemon.status().await {
-                    return Some(status);
-                }
-            }
+            Event::Running(true) => match daemon.status().await {
+                Err(_) => {}
+                Ok(status) => return Some(status),
+            },
             Event::Status(status) => return Some(*status),
         }
     }

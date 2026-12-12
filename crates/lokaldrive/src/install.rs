@@ -196,10 +196,11 @@ pub(crate) fn install(layout: &Layout, options: &Options) -> Result<Report> {
         Err(error) => return Err(error),
         Ok(current) => current,
     };
-    if options.copy_binary
-        && let Err(error) = copy_programs(&current, &options.gui_source, layout, &mut report)
-    {
-        return Err(error);
+    if options.copy_binary {
+        match copy_programs(&current, &options.gui_source, layout, &mut report) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
+        }
     }
     let bin_dir = layout.bin.parent().unwrap_or_else(|| return Path::new("/"));
     if !path_contains(bin_dir) {
@@ -209,26 +210,31 @@ pub(crate) fn install(layout: &Layout, options: &Options) -> Result<Report> {
         ));
     }
 
-    if let Err(error) = write_atomic(unit_file(&layout.bin).as_bytes(), 0o644, &layout.unit) {
-        return Err(error);
+    match write_atomic(unit_file(&layout.bin).as_bytes(), 0o644, &layout.unit) {
+        Err(error) => return Err(error),
+        Ok(()) => {}
     }
     report
         .done
         .push(format!("systemd unit {}", layout.unit.display()));
 
-    if let Err(error) = install_entries(layout, &mut report) {
-        return Err(error);
+    match install_entries(layout, &mut report) {
+        Err(error) => return Err(error),
+        Ok(()) => {}
     }
-    if let Err(error) = install_extensions(layout, &mut report) {
-        return Err(error);
+    match install_extensions(layout, &mut report) {
+        Err(error) => return Err(error),
+        Ok(()) => {}
     }
 
     if options.systemctl {
-        if let Err(error) = systemctl(&["daemon-reload"]) {
-            return Err(error);
+        match systemctl(&["daemon-reload"]) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
-        if let Err(error) = systemctl(&["enable", "--now", UNIT_NAME]) {
-            return Err(error);
+        match systemctl(&["enable", "--now", UNIT_NAME]) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
         report
             .done
@@ -291,12 +297,13 @@ pub(crate) fn open_link(path: &Path) -> Result<()> {
         Err(error) => return Err(error),
         Ok(url) => url,
     };
-    if let Err(error) = Command::new("xdg-open")
+    match Command::new("xdg-open")
         .arg(&url)
         .spawn()
         .context("cannot run xdg-open")
     {
-        return Err(error);
+        Err(error) => return Err(error),
+        Ok(_) => {}
     }
     return Ok(());
 }
@@ -321,10 +328,11 @@ pub(crate) fn systemctl(args: &[&str]) -> Result<()> {
 pub(crate) fn uninstall(layout: &Layout, options: &Options) -> Result<Report> {
     let mut report = Report::default();
     if packaged() {
-        if options.systemctl
-            && let Err(error) = systemctl(&["disable", "--now", UNIT_NAME])
-        {
-            return Err(error);
+        if options.systemctl {
+            match systemctl(&["disable", "--now", UNIT_NAME]) {
+                Err(error) => return Err(error),
+                Ok(()) => {}
+            }
         }
         report.done.push(
             "service stopped and disabled for this user; remove the package to uninstall"
@@ -334,8 +342,9 @@ pub(crate) fn uninstall(layout: &Layout, options: &Options) -> Result<Report> {
     }
     if options.systemctl && layout.unit.exists() {
         // Stopping unmounts; pending local changes stay in the local state.
-        if let Err(error) = systemctl(&["disable", "--now", UNIT_NAME]) {
-            return Err(error);
+        match systemctl(&["disable", "--now", UNIT_NAME]) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
         report.done.push("service stopped and disabled".to_owned());
     }
@@ -360,10 +369,11 @@ pub(crate) fn uninstall(layout: &Layout, options: &Options) -> Result<Report> {
             report.done.push(format!("removed {}", path.display()));
         }
     }
-    if options.systemctl
-        && let Err(error) = systemctl(&["daemon-reload"])
-    {
-        return Err(error);
+    if options.systemctl {
+        match systemctl(&["daemon-reload"]) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
+        }
     }
     update_desktop_databases(layout);
     report.hints.push(
@@ -407,24 +417,22 @@ pub(crate) fn write_atomic(data: &[u8], mode: u32, path: &Path) -> Result<()> {
         Err(error) => return Err(error),
         Ok(dir) => dir,
     };
-    if let Err(error) =
-        fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))
-    {
-        return Err(error);
+    match fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display())) {
+        Err(error) => return Err(error),
+        Ok(()) => {}
     }
     let tmp = path.with_extension("lokaldrive-tmp");
-    if let Err(error) =
-        fs::write(&tmp, data).with_context(|| format!("cannot write {}", tmp.display()))
-    {
-        return Err(error);
+    match fs::write(&tmp, data).with_context(|| format!("cannot write {}", tmp.display())) {
+        Err(error) => return Err(error),
+        Ok(()) => {}
     }
-    if let Err(error) = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode)) {
-        return Err(error.into());
+    match fs::set_permissions(&tmp, fs::Permissions::from_mode(mode)) {
+        Err(error) => return Err(error.into()),
+        Ok(()) => {}
     }
-    if let Err(error) =
-        fs::rename(&tmp, path).with_context(|| format!("cannot write {}", path.display()))
-    {
-        return Err(error);
+    match fs::rename(&tmp, path).with_context(|| format!("cannot write {}", path.display())) {
+        Err(error) => return Err(error),
+        Ok(()) => {}
     }
     return Ok(());
 }
@@ -456,8 +464,9 @@ fn copy_programs(
             Err(error) => return Err(error.into()),
             Ok(program) => program,
         };
-        if let Err(error) = write_atomic(&program, 0o755, target) {
-            return Err(error);
+        match write_atomic(&program, 0o755, target) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
         report
             .done
@@ -479,12 +488,14 @@ fn install_entries(layout: &Layout, report: &mut Report) -> Result<()> {
             launcher_entry(&layout.gui),
         ),
     ] {
-        if let Err(error) = write_atomic(text.as_bytes(), 0o644, &path) {
-            return Err(error);
+        match write_atomic(text.as_bytes(), 0o644, &path) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
     }
-    if let Err(error) = remove_if_present(&layout.applications.join(OLD_LAUNCHER_FILE)) {
-        return Err(error);
+    match remove_if_present(&layout.applications.join(OLD_LAUNCHER_FILE)) {
+        Err(error) => return Err(error),
+        Ok(_) => {}
     }
     report
         .done
@@ -507,20 +518,22 @@ fn install_entries(layout: &Layout, report: &mut Report) -> Result<()> {
 /// The emblems, and the extension of each file manager of this computer.
 fn install_extensions(layout: &Layout, report: &mut Report) -> Result<()> {
     for (file, svg) in EMBLEMS {
-        if let Err(error) = write_atomic(svg.as_bytes(), 0o644, &layout.emblem(file)) {
-            return Err(error);
+        match write_atomic(svg.as_bytes(), 0o644, &layout.emblem(file)) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
     }
     for manager in FILE_MANAGERS {
         if !command_exists(manager.program) {
             continue;
         }
-        if let Err(error) = write_atomic(
+        match write_atomic(
             FILE_MANAGER_EXTENSION.as_bytes(),
             0o644,
             &layout.extension(manager.host),
         ) {
-            return Err(error);
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
         report.done.push(format!(
             "{} extension (emblems, menu and Availability column)",
@@ -558,8 +571,9 @@ fn install_packaged(layout: &Layout, options: &Options) -> Result<Report> {
         );
         return Ok(report);
     }
-    if let Err(error) = systemctl(&["enable", "--now", UNIT_NAME]) {
-        return Err(error);
+    match systemctl(&["enable", "--now", UNIT_NAME]) {
+        Err(error) => return Err(error),
+        Ok(()) => {}
     }
     report
         .done

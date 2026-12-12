@@ -58,9 +58,12 @@ impl Sidebar {
                 _ => return,
             };
             let index = usize::try_from(row.index()).unwrap_or(0);
-            if let Some((name, _, page_title)) = sidebar.pages.borrow().get(index) {
-                stack.set_visible_child_name(name);
-                title.set_title(page_title);
+            match sidebar.pages.borrow().get(index) {
+                None => {}
+                Some((name, _, page_title)) => {
+                    stack.set_visible_child_name(name);
+                    title.set_title(page_title);
+                }
             }
         });
         return this;
@@ -68,9 +71,12 @@ impl Sidebar {
 
     /// Shows `count` next to the page `name`, or nothing for zero.
     pub(crate) fn set_badge(&self, count: usize, name: &str) {
-        if let Some((_, badge, _)) = self.pages.borrow().iter().find(|(n, ..)| return n == name) {
-            badge.set_label(&count.to_string());
-            badge.set_visible(count > 0);
+        match self.pages.borrow().iter().find(|(n, ..)| return n == name) {
+            None => {}
+            Some((_, badge, _)) => {
+                badge.set_label(&count.to_string());
+                badge.set_visible(count > 0);
+            }
         }
     }
 

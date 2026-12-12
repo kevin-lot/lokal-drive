@@ -162,16 +162,18 @@ impl FakeDrive {
     }
 
     fn answer_create_folder(&self, name: &str, parent_id: &str) -> Result<RemoteItem, RemoteError> {
-        if let Err(error) = self.check_writable(format!("mkdir:{name}")) {
-            return Err(error);
+        match self.check_writable(format!("mkdir:{name}")) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
         let id = self.add_folder(name, parent_id);
         return self.known(&id);
     }
 
     fn answer_trash(&self, file_id: &str) -> Result<(), RemoteError> {
-        if let Err(error) = self.check_writable(format!("trash:{file_id}")) {
-            return Err(error);
+        match self.check_writable(format!("trash:{file_id}")) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
         if self.item(file_id).is_some() {
             self.put_in_trash(file_id);
@@ -185,8 +187,9 @@ impl FakeDrive {
         move_from_to: Option<(&str, &str)>,
         name: &str,
     ) -> Result<RemoteItem, RemoteError> {
-        if let Err(error) = self.check_writable(format!("meta:{file_id}:{name}")) {
-            return Err(error);
+        match self.check_writable(format!("meta:{file_id}:{name}")) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
         if self.item(file_id).is_none() {
             return Err(RemoteError::permanent("File not found"));
@@ -194,8 +197,11 @@ impl FakeDrive {
         self.modify(
             |i| {
                 name.clone_into(&mut i.name);
-                if let Some((_, to)) = move_from_to {
-                    i.parents = vec![to.to_owned()];
+                match move_from_to {
+                    None => {}
+                    Some((_, to)) => {
+                        i.parents = vec![to.to_owned()];
+                    }
                 }
             },
             file_id,
@@ -208,8 +214,9 @@ impl FakeDrive {
         file_id: &str,
         source: &Path,
     ) -> Result<RemoteItem, RemoteError> {
-        if let Err(error) = self.check_writable(format!("update:{file_id}")) {
-            return Err(error);
+        match self.check_writable(format!("update:{file_id}")) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
         let data = match fs::read(source)
             .map_err(|error| return RemoteError::permanent(error.to_string()))
@@ -230,8 +237,9 @@ impl FakeDrive {
         parent_id: &str,
         source: &Path,
     ) -> Result<RemoteItem, RemoteError> {
-        if let Err(error) = self.check_writable(format!("create:{name}")) {
-            return Err(error);
+        match self.check_writable(format!("create:{name}")) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
         let data = match fs::read(source)
             .map_err(|error| return RemoteError::permanent(error.to_string()))
@@ -288,10 +296,13 @@ impl FakeDrive {
         let seq = state.next_seq();
         let id = format!("id{seq}");
         let mut new = item(&id, mime, name, parent, seq);
-        if let Some(data) = content {
-            new.size = byte_count(data);
-            new.md5 = Some(md5_hex(data));
-            state.contents.insert(id.clone(), data.to_vec());
+        match content {
+            None => {}
+            Some(data) => {
+                new.size = byte_count(data);
+                new.md5 = Some(md5_hex(data));
+                state.contents.insert(id.clone(), data.to_vec());
+            }
         }
         state.items.insert(id.clone(), new);
         state.record(&id);
@@ -328,10 +339,13 @@ impl FakeDrive {
         // A missing item is a bug of the test.
         assert!(state.items.contains_key(id), "unknown fake item {id}");
         let seq = state.next_seq();
-        if let Some(entry) = state.items.get_mut(id) {
-            change(entry);
-            entry.modified = time_of(seq);
-            entry.version = Some(entry.version.unwrap_or(0).saturating_add(1));
+        match state.items.get_mut(id) {
+            None => {}
+            Some(entry) => {
+                change(entry);
+                entry.modified = time_of(seq);
+                entry.version = Some(entry.version.unwrap_or(0).saturating_add(1));
+            }
         }
         state.record(id);
         drop(state);
@@ -430,21 +444,23 @@ impl RemoteDrive for FakeDrive {
             }
         };
         for chunk in data.chunks(self.chunk_size.max(1)) {
-            if let Some(gate) = &self.chunk_gate {
-                let permit = match gate
-                    .acquire()
-                    .await
-                    .map_err(|error| return RemoteError::transient(error.to_string()))
-                {
-                    Err(error) => return Err(error),
-                    Ok(permit) => permit,
-                };
-                permit.forget();
+            match &self.chunk_gate {
+                None => {}
+                Some(gate) => {
+                    let permit = match gate
+                        .acquire()
+                        .await
+                        .map_err(|error| return RemoteError::transient(error.to_string()))
+                    {
+                        Err(error) => return Err(error),
+                        Ok(permit) => permit,
+                    };
+                    permit.forget();
+                }
             }
-            if let Err(error) =
-                sink(chunk).map_err(|error| return RemoteError::permanent(error.to_string()))
-            {
-                return Err(error);
+            match sink(chunk).map_err(|error| return RemoteError::permanent(error.to_string())) {
+                Err(error) => return Err(error),
+                Ok(()) => {}
             }
         }
         return Ok(());

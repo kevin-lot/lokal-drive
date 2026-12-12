@@ -163,20 +163,19 @@ impl<R: RemoteDrive> PinKeeper<R> {
     /// Fails when the item is not visible, when the store gives an error, or when a content cannot
     /// be deleted from the disk.
     pub fn set_pin(&self, inode: Inode, pin: Pin) -> Result<(), PinError> {
-        if let Err(error) = locked(&self.store, |store| return store.set_pin(inode, pin)) {
-            return Err(error.into());
+        match locked(&self.store, |store| return store.set_pin(inode, pin)) {
+            Err(error) => return Err(error.into()),
+            Ok(()) => {}
         }
         match pin {
-            Pin::Inherit => {
-                if let Err(error) = self.downloads.evict(0) {
-                    return Err(error.into());
-                }
-            }
-            Pin::OnlineOnly => {
-                if let Err(error) = self.downloads.free(inode) {
-                    return Err(error.into());
-                }
-            }
+            Pin::Inherit => match self.downloads.evict(0) {
+                Err(error) => return Err(error.into()),
+                Ok(()) => {}
+            },
+            Pin::OnlineOnly => match self.downloads.free(inode) {
+                Err(error) => return Err(error.into()),
+                Ok(()) => {}
+            },
             Pin::Pinned => {}
         }
         self.wake();

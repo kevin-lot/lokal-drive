@@ -23,8 +23,9 @@ use std::{fs, io};
 /// Fails when the directory cannot be created, or when its permissions cannot be changed.
 pub fn create_private_dir(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
-    if let Err(error) = DirBuilder::new().recursive(true).mode(0o700).create(path) {
-        return Err(error);
+    match DirBuilder::new().recursive(true).mode(0o700).create(path) {
+        Err(error) => return Err(error),
+        Ok(()) => {}
     }
     return fs::set_permissions(path, fs::Permissions::from_mode(0o700));
 }

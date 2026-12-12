@@ -68,11 +68,12 @@ impl Api {
     /// Deletes items of the Drive trash for good. Irreversible: the window confirms first.
     async fn delete_forever(&self, ids: Vec<String>) -> fdo::Result<()> {
         for id in &ids {
-            if let Err(error) = trash::delete_forever(&self.remote, id)
+            match trash::delete_forever(&self.remote, id)
                 .await
                 .map_err(failed)
             {
-                return Err(error);
+                Err(error) => return Err(error),
+                Ok(()) => {}
             }
         }
         return Ok(());
@@ -86,8 +87,9 @@ impl Api {
     /// Takes items out of the Drive trash; they come back with the next check for changes.
     async fn restore(&self, ids: Vec<String>) -> fdo::Result<()> {
         for id in &ids {
-            if let Err(error) = trash::restore(&self.remote, id).await.map_err(failed) {
-                return Err(error);
+            match trash::restore(&self.remote, id).await.map_err(failed) {
+                Err(error) => return Err(error),
+                Ok(()) => {}
             }
         }
         return Ok(());
@@ -186,8 +188,9 @@ impl Api {
 
     /// Current state of the daemon, as JSON (see `Status`).
     fn status(&self) -> fdo::Result<String> {
-        if let Err(error) = refused_before_mount(&self.mounted) {
-            return Err(error);
+        match refused_before_mount(&self.mounted) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
         return status_json(self).map_err(failed);
     }
@@ -368,11 +371,12 @@ pub(crate) fn status_json(api: &Api) -> Result<String> {
 /// daemon's tests).
 #[cfg(debug_assertions)]
 fn call_timeout() -> Duration {
-    if let Some(millis) = env::var("LOKALDRIVE_TEST_CALL_TIMEOUT_MS")
+    match env::var("LOKALDRIVE_TEST_CALL_TIMEOUT_MS")
         .ok()
         .and_then(|text| return text.parse().ok())
     {
-        return Duration::from_millis(millis);
+        None => {}
+        Some(millis) => return Duration::from_millis(millis),
     }
     return CALL_TIMEOUT;
 }

@@ -94,8 +94,9 @@ impl<R: RemoteDrive> Downloads<R> {
     pub fn discard(&self, inode: Inode) -> io::Result<()> {
         let mut inflight = self.inflight();
         forget(&mut inflight, inode);
-        if let Err(error) = File::create(self.blob_path(inode)) {
-            return Err(error);
+        match File::create(self.blob_path(inode)) {
+            Err(error) => return Err(error),
+            Ok(_) => {}
         }
         return Ok(());
     }
@@ -115,8 +116,11 @@ impl<R: RemoteDrive> Downloads<R> {
         let mut inflight = self.inflight();
         for inode in inodes {
             forget(&mut inflight, *inode);
-            if let Err(error) = remove_if_exists(&self.blob_path(*inode)) {
-                tracing::warn!("cannot delete cached content of inode {inode}: {error}");
+            match remove_if_exists(&self.blob_path(*inode)) {
+                Err(error) => {
+                    tracing::warn!("cannot delete cached content of inode {inode}: {error}");
+                }
+                Ok(()) => {}
             }
         }
     }
@@ -203,11 +207,13 @@ impl<R: RemoteDrive> Downloads<R> {
             if entry.inode == keep || editing.contains(&entry.inode) {
                 continue;
             }
-            if let Err(error) = remove_if_exists(&self.blob_path(entry.inode)) {
-                return Err(error.into());
+            match remove_if_exists(&self.blob_path(entry.inode)) {
+                Err(error) => return Err(error.into()),
+                Ok(()) => {}
             }
-            if let Err(error) = store.clear_cached(entry.inode) {
-                return Err(error.into());
+            match store.clear_cached(entry.inode) {
+                Err(error) => return Err(error.into()),
+                Ok(()) => {}
             }
             usage = usage.saturating_sub(entry.size);
             tracing::debug!(file_id = entry.file_id, "evicted from cache");
@@ -253,11 +259,13 @@ impl<R: RemoteDrive> Downloads<R> {
             if found.is_some_and(|n| return n.has_local_content()) {
                 continue; // never lose local work
             }
-            if let Err(error) = remove_if_exists(&self.blob_path(entry.inode)) {
-                return Err(error.into());
+            match remove_if_exists(&self.blob_path(entry.inode)) {
+                Err(error) => return Err(error.into()),
+                Ok(()) => {}
             }
-            if let Err(error) = store.clear_cached(entry.inode) {
-                return Err(error.into());
+            match store.clear_cached(entry.inode) {
+                Err(error) => return Err(error.into()),
+                Ok(()) => {}
             }
         }
         return Ok(());
@@ -281,8 +289,9 @@ impl<R: RemoteDrive> Downloads<R> {
         remote: Arc<R>,
         store: Arc<Mutex<Store>>,
     ) -> io::Result<Self> {
-        if let Err(error) = crate::create_private_dir(&dir) {
-            return Err(error);
+        match crate::create_private_dir(&dir) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
         let entries = match fs::read_dir(&dir) {
             Err(error) => return Err(error),
@@ -301,11 +310,11 @@ impl<R: RemoteDrive> Downloads<R> {
                 .is_some_and(|n| {
                     return !n.is_empty() && n.bytes().all(|byte| return byte.is_ascii_digit());
                 });
-            if !by_inode
-                && path.is_file()
-                && let Err(error) = fs::remove_file(path)
-            {
-                return Err(error);
+            if !by_inode && path.is_file() {
+                match fs::remove_file(path) {
+                    Err(error) => return Err(error),
+                    Ok(()) => {}
+                }
             }
         }
         return Ok(Self {
@@ -344,8 +353,9 @@ impl<R: RemoteDrive> Downloads<R> {
             Err(error) => return Err(error),
             Ok(cached) => cached,
         };
-        if let Some(file) = cached {
-            return Ok(Content::Local(file));
+        match cached {
+            None => {}
+            Some(file) => return Ok(Content::Local(file)),
         }
         // Made local after the caller read `node` (`discard`): no download.
         let is_local = match self.local_now(node.inode) {
@@ -419,8 +429,11 @@ impl<R: RemoteDrive> Downloads<R> {
         };
         for transfer in running {
             transfer.keep.store(true, Ordering::SeqCst);
-            if let Err(error) = self.handle.block_on(transfer.finished()) {
-                tracing::warn!(inode = transfer.inode, "download not finished: {error}");
+            match self.handle.block_on(transfer.finished()) {
+                Err(error) => {
+                    tracing::warn!(inode = transfer.inode, "download not finished: {error}");
+                }
+                Ok(()) => {}
             }
         }
     }
@@ -443,8 +456,9 @@ impl<R: RemoteDrive> Downloads<R> {
         }
         match File::open(self.blob_path(node.inode)) {
             Ok(file) => {
-                if let Err(error) = locked(&self.store, |store| return store.touch(node.inode)) {
-                    return Err(error.into());
+                match locked(&self.store, |store| return store.touch(node.inode)) {
+                    Err(error) => return Err(error.into()),
+                    Ok(()) => {}
                 }
                 return Ok(Some(file));
             }
@@ -474,8 +488,9 @@ impl<R: RemoteDrive> Downloads<R> {
         let mut hasher = Md5::new();
         let mut written = 0_u64;
         let mut sink = |chunk: &[u8]| -> io::Result<()> {
-            if let Err(error) = writer.write_all(chunk) {
-                return Err(error);
+            match writer.write_all(chunk) {
+                Err(error) => return Err(error),
+                Ok(()) => {}
             }
             hasher.update(chunk);
             let size = match u64::try_from(chunk.len()) {
@@ -511,19 +526,26 @@ impl<R: RemoteDrive> Downloads<R> {
         // A cancel during the commit (`sync_data` can take seconds) would lose the content.
         transfer.keep.store(true, Ordering::SeqCst);
         #[cfg(test)]
-        if let Some(gate) = &self.commit_gate {
-            let _permit = gate.acquire().await;
+        match &self.commit_gate {
+            None => {}
+            Some(gate) => {
+                let _permit = gate.acquire().await;
+            }
         }
         // The rename must never expose a blob whose data is not on disk.
-        if let Err(error) = writer.sync_data().map_err(local) {
-            return Err(error);
+        match writer.sync_data().map_err(local) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
-        if let Some(expected) = &node.md5 {
-            let actual = crate::hex(&hasher.finalize());
-            if &actual != expected {
-                return Err(RemoteError::permanent(format!(
-                    "checksum mismatch (expected {expected}, got {actual})"
-                )));
+        match &node.md5 {
+            None => {}
+            Some(expected) => {
+                let actual = crate::hex(&hasher.finalize());
+                if &actual != expected {
+                    return Err(RemoteError::permanent(format!(
+                        "checksum mismatch (expected {expected}, got {actual})"
+                    )));
+                }
             }
         }
         return Ok(written);
@@ -583,18 +605,24 @@ impl<R: RemoteDrive> Downloads<R> {
             }
         };
         drop(inflight);
-        if let Err(error) = outcome {
-            log_failure(
-                &error.message,
-                node.local_name.as_deref().unwrap_or(&node.name),
-            );
-            remove_part(&transfer.part_path);
-            tx.send_replace(Progress::Failed(error));
-            return;
+        match outcome {
+            Err(error) => {
+                log_failure(
+                    &error.message,
+                    node.local_name.as_deref().unwrap_or(&node.name),
+                );
+                remove_part(&transfer.part_path);
+                tx.send_replace(Progress::Failed(error));
+                return;
+            }
+            Ok(()) => {}
         }
         tx.send_replace(Progress::Done);
-        if let Err(error) = self.evict(node.inode) {
-            tracing::warn!("cache eviction failed: {error}");
+        match self.evict(node.inode) {
+            Err(error) => {
+                tracing::warn!("cache eviction failed: {error}");
+            }
+            Ok(()) => {}
         }
     }
 
@@ -612,11 +640,12 @@ impl<R: RemoteDrive> Downloads<R> {
         key: String,
         node: &Node,
     ) -> io::Result<Arc<Transfer>> {
-        if let Some(transfer) = inflight.get(&node.inode)
-            && transfer.content_key == key
-        {
-            transfer.join(join);
-            return Ok(Arc::clone(transfer));
+        match inflight.get(&node.inode) {
+            Some(transfer) if transfer.content_key == key => {
+                transfer.join(join);
+                return Ok(Arc::clone(transfer));
+            }
+            None | Some(_) => {}
         }
         let n = self.next_part.fetch_add(1, Ordering::Relaxed);
         let part_path = self.dir.join(format!("{}.{n}.part", node.inode));
@@ -857,8 +886,11 @@ fn remove_if_exists(path: &Path) -> io::Result<()> {
 
 /// Deletes the part file of a download that does not land. One that stays goes at the next start.
 fn remove_part(path: &Path) {
-    if let Err(error) = remove_if_exists(path) {
-        tracing::warn!("cannot delete {}: {error}", path.display());
+    match remove_if_exists(path) {
+        Err(error) => {
+            tracing::warn!("cannot delete {}: {error}", path.display());
+        }
+        Ok(()) => {}
     }
 }
 

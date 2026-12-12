@@ -114,8 +114,9 @@ pub fn check() -> Result<(), CheckError> {
         Ok(dir) => dir,
     };
     let mount_point = dir.path().join("mnt");
-    if let Err(error) = fs::create_dir_all(&mount_point) {
-        return Err(error.into());
+    match fs::create_dir_all(&mount_point) {
+        Err(error) => return Err(error.into()),
+        Ok(()) => {}
     }
     let owner = match fs::metadata(&mount_point) {
         Err(error) => return Err(error.into()),
@@ -150,8 +151,9 @@ pub fn check() -> Result<(), CheckError> {
         Err(error) => return Err(error),
         Ok(seen) => seen,
     };
-    if let Err(error) = unmounted.map_err(CheckError::Unmount) {
-        return Err(error);
+    match unmounted.map_err(CheckError::Unmount) {
+        Err(error) => return Err(error),
+        Ok(()) => {}
     }
     if seen != PAYLOAD {
         return Err(CheckError::DataMismatch);

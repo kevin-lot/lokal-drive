@@ -66,9 +66,12 @@ async fn clicked(button: &gtk::Button) {
     let (sender, receiver) = oneshot::channel::<()>();
     let sender = RefCell::new(Some(sender));
     let handler = button.connect_clicked(move |_| {
-        if let Some(sender) = sender.borrow_mut().take() {
-            // Nobody waits any more: nothing to tell.
-            sender.send(()).unwrap_or_default();
+        match sender.borrow_mut().take() {
+            None => {}
+            Some(sender) => {
+                // Nobody waits any more: nothing to tell.
+                sender.send(()).unwrap_or_default();
+            }
         }
     });
     // The button lives until the end of this function: the wait ends only with a click.
@@ -193,9 +196,12 @@ async fn failed_sign_in(error: &str, toolbar: &adw::ToolbarView) -> bool {
     for (button, answer) in [(&again, true), (&back, false)] {
         let sender = Rc::clone(&sender);
         button.connect_clicked(move |_| {
-            if let Some(sender) = sender.borrow_mut().take() {
-                // Nobody waits any more: nothing to tell.
-                sender.send(answer).unwrap_or_default();
+            match sender.borrow_mut().take() {
+                None => {}
+                Some(sender) => {
+                    // Nobody waits any more: nothing to tell.
+                    sender.send(answer).unwrap_or_default();
+                }
             }
         });
     }
@@ -228,9 +234,12 @@ async fn folder_page(
         move |_| {
             let folder = Rc::clone(&folder);
             glib::spawn_future_local(async move {
-                if let Some(path) = choose_folder(&window).await {
-                    row.set_subtitle(&glib::markup_escape_text(&path.display().to_string()));
-                    folder.replace(path);
+                match choose_folder(&window).await {
+                    None => {}
+                    Some(path) => {
+                        row.set_subtitle(&glib::markup_escape_text(&path.display().to_string()));
+                        folder.replace(path);
+                    }
                 }
             });
         }
@@ -311,8 +320,11 @@ async fn lokaldrive(args: &[&str], env: &[(&str, &str)]) -> Result<String, Strin
 
 fn open_uri(uri: &str) {
     gtk::UriLauncher::new(uri).launch(gtk::Window::NONE, gio::Cancellable::NONE, |result| {
-        if let Err(error) = result {
-            log(&format!("cannot open the link: {error}"));
+        match result {
+            Err(error) => {
+                log(&format!("cannot open the link: {error}"));
+            }
+            Ok(()) => {}
         }
     });
 }

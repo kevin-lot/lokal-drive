@@ -36,8 +36,11 @@ impl Follower {
             None => return,
             Some(rows) => rows,
         };
-        if let Some(wanted) = self.wanted(event) {
-            rows.request(wanted);
+        match self.wanted(event) {
+            None => {}
+            Some(wanted) => {
+                rows.request(wanted);
+            }
         }
     }
 
@@ -225,9 +228,12 @@ impl Row {
             async move {
                 let target = path.to_string_lossy().into_owned();
                 // When it works, the daemon signals the new states, also of the children.
-                if let Err(error) = daemon.set_kept(kept, vec![target]).await {
-                    toast::show(&error, &toasts);
-                    rows.request(Wanted::Paths(HashSet::from([path])));
+                match daemon.set_kept(kept, vec![target]).await {
+                    Err(error) => {
+                        toast::show(&error, &toasts);
+                        rows.request(Wanted::Paths(HashSet::from([path])));
+                    }
+                    Ok(()) => {}
                 }
             }
         ));
@@ -240,8 +246,11 @@ impl Row {
             None => return,
             Some(watch) => watch,
         };
-        if let Some(loading) = watch.loading.take() {
-            loading.unbind();
+        match watch.loading.take() {
+            None => {}
+            Some(loading) => {
+                loading.unbind();
+            }
         }
         self.loading.set_visible(false);
         if !tree_row.is_expanded() {
@@ -330,10 +339,11 @@ impl Row {
             #[strong]
             weak,
             move |_| {
-                if let Some(this) = weak.upgrade()
-                    && !this.updating.get()
-                {
-                    this.flip(&daemon, &rows, &toasts);
+                match weak.upgrade() {
+                    Some(this) if !this.updating.get() => {
+                        this.flip(&daemon, &rows, &toasts);
+                    }
+                    None | Some(_) => {}
                 }
             }
         ));
@@ -344,8 +354,11 @@ impl Row {
             rows,
             move |_| {
                 row.bind();
-                if let Some(path) = row.path.borrow().clone() {
-                    rows.request(Wanted::Paths(HashSet::from([path])));
+                match row.path.borrow().clone() {
+                    None => {}
+                    Some(path) => {
+                        rows.request(Wanted::Paths(HashSet::from([path])));
+                    }
                 }
             }
         ));
@@ -377,8 +390,11 @@ impl Row {
             Some(watch) => watch,
         };
         watch.tree_row.disconnect(watch.expanded);
-        if let Some(loading) = watch.loading {
-            loading.unbind();
+        match watch.loading {
+            None => {}
+            Some(loading) => {
+                loading.unbind();
+            }
         }
     }
 
@@ -394,8 +410,9 @@ impl Row {
         }
         self.unwatch();
         let weak = Rc::downgrade(self);
-        let expanded = tree_row.connect_expanded_notify(move |tree_row| {
-            if let Some(row) = weak.upgrade() {
+        let expanded = tree_row.connect_expanded_notify(move |tree_row| match weak.upgrade() {
+            None => {}
+            Some(row) => {
                 row.follow_listing(tree_row);
             }
         });

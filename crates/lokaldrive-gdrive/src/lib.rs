@@ -75,8 +75,9 @@ impl DriveError {
             Self::Http(error) => error.source(),
         };
         while let Some(error) = source {
-            if let Some(local) = error.downcast_ref::<LocalRead>() {
-                return Some(local);
+            match error.downcast_ref::<LocalRead>() {
+                None => {}
+                Some(local) => return Some(local),
             }
             source = error.source();
         }
@@ -118,8 +119,11 @@ impl From<reqwest::Error> for DriveError {
     /// The message shows the URL without its query: the logs and the status show the message.
     /// The `upload_id` of a resumable upload is enough to upload to its session.
     fn from(mut error: reqwest::Error) -> Self {
-        if let Some(url) = error.url_mut() {
-            url.set_query(None);
+        match error.url_mut() {
+            None => {}
+            Some(url) => {
+                url.set_query(None);
+            }
         }
         return Self::Http(error);
     }

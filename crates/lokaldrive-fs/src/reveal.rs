@@ -163,8 +163,11 @@ pub(crate) struct Reveal {
 impl Reveal {
     /// The kernel no longer knows `name` in `parent`.
     pub(crate) fn forget(&self, name: &str, parent: Inode) {
-        if let Some(listing) = self.state().known.get_mut(&parent) {
-            listing.names.remove(name);
+        match self.state().known.get_mut(&parent) {
+            None => {}
+            Some(listing) => {
+                listing.names.remove(name);
+            }
         }
     }
 
@@ -181,14 +184,20 @@ impl Reveal {
     /// The pass replayed the change of this old name: it goes away.
     pub(crate) fn gone(&self, name: &str, parent: Inode) {
         let mut state = self.state();
-        if let Some(ghosts) = state.ghosts.get_mut(&parent) {
-            ghosts.remove(name);
-            if ghosts.is_empty() {
-                state.ghosts.remove(&parent);
+        match state.ghosts.get_mut(&parent) {
+            None => {}
+            Some(ghosts) => {
+                ghosts.remove(name);
+                if ghosts.is_empty() {
+                    state.ghosts.remove(&parent);
+                }
             }
         }
-        if let Some(listing) = state.known.get_mut(&parent) {
-            listing.names.remove(name);
+        match state.known.get_mut(&parent) {
+            None => {}
+            Some(listing) => {
+                listing.names.remove(name);
+            }
         }
     }
 
@@ -285,11 +294,15 @@ impl Reveal {
         self.revealer.store(tid, Ordering::Release);
         for change in changes {
             // A root for each call: an open root keeps the mount busy, and an eject then fails.
-            if !self.stopped.load(Ordering::Acquire)
-                && let Err(error) = open_mount(self.mount.get().copied(), mount_point)
+            if !self.stopped.load(Ordering::Acquire) {
+                match open_mount(self.mount.get().copied(), mount_point)
                     .and_then(|root| return system_call(change, &root))
-            {
-                tracing::debug!("replay through the mount failed: {error}");
+                {
+                    Err(error) => {
+                        tracing::debug!("replay through the mount failed: {error}");
+                    }
+                    Ok(()) => {}
+                }
             }
             // Also after a failure: no name must stay hidden, and no ghost must stay.
             match change {
@@ -312,14 +325,20 @@ impl Reveal {
     /// The name is replayed: everybody sees it.
     pub(crate) fn shown(&self, known: Known, name: &str, parent: Inode) {
         let mut state = self.state();
-        if let Some(names) = state.hidden.get_mut(&parent) {
-            names.remove(name);
-            if names.is_empty() {
-                state.hidden.remove(&parent);
+        match state.hidden.get_mut(&parent) {
+            None => {}
+            Some(names) => {
+                names.remove(name);
+                if names.is_empty() {
+                    state.hidden.remove(&parent);
+                }
             }
         }
-        if let Some(listing) = state.known.get_mut(&parent) {
-            listing.names.insert(name.to_owned(), known);
+        match state.known.get_mut(&parent) {
+            None => {}
+            Some(listing) => {
+                listing.names.insert(name.to_owned(), known);
+            }
         }
     }
 
@@ -415,11 +434,17 @@ pub(crate) fn order(changes: Vec<Change>) -> Vec<Change> {
         })
         .collect();
     for (first, then) in links {
-        if let Some(step) = steps.get_mut(first) {
-            step.after.push(then);
+        match steps.get_mut(first) {
+            None => {}
+            Some(step) => {
+                step.after.push(then);
+            }
         }
-        if let Some(step) = steps.get_mut(then) {
-            step.waits = step.waits.saturating_add(1);
+        match steps.get_mut(then) {
+            None => {}
+            Some(step) => {
+                step.waits = step.waits.saturating_add(1);
+            }
         }
     }
     let mut ready: BinaryHeap<Reverse<(Rank, usize)>> = steps
@@ -451,10 +476,13 @@ pub(crate) fn order(changes: Vec<Change>) -> Vec<Change> {
         };
         sequence.push(change);
         for then in after {
-            if let Some(step) = steps.get_mut(then) {
-                step.waits = step.waits.saturating_sub(1);
-                if step.waits == 0 && step.change.is_some() {
-                    ready.push(Reverse((step.rank, then)));
+            match steps.get_mut(then) {
+                None => {}
+                Some(step) => {
+                    step.waits = step.waits.saturating_sub(1);
+                    if step.waits == 0 && step.change.is_some() {
+                        ready.push(Reverse((step.rank, then)));
+                    }
                 }
             }
         }
@@ -467,14 +495,23 @@ fn dependencies(changes: &[Change]) -> Vec<(usize, usize)> {
     let mut frees: HashMap<(Inode, &str), usize> = HashMap::new();
     let mut makes: HashMap<&Path, usize> = HashMap::new();
     for (index, change) in changes.iter().enumerate() {
-        if let Some(path) = change.removes_folder() {
-            emptied.insert(path, index);
+        match change.removes_folder() {
+            None => {}
+            Some(path) => {
+                emptied.insert(path, index);
+            }
         }
-        if let Some(from) = change.from() {
-            frees.insert((from.parent, from.name.as_str()), index);
+        match change.from() {
+            None => {}
+            Some(from) => {
+                frees.insert((from.parent, from.name.as_str()), index);
+            }
         }
-        if let Some(path) = change.makes() {
-            makes.insert(path, index);
+        match change.makes() {
+            None => {}
+            Some(path) => {
+                makes.insert(path, index);
+            }
         }
     }
     let mut links = Vec::new();
@@ -483,21 +520,31 @@ fn dependencies(changes: &[Change]) -> Vec<(usize, usize)> {
             .paths()
             .flat_map(|path| return path.ancestors().skip(1))
         {
-            if let Some(first) = makes.get(folder) {
-                links.push((*first, index));
+            match makes.get(folder) {
+                None => {}
+                Some(first) => {
+                    links.push((*first, index));
+                }
             }
         }
-        if let Some(to) = change.to()
-            && let Some(first) = frees.get(&(to.parent, to.name.as_str()))
-        {
-            links.push((*first, index));
+        match change.to() {
+            None => {}
+            Some(to) => match frees.get(&(to.parent, to.name.as_str())) {
+                None => {}
+                Some(first) => {
+                    links.push((*first, index));
+                }
+            },
         }
         let folders = change
             .from()
             .map(|from| return from.path.ancestors().skip(1));
         for folder in folders.into_iter().flatten() {
-            if let Some(then) = emptied.get(folder) {
-                links.push((index, *then));
+            match emptied.get(folder) {
+                None => {}
+                Some(then) => {
+                    links.push((index, *then));
+                }
             }
         }
     }

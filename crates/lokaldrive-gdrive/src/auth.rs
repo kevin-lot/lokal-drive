@@ -191,10 +191,11 @@ pub async fn exchange_code(
 /// Fails when the system gives no random bytes.
 pub fn random_token() -> Result<String> {
     let mut bytes = [0_u8; 32];
-    if let Err(error) = getrandom::fill(&mut bytes)
+    match getrandom::fill(&mut bytes)
         .map_err(|error| return DriveError::OAuth(format!("no randomness: {error}")))
     {
-        return Err(error);
+        Err(error) => return Err(error),
+        Ok(()) => {}
     }
     return Ok(URL_SAFE_NO_PAD.encode(bytes));
 }
@@ -340,8 +341,9 @@ fn redirect_code(expected_state: &str, url: &Url) -> Result<String> {
             "state mismatch in OAuth redirect".to_owned(),
         ));
     }
-    if let Some(error) = param("error") {
-        return Err(DriveError::OAuth(format!("authorization refused: {error}")));
+    match param("error") {
+        None => {}
+        Some(error) => return Err(DriveError::OAuth(format!("authorization refused: {error}"))),
     }
     return param("code")
         .ok_or_else(|| return DriveError::OAuth("redirect without code".to_owned()));
@@ -356,11 +358,17 @@ async fn respond(body: &str, status: &str, stream: &mut TcpStream) {
         html.len()
     );
     // The browser closing early must not fail the login.
-    if let Err(error) = stream.write_all(response.as_bytes()).await {
-        tracing::debug!("the browser did not read the answer: {error}");
+    match stream.write_all(response.as_bytes()).await {
+        Err(error) => {
+            tracing::debug!("the browser did not read the answer: {error}");
+        }
+        Ok(()) => {}
     }
-    if let Err(error) = stream.shutdown().await {
-        tracing::debug!("the browser closed the connection first: {error}");
+    match stream.shutdown().await {
+        Err(error) => {
+            tracing::debug!("the browser closed the connection first: {error}");
+        }
+        Ok(()) => {}
     }
 }
 

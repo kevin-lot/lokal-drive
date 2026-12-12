@@ -59,8 +59,11 @@ struct DaemonHooks {
 
 impl Hooks for DaemonHooks {
     fn local_change(&self) {
-        if let Some(uploader) = &self.uploader {
-            uploader.wake();
+        match &self.uploader {
+            None => {}
+            Some(uploader) => {
+                uploader.wake();
+            }
         }
     }
 
@@ -162,8 +165,11 @@ impl Parts {
         };
         let downloads = Arc::new(cache);
         // The budget may have shrunk since the last run.
-        if let Err(error) = downloads.evict(0) {
-            tracing::warn!("cannot trim the cache: {error}");
+        match downloads.evict(0) {
+            Err(error) => {
+                tracing::warn!("cannot trim the cache: {error}");
+            }
+            Ok(()) => {}
         }
         let changed = Arc::new(Notify::new());
         follow_changes(&changed, &store);
@@ -218,8 +224,9 @@ impl Parts {
             uploader: self.uploader.clone(),
         };
         let server = bus.object_server();
-        if let Err(error) = server.at(dbus::OBJECT_PATH, api).await {
-            return Err(error.into());
+        match server.at(dbus::OBJECT_PATH, api).await {
+            Err(error) => return Err(error.into()),
+            Ok(_) => {}
         }
         return server
             .interface(dbus::OBJECT_PATH)
@@ -327,8 +334,9 @@ pub(crate) async fn run(client: DriveClient, chosen_mount_point: Option<PathBuf>
     };
     // The mount table and the file managers give the real path: the checks and signals use it.
     let mount_point = config::real_path(&typed_mount_point);
-    if let Err(error) = prepare_mount_point(&mount_point) {
-        return Err(error);
+    match prepare_mount_point(&mount_point) {
+        Err(error) => return Err(error),
+        Ok(()) => {}
     }
     let remote = Arc::new(client);
     let store = match open_state(&remote).await {
@@ -361,8 +369,9 @@ pub(crate) async fn run(client: DriveClient, chosen_mount_point: Option<PathBuf>
         Err(error) => return Err(error),
         Ok(session) => session,
     };
-    if let Err(error) = announce_mount(&api, &invalidator, &mount_point).await {
-        return Err(error);
+    match announce_mount(&api, &invalidator, &mount_point).await {
+        Err(error) => return Err(error),
+        Ok(()) => {}
     }
     return serve_until_end(Mounted {
         api,
@@ -392,8 +401,9 @@ async fn announce_mount(
     mount_point: &Path,
 ) -> Result<()> {
     let mounted = invalidator.clone();
-    if let Err(error) = task::spawn_blocking(move || mounted.mounted()).await {
-        return Err(error.into());
+    match task::spawn_blocking(move || mounted.mounted()).await {
+        Err(error) => return Err(error.into()),
+        Ok(()) => {}
     }
     api.get().await.mounted.store(true, Ordering::Release);
     systemd(&[
@@ -419,8 +429,9 @@ async fn apply(
     let invalidator = invalidator.clone();
     let notifier = notifier.clone();
     // Kernel notifications are blocking writes to /dev/fuse.
-    if let Err(error) = task::spawn_blocking(move || invalidator.apply(&notifier, &outcome)).await {
-        return Err(error.into());
+    match task::spawn_blocking(move || invalidator.apply(&notifier, &outcome)).await {
+        Err(error) => return Err(error.into()),
+        Ok(()) => {}
     }
     // New or edited files may be in pinned folders.
     keeper.wake();
@@ -700,8 +711,9 @@ async fn open_state(remote: &DriveClient) -> Result<Arc<Mutex<Store>>> {
         Err(error) => return Err(error),
         Ok(data_dir) => data_dir,
     };
-    if let Err(error) = lokaldrive_core::create_private_dir(&data_dir) {
-        return Err(error.into());
+    match lokaldrive_core::create_private_dir(&data_dir) {
+        Err(error) => return Err(error.into()),
+        Ok(()) => {}
     }
     let opened =
         match Store::open(&data_dir.join("state.db")).context("cannot open the local state") {
@@ -711,11 +723,10 @@ async fn open_state(remote: &DriveClient) -> Result<Arc<Mutex<Store>>> {
     let store = Arc::new(Mutex::new(opened));
     match locked(&store, |state| return state.is_initialised()) {
         Err(error) => return Err(error.into()),
-        Ok(false) => {
-            if let Err(error) = first_listing(remote, &store).await {
-                return Err(error);
-            }
-        }
+        Ok(false) => match first_listing(remote, &store).await {
+            Err(error) => return Err(error),
+            Ok(()) => {}
+        },
         Ok(true) => {}
     }
     match locked(&store, |state| return state.attached_count()) {
@@ -728,21 +739,22 @@ async fn open_state(remote: &DriveClient) -> Result<Arc<Mutex<Store>>> {
 /// Creates the mount point, clears a stale mount left by a crash, and refuses to hide files.
 fn prepare_mount_point(path: &Path) -> Result<()> {
     let table = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
-    if left_by_dead_daemon(&table, path)
-        && let Err(error) = clear_stale_mount(path)
-    {
-        return Err(error);
+    if left_by_dead_daemon(&table, path) {
+        match clear_stale_mount(path) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
+        }
     }
     match fs::metadata(path) {
         // Another FUSE filesystem that died there (an old rclone mount, say).
-        Err(error) if error.raw_os_error() == Some(ENOTCONN) => {
-            if let Err(failure) = clear_stale_mount(path) {
-                return Err(failure);
-            }
-        }
+        Err(error) if error.raw_os_error() == Some(ENOTCONN) => match clear_stale_mount(path) {
+            Err(failure) => return Err(failure),
+            Ok(()) => {}
+        },
         Err(error) if error.kind() == ErrorKind::NotFound => {
-            if let Err(failure) = fs::create_dir_all(path) {
-                return Err(failure.into());
+            match fs::create_dir_all(path) {
+                Err(failure) => return Err(failure.into()),
+                Ok(()) => {}
             }
             return Ok(());
         }
@@ -769,9 +781,12 @@ fn prepare_mount_point(path: &Path) -> Result<()> {
 /// Keeps the result of a poll for the status. `Connectivity` logs the changes of the network.
 fn record(result: &Result<ApplyOutcome, PullError>, state: &Mutex<SyncState>) {
     let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Err(error) = result {
-        record_failure(error, &mut state);
-        return;
+    match result {
+        Err(error) => {
+            record_failure(error, &mut state);
+            return;
+        }
+        Ok(_) => {}
     }
     state.last_sync = Some(SystemTime::now());
     state.last_error = None;
@@ -835,8 +850,9 @@ async fn serve_until_end(mounted: Mounted) -> Result<()> {
         task.abort();
     }
     // An abort does not stop a replay that runs, and the replay keeps the mount busy.
-    if let Err(error) = task::spawn_blocking(move || replay.stop()).await {
-        return Err(error.into());
+    match task::spawn_blocking(move || replay.stop()).await {
+        Err(error) => return Err(error.into()),
+        Ok(()) => {}
     }
     match end {
         End::Ejected => {
@@ -932,18 +948,25 @@ async fn sync_loop(ctx: SyncLoop) -> Result<()> {
         systemd(&[sd_notify::NotifyState::Status(&format!(
             "{link}, {waiting} local changes to send"
         ))]);
-        if let Ok(outcome) = result
-            && let Err(error) = apply(&ctx.invalidator, &ctx.keeper, &ctx.notifier, outcome).await
-        {
-            return Err(error);
+        match result {
+            Err(_) => {}
+            Ok(outcome) => {
+                match apply(&ctx.invalidator, &ctx.keeper, &ctx.notifier, outcome).await {
+                    Err(error) => return Err(error),
+                    Ok(()) => {}
+                }
+            }
         }
     }
 }
 
 /// Tells systemd about the daemon's state; a no-op outside systemd.
 fn systemd(states: &[sd_notify::NotifyState<'_>]) {
-    if let Err(error) = sd_notify::notify(states) {
-        tracing::debug!("cannot notify systemd: {error}");
+    match sd_notify::notify(states) {
+        Err(error) => {
+            tracing::debug!("cannot notify systemd: {error}");
+        }
+        Ok(()) => {}
     }
 }
 

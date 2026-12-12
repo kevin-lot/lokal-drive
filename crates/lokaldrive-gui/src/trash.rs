@@ -103,8 +103,11 @@ impl TrashPage {
         {
             return;
         }
-        if let Err(error) = self.daemon.delete_forever(vec![item.id.clone()]).await {
-            toast::show(&error, &self.toasts);
+        match self.daemon.delete_forever(vec![item.id.clone()]).await {
+            Err(error) => {
+                toast::show(&error, &self.toasts);
+            }
+            Ok(()) => {}
         }
         self.load().await;
     }
@@ -126,8 +129,11 @@ impl TrashPage {
         {
             return;
         }
-        if let Err(error) = self.daemon.empty_trash().await {
-            toast::show(&error, &self.toasts);
+        match self.daemon.empty_trash().await {
+            Err(error) => {
+                toast::show(&error, &self.toasts);
+            }
+            Ok(()) => {}
         }
         self.load().await;
     }
@@ -198,8 +204,11 @@ impl TrashPage {
     }
 
     fn show(self: &Rc<Self>, items: &[TrashItem]) {
-        if let Some(old) = self.group.take() {
-            self.list.remove(&old);
+        match self.group.take() {
+            None => {}
+            Some(old) => {
+                self.list.remove(&old);
+            }
         }
         if items.is_empty() {
             self.root.set_visible_child_name("empty");

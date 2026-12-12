@@ -162,8 +162,11 @@ impl DriveClient {
                 ("orderBy", "folder,name"),
                 ("spaces", "drive"),
             ];
-            if let Some(token) = page_token.as_deref() {
-                query.push(("pageToken", token));
+            match page_token.as_deref() {
+                None => {}
+                Some(token) => {
+                    query.push(("pageToken", token));
+                }
             }
             let page: FileList = match self.get_json("files", &query).await {
                 Err(error) => return Err(error),
@@ -388,10 +391,9 @@ impl DriveClient {
 
     async fn access_token(&self) -> Result<String> {
         let mut token = self.token.lock().await;
-        if let Some(kept) = token.as_ref()
-            && Instant::now() < kept.expires_at
-        {
-            return Ok(kept.value.clone());
+        match token.as_ref() {
+            Some(kept) if Instant::now() < kept.expires_at => return Ok(kept.value.clone()),
+            None | Some(_) => {}
         }
         let mut slot = self.credentials.lock().await;
         let current = match self.current_credentials(&mut slot).await {
@@ -453,8 +455,9 @@ impl DriveClient {
 
     /// The credentials in `slot`, read from the source the first time.
     async fn current_credentials(&self, slot: &mut Option<StoredLogin>) -> Result<StoredLogin> {
-        if let Some(current) = slot.as_ref() {
-            return Ok(current.clone());
+        match slot.as_ref() {
+            None => {}
+            Some(current) => return Ok(current.clone()),
         }
         let loaded = match self.load().await {
             Err(error) => return Err(error),
@@ -664,8 +667,11 @@ fn is_retryable(body: Option<&ApiErrorBody>, status: u16) -> bool {
 /// Adds up to 25 % random jitter so concurrent clients do not retry in lockstep.
 fn jittered(base: Duration) -> Duration {
     let mut byte = [0_u8; 1];
-    if let Err(error) = getrandom::fill(&mut byte) {
-        tracing::debug!("no random delay before the next try: {error}");
+    match getrandom::fill(&mut byte) {
+        Err(error) => {
+            tracing::debug!("no random delay before the next try: {error}");
+        }
+        Ok(()) => {}
     }
     return base.saturating_add(base.mul_f64(f64::from(byte[0]) / 255.0 / 4.0));
 }

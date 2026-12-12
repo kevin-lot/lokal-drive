@@ -123,13 +123,14 @@ impl Notifier {
     pub(crate) async fn report(&self, before: &Snapshot, now: &Snapshot) {
         for event in events(before, self.fr, now) {
             let actions = self.actions(event.login);
-            if let Some(id) = self.send_with(&actions, &event.body, &event.summary).await
-                && event.login
-            {
-                self.login_ids
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(id);
+            match self.send_with(&actions, &event.body, &event.summary).await {
+                Some(id) if event.login => {
+                    self.login_ids
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(id);
+                }
+                None | Some(_) => {}
             }
         }
         return;
@@ -207,18 +208,21 @@ pub(crate) fn events(before: &Snapshot, fr: bool, now: &Snapshot) -> Vec<Event> 
             text("Edited on both sides", "Modifié des deux côtés"),
         ));
     }
-    if let (None, Some(count)) = (before.deletions_paused, now.deletions_paused) {
-        out.push(Event::new(
-            text(
-                "Run `lokaldrive resume --confirm` to send them to the Drive trash.",
-                "Lancez `lokaldrive resume --confirm` pour les envoyer à la corbeille Drive.",
-            ),
-            pick(
-                format!("{count} deletions on hold"),
-                fr,
-                format!("{count} suppressions en attente"),
-            ),
-        ));
+    match (before.deletions_paused, now.deletions_paused) {
+        (None, Some(count)) => {
+            out.push(Event::new(
+                text(
+                    "Run `lokaldrive resume --confirm` to send them to the Drive trash.",
+                    "Lancez `lokaldrive resume --confirm` pour les envoyer à la corbeille Drive.",
+                ),
+                pick(
+                    format!("{count} deletions on hold"),
+                    fr,
+                    format!("{count} suppressions en attente"),
+                ),
+            ));
+        }
+        (Some(_), _) | (_, None) => {}
     }
     if !before.login_expired && now.login_expired {
         out.push(Event {
@@ -287,9 +291,10 @@ fn body_text(body: &str, markup: bool) -> String {
 /// Runs `lokaldrive login`, which opens the browser; at most one at a time. The daemon picks
 /// up the new login by itself.
 fn start_login(running: &mut Option<Child>) {
-    if let Some(child) = running
-        && matches!(child.try_wait(), Ok(None))
-    {
+    let waiting = running
+        .as_mut()
+        .is_some_and(|child| return matches!(child.try_wait(), Ok(None)));
+    if waiting {
         tracing::info!("a login is already waiting for the browser");
         return;
     }

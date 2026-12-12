@@ -38,8 +38,11 @@ pub(crate) fn source(file: PathBuf, present: Arc<AtomicBool>) -> CredentialSourc
 pub(crate) async fn watch() -> Arc<AtomicBool> {
     let present = Arc::new(AtomicBool::new(false));
     // Without a session bus, only the file can hold the login: the flag stays false.
-    if let Err(error) = follow(&present).await {
-        tracing::debug!("cannot follow the session's keyring: {error}");
+    match follow(&present).await {
+        Err(error) => {
+            tracing::debug!("cannot follow the session's keyring: {error}");
+        }
+        Ok(()) => {}
     }
     return present;
 }
@@ -74,12 +77,15 @@ async fn follow(present: &Arc<AtomicBool>) -> zbus::Result<()> {
     tokio::spawn(async move {
         let _bus = bus; // the subscription lives as long as the connection
         while let Some(change) = changes.next().await {
-            if let Ok(args) = change.args() {
-                let owned = args.new_owner().is_some();
-                if owned {
-                    tracing::info!("the session's keyring is available");
+            match change.args() {
+                Err(_) => {}
+                Ok(args) => {
+                    let owned = args.new_owner().is_some();
+                    if owned {
+                        tracing::info!("the session's keyring is available");
+                    }
+                    flag.store(owned, Ordering::SeqCst);
                 }
-                flag.store(owned, Ordering::SeqCst);
             }
         }
     });

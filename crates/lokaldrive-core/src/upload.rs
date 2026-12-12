@@ -90,12 +90,15 @@ impl<R: RemoteDrive> Uploader<R> {
             ..PassReport::default()
         };
         let mut outcome = ApplyOutcome::default();
-        if let Err(error) = self.send_all(&mut outcome, &mut report).await {
-            tracing::error!("upload pass failed: {error}");
-            report.failed.add(false);
-            report
-                .failures
-                .push(("(local state)".to_owned(), error.to_string()));
+        match self.send_all(&mut outcome, &mut report).await {
+            Err(error) => {
+                tracing::error!("upload pass failed: {error}");
+                report.failed.add(false);
+                report
+                    .failures
+                    .push(("(local state)".to_owned(), error.to_string()));
+            }
+            Ok(()) => {}
         }
         report.conflicts.truncate(MAX_REPORTED);
         // The uploads run in parallel: without a sort, the same failures differ at each pass.
@@ -145,11 +148,14 @@ impl<R: RemoteDrive> Uploader<R> {
             let failures = self.report().failed;
             // Files skipped for being written too recently: come back once the burst of
             // writes is over, so they all leave together.
-            if failures == PassFailures::Clean
-                && let Some(wait) = self.settle_delay()
-            {
-                time::sleep(wait).await;
-                continue;
+            if failures == PassFailures::Clean {
+                match self.settle_delay() {
+                    None => {}
+                    Some(wait) => {
+                        time::sleep(wait).await;
+                        continue;
+                    }
+                }
             }
             let resume = self
                 .remote
@@ -189,10 +195,11 @@ impl<R: RemoteDrive> Uploader<R> {
             Err(error) => return Err(error.into()),
             Ok(item) => item,
         };
-        if let Err(error) = locked(&self.store, |store| {
+        match locked(&self.store, |store| {
             return store.finish_upload(folder.inode, &item, None);
         }) {
-            return Err(error.into());
+            Err(error) => return Err(error.into()),
+            Ok(()) => {}
         }
         tracing::info!(folder = folder.name, "created on Drive");
         return Ok(());
@@ -228,10 +235,11 @@ impl<R: RemoteDrive> Uploader<R> {
             Err(error) => return Err(error.into()),
             Ok(item) => item,
         };
-        if let Err(error) = locked(&self.store, |store| {
+        match locked(&self.store, |store| {
             return store.finish_rename(node.inode, &item);
         }) {
-            return Err(error.into());
+            Err(error) => return Err(error.into()),
+            Ok(()) => {}
         }
         tracing::info!(name = node.name, "renamed or moved on Drive");
         return Ok(());
@@ -243,14 +251,17 @@ impl<R: RemoteDrive> Uploader<R> {
         outcome: &mut ApplyOutcome,
         report: &mut PassReport,
     ) -> Result<(), StateError> {
-        if let Err(error) = self.send_folders(report).await {
-            return Err(error);
+        match self.send_folders(report).await {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
-        if let Err(error) = self.send_uploads(outcome, report).await {
-            return Err(error);
+        match self.send_uploads(outcome, report).await {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
-        if let Err(error) = self.send_renames(report).await {
-            return Err(error);
+        match self.send_renames(report).await {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
         return self.send_deletions(report).await;
     }
@@ -283,15 +294,19 @@ impl<R: RemoteDrive> Uploader<R> {
             .collect()
             .await;
         for (tombstone, result) in results {
-            if let Err(error) = result {
-                report.failed.add(error.no_answer);
-                report.failures.push((tombstone.name, error.to_string()));
-                continue;
+            match result {
+                Err(error) => {
+                    report.failed.add(error.no_answer);
+                    report.failures.push((tombstone.name, error.to_string()));
+                    continue;
+                }
+                Ok(()) => {}
             }
-            if let Err(error) = locked(&self.store, |store| {
+            match locked(&self.store, |store| {
                 return store.clear_tombstone(&tombstone.file_id);
             }) {
-                return Err(error);
+                Err(error) => return Err(error),
+                Ok(()) => {}
             }
             report.sent = report.sent.saturating_add(1);
         }
@@ -455,8 +470,9 @@ impl<R: RemoteDrive> Uploader<R> {
             Err(error) => return Err(error.into()),
             Ok(written_at) => written_at,
         };
-        if let Err(error) = self.upload_new(&copy, &parent, written_at).await {
-            return Err(error);
+        match self.upload_new(&copy, &parent, written_at).await {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
         return Ok(Sent::Conflict {
             copy: copy.local_name.unwrap_or(conflict_name),
@@ -482,8 +498,9 @@ impl<R: RemoteDrive> Uploader<R> {
             Ok(written_at) => written_at,
         };
         if file.edits.local_only {
-            if let Err(error) = self.upload_new(file, &parent, written_at).await {
-                return Err(error);
+            match self.upload_new(file, &parent, written_at).await {
+                Err(error) => return Err(error),
+                Ok(()) => {}
             }
             tracing::info!(file = file.name, "created on Drive");
             return Ok(Sent::Plain);
@@ -497,8 +514,9 @@ impl<R: RemoteDrive> Uploader<R> {
         let remote = match remote {
             None => {
                 // Gone from Drive meanwhile: the local version becomes a new file.
-                if let Err(error) = self.upload_new(file, &parent, written_at).await {
-                    return Err(error);
+                match self.upload_new(file, &parent, written_at).await {
+                    Err(error) => return Err(error),
+                    Ok(()) => {}
                 }
                 tracing::warn!(file = file.name, "deleted on Drive: uploaded again as new");
                 return Ok(Sent::Plain);
@@ -513,10 +531,11 @@ impl<R: RemoteDrive> Uploader<R> {
             Err(error) => return Err(error.into()),
             Ok(item) => item,
         };
-        if let Err(error) = locked(&self.store, |store| {
+        match locked(&self.store, |store| {
             return store.finish_upload(file.inode, &item, written_at);
         }) {
-            return Err(error.into());
+            Err(error) => return Err(error.into()),
+            Ok(()) => {}
         }
         tracing::info!(file = file.name, "uploaded");
         return Ok(Sent::Plain);
@@ -534,10 +553,11 @@ impl<R: RemoteDrive> Uploader<R> {
             Err(error) => return Err(error.into()),
             Ok(item) => item,
         };
-        if let Err(error) = locked(&self.store, |store| {
+        match locked(&self.store, |store| {
             return store.finish_upload(file.inode, &item, written_at);
         }) {
-            return Err(error.into());
+            Err(error) => return Err(error.into()),
+            Ok(()) => {}
         }
         return Ok(());
     }

@@ -136,9 +136,12 @@ impl Daemon {
                     signal.arg0,
                     gio::DBusSignalFlags::NONE,
                     move |emitted| {
-                        if let Some(event) = read(emitted.parameters) {
-                            // A closed receiver also drops this subscription.
-                            sender.unbounded_send(event).unwrap_or_default();
+                        match read(emitted.parameters) {
+                            None => {}
+                            Some(event) => {
+                                // A closed receiver also drops this subscription.
+                                sender.unbounded_send(event).unwrap_or_default();
+                            }
                         }
                     },
                 );
@@ -168,8 +171,11 @@ impl Daemon {
             )
             .await;
         // Without systemd, nothing tells the failures of a start.
-        if let Err(error) = answer {
-            log(&format!("systemd {method}: {}", readable(error.message())));
+        match answer {
+            Err(error) => {
+                log(&format!("systemd {method}: {}", readable(error.message())));
+            }
+            Ok(_) => {}
         }
     }
 

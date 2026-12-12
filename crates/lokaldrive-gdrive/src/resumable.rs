@@ -294,12 +294,13 @@ where
         Err(error) => return Err(error),
         Ok(file) => file,
     };
-    if let Err(error) = file
+    match file
         .seek(SeekFrom::Start(offset))
         .await
         .map_err(|error| return io(&error, source))
     {
-        return Err(error);
+        Err(error) => return Err(error),
+        Ok(_) => {}
     }
     let range = format!("bytes {offset}-{last}/{len}");
     let response = match client

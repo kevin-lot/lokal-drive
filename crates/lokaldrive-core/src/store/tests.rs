@@ -345,20 +345,25 @@ fn check_invariants(
 
     // A created, renamed or moved item gets its genuine name unless a true duplicate already
     // holds it. (Re-applying the same name and parent is a no-op that keeps the name stable.)
-    if let Some(inode) = touched_inode
-        && let Some((parent, local, base)) = after.get(&inode)
-        && local != base
-        && before
-            .get(&inode)
-            .is_none_or(|(old_parent, _, old_base)| return old_parent != parent || old_base != base)
-    {
-        let holder = after
-            .iter()
-            .find(|(_, (holder_parent, holder_name, _))| {
-                return holder_parent == parent && holder_name == base;
-            })
-            .map(|(_, (_, _, holder_base))| return holder_base.clone());
-        prop_assert_eq!(holder.as_deref(), Some(base.as_str()));
+    match touched_inode {
+        None => {}
+        Some(inode) => match after.get(&inode) {
+            Some((parent, local, base))
+                if local != base
+                    && before.get(&inode).is_none_or(|(old_parent, _, old_base)| {
+                        return old_parent != parent || old_base != base;
+                    }) =>
+            {
+                let holder = after
+                    .iter()
+                    .find(|(_, (holder_parent, holder_name, _))| {
+                        return holder_parent == parent && holder_name == base;
+                    })
+                    .map(|(_, (_, _, holder_base))| return holder_base.clone());
+                prop_assert_eq!(holder.as_deref(), Some(base.as_str()));
+            }
+            None | Some(_) => {}
+        },
     }
 
     // Stability: untouched nodes keep their name, unless displaced by the genuine owner.
@@ -410,10 +415,11 @@ fn check_pins(ids: &[String], store: &Store) -> result::Result<(), TestCaseError
     }
     prop_assert_eq!(visited.len(), attached(store));
     for id in ids {
-        if let Some(n) = known(id, store)
-            && !visited.contains(&n.inode)
-        {
-            prop_assert!(!n.pinned, "invisible {} is pinned", n.name);
+        match known(id, store) {
+            Some(n) if !visited.contains(&n.inode) => {
+                prop_assert!(!n.pinned, "invisible {} is pinned", n.name);
+            }
+            None | Some(_) => {}
         }
     }
     return Ok(());
@@ -601,11 +607,14 @@ proptest! {
                 PinOp::Pin { pin, target } => {
                     let (id, _, _) = &items[slot(items.len(), target)];
                     let pin = [Pin::Inherit, Pin::Pinned, Pin::OnlineOnly][usize::from(pin)];
-                    if let Some(n) = store.get_by_file_id(id).unwrap() {
+                    match store.get_by_file_id(id).unwrap() {
+None => {}
+Some(n) => {
                         let visible = store.path_of(n.inode).unwrap().is_some();
                         let result = store.set_pin(n.inode, pin);
                         prop_assert_eq!(result.is_ok(), visible, "only visible items can be pinned");
                     }
+}
                     None
                 }
                 PinOp::Delete { target } => {
@@ -613,13 +622,17 @@ proptest! {
                     Some(RemoteChange::Removed { file_id: id })
                 }
             };
-            if let Some(change) = change {
+            match change {
+None => {}
+Some(change) => {
                 store.apply_changes(&[change], &seq.to_string()).unwrap();
             }
+}
             let ids: Vec<String> = (1..=seq).map(|i| format!("n{i}")).collect();
-            if let Err(error) = check_pins(&ids, &store) {
-                return Err(error);
-            }
+            match check_pins(&ids, &store) {
+Err(error) => return Err(error),
+Ok(()) => {}
+}
         }
     }
 }
@@ -798,9 +811,10 @@ proptest! {
                 }
             };
             store.apply_changes(&[change], &seq.to_string()).unwrap();
-            if let Err(error) = check_invariants(&before, &model, &store, touched.as_deref()) {
-                return Err(error);
-            }
+            match check_invariants(&before, &model, &store, touched.as_deref()) {
+Err(error) => return Err(error),
+Ok(()) => {}
+}
         }
 
         // Persistence: reopening yields exactly the same names.

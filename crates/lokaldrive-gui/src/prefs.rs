@@ -113,8 +113,9 @@ impl PrefsPage {
 
     fn connect(self: &Rc<Self>, choose: &gtk::Button, window: &adw::ApplicationWindow) {
         let edited = Rc::downgrade(self);
-        let changed = move || {
-            if let Some(page) = edited.upgrade() {
+        let changed = move || match edited.upgrade() {
+            None => {}
+            Some(page) => {
                 page.update_apply();
             }
         };
@@ -132,11 +133,13 @@ impl PrefsPage {
         self.writing.connect_active_notify(move |_| changed());
 
         let applied = Rc::downgrade(self);
-        self.apply.connect_clicked(move |_| {
-            if let Some(page) = applied.upgrade() {
-                glib::spawn_future_local(async move { page.save().await });
-            }
-        });
+        self.apply
+            .connect_clicked(move |_| match applied.upgrade() {
+                None => {}
+                Some(page) => {
+                    glib::spawn_future_local(async move { page.save().await });
+                }
+            });
         self.restart.connect_button_clicked(|banner| {
             banner.set_revealed(false);
             restart_service();
@@ -148,11 +151,15 @@ impl PrefsPage {
             move |_| {
                 let moved = Weak::clone(&moved);
                 glib::spawn_future_local(async move {
-                    if let Some(path) = choose_folder(&window).await
-                        && let Some(page) = moved.upgrade()
-                    {
-                        page.set_folder(&path.display().to_string());
-                        page.update_apply();
+                    match choose_folder(&window).await {
+                        None => {}
+                        Some(path) => match moved.upgrade() {
+                            None => {}
+                            Some(page) => {
+                                page.set_folder(&path.display().to_string());
+                                page.update_apply();
+                            }
+                        },
                     }
                 });
             }

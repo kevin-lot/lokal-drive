@@ -94,10 +94,11 @@ impl<R: RemoteDrive> Invalidator<R> {
                 }
             };
             // ENOENT only means the kernel had nothing cached.
-            if let Err(error) = result
-                && error.kind() != io::ErrorKind::NotFound
-            {
-                tracing::debug!(?invalidation, "kernel invalidation failed: {error}");
+            match result {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                    tracing::debug!(?invalidation, "kernel invalidation failed: {error}");
+                }
+                Err(_) | Ok(()) => {}
             }
         }
         self.shared.downloads.drop_blobs(&outcome.dropped_blobs);
@@ -217,11 +218,14 @@ impl<R: RemoteDrive> Invalidator<R> {
             if moved.contains(&item.node.inode) {
                 continue;
             }
-            if let Some(to) = self.place(name, folder, &mut paths) {
-                changes.push(Change::Create(Arrival {
-                    item: Box::new(item),
-                    to,
-                }));
+            match self.place(name, folder, &mut paths) {
+                None => {}
+                Some(to) => {
+                    changes.push(Change::Create(Arrival {
+                        item: Box::new(item),
+                        to,
+                    }));
+                }
             }
         }
         changes.extend(departures);
@@ -360,8 +364,9 @@ impl<R: RemoteDrive> LokalFs<R> {
     }
 
     fn do_remove(&self, directory: bool, name: &OsStr, parent: INodeNo) -> Result<(), Errno> {
-        if let Err(error) = self.writable() {
-            return Err(error);
+        match self.writable() {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
         let node = match self.child(name, parent) {
             Err(error) => return Err(error),
@@ -372,15 +377,19 @@ impl<R: RemoteDrive> LokalFs<R> {
             (true, false) => return Err(Errno::ENOTDIR),
             _ => {}
         }
-        if directory && let Err(error) = self.ensure_empty(node.inode) {
-            return Err(error);
+        if directory {
+            match self.ensure_empty(node.inode) {
+                Err(error) => return Err(error),
+                Ok(()) => {}
+            }
         }
-        if let Err(error) = locked(&self.shared.store, |store| {
+        match locked(&self.shared.store, |store| {
             return store.delete_local(node.inode);
         })
         .errno()
         {
-            return Err(error);
+            Err(error) => return Err(error),
+            Ok(_) => {}
         }
         // Open descriptors keep working: the unlink only removes the name.
         self.shared.downloads.drop_blobs(&[node.inode]);
@@ -396,8 +405,9 @@ impl<R: RemoteDrive> LokalFs<R> {
         newparent: INodeNo,
         parent: INodeNo,
     ) -> Result<(), Errno> {
-        if let Err(error) = self.writable() {
-            return Err(error);
+        match self.writable() {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
         if flags.contains(RenameFlags::RENAME_EXCHANGE)
             || flags.contains(RenameFlags::RENAME_WHITEOUT)
@@ -424,8 +434,9 @@ impl<R: RemoteDrive> LokalFs<R> {
                 return Err(Errno::EINVAL);
             }
         }
-        if let Err(error) = self.settle_before_trash(newparent, &src) {
-            return Err(error);
+        match self.settle_before_trash(newparent, &src) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
         let dst = match self.child(OsStr::new(newname), newparent) {
             Err(Errno::ENOENT) => None,
@@ -434,12 +445,13 @@ impl<R: RemoteDrive> LokalFs<R> {
         };
         match dst {
             None => {
-                if let Err(error) = locked(&self.shared.store, |store| {
+                match locked(&self.shared.store, |store| {
                     return store.rename_local(src.inode, newname, newparent.0);
                 })
                 .errno()
                 {
-                    return Err(error);
+                    Err(error) => return Err(error),
+                    Ok(()) => {}
                 }
             }
             Some(dst) if dst.inode == src.inode => return Ok(()),
@@ -447,30 +459,32 @@ impl<R: RemoteDrive> LokalFs<R> {
             Some(dst) => match (src.kind, dst.kind) {
                 (NodeKind::File, NodeKind::File) => {
                     // Atomic save: the new content becomes a new version of the target.
-                    if let Err(error) = self.prepare_local(false, &src) {
-                        return Err(error);
+                    match self.prepare_local(false, &src) {
+                        Err(error) => return Err(error),
+                        Ok(()) => {}
                     }
-                    if let Err(error) = locked(&self.shared.store, |store| {
+                    match locked(&self.shared.store, |store| {
                         return store.replace_content(src.inode, dst.inode);
                     })
                     .errno()
                     {
-                        return Err(error);
+                        Err(error) => return Err(error),
+                        Ok(()) => {}
                     }
                     self.shared.downloads.drop_blobs(&[dst.inode]);
                 }
                 (NodeKind::Directory, NodeKind::Directory) => {
-                    if let Err(error) = self.replace_entry(&dst, newname, newparent, &src) {
-                        return Err(error);
+                    match self.replace_entry(&dst, newname, newparent, &src) {
+                        Err(error) => return Err(error),
+                        Ok(()) => {}
                     }
                 }
                 (NodeKind::Directory, _) => return Err(Errno::ENOTDIR),
                 (_, NodeKind::Directory) => return Err(Errno::EISDIR),
-                _ => {
-                    if let Err(error) = self.replace_entry(&dst, newname, newparent, &src) {
-                        return Err(error);
-                    }
-                }
+                _ => match self.replace_entry(&dst, newname, newparent, &src) {
+                    Err(error) => return Err(error),
+                    Ok(()) => {}
+                },
             },
         }
         self.local_changed(src.inode);
@@ -478,18 +492,21 @@ impl<R: RemoteDrive> LokalFs<R> {
     }
 
     fn do_truncate(&self, fh: Option<FileHandle>, node: &Node, size: u64) -> Result<(), Errno> {
-        if let Err(error) = editable(node) {
-            return Err(error);
+        match editable(node) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
-        if let Err(error) = self.set_length(fh, node, size) {
-            return Err(error);
+        match self.set_length(fh, node, size) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
-        if let Err(error) = locked(&self.shared.store, |store| {
+        match locked(&self.shared.store, |store| {
             return store.local_write(node.inode, SystemTime::now(), size);
         })
         .errno()
         {
-            return Err(error);
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
         self.local_changed(node.inode);
         return Ok(());
@@ -705,13 +722,15 @@ impl<R: RemoteDrive> LokalFs<R> {
     }
 
     fn open_for_write(&self, node: &Node, truncate: bool) -> Result<OpenFile, Errno> {
-        if let Err(error) = editable(node) {
-            return Err(error);
+        match editable(node) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
         // Before the download: its content must stay until the first write makes it local.
         let edit = self.shared.downloads.edit(node.inode);
-        if let Err(error) = self.prepare_local(truncate, node) {
-            return Err(error);
+        match self.prepare_local(truncate, node) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
         let file = match OpenOptions::new()
             .read(true)
@@ -723,15 +742,17 @@ impl<R: RemoteDrive> LokalFs<R> {
             Ok(file) => file,
         };
         if truncate {
-            if let Err(error) = file.set_len(0).errno() {
-                return Err(error);
+            match file.set_len(0).errno() {
+                Err(error) => return Err(error),
+                Ok(()) => {}
             }
-            if let Err(error) = locked(&self.shared.store, |store| {
+            match locked(&self.shared.store, |store| {
                 return store.local_write(node.inode, SystemTime::now(), 0);
             })
             .errno()
             {
-                return Err(error);
+                Err(error) => return Err(error),
+                Ok(()) => {}
             }
         }
         self.shared.served().remove(&node.inode);
@@ -751,33 +772,35 @@ impl<R: RemoteDrive> LokalFs<R> {
         if discard {
             // Local work first, so that no new download starts for it; then the empty
             // content, which a download still running never replaces.
-            if let Err(error) = locked(&self.shared.store, |store| {
+            match locked(&self.shared.store, |store| {
                 return store.local_write(node.inode, SystemTime::now(), 0);
             })
             .errno()
             {
-                return Err(error);
+                Err(error) => return Err(error),
+                Ok(()) => {}
             }
-            if let Err(error) = self.shared.downloads.discard(node.inode).errno() {
-                return Err(error);
+            match self.shared.downloads.discard(node.inode).errno() {
+                Err(error) => return Err(error),
+                Ok(()) => {}
             }
             return Ok(());
         }
-        if let Err(error) = self
+        match self
             .shared
             .downloads
             .ensure_cached_blocking(node)
             .map_err(|error| {
                 tracing::warn!(file = node.name, "cannot fetch before writing: {error}");
                 return Errno::EIO;
-            })
-        {
-            return Err(error);
+            }) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
         // Most recently used: the eviction will not pick it while it is being edited.
-        if let Err(error) = locked(&self.shared.store, |store| return store.touch(node.inode)).eio()
-        {
-            return Err(error);
+        match locked(&self.shared.store, |store| return store.touch(node.inode)).eio() {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
         return Ok(());
     }
@@ -834,14 +857,16 @@ impl<R: RemoteDrive> LokalFs<R> {
         let text = name.to_string_lossy();
         // The replay of a removal on Drive never changes Drive.
         if reveal.is_revealer(req.pid()) {
-            if let Err(error) = reveal.ghost(&text, parent.0).ok_or(Errno::ENOENT) {
-                return Err(error);
+            match reveal.ghost(&text, parent.0).ok_or(Errno::ENOENT) {
+                Err(error) => return Err(error),
+                Ok(_) => {}
             }
             reveal.gone(&text, parent.0);
             return Ok(());
         }
-        if let Err(error) = self.do_remove(directory, name, parent) {
-            return Err(error);
+        match self.do_remove(directory, name, parent) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
         reveal.forget(&text, parent.0);
         return Ok(());
@@ -855,14 +880,16 @@ impl<R: RemoteDrive> LokalFs<R> {
         newparent: INodeNo,
         src: &Node,
     ) -> Result<(), Errno> {
-        if dst.kind == NodeKind::Directory
-            && let Err(error) = self.ensure_empty(dst.inode)
-        {
-            return Err(error);
+        if dst.kind == NodeKind::Directory {
+            match self.ensure_empty(dst.inode) {
+                Err(error) => return Err(error),
+                Ok(()) => {}
+            }
         }
         return locked(&self.shared.store, |store| {
-            if let Err(error) = store.delete_local(dst.inode) {
-                return Err(error);
+            match store.delete_local(dst.inode) {
+                Err(error) => return Err(error),
+                Ok(_) => {}
             }
             return store.rename_local(src.inode, newname, newparent.0);
         })
@@ -924,11 +951,13 @@ impl<R: RemoteDrive> LokalFs<R> {
     /// Resizes the local copy: through the open handle when there is one.
     fn set_length(&self, fh: Option<FileHandle>, node: &Node, size: u64) -> Result<(), Errno> {
         let handle = fh.and_then(|fh| return self.handle(fh));
-        if let Some(OpenFile::Writable(copy)) = handle.as_deref() {
-            return copy.file.set_len(size).errno();
+        match handle.as_deref() {
+            None | Some(OpenFile::Downloading(_) | OpenFile::Local(_) | OpenFile::Memory(_)) => {}
+            Some(OpenFile::Writable(copy)) => return copy.file.set_len(size).errno(),
         }
-        if let Err(error) = self.prepare_local(size == 0, node) {
-            return Err(error);
+        match self.prepare_local(size == 0, node) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
         return OpenOptions::new()
             .write(true)
@@ -1114,19 +1143,30 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
             InitFlags::FUSE_MAX_PAGES,
             InitFlags::FUSE_AUTO_INVAL_DATA,
         ] {
-            if let Err(refused) = config.add_capabilities(capability) {
-                tracing::debug!(?refused, "kernel capability unavailable");
+            match config.add_capabilities(capability) {
+                Err(refused) => {
+                    tracing::debug!(?refused, "kernel capability unavailable");
+                }
+                Ok(()) => {}
             }
         }
-        if let Err(max) = config.set_max_readahead(MAX_IO_BYTES)
-            && let Err(refused) = config.set_max_readahead(max)
-        {
-            tracing::debug!(refused, "the kernel keeps its readahead size");
+        match config.set_max_readahead(MAX_IO_BYTES) {
+            Err(max) => match config.set_max_readahead(max) {
+                Err(refused) => {
+                    tracing::debug!(refused, "the kernel keeps its readahead size");
+                }
+                Ok(_) => {}
+            },
+            Ok(_) => {}
         }
-        if let Err(max) = config.set_max_write(MAX_IO_BYTES)
-            && let Err(refused) = config.set_max_write(max)
-        {
-            tracing::debug!(refused, "the kernel keeps its write size");
+        match config.set_max_write(MAX_IO_BYTES) {
+            Err(max) => match config.set_max_write(max) {
+                Err(refused) => {
+                    tracing::debug!(refused, "the kernel keeps its write size");
+                }
+                Ok(_) => {}
+            },
+            Ok(_) => {}
         }
         return Ok(());
     }
@@ -1143,17 +1183,21 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
     }
 
     fn listxattr(&self, _req: &Request, ino: INodeNo, size: u32, reply: ReplyXattr) {
-        if let Err(error) = self.node(ino) {
-            return reply.error(error);
+        match self.node(ino) {
+            Err(error) => return reply.error(error),
+            Ok(_) => {}
         }
         let names = format!("{XATTR_PIN}\0{XATTR_STATE}\0");
         reply_xattr(reply, size, names.as_bytes());
     }
 
     fn lookup(&self, req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
-        if let Some(attr) = self.ghost(name, parent, req) {
-            // A ghost lives only for one system call of the replay.
-            return reply.entry(&Duration::ZERO, &attr, fuser::Generation(0));
+        match self.ghost(name, parent, req) {
+            None => {}
+            Some(attr) => {
+                // A ghost lives only for one system call of the replay.
+                return reply.entry(&Duration::ZERO, &attr, fuser::Generation(0));
+            }
         }
         match self.child(name, parent) {
             Err(error) => reply.error(error),
@@ -1278,8 +1322,9 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
                 let end = offset.saturating_add(u64::from(size)).min(total);
                 // Blocks this FUSE worker only, until the requested range has arrived.
                 let wait_and_read = || {
-                    if let Err(error) = download.transfer.wait_until(end) {
-                        return Err(error);
+                    match download.transfer.wait_until(end) {
+                        Err(error) => return Err(error),
+                        Ok(()) => {}
                     }
                     return read_at(&download.file, offset, size);
                 };
@@ -1391,8 +1436,9 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         reply: ReplyEmpty,
     ) {
         let handle = self.handles().remove(&fh.0);
-        if let Some(OpenFile::Writable(copy)) = handle.as_deref() {
-            self.local_changed(copy.inode);
+        match handle.as_deref() {
+            None | Some(OpenFile::Downloading(_) | OpenFile::Local(_) | OpenFile::Memory(_)) => {}
+            Some(OpenFile::Writable(copy)) => self.local_changed(copy.inode),
         }
         // Before the reply: the next operation on the file must not find it open.
         drop(handle);
@@ -1423,8 +1469,11 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         let renamed = self.do_rename(flags, name, newname, newparent, parent);
         if renamed.is_ok() {
             self.shared.reveal.forget(&name.to_string_lossy(), parent.0);
-            if let Ok(node) = self.child(newname, newparent) {
-                self.learn(&node, newparent);
+            match self.child(newname, newparent) {
+                Err(_) => {}
+                Ok(node) => {
+                    self.learn(&node, newparent);
+                }
             }
         }
         reply_empty(reply, renamed);
@@ -1455,28 +1504,38 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
     ) {
         // Ownership and permissions are not stored on Drive: accepted and ignored.
         let result = self.node(ino).and_then(|node| {
-            if let Some(size) = size {
-                if let Err(error) = self.writable() {
-                    return Err(error);
-                }
-                if let Err(error) = self.do_truncate(fh, &node, size) {
-                    return Err(error);
+            match size {
+                None => {}
+                Some(size) => {
+                    match self.writable() {
+                        Err(error) => return Err(error),
+                        Ok(()) => {}
+                    }
+                    match self.do_truncate(fh, &node, size) {
+                        Err(error) => return Err(error),
+                        Ok(()) => {}
+                    }
                 }
             }
-            if let Some(mtime) = mtime {
-                if let Err(error) = self.writable() {
-                    return Err(error);
-                }
-                let time = match mtime {
-                    TimeOrNow::Now => SystemTime::now(),
-                    TimeOrNow::SpecificTime(moment) => moment,
-                };
-                if let Err(error) = locked(&self.shared.store, |store| {
-                    return store.set_modified(node.inode, time);
-                })
-                .errno()
-                {
-                    return Err(error);
+            match mtime {
+                None => {}
+                Some(mtime) => {
+                    match self.writable() {
+                        Err(error) => return Err(error),
+                        Ok(()) => {}
+                    }
+                    let time = match mtime {
+                        TimeOrNow::Now => SystemTime::now(),
+                        TimeOrNow::SpecificTime(moment) => moment,
+                    };
+                    match locked(&self.shared.store, |store| {
+                        return store.set_modified(node.inode, time);
+                    })
+                    .errno()
+                    {
+                        Err(error) => return Err(error),
+                        Ok(()) => {}
+                    }
                 }
             }
             return self.node(ino);

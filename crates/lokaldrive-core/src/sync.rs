@@ -96,10 +96,11 @@ where
         Ok(items) => items,
     };
     tracing::info!(items = items.len(), "initial listing received");
-    if let Err(error) = locked(store, |state| {
+    match locked(store, |state| {
         return state.load_initial(&token, items, &root_id);
     }) {
-        return Err(error.into());
+        Err(error) => return Err(error.into()),
+        Ok(()) => {}
     }
     return Ok(());
 }

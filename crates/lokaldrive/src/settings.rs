@@ -32,8 +32,9 @@ pub(crate) struct Live {
 impl Live {
     /// Saves `prefs` and applies what can be; tells whether a restart is still needed.
     pub(crate) fn apply(&self, prefs: &Prefs) -> Result<bool> {
-        if let Err(error) = check_mount_point(Path::new(&prefs.mount_point), &self.mount_point) {
-            return Err(error);
+        match check_mount_point(Path::new(&prefs.mount_point), &self.mount_point) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
         let config = match save(&self.config_path, prefs) {
             Err(error) => return Err(error),
@@ -43,8 +44,9 @@ impl Live {
             Err(error) => return Err(error),
             Ok(bytes) => bytes,
         };
-        if let Err(error) = self.downloads.set_max_bytes(cache_max_bytes) {
-            return Err(error.into());
+        match self.downloads.set_max_bytes(cache_max_bytes) {
+            Err(error) => return Err(error.into()),
+            Ok(()) => {}
         }
         let thumbnail_max_bytes = match config.thumbnail_max_bytes() {
             Err(error) => return Err(error),
@@ -58,8 +60,11 @@ impl Live {
         };
         self.poll_interval_secs
             .store(poll_interval.as_secs(), Ordering::Relaxed);
-        if let Some(uploader) = &self.uploader {
-            uploader.set_max_delete(config.safety.max_delete);
+        match &self.uploader {
+            None => {}
+            Some(uploader) => {
+                uploader.set_max_delete(config.safety.max_delete);
+            }
         }
         return self.restart_needed(&config);
     }
@@ -116,8 +121,9 @@ pub(crate) fn setup(config_path: &Path, mount_point: &Path, read_only: bool) -> 
         Err(error) => return Err(error),
         Ok(path) => path,
     };
-    if let Err(error) = check_mount_point(mount_point, &saved_mount_point) {
-        return Err(error);
+    match check_mount_point(mount_point, &saved_mount_point) {
+        Err(error) => return Err(error),
+        Ok(()) => {}
     }
     let mut prefs = match prefs_of(&config) {
         Err(error) => return Err(error),
@@ -125,8 +131,9 @@ pub(crate) fn setup(config_path: &Path, mount_point: &Path, read_only: bool) -> 
     };
     prefs.mount_point = mount_point.display().to_string();
     prefs.read_only = read_only;
-    if let Err(error) = save(config_path, &prefs) {
-        return Err(error);
+    match save(config_path, &prefs) {
+        Err(error) => return Err(error),
+        Ok(_) => {}
     }
     let access = if read_only { ", read-only" } else { "" };
     console::line(&format!(
@@ -251,8 +258,9 @@ fn save(config_path: &Path, prefs: &Prefs) -> Result<Config> {
         Err(error) => return Err(error),
         Ok(config) => config,
     };
-    if let Err(error) = install::write_atomic(updated.as_bytes(), 0o644, config_path) {
-        return Err(error);
+    match install::write_atomic(updated.as_bytes(), 0o644, config_path) {
+        Err(error) => return Err(error),
+        Ok(()) => {}
     }
     return Ok(config);
 }
@@ -268,10 +276,11 @@ fn size_text(bytes: u64) -> String {
         return "0".to_owned();
     }
     for (size, unit) in [(1_000_000_000, "G"), (1_000_000, "M")] {
-        if bytes.is_multiple_of(size)
-            && let Some(count) = bytes.checked_div(size)
-        {
-            return format!("{count}{unit}");
+        if bytes.is_multiple_of(size) {
+            match bytes.checked_div(size) {
+                None => {}
+                Some(count) => return format!("{count}{unit}"),
+            }
         }
     }
     return bytes.to_string();

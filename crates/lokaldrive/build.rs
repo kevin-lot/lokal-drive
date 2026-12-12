@@ -44,11 +44,14 @@ fn directives() -> Vec<String> {
         .filter(|output| return output.status.success())
         .and_then(|output| return String::from_utf8(output.stdout).ok());
     // Without git (an archive of the sources): 0.0.0.
-    if let Some(version) = described {
-        lines.push(format!(
-            "cargo::rustc-env=LOKALDRIVE_BUILD={}",
-            version.trim()
-        ));
+    match described {
+        None => {}
+        Some(version) => {
+            lines.push(format!(
+                "cargo::rustc-env=LOKALDRIVE_BUILD={}",
+                version.trim()
+            ));
+        }
     }
     return lines;
 }
@@ -72,8 +75,9 @@ fn git(args: &[&str], root: &Path) -> Option<String> {
 fn main() -> io::Result<()> {
     let mut out = io::stdout().lock();
     for line in directives() {
-        if let Err(error) = writeln!(out, "{line}") {
-            return Err(error);
+        match writeln!(out, "{line}") {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
     }
     return Ok(());

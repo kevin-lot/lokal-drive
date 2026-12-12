@@ -62,6 +62,8 @@ separated_literal_suffix = "allow"
 shadow_reuse = "allow"
 # It refuses to divide a long function.
 single_call_fn = "allow"
+# It asks for `if let` (no-if-let).
+single_match = "allow"
 # It asks for `else` (no-else).
 single_match_else = "allow"
 # For the code without an operating system.

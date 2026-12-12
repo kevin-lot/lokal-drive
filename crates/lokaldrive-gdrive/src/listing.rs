@@ -93,16 +93,19 @@ fn first_windows(end: SystemTime, parallel: usize) -> VecDeque<Window> {
     let mut from = UNIX_EPOCH;
     let mut windows = VecDeque::new();
     for index in 1..slices {
-        if let Some(edge) = slice
+        match slice
             .checked_mul(index)
             .and_then(|start| return UNIX_EPOCH.checked_add(start))
         {
-            windows.push_back(Window {
-                from,
-                page_token: None,
-                to: edge,
-            });
-            from = edge;
+            None => {}
+            Some(edge) => {
+                windows.push_back(Window {
+                    from,
+                    page_token: None,
+                    to: edge,
+                });
+                from = edge;
+            }
         }
     }
     // The last one ends exactly at `end`, whatever the rounding.

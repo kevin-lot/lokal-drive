@@ -141,8 +141,11 @@ impl StatusPage {
             let daemon = daemon.clone();
             let toasts = toasts.clone();
             glib::spawn_future_local(async move {
-                if let Err(error) = daemon.confirm_deletions(count).await {
-                    toast::show(&error, &toasts);
+                match daemon.confirm_deletions(count).await {
+                    Err(error) => {
+                        toast::show(&error, &toasts);
+                    }
+                    Ok(()) => {}
                 }
             });
         });
@@ -152,8 +155,11 @@ impl StatusPage {
 
     /// Puts the "Needs attention" group on top, or removes it.
     fn show_attention(&self, attention: &Attention) {
-        if let Some(old) = self.attention.take() {
-            self.page.remove(&old);
+        match self.attention.take() {
+            None => {}
+            Some(old) => {
+                self.page.remove(&old);
+            }
         }
         if attention.count() == 0 {
             return;
@@ -161,8 +167,11 @@ impl StatusPage {
         let group = adw::PreferencesGroup::builder()
             .title(tr("Needs attention", "À regarder"))
             .build();
-        if let Some(count) = attention.deletions_paused {
-            group.add(&self.deletions_row(count));
+        match attention.deletions_paused {
+            None => {}
+            Some(count) => {
+                group.add(&self.deletions_row(count));
+            }
         }
         for copy in &attention.conflicts {
             group.add(&problem_row(

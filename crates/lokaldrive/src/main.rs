@@ -27,7 +27,7 @@ use lokaldrive_gdrive::files::{DriveClient, DriveFile};
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::{task, time};
-use zbus::fdo;
+use zbus::{DBusError as _, fdo};
 
 use crate::cli::Command;
 
@@ -213,15 +213,20 @@ async fn daemon_client() -> Result<DriveClient> {
 
 /// The daemon's message for a D-Bus error, without the error name.
 fn daemon_error(error: zbus::Error) -> anyhow::Error {
-    if let zbus::Error::FDO(cause) = &error
-        && let fdo::Error::Failed(detail) | fdo::Error::InvalidArgs(detail) = &**cause
-    {
-        return anyhow::anyhow!(detail.clone());
+    let detail = match &error {
+        zbus::Error::FDO(cause)
+            if matches!(**cause, fdo::Error::Failed(_) | fdo::Error::InvalidArgs(_)) =>
+        {
+            cause.description().map(ToOwned::to_owned)
+        }
+        zbus::Error::MethodError(_, detail, _) => detail.clone(),
+        // The other errors of zbus.
+        zbus::Error::FDO(_) | _ => None,
+    };
+    match detail {
+        None => return error.into(),
+        Some(detail) => return anyhow::anyhow!(detail),
     }
-    if let zbus::Error::MethodError(_, Some(detail), _) = &error {
-        return anyhow::anyhow!(detail.clone());
-    }
-    return error.into();
 }
 
 async fn daemon_status(daemon: &dbus::Daemon) -> Result<dbus::Status> {
@@ -242,16 +247,22 @@ fn display_name(entry: &DriveFile) -> String {
 }
 
 async fn doctor() -> Result<()> {
-    if let Err(error) = console::text("FUSE mount ... ") {
-        tracing::debug!("cannot write to the terminal: {error}");
+    match console::text("FUSE mount ... ") {
+        Err(error) => {
+            tracing::debug!("cannot write to the terminal: {error}");
+        }
+        Ok(()) => {}
     }
     let checked = match task::spawn_blocking(mount_check::check).await {
         Err(error) => return Err(error.into()),
         Ok(checked) => checked,
     };
-    if let Err(error) = checked {
-        console::line("FAILED");
-        bail!("{error}")
+    match checked {
+        Err(error) => {
+            console::line("FAILED");
+            bail!("{error}")
+        }
+        Ok(()) => {}
     }
     console::line("ok");
     return Ok(());
@@ -464,8 +475,9 @@ async fn login(client_id: Option<String>, client_secret: Option<String>) -> Resu
         Err(error) => return Err(error.into()),
         Ok(saved) => saved,
     };
-    if let Err(error) = saved {
-        return Err(error.into());
+    match saved {
+        Err(error) => return Err(error.into()),
+        Ok(()) => {}
     }
     console::line(&format!(
         "Connected as {email}. Credentials stored in the {location}."
@@ -493,18 +505,22 @@ async fn logout() -> Result<()> {
         Err(error) => return Err(error.into()),
         Ok(endpoints) => endpoints,
     };
-    if let Err(error) = auth::revoke(&endpoints, &http, &creds.refresh_token).await {
-        console::error(&format!(
-            "warning: could not revoke the token at Google ({error}); \
+    match auth::revoke(&endpoints, &http, &creds.refresh_token).await {
+        Err(error) => {
+            console::error(&format!(
+                "warning: could not revoke the token at Google ({error}); \
              forgetting it locally anyway"
-        ));
+            ));
+        }
+        Ok(()) => {}
     }
     let deleted = match task::spawn_blocking(move || return store.delete()).await {
         Err(error) => return Err(error.into()),
         Ok(deleted) => deleted,
     };
-    if let Err(error) = deleted {
-        return Err(error.into());
+    match deleted {
+        Err(error) => return Err(error.into()),
+        Ok(()) => {}
     }
     console::line("Logged out.");
     return Ok(());
@@ -634,22 +650,31 @@ fn print_status(status: &dbus::Status) {
         human_size(status.evictable_bytes),
         human_size(status.cache_max_bytes)
     ));
-    if let Some(used) = status.quota_used {
-        let limit = status
-            .quota_limit
-            .map_or_else(|| return "unlimited".to_owned(), human_size);
-        console::line(&format!(
-            "Drive space  {} used of {limit}",
-            human_size(used)
-        ));
+    match status.quota_used {
+        None => {}
+        Some(used) => {
+            let limit = status
+                .quota_limit
+                .map_or_else(|| return "unlimited".to_owned(), human_size);
+            console::line(&format!(
+                "Drive space  {} used of {limit}",
+                human_size(used)
+            ));
+        }
     }
-    if let Some(changes) = local_changes(status) {
-        console::line(&format!("Local changes {changes}"));
+    match local_changes(status) {
+        None => {}
+        Some(changes) => {
+            console::line(&format!("Local changes {changes}"));
+        }
     }
-    if let Some(count) = status.deletions_paused {
-        console::line(&format!(
-            "PAUSED       {count} deletions wait for confirmation: `lokaldrive resume --confirm`"
-        ));
+    match status.deletions_paused {
+        None => {}
+        Some(count) => {
+            console::line(&format!(
+                "PAUSED       {count} deletions wait for confirmation: `lokaldrive resume --confirm`"
+            ));
+        }
     }
     print_problems(status);
 }
@@ -703,12 +728,14 @@ fn prompt_client(
 }
 
 fn prompt_line(prompt: &str) -> Result<String> {
-    if let Err(error) = console::text(prompt) {
-        return Err(error.into());
+    match console::text(prompt) {
+        Err(error) => return Err(error.into()),
+        Ok(()) => {}
     }
     let mut line = String::new();
-    if let Err(error) = io::stdin().read_line(&mut line) {
-        return Err(error.into());
+    match io::stdin().read_line(&mut line) {
+        Err(error) => return Err(error.into()),
+        Ok(_) => {}
     }
     return Ok(line);
 }
@@ -731,12 +758,13 @@ async fn resume() -> Result<()> {
         }
         Some(count) => count,
     };
-    if let Err(error) = daemon
+    match daemon
         .confirm_deletions(u64::try_from(count).unwrap_or(u64::MAX))
         .await
         .map_err(daemon_error)
     {
-        return Err(error);
+        Err(error) => return Err(error),
+        Ok(()) => {}
     }
     console::line(&format!(
         "{count} pending deletions will be sent to the Drive trash."
@@ -788,8 +816,9 @@ async fn set_pin(paths: &[PathBuf], state: &str) -> Result<()> {
         Err(error) => return Err(error),
         Ok(items) => items,
     };
-    if let Err(error) = daemon.set_pin(&items, state).await.map_err(daemon_error) {
-        return Err(error);
+    match daemon.set_pin(&items, state).await.map_err(daemon_error) {
+        Err(error) => return Err(error),
+        Ok(()) => {}
     }
     let verb = match state {
         "online-only" => "Freed",
@@ -818,8 +847,9 @@ fn setup(mount_point: &Path, read_only: bool) -> Result<()> {
 /// Starts the service, then opens the folder with `open`.
 fn start(open: bool) -> Result<()> {
     // `Type=notify`: returns once the folder is mounted.
-    if let Err(error) = install::systemctl(&["start", install::UNIT_NAME]) {
-        return Err(error);
+    match install::systemctl(&["start", install::UNIT_NAME]) {
+        Err(error) => return Err(error),
+        Ok(()) => {}
     }
     if !open {
         return Ok(());
@@ -836,12 +866,13 @@ fn start(open: bool) -> Result<()> {
         Err(error) => return Err(error),
         Ok(mount_point) => mount_point,
     };
-    if let Err(error) = process::Command::new("xdg-open")
+    match process::Command::new("xdg-open")
         .arg(mount_point)
         .spawn()
         .context("cannot open the folder")
     {
-        return Err(error);
+        Err(error) => return Err(error),
+        Ok(_) => {}
     }
     return Ok(());
 }

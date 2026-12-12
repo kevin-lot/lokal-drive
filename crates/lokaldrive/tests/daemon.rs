@@ -26,11 +26,17 @@ mod tests {
 
     impl Drop for Process {
         fn drop(&mut self) {
-            if let Err(error) = self.0.kill() {
-                report(&format!("cannot stop a process: {error}"));
+            match self.0.kill() {
+                Err(error) => {
+                    report(&format!("cannot stop a process: {error}"));
+                }
+                Ok(()) => {}
             }
-            if let Err(error) = self.0.wait() {
-                report(&format!("cannot wait for a process: {error}"));
+            match self.0.wait() {
+                Err(error) => {
+                    report(&format!("cannot wait for a process: {error}"));
+                }
+                Ok(_) => {}
             }
         }
     }
@@ -45,8 +51,11 @@ mod tests {
                     .args(["-u", "-z"])
                     .arg(&self.0)
                     .status();
-                if let Err(error) = detached {
-                    report(&format!("cannot run fusermount3: {error}"));
+                match detached {
+                    Err(error) => {
+                        report(&format!("cannot run fusermount3: {error}"));
+                    }
+                    Ok(_) => {}
                 }
             }
         }
@@ -293,8 +302,11 @@ mod tests {
             signal("TERM", &daemon);
             let stopping = Instant::now();
             let exit = loop {
-                if let Some(exit) = daemon.0.try_wait().unwrap() {
-                    break exit;
+                match daemon.0.try_wait().unwrap() {
+                    None => {}
+                    Some(exit) => {
+                        break exit;
+                    }
                 }
                 assert!(
                     stopping.elapsed() < Duration::from_secs(30),
@@ -311,8 +323,11 @@ mod tests {
     fn wait_for(daemon: &mut Process, done: impl Fn() -> bool, what: &str) {
         let start = Instant::now();
         while !done() {
-            if let Some(status) = daemon.0.try_wait().unwrap() {
-                panic!("the daemon exited ({status}) before {what}");
+            match daemon.0.try_wait().unwrap() {
+                None => {}
+                Some(status) => {
+                    panic!("the daemon exited ({status}) before {what}");
+                }
             }
             assert!(
                 start.elapsed() < Duration::from_secs(30),

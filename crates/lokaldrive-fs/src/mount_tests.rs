@@ -182,8 +182,11 @@ impl Mounted {
 
 impl Drop for Mounted {
     fn drop(&mut self) {
-        if let Some(session) = self.session.take() {
-            session.umount_and_join().unwrap();
+        match self.session.take() {
+            None => {}
+            Some(session) => {
+                session.umount_and_join().unwrap();
+            }
         }
     }
 }
@@ -846,8 +849,11 @@ fn name_events(count: usize, inotify: &Inotify) -> Vec<(&'static str, String)> {
             ]
             .into_iter()
             .find(|(flag, _)| return event.mask.contains(*flag));
-            if let (Some((_, kind)), Some(name)) = (kind, event.name) {
-                seen.push((kind, name.to_string_lossy().into_owned()));
+            match (kind, event.name) {
+                (None, _) | (_, None) => {}
+                (Some((_, kind)), Some(name)) => {
+                    seen.push((kind, name.to_string_lossy().into_owned()));
+                }
             }
         }
         if seen.len() >= count {
