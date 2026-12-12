@@ -75,6 +75,20 @@ fn a_bad_item_does_not_stop_the_other_changes() {
 }
 
 #[test]
+fn a_failed_upgrade_starts_again_from_the_old_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.db");
+    write_version_3(&path);
+    let rename = |sql: &str| Connection::open(&path).unwrap().execute_batch(sql).unwrap();
+    // The step to 4 fails without this table, after the step to 5 added its column.
+    rename("ALTER TABLE tombstones RENAME TO hidden");
+    assert!(Store::open(&path).is_err());
+    rename("ALTER TABLE hidden RENAME TO tombstones");
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.tombstones().unwrap().len(), 1);
+}
+
+#[test]
 fn a_folder_moved_into_its_own_subfolder_makes_no_loop() {
     // Drive lists each item once, at its last change: A (in B) comes, then B (at the top).
     // A loop in the tree would make the recursive queries run for ever, under the store lock.
@@ -1149,35 +1163,7 @@ fn state_survives_reopening_and_rejects_another_account() {
 fn states_of_older_versions_send_the_desktop_trash_to_the_drive_trash() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.db");
-    {
-        let mut store = Store::open(&path).unwrap();
-        store
-            .load_initial("t0", vec![file("apk", "app.apk", ROOT_ID, 1)], ROOT_ID)
-            .unwrap();
-        let trash = store
-            .create_local(NodeKind::Directory, ".Trash-1000", ROOT_INODE)
-            .unwrap();
-        let files = store
-            .create_local(NodeKind::Directory, "files", trash.inode)
-            .unwrap();
-        let apk = store.get_by_file_id("apk").unwrap().unwrap();
-        // What version 3 recorded: the folders inside the trash, and the moved file, waiting
-        // to be sent to Drive.
-        store
-            .conn
-            .execute_batch(&format!(
-                "UPDATE nodes SET ignored = 0 WHERE inode = {files};
-                 UPDATE nodes SET parent_inode = {files}, parent_file_id = '{files_id}',
-                     dirty_meta = 1 WHERE inode = {apk};
-                 DROP INDEX nodes_trashed_from;
-                 ALTER TABLE nodes DROP COLUMN trashed_from;
-                 PRAGMA user_version = 3;",
-                files = files.inode,
-                files_id = files.file_id,
-                apk = apk.inode,
-            ))
-            .unwrap();
-    }
+    write_version_3(&path);
     let store = Store::open(&path).unwrap();
     let tombstones = store.tombstones().unwrap();
     assert_eq!(tombstones.len(), 1);
@@ -1261,4 +1247,35 @@ fn trashed_and_restored_folders_recover_their_pin() {
         &mut store,
     );
     assert!(node("deep", &store).pinned);
+}
+
+/// A state of version 3, with a Drive file in the desktop trash.
+fn write_version_3(path: &Path) {
+    let mut store = Store::open(path).unwrap();
+    store
+        .load_initial("t0", vec![file("apk", "app.apk", ROOT_ID, 1)], ROOT_ID)
+        .unwrap();
+    let trash = store
+        .create_local(NodeKind::Directory, ".Trash-1000", ROOT_INODE)
+        .unwrap();
+    let files = store
+        .create_local(NodeKind::Directory, "files", trash.inode)
+        .unwrap();
+    let apk = store.get_by_file_id("apk").unwrap().unwrap();
+    // What version 3 recorded: the folders inside the trash, and the moved file, waiting
+    // to be sent to Drive.
+    store
+        .conn
+        .execute_batch(&format!(
+            "UPDATE nodes SET ignored = 0 WHERE inode = {files};
+             UPDATE nodes SET parent_inode = {files}, parent_file_id = '{files_id}',
+                 dirty_meta = 1 WHERE inode = {apk};
+             DROP INDEX nodes_trashed_from;
+             ALTER TABLE nodes DROP COLUMN trashed_from;
+             PRAGMA user_version = 3;",
+            files = files.inode,
+            files_id = files.file_id,
+            apk = apk.inode,
+        ))
+        .unwrap();
 }

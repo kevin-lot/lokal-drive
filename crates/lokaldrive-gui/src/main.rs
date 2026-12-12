@@ -8,6 +8,7 @@ mod prefs;
 mod setup;
 mod sidebar;
 mod status;
+mod toast;
 mod trash;
 mod tree;
 
@@ -190,7 +191,7 @@ fn error_page(message: &str) -> adw::StatusPage {
             "Cannot reach the session bus",
             "Bus de session injoignable",
         ))
-        .description(message)
+        .description(glib::markup_escape_text(message).as_str())
         .build();
 }
 

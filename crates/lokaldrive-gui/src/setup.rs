@@ -14,6 +14,7 @@ use crate::availability::tr;
 use crate::console::log;
 use crate::lokaldrive_program;
 use crate::prefs::{choose_folder, folder_rows};
+use crate::toast;
 
 const CLIENT_SUFFIX: &str = ".apps.googleusercontent.com";
 const CONSOLE_URL: &str = "https://console.cloud.google.com/apis/credentials";
@@ -261,7 +262,7 @@ async fn folder_page(
             args.push("--read-only");
         }
         match lokaldrive(&args, &[]).await {
-            Err(error) => toasts.add_toast(adw::Toast::new(&error)),
+            Err(error) => toast::show(&error, toasts),
             Ok(_) => break,
         }
     }

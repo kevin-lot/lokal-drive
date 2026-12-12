@@ -427,7 +427,11 @@ impl<R: RemoteDrive> LokalFs<R> {
         if let Err(error) = self.settle_before_trash(newparent, &src) {
             return Err(error);
         }
-        let dst = self.child(OsStr::new(newname), newparent).ok();
+        let dst = match self.child(OsStr::new(newname), newparent) {
+            Err(Errno::ENOENT) => None,
+            Err(error) => return Err(error),
+            Ok(dst) => Some(dst),
+        };
         match dst {
             None => {
                 if let Err(error) = locked(&self.shared.store, |store| {
@@ -1390,6 +1394,8 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         if let Some(OpenFile::Writable(copy)) = handle.as_deref() {
             self.local_changed(copy.inode);
         }
+        // Before the reply: the next operation on the file must not find it open.
+        drop(handle);
         reply.ok();
     }
 

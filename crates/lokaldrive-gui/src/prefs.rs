@@ -13,6 +13,7 @@ use gtk::glib;
 use crate::availability::tr;
 use crate::daemon::{Daemon, Prefs};
 use crate::spawn_detached;
+use crate::toast;
 
 const GB: f64 = 1e9;
 /// Choices for checking Drive for changes, in seconds.
@@ -41,7 +42,7 @@ impl PrefsPage {
     pub(crate) async fn load(&self) {
         match self.daemon.settings().await {
             Err(error) => {
-                self.toasts.add_toast(adw::Toast::new(&error));
+                toast::show(&error, &self.toasts);
             }
             Ok(prefs) => {
                 self.fill(&prefs);
@@ -191,16 +192,16 @@ impl PrefsPage {
         self.apply.set_sensitive(false);
         match self.daemon.set_settings(&prefs).await {
             Err(error) => {
-                self.toasts.add_toast(adw::Toast::new(&error));
+                toast::show(&error, &self.toasts);
                 self.update_apply();
             }
             Ok(restart) => {
                 self.loaded.replace(Some(prefs));
                 self.restart.set_revealed(restart);
-                self.toasts.add_toast(adw::Toast::new(tr(
-                    "Preferences saved",
-                    "Préférences enregistrées",
-                )));
+                toast::show(
+                    tr("Preferences saved", "Préférences enregistrées"),
+                    &self.toasts,
+                );
             }
         }
     }

@@ -10,6 +10,7 @@ use gtk::glib;
 
 use crate::availability::{either, french, tr};
 use crate::daemon::{Attention, Daemon, Status};
+use crate::toast;
 
 /// "2 min ago" changes with time only: the daemon sends a status when something changes.
 const CLOCK_SECS: u32 = 30;
@@ -141,7 +142,7 @@ impl StatusPage {
             let toasts = toasts.clone();
             glib::spawn_future_local(async move {
                 if let Err(error) = daemon.confirm_deletions(count).await {
-                    toasts.add_toast(adw::Toast::new(&error));
+                    toast::show(&error, &toasts);
                 }
             });
         });

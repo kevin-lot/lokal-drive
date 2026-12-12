@@ -9,6 +9,7 @@ use gtk::glib;
 
 use crate::availability::{either, tr};
 use crate::daemon::{Daemon, TrashItem};
+use crate::toast;
 
 pub(crate) struct TrashPage {
     daemon: Daemon,
@@ -25,7 +26,7 @@ impl TrashPage {
     pub(crate) async fn load(self: &Rc<Self>) {
         match self.daemon.trash().await {
             Err(error) => {
-                self.toasts.add_toast(adw::Toast::new(&error));
+                toast::show(&error, &self.toasts);
             }
             Ok(items) => {
                 self.show(&items);
@@ -103,7 +104,7 @@ impl TrashPage {
             return;
         }
         if let Err(error) = self.daemon.delete_forever(vec![item.id.clone()]).await {
-            self.toasts.add_toast(adw::Toast::new(&error));
+            toast::show(&error, &self.toasts);
         }
         self.load().await;
     }
@@ -126,23 +127,26 @@ impl TrashPage {
             return;
         }
         if let Err(error) = self.daemon.empty_trash().await {
-            self.toasts.add_toast(adw::Toast::new(&error));
+            toast::show(&error, &self.toasts);
         }
         self.load().await;
     }
 
     async fn restore(self: &Rc<Self>, item: &TrashItem) {
         match self.daemon.restore(vec![item.id.clone()]).await {
-            Err(error) => self.toasts.add_toast(adw::Toast::new(&error)),
-            Ok(()) => self.toasts.add_toast(adw::Toast::new(&format!(
-                "{} « {} » {}",
-                tr("Restored:", "Restauré :"),
-                item.name,
-                tr(
-                    "comes back in the Drive folder shortly",
-                    "revient dans le dossier Drive sous peu"
-                )
-            ))),
+            Err(error) => toast::show(&error, &self.toasts),
+            Ok(()) => toast::show(
+                &format!(
+                    "{} « {} » {}",
+                    tr("Restored:", "Restauré :"),
+                    item.name,
+                    tr(
+                        "comes back in the Drive folder shortly",
+                        "revient dans le dossier Drive sous peu"
+                    )
+                ),
+                &self.toasts,
+            ),
         }
         self.load().await;
     }

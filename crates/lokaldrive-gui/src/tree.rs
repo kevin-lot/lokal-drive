@@ -14,6 +14,7 @@ use gtk::{gio, glib, pango};
 
 use crate::availability::{Availability, tr};
 use crate::daemon::{Daemon, Event};
+use crate::toast;
 
 const ATTRIBUTES: &str = "standard::name,standard::display-name,standard::symbolic-icon,\
                           standard::type,standard::size,standard::is-hidden";
@@ -225,7 +226,7 @@ impl Row {
                 let target = path.to_string_lossy().into_owned();
                 // When it works, the daemon signals the new states, also of the children.
                 if let Err(error) = daemon.set_kept(kept, vec![target]).await {
-                    toasts.add_toast(adw::Toast::new(&error));
+                    toast::show(&error, &toasts);
                     rows.request(Wanted::Paths(HashSet::from([path])));
                 }
             }

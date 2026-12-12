@@ -340,10 +340,11 @@ impl<R: RemoteDrive> Downloads<R> {
             Ok(key) => key,
         };
         let mut inflight = self.inflight();
-        if let Some(file) = match self.cached_file(node) {
+        let cached = match self.cached_file(node) {
             Err(error) => return Err(error),
-            Ok(value) => value,
-        } {
+            Ok(cached) => cached,
+        };
+        if let Some(file) = cached {
             return Ok(Content::Local(file));
         }
         // Made local after the caller read `node` (`discard`): no download.

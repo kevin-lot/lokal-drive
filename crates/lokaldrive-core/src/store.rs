@@ -1621,7 +1621,7 @@ impl Store {
         }
         // The steps of the schema run before a reader of the journal exists: they write directly.
         let journal = Journal::default();
-        if let Err(error) = upgrade_schema(&Db::new(&conn, &journal)) {
+        if let Err(error) = upgrade_schema(&conn, &journal) {
             return Err(error);
         }
         return Ok(Self { conn, journal });
@@ -2882,25 +2882,14 @@ fn trash_copies(db: &Db<'_>, top: Inode) -> Result<Vec<(Inode, bool)>> {
 /// The step to the schema 4. The items inside ignored folders (the desktop trash, `.Trash-1000`)
 /// waited to be sent to Drive: they now stay local, and those on Drive go to the Drive trash.
 fn trash_ignored_folders(db: &Db<'_>) -> Result<()> {
-    let tx = match db.unchecked_transaction() {
-        Err(error) => return Err(error.into()),
-        Ok(tx) => tx,
-    };
-    let in_tx = Db::new(&tx, db.journal);
-    let inodes = match inside_ignored_folders(&tx) {
+    let inodes = match inside_ignored_folders(db) {
         Err(error) => return Err(error),
         Ok(inodes) => inodes,
     };
     for inode in inodes {
-        if let Err(error) = leave_drive(&in_tx, inode) {
+        if let Err(error) = leave_drive(db, inode) {
             return Err(error);
         }
-    }
-    if let Err(error) = tx.execute_batch("PRAGMA user_version = 4;") {
-        return Err(error.into());
-    }
-    if let Err(error) = tx.commit() {
-        return Err(error.into());
     }
     return Ok(());
 }
@@ -3002,34 +2991,41 @@ fn update_known(
     return Ok(old.inode);
 }
 
-/// Brings the tables from the version of the file to [`SCHEMA_VERSION`], one step at a time.
-fn upgrade_schema(db: &Db<'_>) -> Result<()> {
-    let version: i64 = match db.pragma_query_value(None, "user_version", |row| return row.get(0)) {
+/// Brings the tables from the version of the file to [`SCHEMA_VERSION`]. One transaction holds all
+/// the steps: a crash leaves the old version, and the next start does them again.
+fn upgrade_schema(conn: &Connection, journal: &Journal) -> Result<()> {
+    let version: i64 = match conn.pragma_query_value(None, "user_version", |row| return row.get(0))
+    {
         Err(error) => return Err(error.into()),
         Ok(version) => version,
     };
     if version > SCHEMA_VERSION {
         return Err(StateError::NewerSchema(version));
     }
+    if version == SCHEMA_VERSION {
+        return Ok(());
+    }
+    let tx = match conn.unchecked_transaction() {
+        Err(error) => return Err(error.into()),
+        Ok(tx) => tx,
+    };
     // The step to 4 moves items to the desktop trash, and needs the column of the step to 5.
     for (target, step) in [(1, SCHEMA_1), (2, SCHEMA_2), (3, SCHEMA_3), (5, SCHEMA_5)] {
         if version < target
-            && let Err(error) = db.execute_batch(step)
+            && let Err(error) = tx.execute_batch(step)
         {
             return Err(error.into());
         }
     }
     if version < 4
-        && let Err(error) = trash_ignored_folders(db)
+        && let Err(error) = trash_ignored_folders(&Db::new(&tx, journal))
     {
         return Err(error);
     }
-    if version < 5
-        && let Err(error) = db.execute_batch("PRAGMA user_version = 5;")
-    {
+    if let Err(error) = tx.pragma_update(None, "user_version", SCHEMA_VERSION) {
         return Err(error.into());
     }
-    return Ok(());
+    return tx.commit().map_err(Into::into);
 }
 
 /// Inserts or updates an item, assigning or keeping its local name.
