@@ -1,28 +1,28 @@
-[package]
-name = "lokaldrive-core"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-rust-version.workspace = true
-
-[lints]
-workspace = true
-
-[features]
-# Exposes an in-memory `FakeDrive` for tests of dependent crates.
-testing = []
-
 [dependencies]
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
+futures-util = { default-features = false, features = ["std"], version = "0.3" }
 jiff = "1"
 md-5 = "0.11"
 # fallible_uint: u64 values (inodes, sizes) as before 0.38; above i64::MAX, an error.
-rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
+rusqlite = { features = ["bundled", "fallible_uint"], version = "0.44" }
 thiserror = "2"
-tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+tokio = { features = ["macros", "rt", "sync", "time"], version = "1" }
 tracing = "0.1"
 
 [dev-dependencies]
 proptest = "1"
 tempfile = "3"
-tokio = { version = "1", features = ["rt-multi-thread", "test-util"] }
+tokio = { features = ["rt-multi-thread", "test-util"], version = "1" }
+
+[features]
+# Exposes an in-memory `FakeDrive` for tests of dependent crates.
+testing = []
+
+[lints]
+workspace = true
+
+[package]
+edition.workspace = true
+license.workspace = true
+name = "lokaldrive-core"
+rust-version.workspace = true
+version.workspace = true

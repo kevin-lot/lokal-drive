@@ -1,26 +1,26 @@
-[package]
-name = "lokaldrive-fs"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-rust-version.workspace = true
-
-[lints]
-workspace = true
-
 [dependencies]
 fuser = "0.19"
 lokaldrive-core = { path = "../lokaldrive-core" }
-nix = { version = "0.31", features = ["fs", "process"] }
-rustix = { version = "1", features = ["fs"] }
+nix = { features = ["fs", "process"], version = "0.31" }
+rustix = { features = ["fs"], version = "1" }
 tempfile = "3"
 thiserror = "2"
-tokio = { version = "1", features = ["rt"] }
+tokio = { features = ["rt"], version = "1" }
 tracing = "0.1"
 
 [dev-dependencies]
 fuser = "0.19"
-lokaldrive-core = { path = "../lokaldrive-core", features = ["testing"] }
-nix = { version = "0.31", features = ["inotify"] }
-tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+lokaldrive-core = { features = ["testing"], path = "../lokaldrive-core" }
+nix = { features = ["inotify"], version = "0.31" }
+tokio = { features = ["rt-multi-thread", "time"], version = "1" }
 xattr = "1"
+
+[lints]
+workspace = true
+
+[package]
+edition.workspace = true
+license.workspace = true
+name = "lokaldrive-fs"
+rust-version.workspace = true
+version.workspace = true
