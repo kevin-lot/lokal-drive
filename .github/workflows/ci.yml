@@ -50,8 +50,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Installs the tools of mise.toml, and keeps them in its cache.
+      # Only the tools of the task: rust gives the cargo of `cargo audit`.
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          install_args: cargo-audit osv-scanner rust
       # The RustSec database, a git clone: each run gets the last copy and fetches only the new
       # advisories. The key changes at each run, so that the new copy is saved.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -59,7 +61,10 @@ jobs:
           key: advisory-db-${{ github.run_id }}
           path: ~/.cargo/advisory-db
           restore-keys: advisory-db-
-      - name: Audit
+      - env:
+          # Without it, `mise run` installs all the other tools of mise.toml.
+          MISE_TASK_RUN_AUTO_INSTALL: false
+        name: Audit
         run: mise run audit
     timeout-minutes: 10
 
@@ -74,7 +79,7 @@ jobs:
   # with the Rust of mise.toml; nothing to ship.
   check:
     container: ${{ matrix.image }}
-    name: ${{ matrix.distro }}
+    name: check (${{ matrix.distro }})
     runs-on: ubuntu-latest
     steps:
       - name: System packages
@@ -240,9 +245,9 @@ jobs:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         name: Every job passed
         run: |
-          echo "Results: $RESULTS"
-          for result in $RESULTS; do
-            if [[ $result != success ]]; then
+          echo "Results: ${RESULTS}"
+          for result in ${RESULTS}; do
+            if [[ "${result}" != success ]]; then
               exit 1
             fi
           done

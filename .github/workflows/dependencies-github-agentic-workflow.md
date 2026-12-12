@@ -1,9 +1,7 @@
 ---
-# Updates the tools of mise.toml and the Rust dependencies each Monday with Claude (Sonnet, low
-# effort): the compatible versions, then the major versions one at a time, then the security
-# fixes. One pull request (branch deps/github-agentic-workflow). The agent can only read: a
-# separate job writes the pull request, after a check for threats.
-# Compile with `gh aw compile dependencies-github-agentic-workflow`.
+# The agent can only read, because it runs the code of new crates: a separate job writes the pull
+# request, after a check for threats. Compile with
+# `gh aw compile dependencies-github-agentic-workflow`.
 checkout:
   # The branch of the open pull request, to add commits to it.
   fetch: ["*"]
@@ -14,6 +12,8 @@ engine:
   id: claude
   model: claude-sonnet-5-5
 env:
+  # A long check stays in the foreground: the agent waits for its result.
+  CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
   # mise installs the tools from mise.lock: the URLs and the checksums are in it.
   MISE_LOCKED: "1"
   # mise reads the versions from the GitHub API: the firewall blocks the cache of mise
@@ -27,11 +27,12 @@ network:
     # The OSV advisories (mise run audit).
     - api.osv.dev
     - defaults
-    # The RustSec advisories (mise run audit) and the downloads of the mise tools.
+    # The RustSec advisories (mise run audit), the downloads of the mise tools, and the tasks of
+    # Hardening (mise run check).
     - github
     - rust
 on:
-  # Each Monday at 09:51 UTC: gh aw spreads the time between repositories.
+  # Each Monday: gh aw spreads the time between repositories.
   schedule: weekly on monday
   workflow_dispatch:
 permissions:
@@ -65,6 +66,7 @@ safe-outputs:
     target: "*"
     title: false
 steps:
+  # The GTK libraries that lokaldrive-gui needs to build.
   - name: System packages
     run: |
       sudo apt-get --quiet=2 update
@@ -72,7 +74,7 @@ steps:
   - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
   # The coding rules, in a file that the agent reads.
   - name: Coding rules
-    run: mise run prompt apply-guidelines --output /tmp/gh-aw/agent/apply-guidelines.md
+    run: mise run hardening:prompt apply-guidelines --save-prompt /tmp/gh-aw/agent/apply-guidelines.md
 timeout-minutes: 60
 tools:
   # Claude Code's syntax; gh-aw adds the git commands that a pull request needs.
@@ -86,6 +88,8 @@ tools:
     - "mise run check"
     - "mise run hardening:check-code"
   edit:
+  # The time limit of a command, in seconds. The default is 60: too short for the check.
+  timeout: 1800
 ---
 
 # Update the Rust dependencies
@@ -139,4 +143,5 @@ its parts one at a time.
    - Else, create a pull request from the branch `deps/github-agentic-workflow`, with the text
      as its body.
 
-Never change the files under .github/, mise-tasks/ or packaging/.
+Never change the files under .github/, mise-tasks/ or packaging/ (the scripts that build and sign
+the packages).
