@@ -39,7 +39,7 @@ pub enum DriveError {
     #[error("credential store error: {0}")]
     Credentials(String),
     /// Without the query of its URL (`From<reqwest::Error>`).
-    #[error("HTTP request failed: {0}")]
+    #[error("HTTP request failed: {}", http_text(.0))]
     Http(reqwest::Error),
     #[error("I/O error: {0}")]
     Io(#[from] io::Error),
@@ -176,6 +176,19 @@ fn client_with(read_timeout: Duration, version: &str) -> Result<reqwest::Client>
         .map_err(Into::into);
 }
 
+/// The text of `error`, then each of its causes: the text of reqwest alone does not say if the
+/// name, the connection or the certificate failed.
+fn http_text(error: &reqwest::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    return text;
+}
+
 /// Why a redirect to `next` is refused: `https` to `http` sends the content in clear text.
 /// More than 10 redirects is refused too, as in the default policy of reqwest.
 fn redirect_refusal(next: &url::Url, previous: &[url::Url]) -> Option<&'static str> {
@@ -264,6 +277,29 @@ mod tests {
         let shown = DriveError::from(error).to_string();
         assert!(!shown.contains("SECRET"), "{shown}");
         assert!(shown.contains("/upload/drive/v3/files/x"), "{shown}");
+    }
+
+    #[tokio::test]
+    async fn http_errors_show_their_cause() {
+        // Nothing listens on port 1 of localhost.
+        let client = http_client("test").unwrap();
+        let refused = client.get("http://127.0.0.1:1/").send().await.unwrap_err();
+        let shown = DriveError::from(refused).to_string();
+        assert!(
+            shown.ends_with(": Connection refused (os error 111)"),
+            "{shown}"
+        );
+        // The answer starts, then no data comes.
+        let cut = client_with(Duration::from_millis(500), "test")
+            .unwrap()
+            .get(slow_server(1, Duration::from_secs(5)).await)
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await;
+        let late = DriveError::from(cut.unwrap_err()).to_string();
+        assert!(late.ends_with(": operation timed out"), "{late}");
     }
 
     /// A local server that sends `chunks` bytes, one every `gap`, after the headers.
