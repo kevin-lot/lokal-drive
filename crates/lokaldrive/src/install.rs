@@ -750,13 +750,7 @@ mod tests {
     #[test]
     fn packages_ship_the_doc_folder() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let files = [
-            "DOC.md",
-            "development.md",
-            "google-cloud-setup.md",
-            "manual.md",
-            "security-audit.md",
-        ];
+        let files = ["DOC.md", "google-cloud-setup.md", "manual.md"];
         // Each file of doc/, without git: the CI runs the tests in containers and from tarballs.
         let mut present: Vec<String> = fs::read_dir(root.join("doc"))
             .unwrap()
