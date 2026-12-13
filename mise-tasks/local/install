@@ -2,20 +2,25 @@
 #MISE description="Install the packages built last (dist) and restart the service"
 set -o errexit -o nounset -o pipefail
 
+# The full path: apt reads `dist/<file>` as a package and its release.
 # The package task empties dist of older packages of the same format.
-out=dist
+out=$(realpath dist)
 format=deb
+name='*.deb'
 install=(sudo apt-get install --yes)
 if [[ -x /usr/bin/dnf ]]; then
   format=rpm
+  # dist has the RPMs of each Fedora release: take those of this computer.
+  name="*.fc$(rpm --eval '%{fedora}').*.rpm"
   install=(sudo dnf install --assumeyes)
 fi
-mapfile -t packages < <(find "$out" -maxdepth 1 -name "*.$format" | sort)
+mapfile -t packages < <(find "$out" -maxdepth 1 -name "$name" | sort)
 if ((${#packages[@]} == 0)); then
-  echo "No package in $out: mise run local:package $format" >&2
+  echo "No $name in $out: mise run local:package $format" >&2
   exit 1
 fi
 "${install[@]}" "${packages[@]}"
 # Only when it runs: a stopped service stays stopped.
 systemctl --user try-restart lokaldrive
-lokaldrive --version
+# Not the lokaldrive of PATH: a build of Cargo can come first.
+/usr/bin/lokaldrive --version
