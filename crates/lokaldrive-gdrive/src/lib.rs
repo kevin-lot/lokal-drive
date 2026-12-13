@@ -12,7 +12,7 @@ mod resumable;
 #[cfg(test)]
 mod testing;
 
-use std::error::Error as _;
+use std::error::Error as StdError;
 use std::time::Duration;
 use std::{io, result};
 
@@ -159,6 +159,21 @@ pub fn http_client(version: &str) -> Result<reqwest::Client> {
     return client_with(Duration::from_secs(60), version);
 }
 
+/// The text of one cause of a failed request. `serde_json` quotes the value that it refuses, and an
+/// answer can hold a token or a file name: only the place is shown.
+fn cause_text(cause: &(dyn StdError + 'static)) -> String {
+    match cause.downcast_ref::<serde_json::Error>() {
+        None => return cause.to_string(),
+        Some(json) => {
+            return format!(
+                "unexpected JSON at line {} column {}",
+                json.line(),
+                json.column()
+            );
+        }
+    }
+}
+
 /// `read_timeout` limits each wait for data, not the whole request: a large download or
 /// upload lasts as long as data comes, and a silent server fails.
 fn client_with(read_timeout: Duration, version: &str) -> Result<reqwest::Client> {
@@ -183,7 +198,7 @@ fn http_text(error: &reqwest::Error) -> String {
     let mut source = error.source();
     while let Some(cause) = source {
         text.push_str(": ");
-        text.push_str(&cause.to_string());
+        text.push_str(&cause_text(cause));
         source = cause.source();
     }
     return text;
@@ -210,8 +225,11 @@ mod tests {
 
     use tokio::net::TcpListener;
     use tokio::time;
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
+    use crate::auth::TokenResponse;
 
     #[tokio::test]
     async fn a_long_transfer_lasts_while_data_comes() {
@@ -265,6 +283,23 @@ mod tests {
         assert_eq!(
             redirect_refusal(&url("https://www.googleapis.com/y"), &ten),
             Some("too many redirects")
+        );
+    }
+
+    #[tokio::test]
+    async fn http_errors_do_not_show_the_content_of_the_answer() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("\"SECRET\""))
+            .mount(&server)
+            .await;
+        let response = reqwest::get(server.uri()).await.unwrap();
+        let error = response.json::<TokenResponse>().await.unwrap_err();
+        let shown = DriveError::from(error).to_string();
+        assert!(!shown.contains("SECRET"), "{shown}");
+        assert!(
+            shown.ends_with(": unexpected JSON at line 1 column 8"),
+            "{shown}"
         );
     }
 
