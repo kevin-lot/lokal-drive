@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-#MISE description="Install the packages built last (packaging/out) and restart the service"
+#MISE description="Install the packages built last (dist) and restart the service"
 set -o errexit -o nounset -o pipefail
 
-# The package task empties packaging/out of older packages of the same format.
-out=packaging/out
+# The package task empties dist of older packages of the same format.
+out=dist
 format=deb
 install=(sudo apt-get install --yes)
 if [[ -x /usr/bin/dnf ]]; then
@@ -12,7 +12,7 @@ if [[ -x /usr/bin/dnf ]]; then
 fi
 mapfile -t packages < <(find "$out" -maxdepth 1 -name "*.$format" | sort)
 if ((${#packages[@]} == 0)); then
-  echo "No package in $out: mise run package $format" >&2
+  echo "No package in $out: mise run local:package $format" >&2
   exit 1
 fi
 "${install[@]}" "${packages[@]}"

@@ -1,9 +1,9 @@
 Name:           lokaldrive
-# Packages only: the tests are a step of their own (`mise run check`), and no debug packages.
+# Packages only: the tests are a step of their own (`mise run local:check`), and no debug packages.
 %global debug_package %{nil}
-# The version of Cargo.toml, given by `mise run package`.
+# The version of Cargo.toml, given by `mise run local:package`.
 Version:        %{lokaldrive_version}
-# 1 for a release; 1.<date>.<time>.git<commit> for a local build (mise run package), which
+# 1 for a release; 1.<date>.<time>.git<commit> for a local build (mise run local:package), which
 # sorts after the release it follows, so `dnf install` upgrades to it.
 Release:        %{?lokaldrive_release}%{!?lokaldrive_release:1}%{?dist}
 Summary:        On-demand Google Drive client: see everything, keep what you choose
@@ -11,7 +11,7 @@ License:        GPL-3.0-or-later
 Packager:       Lokal Drive <mail+lokaldrive@kevinlot.me>
 Source0:        %{name}-%{version}.tar.gz
 
-# Rust (cargo, rustc) comes from mise.toml, installed in the build image by `mise run package`.
+# Rust (cargo, rustc) comes from mise.toml, installed in the build image by `mise run local:package`.
 BuildRequires:  gcc
 BuildRequires:  gtk4-devel >= 4.14
 BuildRequires:  libadwaita-devel >= 1.5

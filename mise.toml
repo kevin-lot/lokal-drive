@@ -1,9 +1,9 @@
 # Tool versions for this project and the CI. Tasks: `mise tasks` (scripts in mise-tasks/).
 # No Python: the extension uses the Python of the file manager. The CI tests each distribution.
 [env]
-# The Fedora releases that get RPMs (`mise run package rpm`): the supported ones. Change it at
-# each Fedora release, with the matrices of .github/workflows/_package.yml and of test-install
-# in .github/workflows/ci.yml.
+# The Fedora releases that get RPMs (`mise run local:package rpm`): the supported ones. Change it at
+# each Fedora release, with the matrices of package and of test-install in
+# .github/workflows/ci.yml.
 FEDORA_RELEASES = "44 45"
 
 [settings]
@@ -18,15 +18,6 @@ includes = [
 ]
 
 [tools]
-# Lint of the GitHub workflows and of the shell scripts (mise run check).
-actionlint = "1.7.12"
-# The RustSec advisories of the crates in Cargo.lock (mise run audit).
+# The RustSec advisories of the crates in Cargo.lock (mise run local:audit).
 cargo-audit = "0.23.0"
-# The OSV advisories of the lockfiles (mise run audit).
-osv-scanner = "2.7.1"
 rust = { components = "clippy,rustfmt", profile = "minimal", version = "1.100.1" }
-shellcheck = "0.11.0"
-# Format of the shell scripts, with the options of .editorconfig (mise run check).
-shfmt = "3.15.0"
-# Security lint of the GitHub workflows (design/security-audit.md).
-zizmor = "1.33.1"

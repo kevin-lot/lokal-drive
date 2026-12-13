@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+#MISE description="Look for the RustSec advisories of the crates in Cargo.lock, after hardening:audit (OSV)"
+set -o errexit -o nounset -o pipefail
+
+# hardening:audit reads osv-scanner.toml, and cargo audit reads .cargo/audit.toml: the two files
+# must accept the same advisories.
+cargo_ids=$(sed 's/#.*//' .cargo/audit.toml \
+  | { grep --extended-regexp --only-matching '"[A-Z]+-[^"]+"' || true; } \
+  | tr --delete '"' | sort)
+osv_ids=$(sed --quiet 's/#.*//; /^ *id *=/p' osv-scanner.toml \
+  | { grep --extended-regexp --only-matching '"[^"]+"' || true; } | tr --delete '"' | sort)
+if [[ $cargo_ids != "$osv_ids" ]]; then
+  echo "The accepted advisories are not the same in .cargo/audit.toml and osv-scanner.toml" >&2
+  diff <(echo "$cargo_ids") <(echo "$osv_ids") >&2 || true
+  exit 1
+fi
+
+# cargo audit fails on a vulnerability. An unmaintained crate is only a warning: hardening:audit
+# fails on it.
+cargo audit

@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+#MISE description="Coding rules, format, lint and test everything, the extension too; the CI runs the same"
+set -o errexit -o nounset -o pipefail
+
+# The workflows and the shell scripts too, with those that run in the build containers.
+mise run hardening:check-code
+cargo fmt --all --check
+cargo clippy --all-targets --locked -- --deny warnings
+cargo test --locked --workspace
+# The Nautilus/Nemo extension, with a fake file manager and D-Bus (no other dependency).
+python3 -m unittest discover --start-directory crates/lokaldrive/integrations

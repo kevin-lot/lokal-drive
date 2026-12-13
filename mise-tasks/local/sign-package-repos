@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 #MISE description="Build the signed dnf and apt repositories from the packages built last (packaging/repo)"
 # Makes the website of the signed dnf and apt repositories, that the Release workflow publishes.
-# It uses only the packages in packaging/out.
+# It uses only the packages in dist.
 set -o errexit -o nounset -o pipefail
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 # shellcheck source=packaging/container/build-image.sh
 source packaging/container/build-image.sh
 
@@ -21,8 +21,8 @@ if [[ -z "${REPO_SIGNING_KEY:-}" && -z "${TEST_KEY:-}" ]]; then
   exit 1
 fi
 for format in deb rpm; do
-  if ! compgen -G "packaging/out/*.$format" >/dev/null; then
-    echo "No $format package in packaging/out: mise run package $format" >&2
+  if ! compgen -G "dist/*.$format" >/dev/null; then
+    echo "No $format package in dist: mise run local:package $format" >&2
     exit 1
   fi
 done
@@ -30,6 +30,6 @@ done
 image=$(build_image sign-package-repos BASE="$debian_image")
 # The key goes into the container through the environment, never on a command line.
 "$engine" run --env REF="$ref" --env REPO_SIGNING_KEY --env TEST_KEY --env URL="$url" --rm \
-  --volume "$PWD/packaging:/packaging:Z" "$image" \
+  --volume "$PWD/dist:/dist:Z" --volume "$PWD/packaging:/packaging:Z" "$image" \
   bash /packaging/container/sign-package-repos.sh
 find packaging/repo -maxdepth 2 -type f | sort

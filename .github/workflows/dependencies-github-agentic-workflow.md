@@ -24,11 +24,11 @@ network:
   allowed:
     # The releases of the mise tools (mise latest).
     - api.github.com
-    # The OSV advisories (mise run audit).
+    # The OSV advisories (mise run hardening:audit).
     - api.osv.dev
     - defaults
-    # The RustSec advisories (mise run audit), the downloads of the mise tools, and the tasks of
-    # Hardening (mise run check).
+    # The RustSec advisories (mise run local:audit), the downloads of the mise tools, and the tasks
+    # of Hardening (mise run local:check).
     - github
     - rust
 on:
@@ -84,9 +84,10 @@ tools:
     - "mise install"
     - "mise latest:*"
     - "mise lock --platform linux-x64"
-    - "mise run audit"
-    - "mise run check"
+    - "mise run hardening:audit"
     - "mise run hardening:check-code"
+    - "mise run local:audit"
+    - "mise run local:check"
   edit:
   # The time limit of a command, in seconds. The default is 60: too short for the check.
   timeout: 1800
@@ -108,32 +109,33 @@ its parts one at a time.
 
    Before you change code, read `/tmp/gh-aw/agent/apply-guidelines.md`, the coding rules, and
    follow them. The task `hardening:fix-code` does not run here: fix each finding of
-   `mise run check` yourself.
+   `mise run local:check` yourself.
 2. For each tool in the [tools] of mise.toml, run `mise latest <tool>`. If this version is newer
    than the version in mise.toml, change it there (for rust, also `rust-version` in Cargo.toml:
    major.minor only). Run `mise lock --platform linux-x64` (the checksums of mise.lock), then
-   `mise install`, then `mise run check` until it passes (new lints). Commit each tool, with
+   `mise install`, then `mise run local:check` until it passes (new lints). Commit each tool, with
    mise.toml and mise.lock, with the message "build(deps): <tool> <version>".
-3. Run `cargo update`. If Cargo.lock changes, run `mise run check`. When it passes, commit with
-   the message "build(deps): update the dependencies to their compatible versions".
+3. Run `cargo update`. If Cargo.lock changes, run `mise run local:check`. When it passes, commit
+   with the message "build(deps): update the dependencies to their compatible versions".
 4. Run `cargo update --dry-run --verbose`. Each line "Unchanged <crate> … (available: …)" whose
    crate is in a `crates/*/Cargo.toml` is a major update. Do them one at a time (crates of one
    family, like md-5 and sha2, together):
    - Change the version in the Cargo.toml.
    - Read the changes of the crate in its source under ~/.cargo/registry (CHANGELOG, renamed
      items) and fix the code.
-   - Run `mise run check` until it passes. Add a test when the behaviour can change.
+   - Run `mise run local:check` until it passes. Add a test when the behaviour can change.
    - Commit with the message "build(deps): <crate> <version>" and a body that tells what
      changed in the code.
    - If you cannot make the check pass, undo this dependency (git checkout) and go on with the
      next one.
-5. Run `mise run audit`. For each vulnerability that has a fixed version, update the crate
-   (`cargo update --package <crate> --precise <version>`, or its Cargo.toml), run
-   `mise run check` and commit with the message "fix(deps): <crate> <version> (<advisory ID>)".
-   If `mise run audit` says that osv-scanner did not filter an accepted advisory, look at it.
-   If it no longer applies, remove its ID from osv-scanner.toml and .cargo/audit.toml. Commit
-   with the message "fix(deps): remove the accepted advisories that no longer apply". Do not
-   add an accepted advisory. Do not change an `effectiveUntil` date.
+5. Run `mise run hardening:audit`, then `mise run local:audit`. For each vulnerability that has a
+   fixed version, update the crate (`cargo update --package <crate> --precise <version>`, or its
+   Cargo.toml), run `mise run local:check` and commit with the message
+   "fix(deps): <crate> <version> (<advisory ID>)".
+   If `mise run hardening:audit` says that an accepted advisory does not apply anymore, remove its
+   ID from osv-scanner.toml and .cargo/audit.toml. Commit with the message "fix(deps): remove the
+   accepted advisories that no longer apply". Do not add an accepted advisory. Do not change an
+   `effectiveUntil` date.
 6. If you made no commit, stop: propose nothing.
 7. Write a text that lists each update, each dependency that you had to leave out, with the
    reason, and each advisory that has no fix. If the `effectiveUntil` date of an accepted

@@ -1,4 +1,4 @@
-# The image that builds the deb packages (mise-tasks/package).
+# The image that builds the deb packages (mise-tasks/local/package).
 # BASE: the Debian image (build-image.sh). RUST: the Rust version of mise.toml.
 ARG BASE
 FROM $BASE

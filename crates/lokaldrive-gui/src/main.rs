@@ -33,7 +33,7 @@ const APP_ID: &str = "org.lokaldrive.LokalDrive";
 /// A status slower than this shows "not responding" while the call goes on.
 const STATUS_SLOW: Duration = Duration::from_secs(3);
 /// Shown under the sidebar's title: the version, from the last git tag (`LOKALDRIVE_BUILD`,
-/// from `mise run package` or `build.rs`).
+/// from `mise run local:package` or `build.rs`).
 const VERSION: &str = match option_env!("LOKALDRIVE_BUILD") {
     None => env!("CARGO_PKG_VERSION"),
     Some(build) => build,

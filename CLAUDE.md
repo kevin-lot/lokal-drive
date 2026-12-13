@@ -15,25 +15,27 @@ from tracked files.
 - The version of Lokal Drive is the highest release tag `v<major>.<minor>.<patch>` in the
   history. No file holds it: `Cargo.toml` shows `0.0.0`.
 - Write the mise tasks (`mise-tasks/`) in bash, like the other tasks. Not in Python.
-- Only `mise-tasks/version` calculates the version. The packages use it, and
+- Only `mise-tasks/local/version` calculates the version. The packages use it, and
   `crates/lokaldrive/build.rs` uses it for builds from source (`lokaldrive-gui` too).
-- After a change, run `mise run hardening:fix-code`, then `mise run check`.
-- When you change the FUSE layer or the mount, make sure that `mise run test-fuse` passes.
-- Run `mise run test-install` only in a container or in the CI.
-- `mise run audit` (RustSec, then OSV) is the `audit` job of the CI, apart from `check`. It
-  fails on:
+- After a change, run `mise run hardening:fix-code`, then `mise run local:check`.
+- When you change the FUSE layer or the mount, make sure that `mise run local:test-fuse` passes.
+- Run `mise run local:test-install` only in a container or in the CI.
+- `mise run hardening:audit` (OSV) and `mise run local:audit` (RustSec) are the `audit` job of the
+  CI, apart from `check`. They fail on:
   - a new advisory, also for an unmaintained crate;
   - an accepted advisory after its `effectiveUntil` date, or that no longer applies;
   - different IDs in `.cargo/audit.toml` and `osv-scanner.toml`.
 - Accept an advisory without a fix only in `.cargo/audit.toml` and `osv-scanner.toml`. Use the
   same ID in the two files. Give the reason and a review date (`effectiveUntil`).
-- Do not run `mise run install`: it needs sudo. The user runs it.
+- Do not run `mise run local:install`: it needs sudo. The user runs it.
 - Never show or commit these secrets: the Google login (`credentials.json`, the keyring
   entry), the OAuth client secret and the signing key (`REPO_SIGNING_KEY`). The repository and
   its CI logs are public.
 - The title of a pull request is a Conventional Commit that the user understands: the notes of
   the next GitHub release list these titles.
-- Make a tag, a push or a release only when the user asks for it.
+- Each merge to `main` publishes a release, and the CI creates its tag: never push a tag. `feat`
+  gives a minor version, a breaking change (`!`) a major version, the other types a patch.
+- Push or merge only when the user asks for it.
 - Keep the test hooks (`LOKALDRIVE_TEST_GOOGLE`, `LOKALDRIVE_TEST_CALL_TIMEOUT_MS`) in debug
   builds only.
 - In GitHub Actions, use the official `actions/*` actions. The only other actions are those of

@@ -4,21 +4,24 @@ How to check, build and release Lokal Drive.
 
 ## Tools
 
-[mise](https://mise.jdx.dev) installs the tools of `mise.toml` and runs the tasks of
-`mise-tasks/`. The CI runs the same tasks.
+[mise](https://mise.jdx.dev) installs the tools of `mise.toml` and runs the tasks: `local:` is for
+those of `mise-tasks/local/`, and `hardening:` for those of
+[Hardening](https://github.com/kevin-lot/hardening), which bring their own tools. The CI runs the
+same tasks.
 
 ```bash
-mise install            # Rust, actionlint, cargo-audit, osv-scanner, shellcheck, shfmt, zizmor
-mise run audit          # the RustSec and OSV advisories of the crates in Cargo.lock
-mise run check          # workflows, shell, format, coding rules, clippy, tests
-mise run install        # install the last packages, and restart the service if it runs (sudo)
-mise run package rpm    # or deb: the packages, built in a container (packaging/out)
-mise run test-fuse      # real FUSE mounts and the full daemon (needs fuse3, dbus)
-mise run test-install   # in a container: install the packages as root and examine them
+mise install                  # Rust and cargo-audit
+mise run hardening:audit      # the OSV advisories of the crates in Cargo.lock
+mise run local:audit          # their RustSec advisories
+mise run local:check          # workflows, shell, format, coding rules, clippy, tests
+mise run local:install        # install the last packages, and restart the service if it runs (sudo)
+mise run local:package rpm    # or deb: the packages, built in a container (dist)
+mise run local:test-fuse      # real FUSE mounts and the full daemon (needs fuse3, dbus)
+mise run local:test-install   # in a container: install the packages as root and examine them
 ```
 
-Before each commit, `mise run check` must pass. When you change the FUSE layer or the mount,
-`mise run test-fuse` must pass too.
+Before each commit, `mise run local:check` must pass. When you change the FUSE layer or the mount,
+`mise run local:test-fuse` must pass too.
 
 A build needs the development files of GTK 4.14 and libadwaita 1.5, or later.
 
@@ -32,11 +35,11 @@ The tasks are bash scripts. A long task has this layout, and a new task has the 
 4. `main "$@"`.
 
 The name of a variable that holds a path ends in `_path`. `shellcheck` and `shfmt` check the
-scripts in `mise run check`.
+scripts in `mise run local:check`.
 
 ## Packages
 
-`mise run package` builds the packages in a container. It needs podman or docker.
+`mise run local:package` builds the packages in a container. It needs podman or docker.
 
 | Package | Contents |
 | --- | --- |
@@ -59,13 +62,13 @@ downloads and the compiled crates. These variables change the build:
 | `FEDORA_RELEASES` | The Fedora releases that get RPMs. It comes from `mise.toml`. |
 | `PACKAGE_CACHE=dir` | Keeps the Cargo cache in `dir/deb` or `dir/rpm-<release>`, not in a volume. |
 
-`mise run test-install` makes sure that the installed program has the version of its package. A
+`mise run local:test-install` makes sure that the installed program has the version of its package. A
 change of the output of `lokaldrive --version` needs a change of `same_version` in this task.
 
 ## Version
 
 The version is the highest release tag `v<major>.<minor>.<patch>` in the history. Other tags,
-such as `vtest` or `v1.2`, do not count. No file contains the version. `mise run version`
+such as `vtest` or `v1.2`, do not count. No file contains the version. `mise run local:version`
 shows it, and only this task calculates it.
 
 - On the tag `v0.1.0`, a build has the version `0.1.0-1`.
@@ -78,14 +81,13 @@ shows it, and only this task calculates it.
 
 ## CI and release
 
-`ci.yml` checks each pull request and each commit of `main`. Only `_package.yml` builds the
-packages of the CI: a change of the package matrix goes there. `test-install` installs the packages
-from the repositories that the same run made.
+`ci.yml` checks each pull request. `test-install` installs the packages from the repositories that
+the same run made.
 
-The push of a tag `v*` starts `release.yml`. It checks the tag, runs the full CI on the tagged
-commit, creates the GitHub release, then publishes the dnf and apt repositories. The packages of a
-release do not use the Cargo cache. The decision [0005](decision/0005-release-in-the-ci.md) gives
-the reasons.
+Each commit of `main` is a release. `release.yml` creates its tag from the Conventional Commits, runs
+the full CI, creates the GitHub release, then publishes the dnf and apt repositories. The packages of
+a release do not use the Cargo cache. The decision [0007](decision/0007-release-for-each-commit.md)
+gives the reasons.
 
 GitHub writes the release notes from the titles of the pull requests. Thus each title is a
 Conventional Commit that the user can understand.

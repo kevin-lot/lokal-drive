@@ -1,4 +1,4 @@
-# The image of sign-package-repos.sh (mise-tasks/sign-package-repos). The signing key goes
+# The image of sign-package-repos.sh (mise-tasks/local/sign-package-repos). The signing key goes
 # into it: its base is pinned by digest. BASE: the Debian image (build-image.sh).
 ARG BASE
 FROM $BASE

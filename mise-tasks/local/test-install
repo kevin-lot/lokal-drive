@@ -4,15 +4,15 @@
 # It runs as root: only in a container or in the CI, never on a workstation.
 set -o errexit -o nounset -o pipefail
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 # Set in the CI: then the task runs outside a container too.
 ci=${CI:-}
 # `check` sets it to 1: all the checks run, then the task fails.
 failed=0
-# FROM_REPO=1: install from the repositories of `mise run sign-package-repos`, as
+# FROM_REPO=1: install from the repositories of `mise run local:sign-package-repos`, as
 # `dnf upgrade` does.
 from_repo=${FROM_REPO:-}
-out_path=packaging/out
+out_path=dist
 repo_path=$(realpath --canonicalize-missing packaging/repo)
 
 # Adds the repository files of packaging/repo (FROM_REPO=1), with local addresses.
@@ -88,7 +88,7 @@ install_packages() {
   fi
   mapfile -t packages < <(package_files "$format")
   if ((${#packages[@]} != 3)); then
-    echo "Expected 3 packages in $out_path, found ${#packages[@]}: mise run package $format" >&2
+    echo "Expected 3 packages in $out_path, found ${#packages[@]}: mise run local:package $format" >&2
     exit 1
   fi
   "${install[@]}" desktop-file-utils python3 systemd "${packages[@]}" >/dev/null
@@ -110,7 +110,7 @@ local_repository_file() {
     "$repo_path/$name"
 }
 
-# Prints the packages to install: the files of packaging/out, or their names (FROM_REPO=1).
+# Prints the packages to install: the files of dist, or their names (FROM_REPO=1).
 package_files() {
   local format=$1
   if [[ -n $from_repo ]]; then

@@ -1,5 +1,5 @@
 //! The whole daemon, as systemd runs it, against a fake Google (`LOKALDRIVE_TEST_GOOGLE`).
-//! It uses a private D-Bus session bus and a temporary home. `mise run test-fuse` runs it.
+//! It uses a private D-Bus session bus and a temporary home. `mise run local:test-fuse` runs it.
 
 // In a test module: clippy.toml then allows `expect()` and `unwrap()` in the helpers too.
 #[cfg(test)]

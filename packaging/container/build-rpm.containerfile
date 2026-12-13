@@ -1,4 +1,4 @@
-# The image that builds the RPMs of one Fedora release (mise-tasks/package).
+# The image that builds the RPMs of one Fedora release (mise-tasks/local/package).
 # BASE: the Fedora image (build-image.sh). RUST: the Rust version of mise.toml.
 ARG BASE
 FROM $BASE
