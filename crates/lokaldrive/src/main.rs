@@ -639,10 +639,10 @@ async fn run(command: Command) -> Result<()> {
         }
         Command::Logout => return logout().await,
         Command::Ls { long, path } => return ls(long, &path).await,
-        Command::Mount { mount_point } => match daemon_client().await {
-            Err(error) => return Err(error),
-            Ok(client) => return mount::run(client, mount_point).await,
-        },
+        Command::Mount { mount_point } => {
+            let client = daemon_client().await.or_error()?;
+            return mount::run(client, mount_point).await;
+        }
         Command::Open { file } => return install::open_link(&file),
         Command::Pin { paths } => return set_pin(&paths, "pinned").await,
         Command::Resume => return resume().await,
