@@ -608,13 +608,13 @@ proptest! {
                     let (id, _, _) = &items[slot(items.len(), target)];
                     let pin = [Pin::Inherit, Pin::Pinned, Pin::OnlineOnly][usize::from(pin)];
                     match store.get_by_file_id(id).unwrap() {
-None => {}
-Some(n) => {
-                        let visible = store.path_of(n.inode).unwrap().is_some();
-                        let result = store.set_pin(n.inode, pin);
-                        prop_assert_eq!(result.is_ok(), visible, "only visible items can be pinned");
+                        None => {}
+                        Some(n) => {
+                            let visible = store.path_of(n.inode).unwrap().is_some();
+                            let result = store.set_pin(n.inode, pin);
+                            prop_assert_eq!(result.is_ok(), visible, "only visible items can be pinned");
+                        }
                     }
-}
                     None
                 }
                 PinOp::Delete { target } => {
@@ -623,16 +623,16 @@ Some(n) => {
                 }
             };
             match change {
-None => {}
-Some(change) => {
-                store.apply_changes(&[change], &seq.to_string()).unwrap();
+                None => {}
+                Some(change) => {
+                    store.apply_changes(&[change], &seq.to_string()).unwrap();
+                }
             }
-}
             let ids: Vec<String> = (1..=seq).map(|i| format!("n{i}")).collect();
             match check_pins(&ids, &store) {
-Err(error) => return Err(error),
-Ok(()) => {}
-}
+                Err(error) => return Err(error),
+                Ok(()) => {}
+            }
         }
     }
 }
@@ -812,9 +812,9 @@ proptest! {
             };
             store.apply_changes(&[change], &seq.to_string()).unwrap();
             match check_invariants(&before, &model, &store, touched.as_deref()) {
-Err(error) => return Err(error),
-Ok(()) => {}
-}
+                Err(error) => return Err(error),
+                Ok(()) => {}
+            }
         }
 
         // Persistence: reopening yields exactly the same names.

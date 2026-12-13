@@ -606,9 +606,10 @@ impl Store {
             Ok(id) => id,
         };
         match db.write_nodes(
-            "INSERT INTO nodes (file_id, parent_file_id, parent_inode, name, local_name, base_name, \
-             kind, mime_type, size, modified_ns, created_ns, local_only, dirty_content, ignored, \
-             last_write) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?9, 1, ?10, ?11, ?12)",
+            "INSERT INTO nodes (file_id, parent_file_id, parent_inode, name, local_name, \
+             base_name, kind, mime_type, size, modified_ns, created_ns, local_only, dirty_content, \
+             ignored, last_write) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?9, 1, ?10, ?11, ?12)",
             params![
                 id,
                 parent_file_id,
@@ -624,9 +625,9 @@ impl Store {
                 now_ms(),
             ],
         ) {
-Err(error) => return Err(error),
-Ok(_) => {}
-}
+            Err(error) => return Err(error),
+            Ok(_) => {}
+        }
         let inode: Inode = tx.last_insert_rowid().cast_unsigned();
         match refresh_pinned(&db, inode) {
             Err(error) => return Err(error),
@@ -762,12 +763,18 @@ Ok(_) => {}
             Ok(tx) => tx,
         };
         let db = Db::new(&tx, &self.journal);
-        let found = match tx.query_row(
-                "SELECT file_id, last_write, name, parent_file_id, kind FROM nodes WHERE inode = ?1",
+        let found = match tx
+            .query_row(
+                "SELECT file_id, last_write, name, parent_file_id, kind FROM nodes \
+                 WHERE inode = ?1",
                 [inode],
                 |row| return row.try_into(),
             )
-            .optional() { Err(error) => return Err(error.into()), Ok(found) => found, };
+            .optional()
+        {
+            Err(error) => return Err(error.into()),
+            Ok(found) => found,
+        };
         let (old_id, last_write, name, parent_file_id, kind): (
             String,
             Option<i64>,
@@ -2117,20 +2124,23 @@ fn forget_subtree(db: &Db<'_>, outcome: &mut ApplyOutcome, top: Inode) -> Result
             outcome.invalidate(Invalidation::Inode(parent));
         }
     }
-    let subtree: Vec<(Inode, bool)> =
-        {
-            let mut stmt = match db.prepare_cached(&format!(
-            "{SUBTREE} SELECT n.inode, n.cached_key IS NOT NULL FROM nodes n JOIN sub USING (inode)"
-        )) { Err(error) => return Err(error.into()), Ok(stmt) => stmt, };
-            let rows = match stmt.query_map([top], |row| return row.try_into()) {
-                Err(error) => return Err(error.into()),
-                Ok(rows) => rows,
-            };
-            match rows.collect::<rusqlite::Result<_>>() {
-                Err(error) => return Err(error.into()),
-                Ok(value) => value,
-            }
+    let subtree: Vec<(Inode, bool)> = {
+        let mut stmt = match db.prepare_cached(&format!(
+            "{SUBTREE} SELECT n.inode, n.cached_key IS NOT NULL FROM nodes n \
+             JOIN sub USING (inode)"
+        )) {
+            Err(error) => return Err(error.into()),
+            Ok(stmt) => stmt,
         };
+        let rows = match stmt.query_map([top], |row| return row.try_into()) {
+            Err(error) => return Err(error.into()),
+            Ok(rows) => rows,
+        };
+        match rows.collect::<rusqlite::Result<_>>() {
+            Err(error) => return Err(error.into()),
+            Ok(value) => value,
+        }
+    };
     for (inode, cached) in subtree {
         if cached {
             outcome.dropped_blobs.push(inode);

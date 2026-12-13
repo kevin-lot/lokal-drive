@@ -233,9 +233,11 @@ impl RemoteItem {
 
 /// Identifies a content version: the md5 when Drive provides one, else the version.
 pub(crate) fn content_key(md5: Option<&str>, version: Option<i64>) -> Option<String> {
-    return md5
-        .map(str::to_owned)
-        .or_else(|| return version.map(|number| format!("v{number}")));
+    match md5 {
+        None => {}
+        Some(md5) => return Some(md5.to_owned()),
+    }
+    return version.map(|number| return format!("v{number}"));
 }
 
 /// Content of the link file exposing a Google Docs item.
@@ -260,5 +262,17 @@ pub fn google_doc_extension(mime_type: &str) -> &'static str {
         Some("map") => return ".gmap",
         Some("site") => return ".gsite",
         _ => return ".glink",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::content_key;
+
+    #[test]
+    fn content_key_prefers_the_md5() {
+        assert_eq!(content_key(Some("abc"), Some(7)).as_deref(), Some("abc"));
+        assert_eq!(content_key(None, Some(7)).as_deref(), Some("v7"));
+        assert_eq!(content_key(None, None), None);
     }
 }
