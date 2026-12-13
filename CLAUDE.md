@@ -45,9 +45,7 @@ from tracked files.
 
 ## Conventions
 
-- Keep clippy (pedantic) clean.
+- Keep clippy clean: all its groups are on (`Cargo.toml`), and the code has no exception.
 - Write the text of the window and of the notifications in English and in French
   (`tr(en, fr)`).
 - Put test code under `#[cfg(test)]`: a `mod tests`, or the full file `tests/daemon.rs`.
-- `FakeDrive` (tests) has an inherent `create_folder` and `RemoteDrive::create_folder`. A call
-  without `.await` uses the inherent function.

@@ -9,8 +9,9 @@ use gtk::glib;
 
 use crate::availability::{either, tr};
 use crate::daemon::{Daemon, TrashItem};
+use crate::toast;
 
-pub struct TrashPage {
+pub(crate) struct TrashPage {
     daemon: Daemon,
     /// Rebuilt at every load.
     group: RefCell<Option<adw::PreferencesGroup>>,
@@ -22,14 +23,18 @@ pub struct TrashPage {
 
 impl TrashPage {
     /// Reads the Drive trash again.
-    pub async fn load(self: &Rc<Self>) {
+    pub(crate) async fn load(self: &Rc<Self>) {
         match self.daemon.trash().await {
-            Err(e) => self.toasts.add_toast(adw::Toast::new(&e)),
-            Ok(items) => self.show(&items),
+            Err(error) => {
+                toast::show(&error, &self.toasts);
+            }
+            Ok(items) => {
+                self.show(&items);
+            }
         }
     }
 
-    pub fn new(
+    pub(crate) fn new(
         daemon: &Daemon,
         toasts: &adw::ToastOverlay,
         window: &adw::ApplicationWindow,
@@ -49,18 +54,18 @@ impl TrashPage {
         let root = gtk::Stack::new();
         root.add_named(&list, Some("list"));
         root.add_named(&empty, Some("empty"));
-        Rc::new(Self {
+        return Rc::new(Self {
             daemon: daemon.clone(),
             group: RefCell::default(),
             list,
             root,
             toasts: toasts.clone(),
             window: window.clone(),
-        })
+        });
     }
 
-    pub fn widget(&self) -> &gtk::Stack {
-        &self.root
+    pub(crate) const fn widget(&self) -> &gtk::Stack {
+        return &self.root;
     }
 
     /// Asks before an irreversible action; cancelling is the default.
@@ -73,7 +78,7 @@ impl TrashPage {
         dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
-        dialog.choose_future(Some(&self.window)).await == "delete"
+        return dialog.choose_future(Some(&self.window)).await == "delete";
     }
 
     async fn delete(self: &Rc<Self>, item: &TrashItem) {
@@ -98,8 +103,11 @@ impl TrashPage {
         {
             return;
         }
-        if let Err(e) = self.daemon.delete_forever(vec![item.id.clone()]).await {
-            self.toasts.add_toast(adw::Toast::new(&e));
+        match self.daemon.delete_forever(vec![item.id.clone()]).await {
+            Err(error) => {
+                toast::show(&error, &self.toasts);
+            }
+            Ok(()) => {}
         }
         self.load().await;
     }
@@ -121,24 +129,30 @@ impl TrashPage {
         {
             return;
         }
-        if let Err(e) = self.daemon.empty_trash().await {
-            self.toasts.add_toast(adw::Toast::new(&e));
+        match self.daemon.empty_trash().await {
+            Err(error) => {
+                toast::show(&error, &self.toasts);
+            }
+            Ok(()) => {}
         }
         self.load().await;
     }
 
     async fn restore(self: &Rc<Self>, item: &TrashItem) {
         match self.daemon.restore(vec![item.id.clone()]).await {
-            Err(e) => self.toasts.add_toast(adw::Toast::new(&e)),
-            Ok(()) => self.toasts.add_toast(adw::Toast::new(&format!(
-                "{} « {} » {}",
-                tr("Restored:", "Restauré :"),
-                item.name,
-                tr(
-                    "comes back in the Drive folder shortly",
-                    "revient dans le dossier Drive sous peu"
-                )
-            ))),
+            Err(error) => toast::show(&error, &self.toasts),
+            Ok(()) => toast::show(
+                &format!(
+                    "{} « {} » {}",
+                    tr("Restored:", "Restauré :"),
+                    item.name,
+                    tr(
+                        "comes back in the Drive folder shortly",
+                        "revient dans le dossier Drive sous peu"
+                    )
+                ),
+                &self.toasts,
+            ),
         }
         self.load().await;
     }
@@ -170,28 +184,31 @@ impl TrashPage {
             .valign(gtk::Align::Center)
             .css_classes(["flat"])
             .build();
-        let this = Rc::clone(self);
-        let target = item.clone();
+        let restore_page = Rc::clone(self);
+        let restore_item = item.clone();
         restore.connect_clicked(move |_| {
-            let this = Rc::clone(&this);
-            let target = target.clone();
+            let this = Rc::clone(&restore_page);
+            let target = restore_item.clone();
             glib::spawn_future_local(async move { this.restore(&target).await });
         });
-        let this = Rc::clone(self);
-        let target = item.clone();
+        let delete_page = Rc::clone(self);
+        let delete_item = item.clone();
         delete.connect_clicked(move |_| {
-            let this = Rc::clone(&this);
-            let target = target.clone();
+            let this = Rc::clone(&delete_page);
+            let target = delete_item.clone();
             glib::spawn_future_local(async move { this.delete(&target).await });
         });
         row.add_suffix(&restore);
         row.add_suffix(&delete);
-        row
+        return row;
     }
 
     fn show(self: &Rc<Self>, items: &[TrashItem]) {
-        if let Some(old) = self.group.take() {
-            self.list.remove(&old);
+        match self.group.take() {
+            None => {}
+            Some(old) => {
+                self.list.remove(&old);
+            }
         }
         if items.is_empty() {
             self.root.set_visible_child_name("empty");
@@ -231,24 +248,24 @@ fn details(item: &TrashItem) -> String {
     let size = item.size.map(glib::format_size);
     let what = either(
         item.folder,
-        size.map_or_else(String::new, |s| s.to_string()),
+        size.map_or_else(String::new, |size| return size.to_string()),
         tr("Folder", "Dossier").to_owned(),
     );
     let (label, time) = match (&item.trashed_time, &item.modified_time) {
-        (Some(t), _) => (tr("trashed on", "mis à la corbeille le"), Some(t)),
-        (None, t) => (tr("modified on", "modifié le"), t.as_ref()),
+        (Some(trashed), _) => (tr("trashed on", "mis à la corbeille le"), Some(trashed)),
+        (None, modified) => (tr("modified on", "modifié le"), modified.as_ref()),
     };
     let when = time
-        .and_then(|t| glib::DateTime::from_iso8601(t, None).ok())
-        .and_then(|t| t.to_local().ok())
-        .and_then(|t| t.format("%e %B %Y").ok())
-        .map(|t| format!("{label} {}", t.trim()));
-    [Some(what), when]
+        .and_then(|text| return glib::DateTime::from_iso8601(text, None).ok())
+        .and_then(|date| return date.to_local().ok())
+        .and_then(|date| return date.format("%e %B %Y").ok())
+        .map(|date| format!("{label} {}", date.trim()));
+    return [Some(what), when]
         .into_iter()
         .flatten()
-        .filter(|s| !s.is_empty())
+        .filter(|part| return !part.is_empty())
         .collect::<Vec<_>>()
-        .join(" · ")
+        .join(" · ");
 }
 
 #[cfg(test)]
@@ -270,7 +287,7 @@ mod tests {
     }
 
     fn item(folder: bool, size: Option<u64>, time: Option<&str>) -> TrashItem {
-        TrashItem {
+        return TrashItem {
             folder,
             id: "x".to_owned(),
             modified_time: None,
@@ -278,7 +295,7 @@ mod tests {
             owned: true,
             size,
             trashed_time: time.map(str::to_owned),
-        }
+        };
     }
 
     #[test]

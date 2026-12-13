@@ -1,19 +1,23 @@
 //! `lokaldrive install` and `uninstall`: the systemd user unit, the handler of Google Docs links,
 //! and the file manager extensions. All goes under the home of the user: no root access is needed.
 
-use std::fmt::Write as _;
+use std::ffi::OsStr;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::{env, fs};
 
 use anyhow::{Context as _, Result, bail};
 
+use crate::config;
+
 /// The window, installed next to `lokaldrive`.
-pub const GUI_PROGRAM: &str = "lokaldrive-gui";
+pub(crate) const GUI_PROGRAM: &str = "lokaldrive-gui";
 /// The guide to create a Google OAuth client, in the packages.
-pub const SETUP_GUIDE: &str = "/usr/share/doc/lokaldrive/doc/google-cloud-setup.md";
+pub(crate) const SETUP_GUIDE: &str = "/usr/share/doc/lokaldrive/doc/google-cloud-setup.md";
 /// Program path in the packages.
-pub const SYSTEM_BIN: &str = "/usr/bin/lokaldrive";
-pub const UNIT_NAME: &str = "lokaldrive.service";
+pub(crate) const SYSTEM_BIN: &str = "/usr/bin/lokaldrive";
+pub(crate) const UNIT_NAME: &str = "lokaldrive.service";
 const DESKTOP_FILE: &str = "lokaldrive-open.desktop";
 /// The extension's emblems, installed in the hicolor theme so every icon theme finds them.
 const EMBLEMS: [(&str, &str); 4] = [
@@ -78,7 +82,7 @@ const SYSTEM_UNIT: &str = "/usr/lib/systemd/user/lokaldrive.service";
 
 /// Where each installed file goes.
 #[derive(Debug, Clone)]
-pub struct Layout {
+pub(crate) struct Layout {
     pub applications: PathBuf,
     pub bin: PathBuf,
     /// `<data>/nautilus-python/extensions`, `<data>/nemo-python/extensions`…
@@ -91,38 +95,42 @@ pub struct Layout {
 
 impl Layout {
     /// Standard locations, honouring `XDG_CONFIG_HOME` and `XDG_DATA_HOME`.
-    pub fn from_env() -> Result<Self> {
-        let home = crate::config::home()?;
+    pub(crate) fn from_env() -> Result<Self> {
+        let home = match config::home() {
+            Err(error) => return Err(error),
+            Ok(home) => home,
+        };
         let xdg = |var: &str, fallback: &str| {
-            std::env::var_os(var)
-                .filter(|v| !v.is_empty())
-                .map_or_else(|| home.join(fallback), PathBuf::from)
+            return env::var_os(var)
+                .filter(|value| return !value.is_empty())
+                .map_or_else(|| return home.join(fallback), PathBuf::from);
         };
         let config = xdg("XDG_CONFIG_HOME", ".config");
         let data = xdg("XDG_DATA_HOME", ".local/share");
         let mime = data.join("mime");
-        Ok(Self {
+        return Ok(Self {
             applications: data.join("applications"),
             bin: home.join(".local/bin/lokaldrive"),
             data,
             gui: home.join(".local/bin").join(GUI_PROGRAM),
             mime,
             unit: config.join("systemd/user").join(UNIT_NAME),
-        })
+        });
     }
 
     fn emblem(&self, file: &str) -> PathBuf {
-        self.data.join("icons/hicolor/scalable/emblems").join(file)
+        return self.data.join("icons/hicolor/scalable/emblems").join(file);
     }
 
     fn extension(&self, host: &str) -> PathBuf {
-        self.data
+        return self
+            .data
             .join(format!("{host}-python/extensions"))
-            .join("lokaldrive.py")
+            .join("lokaldrive.py");
     }
 }
 
-pub struct Options {
+pub(crate) struct Options {
     /// Copy this binary to `layout.bin`, and `gui_source` to `layout.gui` (when they run
     /// from elsewhere).
     pub copy_binary: bool,
@@ -134,15 +142,18 @@ pub struct Options {
 
 impl Options {
     /// The window next to the running program.
-    pub fn gui_beside_this_program() -> Result<PathBuf> {
-        let exe = std::env::current_exe().context("cannot locate this program")?;
-        Ok(exe.with_file_name(GUI_PROGRAM))
+    pub(crate) fn gui_beside_this_program() -> Result<PathBuf> {
+        let exe = match env::current_exe().context("cannot locate this program") {
+            Err(error) => return Err(error),
+            Ok(exe) => exe,
+        };
+        return Ok(exe.with_file_name(GUI_PROGRAM));
     }
 }
 
 /// What `install` did, step by step.
 #[derive(Debug, Default)]
-pub struct Report {
+pub(crate) struct Report {
     pub done: Vec<String>,
     pub hints: Vec<String>,
 }
@@ -159,8 +170,8 @@ struct FileManager {
 
 /// Desktop entry that opens a link file in the browser.
 #[must_use]
-pub fn desktop_entry(bin: &Path) -> String {
-    format!(
+pub(crate) fn desktop_entry(bin: &Path) -> String {
+    return format!(
         "[Desktop Entry]\n\
          Type=Application\n\
          Name=Lokal Drive\n\
@@ -172,36 +183,26 @@ pub fn desktop_entry(bin: &Path) -> String {
          NoDisplay=true\n\
          Terminal=false\n",
         bin.display()
-    )
+    );
 }
 
-pub fn install(layout: &Layout, options: &Options) -> Result<Report> {
+pub(crate) fn install(layout: &Layout, options: &Options) -> Result<Report> {
     if packaged() {
         return install_packaged(layout, options);
     }
     let mut report = Report::default();
 
-    let current = std::env::current_exe().context("cannot locate this program")?;
+    let current = match env::current_exe().context("cannot locate this program") {
+        Err(error) => return Err(error),
+        Ok(current) => current,
+    };
     if options.copy_binary {
-        if !options.gui_source.is_file() {
-            bail!(
-                "{} is missing: build everything with `cargo build --release`",
-                options.gui_source.display()
-            );
-        }
-        for (source, target) in [
-            (current.as_path(), &layout.bin),
-            (options.gui_source.as_path(), &layout.gui),
-        ] {
-            if source != target {
-                write_atomic(&std::fs::read(source)?, 0o755, target)?;
-                report
-                    .done
-                    .push(format!("program copied to {}", target.display()));
-            }
+        match copy_programs(&current, &options.gui_source, layout, &mut report) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
     }
-    let bin_dir = layout.bin.parent().unwrap_or(Path::new("/"));
+    let bin_dir = layout.bin.parent().unwrap_or_else(|| return Path::new("/"));
     if !path_contains(bin_dir) {
         report.hints.push(format!(
             "{} is not in your PATH: add it to use the `lokaldrive` command",
@@ -209,82 +210,44 @@ pub fn install(layout: &Layout, options: &Options) -> Result<Report> {
         ));
     }
 
-    write_atomic(unit_file(&layout.bin).as_bytes(), 0o644, &layout.unit)?;
+    match write_atomic(unit_file(&layout.bin).as_bytes(), 0o644, &layout.unit) {
+        Err(error) => return Err(error),
+        Ok(()) => {}
+    }
     report
         .done
         .push(format!("systemd unit {}", layout.unit.display()));
 
-    write_atomic(
-        mime_package().as_bytes(),
-        0o644,
-        &layout.mime.join("packages/lokaldrive.xml"),
-    )?;
-    write_atomic(
-        desktop_entry(&layout.bin).as_bytes(),
-        0o644,
-        &layout.applications.join(DESKTOP_FILE),
-    )?;
-    write_atomic(
-        launcher_entry(&layout.gui).as_bytes(),
-        0o644,
-        &layout.applications.join(LAUNCHER_FILE),
-    )?;
-    remove_if_present(&layout.applications.join(OLD_LAUNCHER_FILE))?;
-    report
-        .done
-        .push("\"Lokal Drive\" in the applications menu (opens the window)".to_owned());
-    update_desktop_databases(layout);
-    run_optional(
-        &[
-            "default".as_ref(),
-            DESKTOP_FILE.as_ref(),
-            MIME_TYPE.as_ref(),
-        ],
-        "xdg-mime",
-    );
-    report
-        .done
-        .push("Google Docs links (.gdoc…) open in the browser".to_owned());
-
-    for (file, svg) in EMBLEMS {
-        write_atomic(svg.as_bytes(), 0o644, &layout.emblem(file))?;
+    match install_entries(layout, &mut report) {
+        Err(error) => return Err(error),
+        Ok(()) => {}
     }
-    for manager in FILE_MANAGERS {
-        if !command_exists(manager.program) {
-            continue;
-        }
-        write_atomic(
-            FILE_MANAGER_EXTENSION.as_bytes(),
-            0o644,
-            &layout.extension(manager.host),
-        )?;
-        report.done.push(format!(
-            "{} extension (emblems, menu and Availability column)",
-            manager.label
-        ));
-        if !manager.bindings.iter().any(|p| Path::new(p).exists()) {
-            report.hints.push(format!(
-                "the {} extension needs its Python bindings: {}",
-                manager.label, manager.install_hint
-            ));
-        }
+    match install_extensions(layout, &mut report) {
+        Err(error) => return Err(error),
+        Ok(()) => {}
     }
 
     if options.systemctl {
-        systemctl(&["daemon-reload"])?;
-        systemctl(&["enable", "--now", UNIT_NAME])?;
+        match systemctl(&["daemon-reload"]) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
+        }
+        match systemctl(&["enable", "--now", UNIT_NAME]) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
+        }
         report
             .done
             .push("service enabled and started (`systemctl --user status lokaldrive`)".to_owned());
     }
-    Ok(report)
+    return Ok(report);
 }
 
 /// Applications menu entry: opens the window, which starts the service if it is stopped
 /// (e.g. after an eject).
 #[must_use]
-pub fn launcher_entry(gui: &Path) -> String {
-    format!(
+pub(crate) fn launcher_entry(gui: &Path) -> String {
+    return format!(
         "[Desktop Entry]\n\
          Type=Application\n\
          Name=Lokal Drive\n\
@@ -298,17 +261,17 @@ pub fn launcher_entry(gui: &Path) -> String {
          Keywords=drive;google;sync;cloud;\n\
          Terminal=false\n",
         gui.display()
-    )
+    );
 }
 
 /// MIME type for Google Docs link files (`*.gdoc`…).
 #[must_use]
-pub fn mime_package() -> String {
-    let mut globs = String::new();
-    for ext in LINK_EXTENSIONS {
-        let _ = writeln!(globs, "    <glob pattern=\"*.{ext}\"/>");
-    }
-    format!(
+pub(crate) fn mime_package() -> String {
+    let globs: String = LINK_EXTENSIONS
+        .iter()
+        .flat_map(|extension| return ["    <glob pattern=\"*.", extension, "\"/>\n"])
+        .collect();
+    return format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <mime-info xmlns=\"http://www.freedesktop.org/standards/shared-mime-info\">\n\
          \x20 <mime-type type=\"{MIME_TYPE}\">\n\
@@ -318,40 +281,58 @@ pub fn mime_package() -> String {
          {globs}\
          \x20 </mime-type>\n\
          </mime-info>\n"
-    )
+    );
 }
 
 /// `lokaldrive open FILE`: opens a Google Docs link file in the browser.
-pub fn open_link(path: &Path) -> Result<()> {
+pub(crate) fn open_link(path: &Path) -> Result<()> {
     let text =
-        std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
-    let url =
-        link_url(&text).with_context(|| format!("{} is not a Lokal Drive link", path.display()))?;
-    Command::new("xdg-open")
+        match fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display())) {
+            Err(error) => return Err(error),
+            Ok(text) => text,
+        };
+    let url = match link_url(&text)
+        .with_context(|| format!("{} is not a Lokal Drive link", path.display()))
+    {
+        Err(error) => return Err(error),
+        Ok(url) => url,
+    };
+    match Command::new("xdg-open")
         .arg(&url)
         .spawn()
-        .context("cannot run xdg-open")?;
-    Ok(())
+        .context("cannot run xdg-open")
+    {
+        Err(error) => return Err(error),
+        Ok(_) => {}
+    }
+    return Ok(());
 }
 
-pub fn systemctl(args: &[&str]) -> Result<()> {
-    let status = Command::new("systemctl")
+pub(crate) fn systemctl(args: &[&str]) -> Result<()> {
+    let status = match Command::new("systemctl")
         .arg("--user")
         .args(args)
         .status()
-        .context("cannot run systemctl")?;
+        .context("cannot run systemctl")
+    {
+        Err(error) => return Err(error),
+        Ok(status) => status,
+    };
     if !status.success() {
         bail!("`systemctl --user {}` failed", args.join(" "));
     }
-    Ok(())
+    return Ok(());
 }
 
 /// Removes what `install` added. The configuration, local state and cache are kept.
-pub fn uninstall(layout: &Layout, options: &Options) -> Result<Report> {
+pub(crate) fn uninstall(layout: &Layout, options: &Options) -> Result<Report> {
     let mut report = Report::default();
     if packaged() {
         if options.systemctl {
-            systemctl(&["disable", "--now", UNIT_NAME])?;
+            match systemctl(&["disable", "--now", UNIT_NAME]) {
+                Err(error) => return Err(error),
+                Ok(()) => {}
+            }
         }
         report.done.push(
             "service stopped and disabled for this user; remove the package to uninstall"
@@ -361,10 +342,13 @@ pub fn uninstall(layout: &Layout, options: &Options) -> Result<Report> {
     }
     if options.systemctl && layout.unit.exists() {
         // Stopping unmounts; pending local changes stay in the local state.
-        systemctl(&["disable", "--now", UNIT_NAME])?;
+        match systemctl(&["disable", "--now", UNIT_NAME]) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
+        }
         report.done.push("service stopped and disabled".to_owned());
     }
-    let emblems = EMBLEMS.iter().map(|(file, _)| layout.emblem(file));
+    let emblems = EMBLEMS.iter().map(|(file, _)| return layout.emblem(file));
     for path in [
         layout.unit.clone(),
         layout.applications.join(DESKTOP_FILE),
@@ -377,12 +361,19 @@ pub fn uninstall(layout: &Layout, options: &Options) -> Result<Report> {
     .into_iter()
     .chain(emblems)
     {
-        if remove_if_present(&path)? {
+        let removed = match remove_if_present(&path) {
+            Err(error) => return Err(error),
+            Ok(removed) => removed,
+        };
+        if removed {
             report.done.push(format!("removed {}", path.display()));
         }
     }
     if options.systemctl {
-        systemctl(&["daemon-reload"])?;
+        match systemctl(&["daemon-reload"]) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
+        }
     }
     update_desktop_databases(layout);
     report.hints.push(
@@ -390,13 +381,13 @@ pub fn uninstall(layout: &Layout, options: &Options) -> Result<Report> {
          ~/.cache/lokaldrive (contents), and the programs themselves"
             .to_owned(),
     );
-    Ok(report)
+    return Ok(report);
 }
 
 /// The systemd user unit: one service replaces the mount, bisync and timer units of rclone.
 #[must_use]
-pub fn unit_file(bin: &Path) -> String {
-    format!(
+pub(crate) fn unit_file(bin: &Path) -> String {
+    return format!(
         "[Unit]\n\
          Description=Lokal Drive: Google Drive on demand\n\
          # Restarts after network or keyring hiccups, but not in a tight loop.\n\
@@ -416,24 +407,150 @@ pub fn unit_file(bin: &Path) -> String {
          [Install]\n\
          WantedBy=default.target\n",
         bin = bin.display()
-    )
+    );
 }
 
 /// Writes through a temporary file so a crash never leaves a half-written file.
 pub(crate) fn write_atomic(data: &[u8], mode: u32, path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
-    let dir = path.parent().context("no parent directory")?;
-    std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    let dir = match path.parent().context("no parent directory") {
+        Err(error) => return Err(error),
+        Ok(dir) => dir,
+    };
+    match fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display())) {
+        Err(error) => return Err(error),
+        Ok(()) => {}
+    }
     let tmp = path.with_extension("lokaldrive-tmp");
-    std::fs::write(&tmp, data).with_context(|| format!("cannot write {}", tmp.display()))?;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))?;
-    std::fs::rename(&tmp, path).with_context(|| format!("cannot write {}", path.display()))?;
-    Ok(())
+    match fs::write(&tmp, data).with_context(|| format!("cannot write {}", tmp.display())) {
+        Err(error) => return Err(error),
+        Ok(()) => {}
+    }
+    match fs::set_permissions(&tmp, fs::Permissions::from_mode(mode)) {
+        Err(error) => return Err(error.into()),
+        Ok(()) => {}
+    }
+    match fs::rename(&tmp, path).with_context(|| format!("cannot write {}", path.display())) {
+        Err(error) => return Err(error),
+        Ok(()) => {}
+    }
+    return Ok(());
 }
 
 fn command_exists(name: &str) -> bool {
-    std::env::var_os("PATH")
-        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
+    return env::var_os("PATH").is_some_and(|paths| {
+        return env::split_paths(&paths).any(|dir| return dir.join(name).is_file());
+    });
+}
+
+/// Copies the program and its window, when they run from elsewhere.
+fn copy_programs(
+    current: &Path,
+    gui_source: &Path,
+    layout: &Layout,
+    report: &mut Report,
+) -> Result<()> {
+    if !gui_source.is_file() {
+        bail!(
+            "{} is missing: build everything with `cargo build --release`",
+            gui_source.display()
+        );
+    }
+    for (source, target) in [(current, &layout.bin), (gui_source, &layout.gui)] {
+        if source == target {
+            continue;
+        }
+        let program = match fs::read(source) {
+            Err(error) => return Err(error.into()),
+            Ok(program) => program,
+        };
+        match write_atomic(&program, 0o755, target) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
+        }
+        report
+            .done
+            .push(format!("program copied to {}", target.display()));
+    }
+    return Ok(());
+}
+
+/// The applications menu, and the program that opens the Google Docs links.
+fn install_entries(layout: &Layout, report: &mut Report) -> Result<()> {
+    for (path, text) in [
+        (layout.mime.join("packages/lokaldrive.xml"), mime_package()),
+        (
+            layout.applications.join(DESKTOP_FILE),
+            desktop_entry(&layout.bin),
+        ),
+        (
+            layout.applications.join(LAUNCHER_FILE),
+            launcher_entry(&layout.gui),
+        ),
+    ] {
+        match write_atomic(text.as_bytes(), 0o644, &path) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
+        }
+    }
+    match remove_if_present(&layout.applications.join(OLD_LAUNCHER_FILE)) {
+        Err(error) => return Err(error),
+        Ok(_) => {}
+    }
+    report
+        .done
+        .push("\"Lokal Drive\" in the applications menu (opens the window)".to_owned());
+    update_desktop_databases(layout);
+    run_optional(
+        &[
+            "default".as_ref(),
+            DESKTOP_FILE.as_ref(),
+            MIME_TYPE.as_ref(),
+        ],
+        "xdg-mime",
+    );
+    report
+        .done
+        .push("Google Docs links (.gdoc…) open in the browser".to_owned());
+    return Ok(());
+}
+
+/// The emblems, and the extension of each file manager of this computer.
+fn install_extensions(layout: &Layout, report: &mut Report) -> Result<()> {
+    for (file, svg) in EMBLEMS {
+        match write_atomic(svg.as_bytes(), 0o644, &layout.emblem(file)) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
+        }
+    }
+    for manager in FILE_MANAGERS {
+        if !command_exists(manager.program) {
+            continue;
+        }
+        match write_atomic(
+            FILE_MANAGER_EXTENSION.as_bytes(),
+            0o644,
+            &layout.extension(manager.host),
+        ) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
+        }
+        report.done.push(format!(
+            "{} extension (emblems, menu and Availability column)",
+            manager.label
+        ));
+        if !manager
+            .bindings
+            .iter()
+            .any(|library| return Path::new(library).exists())
+        {
+            report.hints.push(format!(
+                "the {} extension needs its Python bindings: {}",
+                manager.label, manager.install_hint
+            ));
+        }
+    }
+    return Ok(());
 }
 
 /// Package installation: the files are system-wide, only the per-user service is left.
@@ -454,11 +571,14 @@ fn install_packaged(layout: &Layout, options: &Options) -> Result<Report> {
         );
         return Ok(report);
     }
-    systemctl(&["enable", "--now", UNIT_NAME])?;
+    match systemctl(&["enable", "--now", UNIT_NAME]) {
+        Err(error) => return Err(error),
+        Ok(()) => {}
+    }
     report
         .done
         .push("installed by a package: service enabled and started for this user".to_owned());
-    Ok(report)
+    return Ok(report);
 }
 
 /// The Drive URL inside a link file, only if it really points to Google.
@@ -467,38 +587,45 @@ fn link_url(text: &str) -> Option<String> {
     struct Link {
         url: String,
     }
-    let link: Link = serde_json::from_str(text).ok()?;
-    link.url
+    let link: Link = match serde_json::from_str(text).ok() {
+        None => return None,
+        Some(link) => link,
+    };
+    return link
+        .url
         .starts_with("https://drive.google.com/")
-        .then_some(link.url)
+        .then_some(link.url);
 }
 
 /// Whether this program comes from a package: files are then system-wide and only the
 /// per-user step (enabling the service) is left.
 fn packaged() -> bool {
-    Path::new(SYSTEM_UNIT).exists()
-        && std::env::current_exe().is_ok_and(|exe| exe == Path::new(SYSTEM_BIN))
+    return Path::new(SYSTEM_UNIT).exists()
+        && env::current_exe().is_ok_and(|exe| return exe == Path::new(SYSTEM_BIN));
 }
 
 fn path_contains(dir: &Path) -> bool {
-    std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|p| p == dir))
+    return env::var_os("PATH")
+        .is_some_and(|paths| return env::split_paths(&paths).any(|path| return path == dir));
 }
 
 /// Whether `path` was there.
 fn remove_if_present(path: &Path) -> Result<bool> {
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(true),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e).with_context(|| format!("cannot remove {}", path.display())),
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => {
+            return Err(error).with_context(|| format!("cannot remove {}", path.display()));
+        }
+        Ok(()) => return Ok(true),
     }
 }
 
 /// Runs a desktop integration helper if present; its absence or failure is not fatal.
-fn run_optional(args: &[&std::ffi::OsStr], program: &str) {
+fn run_optional(args: &[&OsStr], program: &str) {
     match Command::new(program).args(args).status() {
+        Err(error) => tracing::debug!("{program} not available: {error}"),
         Ok(status) if status.success() => {}
         Ok(status) => tracing::warn!("{program} failed ({status})"),
-        Err(e) => tracing::debug!("{program} not available: {e}"),
     }
 }
 
@@ -513,6 +640,10 @@ fn update_desktop_databases(layout: &Layout) {
 
 #[cfg(test)]
 mod tests {
+    use std::str;
+
+    use lokaldrive_core::api;
+
     use super::*;
 
     #[test]
@@ -533,9 +664,9 @@ mod tests {
         write_atomic(b"[Desktop Entry]", 0o644, &old_launcher).unwrap();
         let report = install(&layout, &options).unwrap();
         assert!(layout.bin.is_file() && layout.unit.is_file());
-        assert_eq!(std::fs::read(&layout.gui).unwrap(), b"window");
+        assert_eq!(fs::read(&layout.gui).unwrap(), b"window");
         assert!(layout.applications.join(DESKTOP_FILE).is_file());
-        let launcher = std::fs::read_to_string(layout.applications.join(LAUNCHER_FILE)).unwrap();
+        let launcher = fs::read_to_string(layout.applications.join(LAUNCHER_FILE)).unwrap();
         assert!(launcher.contains(&format!("Exec={}\n", layout.gui.display())));
         assert!(
             !old_launcher.exists(),
@@ -546,7 +677,7 @@ mod tests {
         assert!(kept.ends_with("share/icons/hicolor/scalable/emblems/emblem-lokaldrive-kept.svg"));
         assert!(kept.is_file(), "emblems are installed with the extension");
         assert_ne!(report.done, Vec::<String>::new());
-        let unit = std::fs::read_to_string(&layout.unit).unwrap();
+        let unit = fs::read_to_string(&layout.unit).unwrap();
         assert!(unit.contains(&format!("ExecStart={} mount", layout.bin.display())));
 
         uninstall(&layout, &options).unwrap();
@@ -558,20 +689,20 @@ mod tests {
     }
 
     fn layout(root: &Path) -> Layout {
-        Layout {
+        return Layout {
             applications: root.join("share/applications"),
             bin: root.join("bin/lokaldrive"),
             data: root.join("share"),
             gui: root.join("bin").join(GUI_PROGRAM),
             mime: root.join("share/mime"),
             unit: root.join("config/systemd/user").join(UNIT_NAME),
-        }
+        };
     }
 
     #[test]
     fn link_files_only_open_google_urls() {
-        let content = lokaldrive_core::remote::google_doc_content("abc");
-        let url = link_url(std::str::from_utf8(&content).unwrap()).unwrap();
+        let content = api::google_doc_content("abc");
+        let url = link_url(str::from_utf8(&content).unwrap()).unwrap();
         assert_eq!(url, "https://drive.google.com/open?id=abc");
         assert_eq!(link_url(r#"{"url": "https://evil.example/x"}"#), None);
         assert_eq!(link_url("not json"), None);
@@ -599,14 +730,14 @@ mod tests {
             "0.0.0",
             "a version in Cargo.toml"
         );
-        let spec = std::fs::read_to_string(root.join("packaging/rpm/lokaldrive.spec")).unwrap();
+        let spec = fs::read_to_string(root.join("packaging/rpm/lokaldrive.spec")).unwrap();
         assert!(
-            spec.lines().any(|l| l
+            spec.lines().any(|line| return line
                 .split_whitespace()
                 .eq(["Version:", "%{lokaldrive_version}"])),
             "the spec's Version does not come from the build"
         );
-        let deb = std::fs::read_to_string(root.join("crates/lokaldrive/Cargo.toml")).unwrap();
+        let deb = fs::read_to_string(root.join("crates/lokaldrive/Cargo.toml")).unwrap();
         assert_eq!(
             deb.matches("lokaldrive (= @VERSION@)").count(),
             2,
@@ -627,20 +758,23 @@ mod tests {
             "security-audit.md",
         ];
         // Each file of doc/, without git: the CI runs the tests in containers and from tarballs.
-        let mut present: Vec<String> = std::fs::read_dir(root.join("doc"))
+        let mut present: Vec<String> = fs::read_dir(root.join("doc"))
             .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .map(|entry| return entry.unwrap().file_name().into_string().unwrap())
             .collect();
         present.sort_unstable();
         assert_eq!(
             present, files,
             "a file of doc/ is not in the packages: add it to the lists, or remove it"
         );
-        let deb = std::fs::read_to_string(root.join("crates/lokaldrive/Cargo.toml")).unwrap();
-        let spec = std::fs::read_to_string(root.join("packaging/rpm/lokaldrive.spec")).unwrap();
-        let rpm_files = format!("  {}", files.map(|f| format!("doc/{f}")).join(" "));
+        let deb = fs::read_to_string(root.join("crates/lokaldrive/Cargo.toml")).unwrap();
+        let spec = fs::read_to_string(root.join("packaging/rpm/lokaldrive.spec")).unwrap();
+        let rpm_files = format!(
+            "  {}",
+            files.map(|file| return format!("doc/{file}")).join(" ")
+        );
         assert!(
-            spec.lines().any(|l| l == rpm_files),
+            spec.lines().any(|line| return line == rpm_files),
             "the RPM does not ship doc/"
         );
         for file in files {
@@ -655,8 +789,7 @@ mod tests {
             .strip_prefix("/usr/share/doc/lokaldrive/")
             .unwrap();
         assert!(root.join(guide).is_file(), "no {guide} in the sources");
-        let window =
-            std::fs::read_to_string(root.join("crates/lokaldrive-gui/src/setup.rs")).unwrap();
+        let window = fs::read_to_string(root.join("crates/lokaldrive-gui/src/setup.rs")).unwrap();
         assert!(
             window.contains(&format!("const GUIDE: &str = \"{SETUP_GUIDE}\";")),
             "the window points to another guide"
@@ -678,11 +811,11 @@ mod tests {
         ];
         for (name, content) in expected {
             let path = dir.join(name);
-            if std::env::var_os("UPDATE_PACKAGING").is_some() {
-                std::fs::create_dir_all(&dir).unwrap();
-                std::fs::write(&path, &content).unwrap();
+            if env::var_os("UPDATE_PACKAGING").is_some() {
+                fs::create_dir_all(&dir).unwrap();
+                fs::write(&path, &content).unwrap();
             }
-            let actual = std::fs::read_to_string(&path)
+            let actual = fs::read_to_string(&path)
                 .unwrap_or_else(|_| panic!("missing {}: run UPDATE_PACKAGING=1", path.display()));
             assert_eq!(
                 actual,
@@ -706,12 +839,12 @@ mod tests {
     #[test]
     fn the_site_links_the_docs_of_its_release() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let site = std::fs::read_to_string(root.join("packaging/github-pages/index.html")).unwrap();
+        let site = fs::read_to_string(root.join("packaging/github-pages/index.html")).unwrap();
         let prefix = "https://github.com/kevin-lot/lokal-drive/blob/";
         let links: Vec<&str> = site
             .split(prefix)
             .skip(1)
-            .map(|rest| rest.split('"').next().unwrap())
+            .map(|rest| return rest.split('"').next().unwrap())
             .collect();
         assert!(!links.is_empty(), "no link to the docs");
         for link in links {
@@ -741,14 +874,14 @@ mod tests {
     fn the_version_follows_tags_commits_and_changes() {
         let dir = tempfile::tempdir().unwrap();
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        std::fs::create_dir(dir.path().join("mise-tasks")).unwrap();
-        std::fs::copy(
+        fs::create_dir_all(dir.path().join("mise-tasks")).unwrap();
+        fs::copy(
             root.join("mise-tasks/version"),
             dir.path().join("mise-tasks/version"),
         )
         .unwrap();
         let git = |args: &[&str]| {
-            let status = std::process::Command::new("git")
+            let status = Command::new("git")
                 .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
                 .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
                 .args(args)
@@ -759,17 +892,17 @@ mod tests {
             assert!(status.success(), "git {args:?}");
         };
         let version = |ci: bool| {
-            let mut command = std::process::Command::new("bash");
+            let mut command = Command::new("bash");
             command.arg(dir.path().join("mise-tasks/version"));
             command.env_remove("CI");
             if ci {
                 command.env("CI", "true");
             }
             let output = command.output().unwrap();
-            output
+            return output
                 .status
                 .success()
-                .then(|| String::from_utf8(output.stdout).unwrap().trim().to_owned())
+                .then(|| return String::from_utf8(output.stdout).unwrap().trim().to_owned());
         };
         let commit = |message: &str| {
             git(&["add", "--all"]);
@@ -801,11 +934,11 @@ mod tests {
         git(&["tag", "v1.10.0"]);
         assert_eq!(version(true).unwrap(), "1.10.0-1");
 
-        std::fs::write(dir.path().join("new.txt"), "change").unwrap();
+        fs::write(dir.path().join("new.txt"), "change").unwrap();
         let dirty = version(false).unwrap();
         let (_, time) = dirty.split_once(".dirty.").unwrap();
         assert_eq!(time.len(), 12, "{dirty}: one number, YYYYMMDDhhmm");
-        assert!(time.starts_with("20") && time.bytes().all(|b| b.is_ascii_digit()));
+        assert!(time.starts_with("20") && time.bytes().all(|byte| return byte.is_ascii_digit()));
         assert_eq!(version(true), None, "the CI refuses uncommitted changes");
     }
 }

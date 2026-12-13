@@ -1,7 +1,8 @@
+use std::fs;
 use std::sync::{Arc, Mutex};
 
 use tokio::io::AsyncWriteExt as _;
-use tokio::net::TcpStream;
+use tokio::net::{TcpListener, TcpStream};
 use wiremock::matchers::{body_bytes, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -41,7 +42,7 @@ async fn a_changed_file_starts_a_new_session() {
             .unwrap_err()
             .transient
     );
-    std::fs::write(&source, b"short").unwrap();
+    fs::write(&source, b"short").unwrap();
     assert_eq!(upload(&drive, &server, &source).await.unwrap()["id"], "f");
 }
 
@@ -52,21 +53,26 @@ async fn a_dropped_connection_is_resumed_by_the_next_try() {
     let drive = client(&server).await;
     let (base, requests) = dropping_server().await;
     let url = base.join("upload/drive/v3/files").unwrap();
-    let first: Result<serde_json::Value, RemoteError> = drive
-        .resumable_upload("id", &metadata(), Method::POST, &source, url.clone())
-        .await;
+    let first: Result<serde_json::Value, RemoteError> = send(
+        &drive,
+        "id",
+        &metadata(),
+        Method::POST,
+        &source,
+        url.clone(),
+    )
+    .await;
     assert!(first.unwrap_err().transient);
-    assert!(!drive.connectivity.is_online());
-    let second: serde_json::Value = drive
-        .resumable_upload("id", &metadata(), Method::POST, &source, url)
+    assert!(!drive.network().is_online());
+    let second: serde_json::Value = send(&drive, "id", &metadata(), Method::POST, &source, url)
         .await
         .unwrap();
     assert_eq!(second["id"], "f");
-    assert!(drive.connectivity.is_online());
+    assert!(drive.network().is_online());
     let requests = requests.lock().unwrap();
     let ranges: Vec<&str> = requests
         .iter()
-        .map(|(head, _)| content_range(head))
+        .map(|(head, _)| return content_range(head))
         .collect();
     assert_eq!(
         ranges,
@@ -173,7 +179,7 @@ async fn a_refused_token_keeps_the_session() {
         .await
         .unwrap()
         .iter()
-        .filter(|request| request.url.path() == "/token")
+        .filter(|request| return request.url.path() == "/token")
         .count();
     assert_eq!(tokens, 2);
 }
@@ -197,7 +203,7 @@ async fn a_removed_file_forgets_its_session() {
             .transient
     );
     assert_eq!(open_sessions(&drive), 1);
-    std::fs::remove_file(&source).unwrap();
+    fs::remove_file(&source).unwrap();
     let error = upload(&drive, &server, &source).await.unwrap_err();
     assert!(error.transient, "{error}");
     assert_eq!(open_sessions(&drive), 0);
@@ -227,7 +233,7 @@ async fn a_shorter_file_is_not_a_loss_of_the_network() {
     let (_dir, source) = source_file();
     let drive = client(&server).await;
     // Reads the request until the client stops: wiremock fails on an incomplete body.
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let session = Url::parse(&format!(
         "http://{}/session",
         listener.local_addr().unwrap()
@@ -236,15 +242,16 @@ async fn a_shorter_file_is_not_a_loss_of_the_network() {
     tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
         let mut sink = Vec::new();
-        let _ = tokio::io::AsyncReadExt::read_to_end(&mut stream, &mut sink).await;
+        // An error is correct: the client stops in the middle.
+        let _read: io::Result<usize> = stream.read_to_end(&mut sink).await;
     });
     // The snapshot says 2000 bytes, but the file has only 1000 now.
     let result: Result<Progress<serde_json::Value>, RemoteError> =
-        drive.put_from(2000, 0, &session, &source).await;
+        put_from(&drive, 2000, 0, &session, &source).await;
     let error = result.err().unwrap();
     assert!(error.transient, "{error}");
     assert!(error.message.contains("shorter"), "{error}");
-    assert!(drive.connectivity.is_online());
+    assert!(drive.network().is_online());
 }
 
 #[tokio::test]
@@ -286,24 +293,31 @@ async fn an_expired_session_starts_a_new_session() {
 
 /// Bytes that differ at each position, so a wrong offset shows.
 fn content() -> Vec<u8> {
-    (0..LEN).map(|i| u8::try_from(i % 251).unwrap()).collect()
+    return (0..LEN)
+        .map(|i| return u8::try_from(i % 251).unwrap())
+        .collect();
 }
 
 /// The `Content-Range` header of a raw request head, empty if it has none.
 fn content_range(head: &str) -> &str {
-    head.lines()
+    return head
+        .lines()
         .find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.eq_ignore_ascii_case("content-range")
-                .then_some(value.trim())
+            let (name, value) = match line.split_once(':') {
+                None => return None,
+                Some(value) => value,
+            };
+            return name
+                .eq_ignore_ascii_case("content-range")
+                .then_some(value.trim());
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
 }
 
 /// A Drive server on one port. It opens a session, drops the connection after 100 bytes of
 /// content, answers that it has 400 bytes, and takes the rest. It keeps each request it reads.
 async fn dropping_server() -> (Url, Arc<Mutex<Vec<(String, Vec<u8>)>>>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
     let session = base.join("session").unwrap();
     let requests = Arc::new(Mutex::new(Vec::new()));
@@ -340,11 +354,11 @@ async fn dropping_server() -> (Url, Arc<Mutex<Vec<(String, Vec<u8>)>>>) {
             }
         }
     });
-    (base, requests)
+    return (base, requests);
 }
 
 fn metadata() -> serde_json::Value {
-    serde_json::json!({ "name": "big", "parents": ["p"] })
+    return serde_json::json!({ "name": "big", "parents": ["p"] });
 }
 
 /// A session at `/session` for each new upload: `count` sessions.
@@ -359,37 +373,45 @@ async fn mount_session(count: u64, server: &MockServer) {
 }
 
 fn open_sessions(drive: &DriveClient) -> usize {
-    drive.upload_sessions.open.lock().unwrap().len()
+    return drive.sessions().open.lock().unwrap().len();
 }
 
 /// Reads a request head, then its body, or only `limit` bytes of the body.
 async fn read_request(limit: Option<usize>, stream: &mut TcpStream) -> (String, Vec<u8>) {
     let mut data = Vec::new();
-    let mut buffer = [0u8; 4096];
+    let mut buffer = [0_u8; 4096];
     let end = loop {
         let read = stream.read(&mut buffer).await.unwrap();
         assert_ne!(read, 0, "the client closed before the end of the head");
         data.extend_from_slice(&buffer[..read]);
-        if let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") {
-            break end + 4;
+        match data.windows(4).position(|w| return w == b"\r\n\r\n") {
+            None => {}
+            Some(end) => {
+                break end.checked_add(4).unwrap();
+            }
         }
     };
     let head = String::from_utf8_lossy(&data[..end]).into_owned();
     let length: usize = head
         .lines()
         .find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.eq_ignore_ascii_case("content-length")
-                .then(|| value.trim().parse().unwrap())
+            let (name, value) = match line.split_once(':') {
+                None => return None,
+                Some(value) => value,
+            };
+            return name
+                .eq_ignore_ascii_case("content-length")
+                .then(|| return value.trim().parse().unwrap());
         })
         .unwrap_or_default();
-    let wanted = limit.map_or(length, |limit| limit.min(length));
-    while data.len() - end < wanted {
+    let wanted = limit.map_or(length, |limit| return limit.min(length));
+    let whole = end.checked_add(wanted).unwrap();
+    while data.len() < whole {
         let read = stream.read(&mut buffer).await.unwrap();
         assert_ne!(read, 0, "the client closed before the end of the body");
         data.extend_from_slice(&buffer[..read]);
     }
-    (head, data[end..end + wanted].to_vec())
+    return (head, data[end..whole].to_vec());
 }
 
 #[test]
@@ -397,9 +419,9 @@ fn reads_the_received_bytes_of_a_range() {
     assert_eq!(received_bytes(None).unwrap(), 0);
     assert_eq!(received_bytes(Some("bytes=0-0")).unwrap(), 1);
     assert_eq!(received_bytes(Some("bytes=0-399")).unwrap(), 400);
-    assert!(received_bytes(Some("bytes=5-9")).is_err());
-    assert!(received_bytes(Some("bytes=0-x")).is_err());
-    assert!(received_bytes(Some(&format!("bytes=0-{}", u64::MAX))).is_err());
+    received_bytes(Some("bytes=5-9")).unwrap_err();
+    received_bytes(Some("bytes=0-x")).unwrap_err();
+    received_bytes(Some(&format!("bytes=0-{}", u64::MAX))).unwrap_err();
 }
 
 #[tokio::test]
@@ -433,8 +455,8 @@ async fn returns_the_file_when_drive_has_all_the_bytes() {
 fn source_file() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("big");
-    std::fs::write(&source, content()).unwrap();
-    (dir, source)
+    fs::write(&source, content()).unwrap();
+    return (dir, source);
 }
 
 /// One try to upload `source` as a new file.
@@ -444,7 +466,5 @@ async fn upload(
     source: &Path,
 ) -> Result<serde_json::Value, RemoteError> {
     let url = Url::parse(&format!("{}/upload/drive/v3/files", server.uri())).unwrap();
-    drive
-        .resumable_upload("id", &metadata(), Method::POST, source, url)
-        .await
+    return send(drive, "id", &metadata(), Method::POST, source, url).await;
 }

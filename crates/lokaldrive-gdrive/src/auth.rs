@@ -1,17 +1,20 @@
 //! OAuth 2.0 for installed applications: PKCE (S256) with a loopback redirect.
 //! See <https://developers.google.com/identity/protocols/oauth2/native-app>.
 
+use std::fmt;
+use std::fmt::{Debug, Formatter};
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use sha2::{Digest as _, Sha256};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::time;
 use url::Url;
 
-use crate::{Error, Result};
+use crate::{DriveError, Result};
 
 /// Full Drive access: required to see files created by other applications.
 pub const DRIVE_SCOPE: &str = "https://www.googleapis.com/auth/drive";
@@ -30,12 +33,13 @@ pub struct ClientCredentials {
     pub client_secret: String,
 }
 
-impl std::fmt::Debug for ClientCredentials {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ClientCredentials")
+impl Debug for ClientCredentials {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        return f
+            .debug_struct("ClientCredentials")
             .field("client_id", &self.client_id)
             .field("client_secret", &"<redacted>")
-            .finish()
+            .finish();
     }
 }
 
@@ -49,12 +53,27 @@ pub struct OAuthEndpoints {
 
 impl OAuthEndpoints {
     /// Google's endpoints.
+    ///
+    /// # Errors
+    /// Fails when a URL of Google is not correct.
     pub fn google() -> Result<Self> {
-        Ok(Self {
-            authorize: Url::parse("https://accounts.google.com/o/oauth2/v2/auth")?,
-            revoke: Url::parse("https://oauth2.googleapis.com/revoke")?,
-            token: Url::parse("https://oauth2.googleapis.com/token")?,
-        })
+        let authorize = match Url::parse("https://accounts.google.com/o/oauth2/v2/auth") {
+            Err(error) => return Err(error.into()),
+            Ok(authorize) => authorize,
+        };
+        let revoke = match Url::parse("https://oauth2.googleapis.com/revoke") {
+            Err(error) => return Err(error.into()),
+            Ok(revoke) => revoke,
+        };
+        let token = match Url::parse("https://oauth2.googleapis.com/token") {
+            Err(error) => return Err(error.into()),
+            Ok(token) => token,
+        };
+        return Ok(Self {
+            authorize,
+            revoke,
+            token,
+        });
     }
 }
 
@@ -69,14 +88,22 @@ impl Pkce {
     #[must_use]
     pub fn from_verifier(verifier: String) -> Self {
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-        Self {
+        return Self {
             challenge,
             verifier,
-        }
+        };
     }
 
+    /// A new verifier from random bytes, for one login.
+    ///
+    /// # Errors
+    /// Fails when the system gives no random bytes.
     pub fn generate() -> Result<Self> {
-        Ok(Self::from_verifier(random_token()?))
+        let verifier = match random_token() {
+            Err(error) => return Err(error),
+            Ok(verifier) => verifier,
+        };
+        return Ok(Self::from_verifier(verifier));
     }
 }
 
@@ -87,16 +114,17 @@ pub struct TokenResponse {
     pub refresh_token: Option<String>,
 }
 
-impl std::fmt::Debug for TokenResponse {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TokenResponse")
+impl Debug for TokenResponse {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        return f
+            .debug_struct("TokenResponse")
             .field("access_token", &"<redacted>")
             .field("expires_in", &self.expires_in)
             .field(
                 "refresh_token",
-                &self.refresh_token.as_ref().map(|_| "<redacted>"),
+                &self.refresh_token.as_ref().map(|_| return "<redacted>"),
             )
-            .finish()
+            .finish();
     }
 }
 
@@ -127,10 +155,13 @@ pub fn authorize_url(
         // Offline access + forced consent so Google always returns a refresh token.
         .append_pair("access_type", "offline")
         .append_pair("prompt", "consent");
-    url
+    return url;
 }
 
 /// Exchanges the authorization code for tokens.
+///
+/// # Errors
+/// Fails when the request fails or when Google refuses the code.
 pub async fn exchange_code(
     client: &ClientCredentials,
     code: &str,
@@ -139,7 +170,7 @@ pub async fn exchange_code(
     pkce: &Pkce,
     redirect_uri: &str,
 ) -> Result<TokenResponse> {
-    token_request(
+    return token_request(
         endpoints,
         &[
             ("grant_type", "authorization_code"),
@@ -151,30 +182,44 @@ pub async fn exchange_code(
         ],
         http,
     )
-    .await
+    .await;
 }
 
 /// 32 random bytes, base64url-encoded (43 characters, valid as PKCE verifier and as `state`).
+///
+/// # Errors
+/// Fails when the system gives no random bytes.
 pub fn random_token() -> Result<String> {
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).map_err(|e| Error::OAuth(format!("no randomness: {e}")))?;
-    Ok(URL_SAFE_NO_PAD.encode(bytes))
+    let mut bytes = [0_u8; 32];
+    match getrandom::fill(&mut bytes)
+        .map_err(|error| return DriveError::OAuth(format!("no randomness: {error}")))
+    {
+        Err(error) => return Err(error),
+        Ok(()) => {}
+    }
+    return Ok(URL_SAFE_NO_PAD.encode(bytes));
 }
 
 /// Waits for the browser on the loopback redirect, and returns the authorization code.
 /// Other requests on the port get an answer but cannot stop the login: other paths, wrong `state`.
+///
+/// # Errors
+/// Fails when the port gives no connection or when Google refuses the login.
 pub async fn receive_code(expected_state: &str, listener: &TcpListener) -> Result<String> {
-    receive_code_within(expected_state, listener, REQUEST_TIMEOUT).await
+    return receive_code_within(expected_state, listener, REQUEST_TIMEOUT).await;
 }
 
 /// Obtains a fresh access token from a refresh token.
+///
+/// # Errors
+/// Fails when the request fails or when Google refuses the refresh token.
 pub async fn refresh_access_token(
     client: &ClientCredentials,
     endpoints: &OAuthEndpoints,
     http: &reqwest::Client,
     refresh_token: &str,
 ) -> Result<TokenResponse> {
-    token_request(
+    return token_request(
         endpoints,
         &[
             ("grant_type", "refresh_token"),
@@ -184,43 +229,54 @@ pub async fn refresh_access_token(
         ],
         http,
     )
-    .await
+    .await;
 }
 
 /// Revokes a token at Google. Used by `logout`.
+///
+/// # Errors
+/// Fails when the request fails or when Google refuses it.
 pub async fn revoke(endpoints: &OAuthEndpoints, http: &reqwest::Client, token: &str) -> Result<()> {
-    let response = http
+    let response = match http
         .post(endpoints.revoke.clone())
         .form(&[("token", token)])
         .send()
-        .await?;
+        .await
+    {
+        Err(error) => return Err(error.into()),
+        Ok(response) => response,
+    };
     if !response.status().is_success() {
-        return Err(Error::OAuth(format!(
+        return Err(DriveError::OAuth(format!(
             "revocation failed: {}",
             response.status()
         )));
     }
-    Ok(())
+    return Ok(());
 }
 
 /// Reads an HTTP/1.x request head and returns its request target, if it is a GET.
-async fn read_request_target(stream: &mut tokio::net::TcpStream) -> Result<Option<String>> {
+async fn read_request_target(stream: &mut TcpStream) -> Result<Option<String>> {
     const MAX_HEAD: usize = 16 * 1024;
     let mut head = Vec::with_capacity(1024);
-    let mut chunk = [0u8; 1024];
-    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
-        let n = stream.read(&mut chunk).await?;
-        if n == 0 || head.len() + n > MAX_HEAD {
+    let mut chunk = [0_u8; 1024];
+    while !head.windows(4).any(|w| return w == b"\r\n\r\n") {
+        let count = match stream.read(&mut chunk).await {
+            Err(error) => return Err(error.into()),
+            Ok(count) => count,
+        };
+        let read = chunk.get(..count).unwrap_or_default();
+        if read.is_empty() || head.len().saturating_add(read.len()) > MAX_HEAD {
             return Ok(None);
         }
-        head.extend_from_slice(&chunk[..n]);
+        head.extend_from_slice(read);
     }
     let head = String::from_utf8_lossy(&head);
     let mut parts = head.lines().next().unwrap_or_default().split_whitespace();
-    Ok(match (parts.next(), parts.next()) {
+    return Ok(match (parts.next(), parts.next()) {
         (Some("GET"), Some(target)) => Some(target.to_owned()),
         _ => None,
-    })
+    });
 }
 
 async fn receive_code_within(
@@ -229,13 +285,16 @@ async fn receive_code_within(
     request_timeout: Duration,
 ) -> Result<String> {
     loop {
-        let (mut stream, _) = listener.accept().await?;
-        let request = tokio::time::timeout(request_timeout, read_request_target(&mut stream));
+        let (mut stream, _) = match listener.accept().await {
+            Err(error) => return Err(error.into()),
+            Ok(value) => value,
+        };
+        let request = time::timeout(request_timeout, read_request_target(&mut stream));
         let target = match request.await {
             Ok(Ok(Some(target))) => target,
             _ => continue,
         };
-        let url = match Url::parse("http://localhost").and_then(|base| base.join(&target)) {
+        let url = match Url::parse("http://localhost").and_then(|base| return base.join(&target)) {
             Err(_) => {
                 respond("Invalid request.", "400 Bad Request", &mut stream).await;
                 continue;
@@ -248,7 +307,7 @@ async fn receive_code_within(
         }
         if !url
             .query_pairs()
-            .any(|(k, v)| k == "state" && v == expected_state)
+            .any(|(key, value)| return key == "state" && value == expected_state)
         {
             respond("Unexpected request.", "400 Bad Request", &mut stream).await;
             continue;
@@ -272,20 +331,25 @@ async fn receive_code_within(
 /// The authorization code in Google's redirect, once its state matches the one sent.
 fn redirect_code(expected_state: &str, url: &Url) -> Result<String> {
     let param = |key: &str| {
-        url.query_pairs()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| v.into_owned())
+        return url
+            .query_pairs()
+            .find(|(name, _)| return name == key)
+            .map(|(_, value)| return value.into_owned());
     };
     if param("state").as_deref() != Some(expected_state) {
-        return Err(Error::OAuth("state mismatch in OAuth redirect".to_owned()));
+        return Err(DriveError::OAuth(
+            "state mismatch in OAuth redirect".to_owned(),
+        ));
     }
-    if let Some(error) = param("error") {
-        return Err(Error::OAuth(format!("authorization refused: {error}")));
+    match param("error") {
+        None => {}
+        Some(error) => return Err(DriveError::OAuth(format!("authorization refused: {error}"))),
     }
-    param("code").ok_or_else(|| Error::OAuth("redirect without code".to_owned()))
+    return param("code")
+        .ok_or_else(|| return DriveError::OAuth("redirect without code".to_owned()));
 }
 
-async fn respond(body: &str, status: &str, stream: &mut tokio::net::TcpStream) {
+async fn respond(body: &str, status: &str, stream: &mut TcpStream) {
     let html =
         format!("<!doctype html><meta charset=utf-8><title>Lokal Drive</title><p>{body}</p>");
     let response = format!(
@@ -294,8 +358,18 @@ async fn respond(body: &str, status: &str, stream: &mut tokio::net::TcpStream) {
         html.len()
     );
     // The browser closing early must not fail the login.
-    let _ = stream.write_all(response.as_bytes()).await;
-    let _ = stream.shutdown().await;
+    match stream.write_all(response.as_bytes()).await {
+        Err(error) => {
+            tracing::debug!("the browser did not read the answer: {error}");
+        }
+        Ok(()) => {}
+    }
+    match stream.shutdown().await {
+        Err(error) => {
+            tracing::debug!("the browser closed the connection first: {error}");
+        }
+        Ok(()) => {}
+    }
 }
 
 async fn token_request(
@@ -303,9 +377,12 @@ async fn token_request(
     form: &[(&str, &str)],
     http: &reqwest::Client,
 ) -> Result<TokenResponse> {
-    let response = http.post(endpoints.token.clone()).form(form).send().await?;
+    let response = match http.post(endpoints.token.clone()).form(form).send().await {
+        Err(error) => return Err(error.into()),
+        Ok(response) => response,
+    };
     if response.status().is_success() {
-        return Ok(response.json().await?);
+        return response.json().await.map_err(Into::into);
     }
     let status = response.status();
     let message = match response.json::<OAuthErrorBody>().await {
@@ -315,16 +392,20 @@ async fn token_request(
             Some(desc) => format!("{}: {desc}", body.error),
         },
     };
-    Err(Error::OAuth(message))
+    return Err(DriveError::OAuth(message));
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::testing;
+    use std::collections::HashMap;
+    use std::net::SocketAddr;
+
     use tokio::net::TcpStream;
     use wiremock::matchers::{body_string_contains, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::*;
+    use crate::testing;
 
     #[test]
     fn authorize_url_requests_offline_drive_access_with_pkce() {
@@ -336,21 +417,21 @@ mod tests {
             "http://127.0.0.1:4242",
             "st",
         );
-        let q: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
-        assert_eq!(q["scope"], DRIVE_SCOPE);
-        assert_eq!(q["code_challenge"], pkce.challenge);
-        assert_eq!(q["code_challenge_method"], "S256");
-        assert_eq!(q["access_type"], "offline");
-        assert_eq!(q["redirect_uri"], "http://127.0.0.1:4242");
-        assert_eq!(q["state"], "st");
+        let params: HashMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(params["scope"], DRIVE_SCOPE);
+        assert_eq!(params["code_challenge"], pkce.challenge);
+        assert_eq!(params["code_challenge_method"], "S256");
+        assert_eq!(params["access_type"], "offline");
+        assert_eq!(params["redirect_uri"], "http://127.0.0.1:4242");
+        assert_eq!(params["state"], "st");
         assert!(!url.as_str().contains("secret"), "secret must not leak");
     }
 
     fn client() -> ClientCredentials {
-        ClientCredentials {
+        return ClientCredentials {
             client_id: "id.apps.googleusercontent.com".to_owned(),
             client_secret: "secret".to_owned(),
-        }
+        };
     }
 
     #[test]
@@ -378,7 +459,7 @@ mod tests {
             .and(body_string_contains("grant_type=authorization_code"))
             .and(body_string_contains("code_verifier=verif"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "access_token": "at", "expires_in": 3599, "refresh_token": "rt",
+                "access_token": "at", "expires_in": 3599_i32, "refresh_token": "rt",
                 "scope": DRIVE_SCOPE, "token_type": "Bearer"
             })))
             .mount(&server)
@@ -397,7 +478,7 @@ mod tests {
         assert_eq!(tokens.refresh_token.as_deref(), Some("rt"));
     }
 
-    async fn get(addr: std::net::SocketAddr, target: &str) -> String {
+    async fn get(addr: SocketAddr, target: &str) -> String {
         let mut stream = TcpStream::connect(addr).await.unwrap();
         stream
             .write_all(format!("GET {target} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes())
@@ -405,7 +486,7 @@ mod tests {
             .unwrap();
         let mut out = String::new();
         stream.read_to_string(&mut out).await.unwrap();
-        out
+        return out;
     }
 
     /// Another local program cannot end the login: neither with a wrong state nor by
@@ -415,7 +496,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            receive_code_within("good", &listener, Duration::from_millis(200)).await
+            return receive_code_within("good", &listener, Duration::from_millis(200)).await;
         });
         assert!(
             get(addr, "/?state=evil&code=x")
@@ -435,7 +516,7 @@ mod tests {
     async fn loopback_reports_user_denial() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { receive_code("s", &listener).await });
+        let server = tokio::spawn(async move { return receive_code("s", &listener).await });
         get(addr, "/?state=s&error=access_denied").await;
         let err = server.await.unwrap().unwrap_err();
         assert!(err.to_string().contains("access_denied"));
@@ -445,7 +526,7 @@ mod tests {
     async fn loopback_returns_code_and_ignores_other_paths() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { receive_code("good", &listener).await });
+        let server = tokio::spawn(async move { return receive_code("good", &listener).await });
         assert!(get(addr, "/favicon.ico").await.starts_with("HTTP/1.1 404"));
         assert!(
             get(addr, "/?state=good&code=4%2Fabc")
@@ -466,13 +547,16 @@ mod tests {
 
     #[test]
     fn random_tokens_are_valid_pkce_verifiers() {
-        let a = random_token().unwrap();
-        assert_eq!(a.len(), 43);
+        let first = random_token().unwrap();
+        assert_eq!(first.len(), 43);
         assert!(
-            a.chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            first
+                .chars()
+                .all(|letter| return letter.is_ascii_alphanumeric()
+                    || letter == '-'
+                    || letter == '_')
         );
-        assert_ne!(a, random_token().unwrap());
+        assert_ne!(first, random_token().unwrap());
     }
 
     #[tokio::test]

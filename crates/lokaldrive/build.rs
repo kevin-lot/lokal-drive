@@ -1,25 +1,16 @@
 //! The version of this build, for `lokaldrive` and `lokaldrive-gui`: `LOKALDRIVE_BUILD` if set.
 //! Else the last git tag, as `mise-tasks/version` describes it. Else `0.0.0`.
 
+use std::env;
+use std::io::{self, Write as _};
 use std::path::Path;
 use std::process::Command;
 
-/// The output of `git args` in `root`, if git runs there.
-fn git(args: &[&str], root: &Path) -> Option<String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .output()
-        .ok()
-        .filter(|output| output.status.success())?;
-    String::from_utf8(output.stdout).ok()
-}
-
-fn main() {
-    println!("cargo::rerun-if-env-changed=LOKALDRIVE_BUILD");
-    if std::env::var_os("LOKALDRIVE_BUILD").is_some() {
-        return;
+/// What Cargo reads: when to run again, and the version.
+fn directives() -> Vec<String> {
+    let mut lines = vec!["cargo::rerun-if-env-changed=LOKALDRIVE_BUILD".to_owned()];
+    if env::var_os("LOKALDRIVE_BUILD").is_some() {
+        return lines;
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     // Run again after a commit, a new tag or a staged change. Only paths that exist:
@@ -28,10 +19,10 @@ fn main() {
     for name in ["HEAD", "index", "packed-refs", "refs/tags"] {
         args.extend(["--git-path", name]);
     }
-    for path in git(&args, &root).unwrap_or_default().lines() {
-        let path = root.join(path);
+    for name in git(&args, &root).unwrap_or_default().lines() {
+        let path = root.join(name);
         if path.exists() {
-            println!("cargo::rerun-if-changed={}", path.display());
+            lines.push(format!("cargo::rerun-if-changed={}", path.display()));
         }
     }
     // …or any change to a tracked file: a build with uncommitted changes gets a new `.dirty`
@@ -39,22 +30,55 @@ fn main() {
     for file in git(&["ls-files", "-z"], &root)
         .unwrap_or_default()
         .split('\0')
+        .filter(|file| return !file.is_empty())
     {
-        if !file.is_empty() {
-            println!("cargo::rerun-if-changed={}", root.join(file).display());
-        }
+        lines.push(format!(
+            "cargo::rerun-if-changed={}",
+            root.join(file).display()
+        ));
     }
     let described = Command::new("bash")
         .arg(root.join("mise-tasks/version"))
         .output()
         .ok()
-        .filter(|output| output.status.success())
-        .and_then(|output| String::from_utf8(output.stdout).ok());
-    let version = match described.map(|v| v.trim().to_owned()) {
-        None => {
-            return; // no git (an archive of the sources): 0.0.0
+        .filter(|output| return output.status.success())
+        .and_then(|output| return String::from_utf8(output.stdout).ok());
+    // Without git (an archive of the sources): 0.0.0.
+    match described {
+        None => {}
+        Some(version) => {
+            lines.push(format!(
+                "cargo::rustc-env=LOKALDRIVE_BUILD={}",
+                version.trim()
+            ));
         }
-        Some(version) => version,
+    }
+    return lines;
+}
+
+/// The output of `git args` in `root`, if git runs there.
+fn git(args: &[&str], root: &Path) -> Option<String> {
+    let output = match Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .ok()
+        .filter(|output| return output.status.success())
+    {
+        None => return None,
+        Some(output) => output,
     };
-    println!("cargo::rustc-env=LOKALDRIVE_BUILD={version}");
+    return String::from_utf8(output.stdout).ok();
+}
+
+fn main() -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    for line in directives() {
+        match writeln!(out, "{line}") {
+            Err(error) => return Err(error),
+            Ok(()) => {}
+        }
+    }
+    return Ok(());
 }

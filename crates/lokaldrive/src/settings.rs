@@ -1,6 +1,8 @@
 //! Preferences from the window, written to `config.toml` with its comments and other keys.
 //! Limits and intervals apply at once. The folder and the writing need a restart, for a new mount.
 
+use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -8,13 +10,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use anyhow::{Context as _, Result, bail};
 use lokaldrive_core::cache::Downloads;
 use lokaldrive_core::upload::Uploader;
-use lokaldrive_gdrive::DriveClient;
+use lokaldrive_gdrive::files::DriveClient;
 use serde::{Deserialize, Serialize};
+use toml_edit::{DocumentMut, Item, TableLike, value};
 
 use crate::config::{self, Config};
+use crate::{console, install};
 
 /// The running daemon's settings that can change without a restart.
-pub struct Live {
+pub(crate) struct Live {
     pub config_path: PathBuf,
     pub downloads: Arc<Downloads<DriveClient>>,
     /// Where the running daemon is mounted, as the config writes it.
@@ -27,35 +31,73 @@ pub struct Live {
 
 impl Live {
     /// Saves `prefs` and applies what can be; tells whether a restart is still needed.
-    pub fn apply(&self, prefs: &Prefs) -> Result<bool> {
-        check_mount_point(Path::new(&prefs.mount_point), &self.mount_point)?;
-        let config = save(&self.config_path, prefs)?;
-        self.downloads.set_max_bytes(config.cache_max_bytes()?)?;
-        self.thumbnail_max_bytes
-            .store(config.thumbnail_max_bytes()?, Ordering::Relaxed);
-        self.poll_interval_secs
-            .store(config.poll_interval()?.as_secs(), Ordering::Relaxed);
-        if let Some(uploader) = &self.uploader {
-            uploader.set_max_delete(config.safety.max_delete);
+    pub(crate) fn apply(&self, prefs: &Prefs) -> Result<bool> {
+        match check_mount_point(Path::new(&prefs.mount_point), &self.mount_point) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
-        self.restart_needed(&config)
+        let config = match save(&self.config_path, prefs) {
+            Err(error) => return Err(error),
+            Ok(config) => config,
+        };
+        let cache_max_bytes = match config.cache_max_bytes() {
+            Err(error) => return Err(error),
+            Ok(bytes) => bytes,
+        };
+        match self.downloads.set_max_bytes(cache_max_bytes) {
+            Err(error) => return Err(error.into()),
+            Ok(()) => {}
+        }
+        let thumbnail_max_bytes = match config.thumbnail_max_bytes() {
+            Err(error) => return Err(error),
+            Ok(bytes) => bytes,
+        };
+        self.thumbnail_max_bytes
+            .store(thumbnail_max_bytes, Ordering::Relaxed);
+        let poll_interval = match config.poll_interval() {
+            Err(error) => return Err(error),
+            Ok(interval) => interval,
+        };
+        self.poll_interval_secs
+            .store(poll_interval.as_secs(), Ordering::Relaxed);
+        match &self.uploader {
+            None => {}
+            Some(uploader) => {
+                uploader.set_max_delete(config.safety.max_delete);
+            }
+        }
+        return self.restart_needed(&config);
     }
 
-    pub fn current(&self) -> Result<Prefs> {
-        let config = Config::load(&self.config_path)?;
-        let mut prefs = prefs_of(&config)?;
-        prefs.restart_needed = self.restart_needed(&config)?;
-        Ok(prefs)
+    pub(crate) fn current(&self) -> Result<Prefs> {
+        let config = match Config::load(&self.config_path) {
+            Err(error) => return Err(error),
+            Ok(config) => config,
+        };
+        let mut prefs = match prefs_of(&config) {
+            Err(error) => return Err(error),
+            Ok(prefs) => prefs,
+        };
+        let needed = match self.restart_needed(&config) {
+            Err(error) => return Err(error),
+            Ok(needed) => needed,
+        };
+        prefs.restart_needed = needed;
+        return Ok(prefs);
     }
 
     fn restart_needed(&self, config: &Config) -> Result<bool> {
-        Ok(config.mount_point()? != self.mount_point || config.read_only == self.writable)
+        let mount_point = match config.mount_point() {
+            Err(error) => return Err(error),
+            Ok(mount_point) => mount_point,
+        };
+        return Ok(mount_point != self.mount_point || config.read_only == self.writable);
     }
 }
 
 /// What the window shows and edits. Sizes in bytes, the interval in seconds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Prefs {
+pub(crate) struct Prefs {
     pub cache_max_bytes: u64,
     pub max_delete: usize,
     /// Absolute path.
@@ -70,18 +112,35 @@ pub struct Prefs {
 
 /// `lokaldrive setup`: the folder and writing chosen before the first start (the window's
 /// first-start assistant). The other settings keep their values.
-pub fn setup(config_path: &Path, mount_point: &Path, read_only: bool) -> Result<()> {
-    let config = Config::load(config_path)?;
-    check_mount_point(mount_point, &config.mount_point()?)?;
-    let prefs = Prefs {
-        mount_point: mount_point.display().to_string(),
-        read_only,
-        ..prefs_of(&config)?
+pub(crate) fn setup(config_path: &Path, mount_point: &Path, read_only: bool) -> Result<()> {
+    let config = match Config::load(config_path) {
+        Err(error) => return Err(error),
+        Ok(config) => config,
     };
-    save(config_path, &prefs)?;
+    let saved_mount_point = match config.mount_point() {
+        Err(error) => return Err(error),
+        Ok(path) => path,
+    };
+    match check_mount_point(mount_point, &saved_mount_point) {
+        Err(error) => return Err(error),
+        Ok(()) => {}
+    }
+    let mut prefs = match prefs_of(&config) {
+        Err(error) => return Err(error),
+        Ok(prefs) => prefs,
+    };
+    prefs.mount_point = mount_point.display().to_string();
+    prefs.read_only = read_only;
+    match save(config_path, &prefs) {
+        Err(error) => return Err(error),
+        Ok(_) => {}
+    }
     let access = if read_only { ", read-only" } else { "" };
-    println!("My Drive will appear in {}{access}.", mount_point.display());
-    Ok(())
+    console::line(&format!(
+        "My Drive will appear in {}{access}.",
+        mount_point.display()
+    ));
+    return Ok(());
 }
 
 /// A new folder must be absolute, outside the Drive, and empty (or not exist yet).
@@ -101,87 +160,146 @@ fn check_mount_point(new: &Path, running: &Path) -> Result<()> {
         bail!("the folder cannot be inside the Drive folder itself");
     }
     if new.exists() {
-        let mut entries = std::fs::read_dir(new)
-            .with_context(|| format!("{} is not a usable folder", new.display()))?;
+        let mut entries = match fs::read_dir(new)
+            .with_context(|| format!("{} is not a usable folder", new.display()))
+        {
+            Err(error) => return Err(error),
+            Ok(entries) => entries,
+        };
         if entries.next().is_some() {
             bail!("{} is not empty", new.display());
         }
     }
-    Ok(())
+    return Ok(());
 }
 
 /// `text` with the keys of `prefs` set, the rest (comments, other keys) unchanged.
 fn edit(home: &Path, prefs: &Prefs, text: &str) -> Result<String> {
-    use toml_edit::value;
-    let mut doc: toml_edit::DocumentMut = text.parse().context("invalid configuration")?;
+    let mut doc: DocumentMut = match text.parse().context("invalid configuration") {
+        Err(error) => return Err(error),
+        Ok(doc) => doc,
+    };
     let mount_point = match Path::new(&prefs.mount_point).strip_prefix(home) {
         Err(_) => prefs.mount_point.clone(),
         Ok(rest) => format!("~/{}", rest.display()),
     };
-    doc["mount_point"] = value(mount_point);
-    doc["poll_interval"] = value(format!("{}s", prefs.poll_interval_secs));
-    doc["read_only"] = value(prefs.read_only);
-    let cache = table(&mut doc, "cache")?;
+    set(&mut doc, "mount_point", value(mount_point));
+    set(
+        &mut doc,
+        "poll_interval",
+        value(format!("{}s", prefs.poll_interval_secs)),
+    );
+    set(&mut doc, "read_only", value(prefs.read_only));
+    let cache = match table(&mut doc, "cache") {
+        Err(error) => return Err(error),
+        Ok(cache) => cache,
+    };
     cache.insert("max_size", value(size_text(prefs.cache_max_bytes)));
     cache.insert(
         "thumbnail_max_size",
         value(size_text(prefs.thumbnail_max_bytes)),
     );
-    table(&mut doc, "safety")?.insert("max_delete", value(i64::try_from(prefs.max_delete)?));
-    Ok(doc.to_string())
+    let safety = match table(&mut doc, "safety") {
+        Err(error) => return Err(error),
+        Ok(safety) => safety,
+    };
+    let max_delete = match i64::try_from(prefs.max_delete) {
+        Err(error) => return Err(error.into()),
+        Ok(count) => count,
+    };
+    safety.insert("max_delete", value(max_delete));
+    return Ok(doc.to_string());
 }
 
 fn prefs_of(config: &Config) -> Result<Prefs> {
-    Ok(Prefs {
-        cache_max_bytes: config.cache_max_bytes()?,
+    let cache_max_bytes = match config.cache_max_bytes() {
+        Err(error) => return Err(error),
+        Ok(bytes) => bytes,
+    };
+    let mount_point = match config.mount_point() {
+        Err(error) => return Err(error),
+        Ok(path) => path,
+    };
+    let poll_interval = match config.poll_interval() {
+        Err(error) => return Err(error),
+        Ok(interval) => interval,
+    };
+    let thumbnail_max_bytes = match config.thumbnail_max_bytes() {
+        Err(error) => return Err(error),
+        Ok(bytes) => bytes,
+    };
+    return Ok(Prefs {
+        cache_max_bytes,
         max_delete: config.safety.max_delete,
-        mount_point: config.mount_point()?.display().to_string(),
-        poll_interval_secs: config.poll_interval()?.as_secs(),
+        mount_point: mount_point.display().to_string(),
+        poll_interval_secs: poll_interval.as_secs(),
         read_only: config.read_only,
         restart_needed: false,
-        thumbnail_max_bytes: config.thumbnail_max_bytes()?,
-    })
+        thumbnail_max_bytes,
+    });
 }
 
 /// Writes `prefs` into the configuration file, keeping its comments and other keys.
 fn save(config_path: &Path, prefs: &Prefs) -> Result<Config> {
-    let text = match std::fs::read_to_string(config_path) {
+    let text = match fs::read_to_string(config_path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error).context("cannot read the configuration"),
         Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e).context("cannot read the configuration"),
     };
-    let updated = edit(&config::home()?, prefs, &text)?;
-    let config = Config::parse(&updated)?;
-    crate::install::write_atomic(updated.as_bytes(), 0o644, config_path)?;
-    Ok(config)
+    let home = match config::home() {
+        Err(error) => return Err(error),
+        Ok(home) => home,
+    };
+    let updated = match edit(&home, prefs, &text) {
+        Err(error) => return Err(error),
+        Ok(updated) => updated,
+    };
+    let config = match Config::parse(&updated) {
+        Err(error) => return Err(error),
+        Ok(config) => config,
+    };
+    match install::write_atomic(updated.as_bytes(), 0o644, config_path) {
+        Err(error) => return Err(error),
+        Ok(()) => {}
+    }
+    return Ok(config);
+}
+
+/// Sets `key` of `doc`. The comments around a key that exists stay: `insert` would remove them.
+fn set(doc: &mut DocumentMut, key: &str, item: Item) {
+    *doc.entry(key).or_insert(Item::None) = item;
 }
 
 /// `10G`, `500M` or a plain number of bytes, as `config.toml` writes sizes (decimal units).
 fn size_text(bytes: u64) -> String {
-    const MB: u64 = 1_000_000;
-    const GB: u64 = 1_000_000_000;
-    match bytes {
-        0 => "0".to_owned(),
-        b if b % GB == 0 => format!("{}G", b / GB),
-        b if b % MB == 0 => format!("{}M", b / MB),
-        b => b.to_string(),
+    if bytes == 0 {
+        return "0".to_owned();
     }
+    for (size, unit) in [(1_000_000_000, "G"), (1_000_000, "M")] {
+        if bytes.is_multiple_of(size) {
+            match bytes.checked_div(size) {
+                None => {}
+                Some(count) => return format!("{count}{unit}"),
+            }
+        }
+    }
+    return bytes.to_string();
 }
 
 /// The table `key` of `doc`, made when missing. A file edited by hand may hold something else
 /// there: an error, where indexing would panic.
-fn table<'a>(
-    doc: &'a mut toml_edit::DocumentMut,
-    key: &str,
-) -> Result<&'a mut dyn toml_edit::TableLike> {
-    doc.entry(key)
+fn table<'doc>(doc: &'doc mut DocumentMut, key: &str) -> Result<&'doc mut dyn TableLike> {
+    return doc
+        .entry(key)
         .or_insert_with(toml_edit::table)
         .as_table_like_mut()
-        .with_context(|| format!("invalid configuration: `{key}` must be a table"))
+        .with_context(|| format!("invalid configuration: `{key}` must be a table"));
 }
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::symlink;
+
     use super::*;
 
     #[test]
@@ -216,7 +334,7 @@ mod tests {
     }
 
     fn prefs() -> Prefs {
-        Prefs {
+        return Prefs {
             cache_max_bytes: 20_000_000_000,
             max_delete: 100,
             mount_point: "/home/u/Drive".to_owned(),
@@ -224,14 +342,14 @@ mod tests {
             read_only: false,
             restart_needed: false,
             thumbnail_max_bytes: 5_000_000,
-        }
+        };
     }
 
     #[test]
     fn setup_writes_the_folder_and_writing_and_keeps_the_rest() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        std::fs::write(&path, "# mine\n[cache]\nmax_size = \"20G\"\n").unwrap();
+        fs::write(&path, "# mine\n[cache]\nmax_size = \"20G\"\n").unwrap();
         let folder = dir.path().join("Drive");
         setup(&path, &folder, false).unwrap();
         let config = Config::load(&path).unwrap();
@@ -239,12 +357,12 @@ mod tests {
         assert!(!config.read_only);
         assert_eq!(config.cache_max_bytes().unwrap(), 20_000_000_000);
         // The comment stays above the table it introduces; new top-level keys go first.
-        let text = std::fs::read_to_string(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("# mine\n[cache]\n"), "{text}");
 
         let full = dir.path().join("Full");
-        std::fs::create_dir(&full).unwrap();
-        std::fs::write(full.join("x"), b"x").unwrap();
+        fs::create_dir_all(&full).unwrap();
+        fs::write(full.join("x"), b"x").unwrap();
         assert!(setup(&path, &full, false).is_err(), "not an empty folder");
     }
 
@@ -261,19 +379,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let running = dir.path().join("Drive");
         assert!(check_mount_point(&running, &running).is_ok(), "unchanged");
-        assert!(check_mount_point(&dir.path().join("New"), &running).is_ok());
+        check_mount_point(&dir.path().join("New"), &running).unwrap();
         assert!(check_mount_point(&running.join("sub"), &running).is_err());
         assert!(check_mount_point(Path::new("relative"), &running).is_err());
         let full = dir.path().join("Full");
-        std::fs::create_dir(&full).unwrap();
-        std::fs::write(full.join("x"), b"x").unwrap();
+        fs::create_dir_all(&full).unwrap();
+        fs::write(full.join("x"), b"x").unwrap();
         assert!(check_mount_point(&full, &running).is_err());
 
         // Through a symbolic link: the same folder, and a folder inside it.
-        std::fs::create_dir(&running).unwrap();
+        fs::create_dir_all(&running).unwrap();
         let link = dir.path().join("link");
-        std::os::unix::fs::symlink(dir.path(), &link).unwrap();
-        assert!(check_mount_point(&link.join("Drive"), &running).is_ok());
+        symlink(dir.path(), &link).unwrap();
+        check_mount_point(&link.join("Drive"), &running).unwrap();
         assert!(check_mount_point(&link.join("Drive/sub"), &running).is_err());
     }
 }
