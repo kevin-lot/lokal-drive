@@ -1730,6 +1730,7 @@ dependencies = [
  "jiff",
  "ksni",
  "lokaldrive-core",
+ "lokaldrive-exit",
  "lokaldrive-fs",
  "lokaldrive-gdrive",
  "rpassword",
@@ -1753,6 +1754,7 @@ version = "0.0.0"
 dependencies = [
  "futures-util",
  "jiff",
+ "lokaldrive-exit",
  "md-5",
  "proptest",
  "rusqlite",
@@ -1763,11 +1765,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "lokaldrive-exit"
+version = "0.0.0"
+
+[[package]]
 name = "lokaldrive-fs"
 version = "0.0.0"
 dependencies = [
  "fuser",
  "lokaldrive-core",
+ "lokaldrive-exit",
  "nix",
  "rustix",
  "tempfile",
@@ -1787,6 +1794,7 @@ dependencies = [
  "jiff",
  "keyring-core",
  "lokaldrive-core",
+ "lokaldrive-exit",
  "reqwest",
  "serde",
  "serde_json",
@@ -1809,6 +1817,7 @@ dependencies = [
  "futures-util",
  "gtk4",
  "libadwaita",
+ "lokaldrive-exit",
  "serde",
  "serde_json",
  "xattr",

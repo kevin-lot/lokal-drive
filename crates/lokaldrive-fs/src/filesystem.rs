@@ -23,6 +23,7 @@ use lokaldrive_core::cache::{Content, Downloads, Edit, Reader};
 use lokaldrive_core::store::{
     ApplyOutcome, Inode, Invalidation, Node, Pin, ROOT_INODE, StateError, Store, locked,
 };
+use lokaldrive_exit::{OrError as _, OrNone as _};
 
 use crate::reveal::{self, Arrival, Change, Departure, Known, NewItem, Place, Relocation, Reveal};
 
@@ -201,14 +202,8 @@ impl<R: RemoteDrive> Invalidator<R> {
                 .and_then(|node| return self.shared.visible(node))
                 .and_then(|node| {
                     return self.place(
-                        match node.local_name {
-                            None => return None,
-                            Some(value) => value,
-                        },
-                        match node.parent_inode {
-                            None => return None,
-                            Some(value) => value,
-                        },
+                        node.local_name.or_none()?,
+                        node.parent_inode.or_none()?,
                         &mut paths,
                     );
                 });
@@ -246,23 +241,17 @@ impl<R: RemoteDrive> Invalidator<R> {
         parent: Inode,
         paths: &mut HashMap<Inode, Option<PathBuf>>,
     ) -> Option<Place> {
-        let folder = match paths
+        let folder = paths
             .entry(parent)
             .or_insert_with(|| {
-                let path = match locked(&self.shared.store, |store| return store.path_of(parent))
+                let path = locked(&self.shared.store, |store| return store.path_of(parent))
                     .ok()
                     .flatten()
-                {
-                    None => return None,
-                    Some(path) => path,
-                };
+                    .or_none()?;
                 return Some(path.iter().collect::<PathBuf>());
             })
             .clone()
-        {
-            None => return None,
-            Some(folder) => folder,
-        };
+            .or_none()?;
         let path = folder.join(&name);
         return Some(Place { name, parent, path });
     }
@@ -361,10 +350,7 @@ impl<R: RemoteDrive> LokalFs<R> {
 
     /// The visible child `name` of `parent`.
     fn child(&self, name: &OsStr, parent: INodeNo) -> Result<Node, Errno> {
-        let name = match name.to_str().ok_or(Errno::ENOENT) {
-            Err(error) => return Err(error),
-            Ok(name) => name,
-        };
+        let name = name.to_str().ok_or(Errno::ENOENT).or_error()?;
         if self.shared.reveal.hides(name, parent.0) {
             return Err(Errno::ENOENT);
         }
@@ -372,33 +358,21 @@ impl<R: RemoteDrive> LokalFs<R> {
     }
 
     fn do_remove(&self, directory: bool, name: &OsStr, parent: INodeNo) -> Result<(), Errno> {
-        match self.writable() {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
-        let node = match self.child(name, parent) {
-            Err(error) => return Err(error),
-            Ok(node) => node,
-        };
+        self.writable().or_error()?;
+        let node = self.child(name, parent).or_error()?;
         match (directory, node.kind == NodeKind::Directory) {
             (false, true) => return Err(Errno::EISDIR),
             (true, false) => return Err(Errno::ENOTDIR),
             _ => {}
         }
         if directory {
-            match self.ensure_empty(node.inode) {
-                Err(error) => return Err(error),
-                Ok(()) => {}
-            }
+            self.ensure_empty(node.inode).or_error()?;
         }
-        match locked(&self.shared.store, |store| {
+        locked(&self.shared.store, |store| {
             return store.delete_local(node.inode);
         })
         .errno()
-        {
-            Err(error) => return Err(error),
-            Ok(_) => {}
-        }
+        .or_error()?;
         // Open descriptors keep working: the unlink only removes the name.
         self.shared.downloads.drop_blobs(&[node.inode]);
         self.local_changed(node.inode);
@@ -413,39 +387,25 @@ impl<R: RemoteDrive> LokalFs<R> {
         newparent: INodeNo,
         parent: INodeNo,
     ) -> Result<(), Errno> {
-        match self.writable() {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
+        self.writable().or_error()?;
         if flags.contains(RenameFlags::RENAME_EXCHANGE)
             || flags.contains(RenameFlags::RENAME_WHITEOUT)
         {
             return Err(Errno::EINVAL);
         }
-        let src = match self.child(name, parent) {
-            Err(error) => return Err(error),
-            Ok(src) => src,
-        };
-        let newname = match newname.to_str().ok_or(Errno::EINVAL) {
-            Err(error) => return Err(error),
-            Ok(newname) => newname,
-        };
+        let src = self.child(name, parent).or_error()?;
+        let newname = newname.to_str().ok_or(Errno::EINVAL).or_error()?;
         if src.kind == NodeKind::Directory {
             // A folder cannot move inside itself.
-            let inside = match locked(&self.shared.store, |store| {
+            let inside = locked(&self.shared.store, |store| {
                 return is_inside(newparent.0, src.inode, store);
-            }) {
-                Err(error) => return Err(error),
-                Ok(inside) => inside,
-            };
+            })
+            .or_error()?;
             if inside {
                 return Err(Errno::EINVAL);
             }
         }
-        match self.settle_before_trash(newparent, &src) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
+        self.settle_before_trash(newparent, &src).or_error()?;
         let dst = match self.child(OsStr::new(newname), newparent) {
             Err(Errno::ENOENT) => None,
             Err(error) => return Err(error),
@@ -453,46 +413,34 @@ impl<R: RemoteDrive> LokalFs<R> {
         };
         match dst {
             None => {
-                match locked(&self.shared.store, |store| {
+                locked(&self.shared.store, |store| {
                     return store.rename_local(src.inode, newname, newparent.0);
                 })
                 .errno()
-                {
-                    Err(error) => return Err(error),
-                    Ok(()) => {}
-                }
+                .or_error()?;
             }
             Some(dst) if dst.inode == src.inode => return Ok(()),
             Some(_) if flags.contains(RenameFlags::RENAME_NOREPLACE) => return Err(Errno::EEXIST),
             Some(dst) => match (src.kind, dst.kind) {
                 (NodeKind::File, NodeKind::File) => {
                     // Atomic save: the new content becomes a new version of the target.
-                    match self.prepare_local(false, &src) {
-                        Err(error) => return Err(error),
-                        Ok(()) => {}
-                    }
-                    match locked(&self.shared.store, |store| {
+                    self.prepare_local(false, &src).or_error()?;
+                    locked(&self.shared.store, |store| {
                         return store.replace_content(src.inode, dst.inode);
                     })
                     .errno()
-                    {
-                        Err(error) => return Err(error),
-                        Ok(()) => {}
-                    }
+                    .or_error()?;
                     self.shared.downloads.drop_blobs(&[dst.inode]);
                 }
                 (NodeKind::Directory, NodeKind::Directory) => {
-                    match self.replace_entry(&dst, newname, newparent, &src) {
-                        Err(error) => return Err(error),
-                        Ok(()) => {}
-                    }
+                    self.replace_entry(&dst, newname, newparent, &src)
+                        .or_error()?;
                 }
                 (NodeKind::Directory, _) => return Err(Errno::ENOTDIR),
                 (_, NodeKind::Directory) => return Err(Errno::EISDIR),
-                _ => match self.replace_entry(&dst, newname, newparent, &src) {
-                    Err(error) => return Err(error),
-                    Ok(()) => {}
-                },
+                _ => self
+                    .replace_entry(&dst, newname, newparent, &src)
+                    .or_error()?,
             },
         }
         self.local_changed(src.inode);
@@ -500,33 +448,22 @@ impl<R: RemoteDrive> LokalFs<R> {
     }
 
     fn do_truncate(&self, fh: Option<FileHandle>, node: &Node, size: u64) -> Result<(), Errno> {
-        match editable(node) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
-        match self.set_length(fh, node, size) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
-        match locked(&self.shared.store, |store| {
+        editable(node).or_error()?;
+        self.set_length(fh, node, size).or_error()?;
+        locked(&self.shared.store, |store| {
             return store.local_write(node.inode, SystemTime::now(), size);
         })
         .errno()
-        {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
+        .or_error()?;
         self.local_changed(node.inode);
         return Ok(());
     }
 
     /// `ENOTEMPTY` when the folder `inode` shows children. A hidden shortcut does not count.
     fn ensure_empty(&self, inode: Inode) -> Result<(), Errno> {
-        let children = match locked(&self.shared.store, |store| return store.children(inode)).eio()
-        {
-            Err(error) => return Err(error),
-            Ok(children) => children,
-        };
+        let children = locked(&self.shared.store, |store| return store.children(inode))
+            .eio()
+            .or_error()?;
         if children
             .into_iter()
             .all(|child| return self.visible(child).is_none())
@@ -539,10 +476,7 @@ impl<R: RemoteDrive> LokalFs<R> {
     /// Visible children with their directory offsets. An offset comes from the inode of the child.
     /// So a listing that continues after changes does not repeat or skip the unchanged entries.
     fn entries(&self, dir: INodeNo) -> Result<Vec<(u64, Node)>, Errno> {
-        let node = match self.node(dir) {
-            Err(error) => return Err(error),
-            Ok(node) => node,
-        };
+        let node = self.node(dir).or_error()?;
         if node.kind != NodeKind::Directory {
             return Err(Errno::ENOTDIR);
         }
@@ -550,11 +484,9 @@ impl<R: RemoteDrive> LokalFs<R> {
         let parent = self
             .node(INodeNo(parent_ino))
             .unwrap_or_else(|_| return node.clone());
-        let children = match locked(&self.shared.store, |store| return store.children(dir.0)).eio()
-        {
-            Err(error) => return Err(error),
-            Ok(children) => children,
-        };
+        let children = locked(&self.shared.store, |store| return store.children(dir.0))
+            .eio()
+            .or_error()?;
         let mut entries = vec![(1, node), (2, parent)];
         for child in children
             .into_iter()
@@ -580,14 +512,11 @@ impl<R: RemoteDrive> LokalFs<R> {
     /// The visible node `name` in `parent`. The callers apply the reveal rules, each with its
     /// own errno.
     fn find(&self, name: &str, parent: Inode) -> Result<Node, Errno> {
-        let found = match locked(&self.shared.store, |store| {
+        let found = locked(&self.shared.store, |store| {
             return store.lookup(name, parent);
         })
         .eio()
-        {
-            Err(error) => return Err(error),
-            Ok(found) => found,
-        };
+        .or_error()?;
         return found
             .and_then(|n| return self.visible(n))
             .ok_or(Errno::ENOENT);
@@ -599,16 +528,7 @@ impl<R: RemoteDrive> LokalFs<R> {
         if !reveal.is_revealer(req.pid()) {
             return None;
         }
-        let known = match reveal.ghost(
-            match name.to_str() {
-                None => return None,
-                Some(value) => value,
-            },
-            parent.0,
-        ) {
-            None => return None,
-            Some(known) => known,
-        };
+        let known = reveal.ghost(name.to_str().or_none()?, parent.0).or_none()?;
         let node = locked(&self.shared.store, |store| return store.get(known.inode))
             .ok()
             .flatten();
@@ -657,10 +577,7 @@ impl<R: RemoteDrive> LokalFs<R> {
     /// revealable.
     fn listing(&self, dir: INodeNo, offset: u64) -> Result<Vec<(u64, Node)>, Errno> {
         self.shared.used();
-        let mut entries = match self.entries(dir) {
-            Err(error) => return Err(error),
-            Ok(entries) => entries,
-        };
+        let mut entries = self.entries(dir).or_error()?;
         if offset == 0 {
             self.listed(dir, &entries);
         }
@@ -680,10 +597,9 @@ impl<R: RemoteDrive> LokalFs<R> {
 
     /// A visible node (shortcuts only when their target is in the visible tree).
     fn node(&self, ino: INodeNo) -> Result<Node, Errno> {
-        let node = match locked(&self.shared.store, |store| return store.get(ino.0)).eio() {
-            Err(error) => return Err(error),
-            Ok(node) => node,
-        };
+        let node = locked(&self.shared.store, |store| return store.get(ino.0))
+            .eio()
+            .or_error()?;
         return node
             .and_then(|n| return self.visible(n))
             .ok_or(Errno::ENOENT);
@@ -736,38 +652,23 @@ impl<R: RemoteDrive> LokalFs<R> {
     }
 
     fn open_for_write(&self, node: &Node, truncate: bool) -> Result<OpenFile, Errno> {
-        match editable(node) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
+        editable(node).or_error()?;
         // Before the download: its content must stay until the first write makes it local.
         let edit = self.shared.downloads.edit(node.inode);
-        match self.prepare_local(truncate, node) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
-        let file = match OpenOptions::new()
+        self.prepare_local(truncate, node).or_error()?;
+        let file = OpenOptions::new()
             .read(true)
             .write(true)
             .open(self.shared.downloads.blob_path(node.inode))
             .errno()
-        {
-            Err(error) => return Err(error),
-            Ok(file) => file,
-        };
+            .or_error()?;
         if truncate {
-            match file.set_len(0).errno() {
-                Err(error) => return Err(error),
-                Ok(()) => {}
-            }
-            match locked(&self.shared.store, |store| {
+            file.set_len(0).errno().or_error()?;
+            locked(&self.shared.store, |store| {
                 return store.local_write(node.inode, SystemTime::now(), 0);
             })
             .errno()
-            {
-                Err(error) => return Err(error),
-                Ok(()) => {}
-            }
+            .or_error()?;
         }
         self.shared.served().remove(&node.inode);
         return Ok(OpenFile::Writable(LocalCopy {
@@ -786,36 +687,30 @@ impl<R: RemoteDrive> LokalFs<R> {
         if discard {
             // Local work first, so that no new download starts for it; then the empty
             // content, which a download still running never replaces.
-            match locked(&self.shared.store, |store| {
+            locked(&self.shared.store, |store| {
                 return store.local_write(node.inode, SystemTime::now(), 0);
             })
             .errno()
-            {
-                Err(error) => return Err(error),
-                Ok(()) => {}
-            }
-            match self.shared.downloads.discard(node.inode).errno() {
-                Err(error) => return Err(error),
-                Ok(()) => {}
-            }
+            .or_error()?;
+            self.shared
+                .downloads
+                .discard(node.inode)
+                .errno()
+                .or_error()?;
             return Ok(());
         }
-        match self
-            .shared
+        self.shared
             .downloads
             .ensure_cached_blocking(node)
             .map_err(|error| {
                 tracing::warn!(file = node.name, "cannot fetch before writing: {error}");
                 return Errno::EIO;
-            }) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
+            })
+            .or_error()?;
         // Most recently used: the eviction will not pick it while it is being edited.
-        match locked(&self.shared.store, |store| return store.touch(node.inode)).eio() {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
+        locked(&self.shared.store, |store| return store.touch(node.inode))
+            .eio()
+            .or_error()?;
         return Ok(());
     }
 
@@ -836,10 +731,11 @@ impl<R: RemoteDrive> LokalFs<R> {
                 let len = AHEAD_BLOCK
                     .max(u64::from(size))
                     .min(node.size.saturating_sub(offset));
-                let data = match self.shared.downloads.read_range_blocking(len, node, offset) {
-                    Err(error) => return Err(error),
-                    Ok(data) => data,
-                };
+                let data = self
+                    .shared
+                    .downloads
+                    .read_range_blocking(len, node, offset)
+                    .or_error()?;
                 (offset, data)
             }
         };
@@ -872,17 +768,14 @@ impl<R: RemoteDrive> LokalFs<R> {
         let text = name.to_string_lossy();
         // The replay of a removal on Drive never changes Drive.
         if reveal.is_revealer(req.pid()) {
-            match reveal.ghost(&text, parent.0).ok_or(Errno::ENOENT) {
-                Err(error) => return Err(error),
-                Ok(_) => {}
-            }
+            reveal
+                .ghost(&text, parent.0)
+                .ok_or(Errno::ENOENT)
+                .or_error()?;
             reveal.gone(&text, parent.0);
             return Ok(());
         }
-        match self.do_remove(directory, name, parent) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
+        self.do_remove(directory, name, parent).or_error()?;
         reveal.forget(&text, parent.0);
         return Ok(());
     }
@@ -896,16 +789,10 @@ impl<R: RemoteDrive> LokalFs<R> {
         src: &Node,
     ) -> Result<(), Errno> {
         if dst.kind == NodeKind::Directory {
-            match self.ensure_empty(dst.inode) {
-                Err(error) => return Err(error),
-                Ok(()) => {}
-            }
+            self.ensure_empty(dst.inode).or_error()?;
         }
         return locked(&self.shared.store, |store| {
-            match store.delete_local(dst.inode) {
-                Err(error) => return Err(error),
-                Ok(_) => {}
-            }
+            store.delete_local(dst.inode).or_error()?;
             return store.rename_local(src.inode, newname, newparent.0);
         })
         .errno();
@@ -924,10 +811,10 @@ impl<R: RemoteDrive> LokalFs<R> {
         if !reveal.hides(&newname, newparent.0) {
             return Err(Errno::EEXIST);
         }
-        let known = match reveal.ghost(&name, parent.0).ok_or(Errno::ENOENT) {
-            Err(error) => return Err(error),
-            Ok(known) => known,
-        };
+        let known = reveal
+            .ghost(&name, parent.0)
+            .ok_or(Errno::ENOENT)
+            .or_error()?;
         reveal.gone(&name, parent.0);
         reveal.shown(known, &newname, newparent.0);
         return Ok(());
@@ -943,18 +830,12 @@ impl<R: RemoteDrive> LokalFs<R> {
 
     /// The hidden item that the replay creates. Any other name fails: Drive does not change.
     fn revealed_node(&self, kind: FileType, name: &OsStr, parent: INodeNo) -> Result<Node, Errno> {
-        let name = match name.to_str().ok_or(Errno::ENOENT) {
-            Err(error) => return Err(error),
-            Ok(name) => name,
-        };
+        let name = name.to_str().ok_or(Errno::ENOENT).or_error()?;
         let reveal = &self.shared.reveal;
         if !reveal.hides(name, parent.0) {
             return Err(Errno::EEXIST);
         }
-        let node = match self.find(name, parent.0) {
-            Err(error) => return Err(error),
-            Ok(node) => node,
-        };
+        let node = self.find(name, parent.0).or_error()?;
         // The kernel refuses an item of another kind than the system call asked for.
         if self.attr(&node).kind != kind {
             return Err(Errno::EEXIST);
@@ -970,10 +851,7 @@ impl<R: RemoteDrive> LokalFs<R> {
             None | Some(OpenFile::Downloading(_) | OpenFile::Local(_) | OpenFile::Memory(_)) => {}
             Some(OpenFile::Writable(copy)) => return copy.file.set_len(size).errno(),
         }
-        match self.prepare_local(size == 0, node) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
+        self.prepare_local(size == 0, node).or_error()?;
         return OpenOptions::new()
             .write(true)
             .open(self.shared.downloads.blob_path(node.inode))
@@ -999,12 +877,10 @@ impl<R: RemoteDrive> LokalFs<R> {
     /// A move to the desktop trash makes the contents local: downloads still running under
     /// `src` must land first, or the trash copies would have no content.
     fn settle_before_trash(&self, newparent: INodeNo, src: &Node) -> Result<(), Errno> {
-        let inodes = match locked(&self.shared.store, |store| {
+        let inodes = locked(&self.shared.store, |store| {
             return entering_trash(newparent.0, src, store);
-        }) {
-            Err(error) => return Err(error),
-            Ok(inodes) => inodes,
-        };
+        })
+        .or_error()?;
         if !inodes.is_empty() {
             self.shared.downloads.settle_blocking(&inodes);
         }
@@ -1055,29 +931,20 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         reply: ReplyCreate,
     ) {
         let created = self.writable().and_then(|()| {
-            let name = match name.to_str().ok_or(Errno::EINVAL) {
-                Err(error) => return Err(error),
-                Ok(name) => name,
-            };
-            let node = match locked(&self.shared.store, |store| {
+            let name = name.to_str().ok_or(Errno::EINVAL).or_error()?;
+            let node = locked(&self.shared.store, |store| {
                 return store.create_local(NodeKind::File, name, parent.0);
             })
             .errno()
-            {
-                Err(error) => return Err(error),
-                Ok(node) => node,
-            };
-            let file = match OpenOptions::new()
+            .or_error()?;
+            let file = OpenOptions::new()
                 .read(true)
                 .write(true)
                 .create(true)
                 .truncate(true)
                 .open(self.shared.downloads.blob_path(node.inode))
                 .errno()
-            {
-                Err(error) => return Err(error),
-                Ok(file) => file,
-            };
+                .or_error()?;
             return Ok((node, file));
         });
         match created {
@@ -1237,10 +1104,7 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
             return self.revealed(FileType::Directory, name, parent, reply);
         }
         let created = self.writable().and_then(|()| {
-            let name = match name.to_str().ok_or(Errno::EINVAL) {
-                Err(error) => return Err(error),
-                Ok(name) => name,
-            };
+            let name = name.to_str().ok_or(Errno::EINVAL).or_error()?;
             return locked(&self.shared.store, |store| {
                 return store.create_local(NodeKind::Directory, name, parent.0);
             })
@@ -1337,10 +1201,7 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
                 let end = offset.saturating_add(u64::from(size)).min(total);
                 // Blocks this FUSE worker only, until the requested range has arrived.
                 let wait_and_read = || {
-                    match download.transfer.wait_until(end) {
-                        Err(error) => return Err(error),
-                        Ok(()) => {}
-                    }
+                    download.transfer.wait_until(end).or_error()?;
                     return read_at(&download.file, offset, size);
                 };
                 match Downloads::<R>::downloaded(&download.transfer) {
@@ -1523,35 +1384,23 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
             match size {
                 None => {}
                 Some(size) => {
-                    match self.writable() {
-                        Err(error) => return Err(error),
-                        Ok(()) => {}
-                    }
-                    match self.do_truncate(fh, &node, size) {
-                        Err(error) => return Err(error),
-                        Ok(()) => {}
-                    }
+                    self.writable().or_error()?;
+                    self.do_truncate(fh, &node, size).or_error()?;
                 }
             }
             match mtime {
                 None => {}
                 Some(mtime) => {
-                    match self.writable() {
-                        Err(error) => return Err(error),
-                        Ok(()) => {}
-                    }
+                    self.writable().or_error()?;
                     let time = match mtime {
                         TimeOrNow::Now => SystemTime::now(),
                         TimeOrNow::SpecificTime(moment) => moment,
                     };
-                    match locked(&self.shared.store, |store| {
+                    locked(&self.shared.store, |store| {
                         return store.set_modified(node.inode, time);
                     })
                     .errno()
-                    {
-                        Err(error) => return Err(error),
-                        Ok(()) => {}
-                    }
+                    .or_error()?;
                 }
             }
             return self.node(ino);
@@ -1731,10 +1580,7 @@ impl<R> Shared<R> {
     fn new_item(&self, node: Node) -> Option<NewItem> {
         let link = match node.kind {
             NodeKind::Directory | NodeKind::File | NodeKind::GoogleDoc => None,
-            NodeKind::Shortcut => match self.link_target(&node) {
-                None => return None,
-                Some(target) => Some(target),
-            },
+            NodeKind::Shortcut => Some(self.link_target(&node).or_none()?),
         };
         return Some(NewItem { link, node });
     }
@@ -1750,10 +1596,7 @@ impl<R> Shared<R> {
     /// A visible node (shortcuts only when their target is in the visible tree).
     fn visible(&self, mut node: Node) -> Option<Node> {
         if node.kind == NodeKind::Shortcut {
-            let target = match self.link_target(&node) {
-                None => return None,
-                Some(target) => target,
-            };
+            let target = self.link_target(&node).or_none()?;
             node.size = match u64::try_from(target.len()) {
                 Err(_) => return None,
                 Ok(size) => size,
@@ -1802,10 +1645,7 @@ pub(crate) fn window(bytes: &[u8], offset: u64, size: u32) -> &[u8] {
 /// Classifies the process behind a request. Reads the program name from the command line:
 /// `comm` is truncated to 15 bytes.
 fn background_reader(pid: u32) -> Option<BackgroundReader> {
-    let cmdline = match fs::read(format!("/proc/{pid}/cmdline")).ok() {
-        None => return None,
-        Some(cmdline) => cmdline,
-    };
+    let cmdline = fs::read(format!("/proc/{pid}/cmdline")).ok().or_none()?;
     let program = cmdline
         .split(|byte| return *byte == 0)
         .next()
@@ -1855,10 +1695,7 @@ const fn editable(node: &Node) -> Result<(), Errno> {
 
 /// The items under `src` when it goes from the Drive to the desktop trash `newparent`, or none.
 fn entering_trash(newparent: Inode, src: &Node, store: &Store) -> Result<Vec<Inode>, Errno> {
-    let found = match store.get(newparent).eio() {
-        Err(error) => return Err(error),
-        Ok(found) => found,
-    };
+    let found = store.get(newparent).eio().or_error()?;
     if src.ignored || !found.is_some_and(|parent| return parent.ignored) {
         return Ok(Vec::new());
     }
@@ -1877,14 +1714,8 @@ fn io_errno(error: &io::Error) -> Errno {
 
 /// Whether `folder` is `ancestor`, or is under it.
 fn is_inside(folder: Inode, ancestor: Inode, store: &Store) -> Result<bool, Errno> {
-    let folder_path = match store.path_of(folder).eio() {
-        Err(error) => return Err(error),
-        Ok(path) => path,
-    };
-    let ancestor_path = match store.path_of(ancestor).eio() {
-        Err(error) => return Err(error),
-        Ok(path) => path,
-    };
+    let folder_path = store.path_of(folder).eio().or_error()?;
+    let ancestor_path = store.path_of(ancestor).eio().or_error()?;
     return Ok(folder_path
         .zip(ancestor_path)
         .is_some_and(|(inner, outer)| return inner.starts_with(&outer)));
@@ -1892,18 +1723,9 @@ fn is_inside(folder: Inode, ancestor: Inode, store: &Store) -> Result<bool, Errn
 
 /// The relative link from `shortcut` to its target, when the two have a path.
 fn link_between(shortcut: &Node, store: &Store) -> Option<String> {
-    let target_id = match shortcut.shortcut_target.as_deref() {
-        None => return None,
-        Some(target_id) => target_id,
-    };
-    let parent = match shortcut.parent_inode {
-        None => return None,
-        Some(parent) => parent,
-    };
-    let target = match store.get_by_file_id(target_id).ok().flatten() {
-        None => return None,
-        Some(target) => target,
-    };
+    let target_id = shortcut.shortcut_target.as_deref().or_none()?;
+    let parent = shortcut.parent_inode.or_none()?;
+    let target = store.get_by_file_id(target_id).ok().flatten().or_none()?;
     let to = store.path_of(target.inode).ok().flatten();
     let from = store.path_of(parent).ok().flatten();
     return from

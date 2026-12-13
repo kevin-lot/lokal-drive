@@ -10,6 +10,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use lokaldrive_exit::OrError as _;
 use md5::{Digest as _, Md5};
 use tokio::sync::Semaphore;
 
@@ -162,19 +163,13 @@ impl FakeDrive {
     }
 
     fn answer_create_folder(&self, name: &str, parent_id: &str) -> Result<RemoteItem, RemoteError> {
-        match self.check_writable(format!("mkdir:{name}")) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
+        self.check_writable(format!("mkdir:{name}")).or_error()?;
         let id = self.add_folder(name, parent_id);
         return self.known(&id);
     }
 
     fn answer_trash(&self, file_id: &str) -> Result<(), RemoteError> {
-        match self.check_writable(format!("trash:{file_id}")) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
+        self.check_writable(format!("trash:{file_id}")).or_error()?;
         if self.item(file_id).is_some() {
             self.put_in_trash(file_id);
         }
@@ -187,10 +182,8 @@ impl FakeDrive {
         move_from_to: Option<(&str, &str)>,
         name: &str,
     ) -> Result<RemoteItem, RemoteError> {
-        match self.check_writable(format!("meta:{file_id}:{name}")) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
+        self.check_writable(format!("meta:{file_id}:{name}"))
+            .or_error()?;
         if self.item(file_id).is_none() {
             return Err(RemoteError::permanent("File not found"));
         }
@@ -214,16 +207,11 @@ impl FakeDrive {
         file_id: &str,
         source: &Path,
     ) -> Result<RemoteItem, RemoteError> {
-        match self.check_writable(format!("update:{file_id}")) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
-        let data = match fs::read(source)
+        self.check_writable(format!("update:{file_id}"))
+            .or_error()?;
+        let data = fs::read(source)
             .map_err(|error| return RemoteError::permanent(error.to_string()))
-        {
-            Err(error) => return Err(error),
-            Ok(data) => data,
-        };
+            .or_error()?;
         if self.item(file_id).is_none() {
             return Err(RemoteError::permanent("File not found"));
         }
@@ -237,27 +225,21 @@ impl FakeDrive {
         parent_id: &str,
         source: &Path,
     ) -> Result<RemoteItem, RemoteError> {
-        match self.check_writable(format!("create:{name}")) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
-        let data = match fs::read(source)
+        self.check_writable(format!("create:{name}")).or_error()?;
+        let data = fs::read(source)
             .map_err(|error| return RemoteError::permanent(error.to_string()))
-        {
-            Err(error) => return Err(error),
-            Ok(data) => data,
-        };
+            .or_error()?;
         let id = self.create_file(&data, name, parent_id);
         return self.known(&id);
     }
 
     fn changes_since(&self, page_token: &str) -> Result<ChangesPage, RemoteError> {
-        let start: usize = match page_token.parse().map_err(|error: ParseIntError| {
-            return RemoteError::permanent(format!("bad page token: {error}"));
-        }) {
-            Err(error) => return Err(error),
-            Ok(start) => start,
-        };
+        let start: usize = page_token
+            .parse()
+            .map_err(|error: ParseIntError| {
+                return RemoteError::permanent(format!("bad page token: {error}"));
+            })
+            .or_error()?;
         let state = self.state();
         let end = start.saturating_add(self.page_size).min(state.log.len());
         let changes = state
@@ -361,13 +343,10 @@ impl FakeDrive {
         if self.state().failing_downloads {
             return Err(self.network_error());
         }
-        let data = match self
+        let data = self
             .content(file_id)
             .ok_or_else(|| return RemoteError::permanent("no such file"))
-        {
-            Err(error) => return Err(error),
-            Ok(data) => data,
-        };
+            .or_error()?;
         let start = usize::try_from(offset)
             .unwrap_or(usize::MAX)
             .min(data.len());
@@ -433,35 +412,28 @@ impl RemoteDrive for FakeDrive {
             if state.failing_downloads {
                 return Err(self.network_error());
             }
-            match state
+            state
                 .contents
                 .get(file_id)
                 .cloned()
                 .ok_or_else(|| return RemoteError::permanent("no such file"))
-            {
-                Err(error) => return Err(error),
-                Ok(value) => value,
-            }
+                .or_error()?
         };
         for chunk in data.chunks(self.chunk_size.max(1)) {
             match &self.chunk_gate {
                 None => {}
                 Some(gate) => {
-                    let permit = match gate
+                    let permit = gate
                         .acquire()
                         .await
                         .map_err(|error| return RemoteError::transient(error.to_string()))
-                    {
-                        Err(error) => return Err(error),
-                        Ok(permit) => permit,
-                    };
+                        .or_error()?;
                     permit.forget();
                 }
             }
-            match sink(chunk).map_err(|error| return RemoteError::permanent(error.to_string())) {
-                Err(error) => return Err(error),
-                Ok(()) => {}
-            }
+            sink(chunk)
+                .map_err(|error| return RemoteError::permanent(error.to_string()))
+                .or_error()?;
         }
         return Ok(());
     }

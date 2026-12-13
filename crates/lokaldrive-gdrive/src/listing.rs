@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use lokaldrive_core::api::RemoteItem;
+use lokaldrive_exit::{OrError as _, OrNone as _};
 
 /// Narrower windows are paginated instead of split (all their items share about the same
 /// timestamp).
@@ -57,10 +58,7 @@ where
             None => break,
             Some(done) => done,
         };
-        let page = match page {
-            Err(error) => return Err(error),
-            Ok(page) => page,
-        };
+        let page = page.or_error()?;
         let last_modified = page.items.last().map(|i| return i.modified);
         for item in page.items {
             items.insert(item.id.clone(), item);
@@ -123,13 +121,10 @@ fn split(reached: SystemTime, window: &Window) -> Option<[Window; 2]> {
     if reached <= window.from || rest <= MIN_SPLIT {
         return None;
     }
-    let mid = match rest
+    let mid = rest
         .checked_div(2)
         .and_then(|half| return reached.checked_add(half))
-    {
-        None => return None,
-        Some(mid) => mid,
-    };
+        .or_none()?;
     return Some([
         Window {
             from: reached,

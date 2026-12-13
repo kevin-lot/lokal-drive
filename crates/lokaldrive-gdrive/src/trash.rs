@@ -3,6 +3,7 @@
 
 use std::cmp::Reverse;
 
+use lokaldrive_exit::OrError as _;
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 
@@ -60,10 +61,7 @@ struct TrashState {
 /// # Errors
 /// Fails when a request fails, or when the item is not in the trash.
 pub async fn delete_forever(client: &DriveClient, file_id: &str) -> Result<()> {
-    match check_id(file_id) {
-        Err(error) => return Err(error),
-        Ok(()) => {}
-    }
+    check_id(file_id).or_error()?;
     let state = client
         .get_json::<TrashState>(&format!("files/{file_id}"), &[("fields", "trashed")])
         .await;
@@ -75,10 +73,7 @@ pub async fn delete_forever(client: &DriveClient, file_id: &str) -> Result<()> {
         }
         Ok(TrashState { trashed: true }) => {}
     }
-    let url = match client.api_url(&format!("files/{file_id}")) {
-        Err(error) => return Err(error),
-        Ok(url) => url,
-    };
+    let url = client.api_url(&format!("files/{file_id}")).or_error()?;
     match client.send(None, Method::DELETE, &[], url).await {
         Err(DriveError::Api(failure)) if failure.status == 404 => return Ok(()),
         Err(error) => return Err(error),
@@ -91,10 +86,7 @@ pub async fn delete_forever(client: &DriveClient, file_id: &str) -> Result<()> {
 /// # Errors
 /// Fails when the request fails.
 pub async fn empty(client: &DriveClient) -> Result<()> {
-    let url = match client.api_url("files/trash") {
-        Err(error) => return Err(error),
-        Ok(url) => url,
-    };
+    let url = client.api_url("files/trash").or_error()?;
     return client.send(None, Method::DELETE, &[], url).await.map(drop);
 }
 
@@ -121,10 +113,7 @@ pub async fn list(client: &DriveClient) -> Result<Vec<TrashedItem>> {
                 query.push(("pageToken", token));
             }
         }
-        let page: Page = match client.get_json("files", &query).await {
-            Err(error) => return Err(error),
-            Ok(page) => page,
-        };
+        let page: Page = client.get_json("files", &query).await.or_error()?;
         items.extend(
             page.files
                 .into_iter()
@@ -162,14 +151,8 @@ pub async fn list(client: &DriveClient) -> Result<Vec<TrashedItem>> {
 /// # Errors
 /// Fails when the request fails, or when `file_id` is not an ID of Drive.
 pub async fn restore(client: &DriveClient, file_id: &str) -> Result<()> {
-    match check_id(file_id) {
-        Err(error) => return Err(error),
-        Ok(()) => {}
-    }
-    let url = match client.api_url(&format!("files/{file_id}")) {
-        Err(error) => return Err(error),
-        Ok(url) => url,
-    };
+    check_id(file_id).or_error()?;
+    let url = client.api_url(&format!("files/{file_id}")).or_error()?;
     return client
         .send(
             Some(&serde_json::json!({ "trashed": false })),

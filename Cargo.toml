@@ -47,8 +47,10 @@ pattern_type_mismatch = "allow"
 pedantic = { level = "deny", priority = -1 }
 # The opposite of pub_without_shorthand.
 pub_with_shorthand = "allow"
-# The opposite of question_mark_used.
+# It asks for a `?` alone, without `or_none()`.
 question_mark = "allow"
+# The rule: each `?` follows `or_error()` or `or_none()`.
+question_mark_used = "allow"
 # The opposite of unreachable_pub.
 redundant_pub_crate = "allow"
 restriction = { level = "deny", priority = -1 }

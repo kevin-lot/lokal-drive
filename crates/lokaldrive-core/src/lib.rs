@@ -16,6 +16,8 @@ use std::fs::DirBuilder;
 use std::path::Path;
 use std::{fs, io};
 
+use lokaldrive_exit::OrError as _;
+
 /// Creates `path` (and its missing parents) for the owner only, and closes it if it exists:
 /// the cache and the local state hold the contents and the names of the user's files.
 ///
@@ -23,10 +25,11 @@ use std::{fs, io};
 /// Fails when the directory cannot be created, or when its permissions cannot be changed.
 pub fn create_private_dir(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
-    match DirBuilder::new().recursive(true).mode(0o700).create(path) {
-        Err(error) => return Err(error),
-        Ok(()) => {}
-    }
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
+        .or_error()?;
     return fs::set_permissions(path, fs::Permissions::from_mode(0o700));
 }
 

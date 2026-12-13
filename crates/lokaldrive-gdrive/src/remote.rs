@@ -8,6 +8,7 @@ use lokaldrive_core::api::{
     ChangesPage, FOLDER_MIME, Quota, RemoteChange, RemoteDrive, RemoteError, RemoteItem, Sink,
 };
 use lokaldrive_core::connectivity::Connectivity;
+use lokaldrive_exit::OrError as _;
 use reqwest::{Method, header};
 use serde::Deserialize;
 use tokio::fs;
@@ -87,7 +88,7 @@ impl RemoteDrive for DriveClient {
         let fields = format!(
             "nextPageToken,newStartPageToken,changes(changeType,removed,fileId,file({ITEM_FIELDS}))"
         );
-        let list: ChangeList = match self
+        let list: ChangeList = self
             .get_json(
                 "changes",
                 &[
@@ -100,10 +101,7 @@ impl RemoteDrive for DriveClient {
                 ],
             )
             .await
-        {
-            Err(error) => return Err(error.into()),
-            Ok(list) => list,
-        };
+            .or_error()?;
         let changes = list
             .changes
             .into_iter()
@@ -138,11 +136,8 @@ impl RemoteDrive for DriveClient {
         let metadata = serde_json::json!({
             "name": name, "mimeType": FOLDER_MIME, "parents": [parent_id]
         });
-        let url = match self.api_url("files") {
-            Err(error) => return Err(error.into()),
-            Ok(url) => url,
-        };
-        let response = match self
+        let url = self.api_url("files").or_error()?;
+        let response = self
             .send(
                 Some(&metadata),
                 Method::POST,
@@ -150,48 +145,32 @@ impl RemoteDrive for DriveClient {
                 url,
             )
             .await
-        {
-            Err(error) => return Err(error.into()),
-            Ok(response) => response,
-        };
+            .or_error()?;
         return read_item(response).await;
     }
 
     async fn download(&self, file_id: &str, sink: Sink<'_>) -> Result<(), RemoteError> {
-        match check_file_id(file_id) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
-        let mut response = match self
+        check_file_id(file_id).or_error()?;
+        let mut response = self
             .get(&format!("files/{file_id}"), &[("alt", "media")])
             .await
-        {
-            Err(error) => return Err(error.into()),
-            Ok(response) => response,
-        };
+            .or_error()?;
         loop {
-            let received = match self.observe(response.chunk().await.map_err(DriveError::from)) {
-                Err(error) => return Err(error.into()),
-                Ok(received) => received,
-            };
+            let received = self
+                .observe(response.chunk().await.map_err(DriveError::from))
+                .or_error()?;
             let chunk = match received {
                 None => return Ok(()),
                 Some(chunk) => chunk,
             };
-            match sink(&chunk)
+            sink(&chunk)
                 .map_err(|error| return RemoteError::permanent(format!("cache write: {error}")))
-            {
-                Err(error) => return Err(error),
-                Ok(()) => {}
-            }
+                .or_error()?;
         }
     }
 
     async fn get_item(&self, file_id: &str) -> Result<Option<RemoteItem>, RemoteError> {
-        match check_file_id(file_id) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
+        check_file_id(file_id).or_error()?;
         match self
             .get_json::<ApiItem>(&format!("files/{file_id}"), &[("fields", ITEM_FIELDS)])
             .await
@@ -204,7 +183,7 @@ impl RemoteDrive for DriveClient {
 
     async fn list_all(&self) -> Result<Vec<RemoteItem>, RemoteError> {
         let fields = format!("nextPageToken,files({ITEM_FIELDS})");
-        let listed = match listing::list_parallel(
+        let listed = listing::list_parallel(
             |window| {
                 let fields = fields.clone();
                 return async move {
@@ -227,10 +206,7 @@ impl RemoteDrive for DriveClient {
                             query.push(("pageToken", token));
                         }
                     }
-                    let page: ItemList = match self.get_json("files", &query).await {
-                        Err(error) => return Err(error.into()),
-                        Ok(page) => page,
-                    };
+                    let page: ItemList = self.get_json("files", &query).await.or_error()?;
                     return Ok::<_, RemoteError>(Page {
                         items: page.files.into_iter().map(RemoteItem::from).collect(),
                         next_page_token: page.next_page_token,
@@ -241,10 +217,7 @@ impl RemoteDrive for DriveClient {
             LISTING_PARALLEL,
         )
         .await
-        {
-            Err(error) => return Err(error),
-            Ok(listed) => listed,
-        };
+        .or_error()?;
         tracing::info!(count = listed.len(), "My Drive listed");
         return Ok(listed);
     }
@@ -261,13 +234,10 @@ impl RemoteDrive for DriveClient {
             limit: Option<TextNumber>,
             usage: Option<TextNumber>,
         }
-        let about: About = match self
+        let about: About = self
             .get_json("about", &[("fields", "storageQuota(limit,usage)")])
             .await
-        {
-            Err(error) => return Err(error.into()),
-            Ok(about) => about,
-        };
+            .or_error()?;
         return Ok(Quota {
             limit: about.storage_quota.limit.map(|limit| return limit.0),
             used: about.storage_quota.usage.map_or(0, |usage| return usage.0),
@@ -280,10 +250,7 @@ impl RemoteDrive for DriveClient {
         len: u64,
         offset: u64,
     ) -> Result<Vec<u8>, RemoteError> {
-        match check_file_id(file_id) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
+        check_file_id(file_id).or_error()?;
         let wanted = match len.checked_sub(1) {
             None => return Ok(Vec::new()),
             Some(wanted) => wanted,
@@ -293,10 +260,7 @@ impl RemoteDrive for DriveClient {
             Some(last) => last,
         };
         let range = format!("bytes={offset}-{last}");
-        let url = match self.api_url(&format!("files/{file_id}")) {
-            Err(error) => return Err(error.into()),
-            Ok(url) => url,
-        };
+        let url = self.api_url(&format!("files/{file_id}")).or_error()?;
         let response = self
             .send_with(
                 |request| return request.header(header::RANGE, range.as_str()),
@@ -325,10 +289,9 @@ impl RemoteDrive for DriveClient {
         let limit = usize::try_from(len).unwrap_or(usize::MAX);
         let mut data = Vec::new();
         loop {
-            let received = match self.observe(response.chunk().await.map_err(DriveError::from)) {
-                Err(error) => return Err(error.into()),
-                Ok(received) => received,
-            };
+            let received = self
+                .observe(response.chunk().await.map_err(DriveError::from))
+                .or_error()?;
             let chunk = match received {
                 None => return Ok(data),
                 Some(chunk) => chunk,
@@ -346,10 +309,10 @@ impl RemoteDrive for DriveClient {
         struct Root {
             id: String,
         }
-        let root: Root = match self.get_json("files/root", &[("fields", "id")]).await {
-            Err(error) => return Err(error.into()),
-            Ok(root) => root,
-        };
+        let root: Root = self
+            .get_json("files/root", &[("fields", "id")])
+            .await
+            .or_error()?;
         return Ok(root.id);
     }
 
@@ -359,22 +322,16 @@ impl RemoteDrive for DriveClient {
         struct Start {
             start_page_token: String,
         }
-        let start: Start = match self.get_json("changes/startPageToken", &[]).await {
-            Err(error) => return Err(error.into()),
-            Ok(start) => start,
-        };
+        let start: Start = self
+            .get_json("changes/startPageToken", &[])
+            .await
+            .or_error()?;
         return Ok(start.start_page_token);
     }
 
     async fn trash(&self, file_id: &str) -> Result<(), RemoteError> {
-        match check_file_id(file_id) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
-        let url = match self.api_url(&format!("files/{file_id}")) {
-            Err(error) => return Err(error.into()),
-            Ok(url) => url,
-        };
+        check_file_id(file_id).or_error()?;
+        let url = self.api_url(&format!("files/{file_id}")).or_error()?;
         match self
             .send(
                 Some(&serde_json::json!({ "trashed": true })),
@@ -396,10 +353,7 @@ impl RemoteDrive for DriveClient {
         move_from_to: Option<(&str, &str)>,
         name: &str,
     ) -> Result<RemoteItem, RemoteError> {
-        match check_file_id(file_id) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
+        check_file_id(file_id).or_error()?;
         let mut query = vec![("fields", ITEM_FIELDS)];
         match move_from_to {
             None => {}
@@ -408,11 +362,8 @@ impl RemoteDrive for DriveClient {
                 query.push(("addParents", to));
             }
         }
-        let url = match self.api_url(&format!("files/{file_id}")) {
-            Err(error) => return Err(error.into()),
-            Ok(url) => url,
-        };
-        let response = match self
+        let url = self.api_url(&format!("files/{file_id}")).or_error()?;
+        let response = self
             .send(
                 Some(&serde_json::json!({ "name": name })),
                 Method::PATCH,
@@ -420,10 +371,7 @@ impl RemoteDrive for DriveClient {
                 url,
             )
             .await
-        {
-            Err(error) => return Err(error.into()),
-            Ok(response) => response,
-        };
+            .or_error()?;
         return read_item(response).await;
     }
 
@@ -432,21 +380,12 @@ impl RemoteDrive for DriveClient {
         file_id: &str,
         source: &Path,
     ) -> Result<RemoteItem, RemoteError> {
-        match check_file_id(file_id) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
-        let base = match self.upload_base() {
-            Err(error) => return Err(error.into()),
-            Ok(base) => base,
-        };
-        let url = match base
+        check_file_id(file_id).or_error()?;
+        let base = self.upload_base().or_error()?;
+        let url = base
             .join(&format!("files/{file_id}"))
             .map_err(DriveError::from)
-        {
-            Err(error) => return Err(error.into()),
-            Ok(url) => url,
-        };
+            .or_error()?;
         return upload(self, &serde_json::json!({}), Method::PATCH, source, url).await;
     }
 
@@ -457,14 +396,8 @@ impl RemoteDrive for DriveClient {
         source: &Path,
     ) -> Result<RemoteItem, RemoteError> {
         let metadata = serde_json::json!({ "name": name, "parents": [parent_id] });
-        let base = match self.upload_base() {
-            Err(error) => return Err(error.into()),
-            Ok(base) => base,
-        };
-        let url = match base.join("files").map_err(DriveError::from) {
-            Err(error) => return Err(error.into()),
-            Ok(url) => url,
-        };
+        let base = self.upload_base().or_error()?;
+        let url = base.join("files").map_err(DriveError::from).or_error()?;
         return upload(self, &metadata, Method::POST, source, url).await;
     }
 }
@@ -565,10 +498,7 @@ fn read_change(value: serde_json::Value) -> Option<ApiChange> {
 
 /// The item in the JSON body of a successful answer.
 async fn read_item(response: reqwest::Response) -> Result<RemoteItem, RemoteError> {
-    let item: ApiItem = match response.json().await.map_err(DriveError::from) {
-        Err(error) => return Err(error.into()),
-        Ok(item) => item,
-    };
+    let item: ApiItem = response.json().await.map_err(DriveError::from).or_error()?;
     return Ok(item.into());
 }
 
@@ -589,27 +519,16 @@ async fn upload(
 ) -> Result<RemoteItem, RemoteError> {
     let io =
         |error: io::Error| return RemoteError::permanent(format!("{}: {error}", source.display()));
-    let source_info = match fs::metadata(source).await.map_err(io) {
-        Err(error) => return Err(error),
-        Ok(source_info) => source_info,
-    };
+    let source_info = fs::metadata(source).await.map_err(io).or_error()?;
     let size = source_info.len();
     if size > MULTIPART_MAX {
-        let item: ApiItem =
-            match resumable::send(client, ITEM_FIELDS, metadata, method, source, url).await {
-                Err(error) => return Err(error),
-                Ok(item) => item,
-            };
+        let item: ApiItem = resumable::send(client, ITEM_FIELDS, metadata, method, source, url)
+            .await
+            .or_error()?;
         return Ok(item.into());
     }
-    let content = match fs::read(source).await.map_err(io) {
-        Err(error) => return Err(error),
-        Ok(content) => content,
-    };
-    let token = match auth::random_token() {
-        Err(error) => return Err(error.into()),
-        Ok(token) => token,
-    };
+    let content = fs::read(source).await.map_err(io).or_error()?;
+    let token = auth::random_token().or_error()?;
     let boundary = format!("lokaldrive-{token}");
     let mut body = format!(
         "--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{metadata}\r\n\
@@ -618,7 +537,7 @@ async fn upload(
     .into_bytes();
     body.extend_from_slice(&content);
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-    let response = match client
+    let response = client
         .send_bytes(
             &body,
             &format!("multipart/related; boundary={boundary}"),
@@ -627,10 +546,7 @@ async fn upload(
             url,
         )
         .await
-    {
-        Err(error) => return Err(error.into()),
-        Ok(response) => response,
-    };
+        .or_error()?;
     return read_item(response).await;
 }
 

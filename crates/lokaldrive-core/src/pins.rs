@@ -5,6 +5,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
+use lokaldrive_exit::OrError as _;
 use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinSet;
 
@@ -149,10 +150,7 @@ impl<R: RemoteDrive> PinKeeper<R> {
         if kept {
             return self.set_pin(inode, Pin::Pinned);
         }
-        let pin = match locked(&self.store, |store| return released_pin(inode, store)) {
-            Err(error) => return Err(error.into()),
-            Ok(pin) => pin,
-        };
+        let pin = locked(&self.store, |store| return released_pin(inode, store)).or_error()?;
         return self.set_pin(inode, pin);
     }
 
@@ -163,19 +161,10 @@ impl<R: RemoteDrive> PinKeeper<R> {
     /// Fails when the item is not visible, when the store gives an error, or when a content cannot
     /// be deleted from the disk.
     pub fn set_pin(&self, inode: Inode, pin: Pin) -> Result<(), PinError> {
-        match locked(&self.store, |store| return store.set_pin(inode, pin)) {
-            Err(error) => return Err(error.into()),
-            Ok(()) => {}
-        }
+        locked(&self.store, |store| return store.set_pin(inode, pin)).or_error()?;
         match pin {
-            Pin::Inherit => match self.downloads.evict(0) {
-                Err(error) => return Err(error.into()),
-                Ok(()) => {}
-            },
-            Pin::OnlineOnly => match self.downloads.free(inode) {
-                Err(error) => return Err(error.into()),
-                Ok(()) => {}
-            },
+            Pin::Inherit => self.downloads.evict(0).or_error()?,
+            Pin::OnlineOnly => self.downloads.free(inode).or_error()?,
             Pin::Pinned => {}
         }
         self.wake();
@@ -214,20 +203,11 @@ pub fn released(own: Pin, parent_kept: bool) -> Pin {
 
 /// The pin of `inode` that stops keeping it (see [`released`]).
 fn released_pin(inode: Inode, store: &Store) -> Result<Pin, StateError> {
-    let found = match store.get(inode) {
-        Err(error) => return Err(error),
-        Ok(found) => found,
-    };
-    let node = match found.ok_or(StateError::UnknownNode(inode)) {
-        Err(error) => return Err(error),
-        Ok(node) => node,
-    };
+    let found = store.get(inode).or_error()?;
+    let node = found.ok_or(StateError::UnknownNode(inode)).or_error()?;
     let parent = match node.parent_inode {
         None => None,
-        Some(parent_inode) => match store.get(parent_inode) {
-            Err(error) => return Err(error),
-            Ok(parent) => parent,
-        },
+        Some(parent_inode) => store.get(parent_inode).or_error()?,
     };
     let parent_kept = parent.is_some_and(|folder| return folder.pinned);
     return Ok(released(node.pin, parent_kept));

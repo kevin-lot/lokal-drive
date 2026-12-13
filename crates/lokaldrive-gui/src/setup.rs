@@ -9,6 +9,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use futures_channel::oneshot;
 use gtk::{gio, glib};
+use lokaldrive_exit::OrError as _;
 
 use crate::availability::tr;
 use crate::console::log;
@@ -370,7 +371,7 @@ async fn sign_in(
             "Autorisez l'accès dans le navigateur",
         ),
     )));
-    let out = match lokaldrive(
+    let out = lokaldrive(
         &["login"],
         &[
             ("LOKALDRIVE_CLIENT_ID", client_id),
@@ -378,10 +379,7 @@ async fn sign_in(
         ],
     )
     .await
-    {
-        Err(error) => return Err(error),
-        Ok(out) => out,
-    };
+    .or_error()?;
     return Ok(connected_as(&out).unwrap_or_default());
 }
 

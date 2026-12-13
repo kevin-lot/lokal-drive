@@ -1,6 +1,7 @@
 use std::fs;
 use std::sync::{Arc, Mutex};
 
+use lokaldrive_exit::OrNone as _;
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::{TcpListener, TcpStream};
 use wiremock::matchers::{body_bytes, header, method, path};
@@ -303,10 +304,7 @@ fn content_range(head: &str) -> &str {
     return head
         .lines()
         .find_map(|line| {
-            let (name, value) = match line.split_once(':') {
-                None => return None,
-                Some(value) => value,
-            };
+            let (name, value) = line.split_once(':').or_none()?;
             return name
                 .eq_ignore_ascii_case("content-range")
                 .then_some(value.trim());
@@ -395,10 +393,7 @@ async fn read_request(limit: Option<usize>, stream: &mut TcpStream) -> (String, 
     let length: usize = head
         .lines()
         .find_map(|line| {
-            let (name, value) = match line.split_once(':') {
-                None => return None,
-                Some(value) => value,
-            };
+            let (name, value) = line.split_once(':').or_none()?;
             return name
                 .eq_ignore_ascii_case("content-length")
                 .then(|| return value.trim().parse().unwrap());

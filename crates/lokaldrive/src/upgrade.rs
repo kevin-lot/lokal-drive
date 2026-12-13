@@ -13,6 +13,7 @@ use std::{env, fs, io};
 
 use anyhow::{Context as _, Result};
 use lokaldrive_core::upload::Uploader;
+use lokaldrive_exit::OrError as _;
 use lokaldrive_fs::filesystem::Invalidator;
 use lokaldrive_fs::unmount;
 use lokaldrive_gdrive::files::DriveClient;
@@ -55,10 +56,9 @@ impl Upgrade {
         uploader: Option<Arc<Uploader<DriveClient>>>,
         waits: Arc<AtomicBool>,
     ) -> Result<Self> {
-        let running = match env::current_exe().context("cannot locate this program") {
-            Err(error) => return Err(error),
-            Ok(running) => running,
-        };
+        let running = env::current_exe()
+            .context("cannot locate this program")
+            .or_error()?;
         return Ok(Self {
             changed,
             invalidator,
@@ -150,10 +150,7 @@ struct Timing {
 /// Asks systemd for a restart of the service, with the new unit file. It does not wait: systemd
 /// stops this process for it.
 pub(crate) fn restart() -> Result<()> {
-    match systemctl(&["daemon-reload"]) {
-        Err(error) => return Err(error),
-        Ok(()) => {}
-    }
+    systemctl(&["daemon-reload"]).or_error()?;
     return systemctl(&["--no-block", "restart", UNIT_NAME]);
 }
 

@@ -11,6 +11,7 @@ use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::{gio, glib, pango};
+use lokaldrive_exit::OrNone as _;
 
 use crate::availability::{Availability, tr};
 use crate::daemon::{Daemon, Event};
@@ -114,10 +115,7 @@ impl Refresher {
             .iter()
             .filter_map(Weak::upgrade)
             .filter_map(|row| {
-                let path = match row.path.borrow().clone() {
-                    None => return None,
-                    Some(path) => path,
-                };
+                let path = row.path.borrow().clone().or_none()?;
                 return wanted.contains(&path).then_some((row, path));
             })
             .unzip();
@@ -475,10 +473,7 @@ pub(crate) fn view(
         false,
         false,
         |item| {
-            let info = match item.downcast_ref::<gio::FileInfo>() {
-                None => return None,
-                Some(info) => info,
-            };
+            let info = item.downcast_ref::<gio::FileInfo>().or_none()?;
             if info.file_type() != gio::FileType::Directory {
                 return None;
             }

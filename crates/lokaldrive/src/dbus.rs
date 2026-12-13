@@ -15,6 +15,7 @@ use lokaldrive_core::api::{Quota, RemoteDrive as _};
 use lokaldrive_core::pins::PinKeeper;
 use lokaldrive_core::store::{Inode, PendingStats, Pin, Store, locked};
 use lokaldrive_core::upload::Uploader;
+use lokaldrive_exit::OrError as _;
 use lokaldrive_gdrive::files::DriveClient;
 use lokaldrive_gdrive::trash;
 use serde::{Deserialize, Serialize};
@@ -68,13 +69,10 @@ impl Api {
     /// Deletes items of the Drive trash for good. Irreversible: the window confirms first.
     async fn delete_forever(&self, ids: Vec<String>) -> fdo::Result<()> {
         for id in &ids {
-            match trash::delete_forever(&self.remote, id)
+            trash::delete_forever(&self.remote, id)
                 .await
                 .map_err(failed)
-            {
-                Err(error) => return Err(error),
-                Ok(()) => {}
-            }
+                .or_error()?;
         }
         return Ok(());
     }
@@ -87,10 +85,10 @@ impl Api {
     /// Takes items out of the Drive trash; they come back with the next check for changes.
     async fn restore(&self, ids: Vec<String>) -> fdo::Result<()> {
         for id in &ids {
-            match trash::restore(&self.remote, id).await.map_err(failed) {
-                Err(error) => return Err(error),
-                Ok(()) => {}
-            }
+            trash::restore(&self.remote, id)
+                .await
+                .map_err(failed)
+                .or_error()?;
         }
         return Ok(());
     }
@@ -98,69 +96,48 @@ impl Api {
     /// Checks (`true`) or unchecks "Always keep on this device" for items given by absolute
     /// path; unchecking picks the setting that really stops keeping them.
     async fn set_kept(&self, paths: Vec<String>, kept: bool) -> fdo::Result<()> {
-        let inodes = match resolve_all(self, &paths) {
-            Err(error) => return Err(error),
-            Ok(inodes) => inodes,
-        };
+        let inodes = resolve_all(self, &paths).or_error()?;
         let keeper = Arc::clone(&self.keeper);
-        let outcome = match task::spawn_blocking(move || {
+        let outcome = task::spawn_blocking(move || {
             return inodes
                 .into_iter()
                 .try_for_each(|inode| return keeper.set_kept(inode, kept));
         })
         .await
         .map_err(failed)
-        {
-            Err(error) => return Err(error),
-            Ok(outcome) => outcome,
-        };
+        .or_error()?;
         return outcome.map_err(failed);
     }
 
     /// Sets the pin state (`pinned`, `inherit` or `online-only`) of items given by absolute path.
     async fn set_pin(&self, paths: Vec<String>, state: String) -> fdo::Result<()> {
-        let pin: Pin = match state.parse().map_err(fdo::Error::InvalidArgs) {
-            Err(error) => return Err(error),
-            Ok(pin) => pin,
-        };
-        let inodes = match resolve_all(self, &paths) {
-            Err(error) => return Err(error),
-            Ok(inodes) => inodes,
-        };
+        let pin: Pin = state.parse().map_err(fdo::Error::InvalidArgs).or_error()?;
+        let inodes = resolve_all(self, &paths).or_error()?;
         let keeper = Arc::clone(&self.keeper);
         // Large subtrees mean many SQLite updates and file deletions: keep them off the loop.
-        let outcome = match task::spawn_blocking(move || {
+        let outcome = task::spawn_blocking(move || {
             return inodes
                 .into_iter()
                 .try_for_each(|inode| return keeper.set_pin(inode, pin));
         })
         .await
         .map_err(failed)
-        {
-            Err(error) => return Err(error),
-            Ok(outcome) => outcome,
-        };
+        .or_error()?;
         return outcome.map_err(failed);
     }
 
     /// Saves and applies the preferences (JSON, see `settings::Prefs`); answers whether a
     /// restart is needed for the rest (the folder, writing).
     async fn set_settings(&self, prefs: String) -> fdo::Result<bool> {
-        let prefs: Prefs = match serde_json::from_str(&prefs)
+        let prefs: Prefs = serde_json::from_str(&prefs)
             .map_err(|error| return fdo::Error::InvalidArgs(error.to_string()))
-        {
-            Err(error) => return Err(error),
-            Ok(prefs) => prefs,
-        };
+            .or_error()?;
         let settings = Arc::clone(&self.settings);
         // A smaller cache deletes files: off the async loop.
-        let outcome = match task::spawn_blocking(move || return settings.apply(&prefs))
+        let outcome = task::spawn_blocking(move || return settings.apply(&prefs))
             .await
             .map_err(failed)
-        {
-            Err(error) => return Err(error),
-            Ok(outcome) => outcome,
-        };
+            .or_error()?;
         let restart = outcome.map_err(|error| return fdo::Error::Failed(format!("{error:#}")));
         self.changed.notify_one();
         return restart;
@@ -168,14 +145,11 @@ impl Api {
 
     /// The preferences, as JSON (see `settings::Prefs`).
     fn settings(&self) -> fdo::Result<String> {
-        let prefs = match self
+        let prefs = self
             .settings
             .current()
             .map_err(|error| return fdo::Error::Failed(format!("{error:#}")))
-        {
-            Err(error) => return Err(error),
-            Ok(prefs) => prefs,
-        };
+            .or_error()?;
         return serde_json::to_string(&prefs).map_err(failed);
     }
 
@@ -188,10 +162,7 @@ impl Api {
 
     /// Current state of the daemon, as JSON (see `Status`).
     fn status(&self) -> fdo::Result<String> {
-        match refused_before_mount(&self.mounted) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
+        refused_before_mount(&self.mounted).or_error()?;
         return status_json(self).map_err(failed);
     }
 
@@ -201,10 +172,7 @@ impl Api {
 
     /// The items of the Drive trash, as JSON (see `lokaldrive_gdrive::trash::TrashedItem`).
     async fn trash(&self) -> fdo::Result<String> {
-        let items = match trash::list(&self.remote).await.map_err(failed) {
-            Err(error) => return Err(error),
-            Ok(items) => items,
-        };
+        let items = trash::list(&self.remote).await.map_err(failed).or_error()?;
         return serde_json::to_string(&items).map_err(failed);
     }
 }
@@ -271,27 +239,15 @@ pub(crate) struct SyncState {
 
 /// Connects to the running daemon, with a clear error when there is none.
 pub(crate) async fn connect() -> Result<Daemon> {
-    let connection = match zbus::connection::Builder::session()
+    let connection = zbus::connection::Builder::session()
         .method_timeout(call_timeout())
         .build()
         .await
         .context("cannot reach the D-Bus session bus")
-    {
-        Err(error) => return Err(error),
-        Ok(connection) => connection,
-    };
-    let bus = match fdo::DBusProxy::new(&connection).await {
-        Err(error) => return Err(error.into()),
-        Ok(bus) => bus,
-    };
-    let name = match zbus::names::BusName::try_from(BUS_NAME) {
-        Err(error) => return Err(error.into()),
-        Ok(name) => name,
-    };
-    let running = match bus.name_has_owner(name).await {
-        Err(error) => return Err(error.into()),
-        Ok(running) => running,
-    };
+        .or_error()?;
+    let bus = fdo::DBusProxy::new(&connection).await.or_error()?;
+    let name = zbus::names::BusName::try_from(BUS_NAME).or_error()?;
+    let running = bus.name_has_owner(name).await.or_error()?;
     if !running {
         bail!("the Lokal Drive daemon is not running: start it with `lokaldrive mount`");
     }
@@ -327,10 +283,7 @@ pub(crate) fn login_expired(error: &str) -> bool {
 /// Makes a path absolute and removes `.`/`..` without following symlinks (inside the mount,
 /// a symlink is a Drive shortcut: pinning it must not pin its target).
 pub(crate) fn normalise(path: &Path) -> Result<String> {
-    let absolute = match path::absolute(path) {
-        Err(error) => return Err(error.into()),
-        Ok(absolute) => absolute,
-    };
+    let absolute = path::absolute(path).or_error()?;
     let mut out = PathBuf::new();
     for component in absolute.components() {
         match component {
@@ -360,10 +313,7 @@ pub(crate) const fn pending_count(stats: &PendingStats) -> u64 {
 
 /// The current state of the daemon, as JSON (see `Status`).
 pub(crate) fn status_json(api: &Api) -> Result<String> {
-    let snapshot = match status_snapshot(api) {
-        Err(error) => return Err(error),
-        Ok(snapshot) => snapshot,
-    };
+    let snapshot = status_snapshot(api).or_error()?;
     return serde_json::to_string(&snapshot).map_err(Into::into);
 }
 
@@ -458,35 +408,17 @@ fn status_snapshot(api: &Api) -> Result<Status> {
     let report = api.keeper.report();
     let sync = api.sync.lock().unwrap_or_else(PoisonError::into_inner);
     let store = api.store.lock().unwrap_or_else(PoisonError::into_inner);
-    let pins = match store.pin_stats() {
-        Err(error) => return Err(error.into()),
-        Ok(pins) => pins,
-    };
-    let pending = match store.pending_stats() {
-        Err(error) => return Err(error.into()),
-        Ok(pending) => pending,
-    };
+    let pins = store.pin_stats().or_error()?;
+    let pending = store.pending_stats().or_error()?;
     let uploads = api
         .uploader
         .as_ref()
         .map_or_default(|uploader| return uploader.report());
     let quota = *api.quota.lock().unwrap_or_else(PoisonError::into_inner);
-    let cache_bytes = match store.cache_usage() {
-        Err(error) => return Err(error.into()),
-        Ok(bytes) => bytes,
-    };
-    let evictable_bytes = match store.evictable_usage() {
-        Err(error) => return Err(error.into()),
-        Ok(bytes) => bytes,
-    };
-    let items = match store.attached_count() {
-        Err(error) => return Err(error.into()),
-        Ok(count) => count,
-    };
-    let last_full_sync = match store.last_full_sync() {
-        Err(error) => return Err(error.into()),
-        Ok(time) => time,
-    };
+    let cache_bytes = store.cache_usage().or_error()?;
+    let evictable_bytes = store.evictable_usage().or_error()?;
+    let items = store.attached_count().or_error()?;
+    let last_full_sync = store.last_full_sync().or_error()?;
     drop(store);
     return Ok(Status {
         cache_bytes,

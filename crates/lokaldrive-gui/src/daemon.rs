@@ -8,6 +8,7 @@ use futures_channel::mpsc;
 use futures_util::StreamExt as _;
 use gtk::prelude::*;
 use gtk::{gio, glib};
+use lokaldrive_exit::{OrError as _, OrNone as _};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -197,11 +198,10 @@ impl Daemon {
 
     /// Saves and applies `prefs`; tells whether a restart is needed for the rest.
     pub(crate) async fn set_settings(&self, prefs: &Prefs) -> Result<bool, String> {
-        let json = match serde_json::to_string(prefs).map_err(|error| return error.to_string()) {
-            Err(error) => return Err(error),
-            Ok(json) => json,
-        };
-        let reply = match self
+        let json = serde_json::to_string(prefs)
+            .map_err(|error| return error.to_string())
+            .or_error()?;
+        let reply = self
             .call(
                 "SetSettings",
                 Some(&(json,).to_variant()),
@@ -209,10 +209,7 @@ impl Daemon {
                 60_000,
             )
             .await
-        {
-            Err(error) => return Err(error),
-            Ok(reply) => reply,
-        };
+            .or_error()?;
         return reply
             .get::<(bool,)>()
             .map(|(restart,)| return restart)
@@ -225,7 +222,7 @@ impl Daemon {
 
     /// Fails when the daemon is not running, or does not answer within 10 s.
     pub(crate) async fn status(&self) -> Result<Status, StatusError> {
-        let reply = match self
+        let reply = self
             .call_raw(
                 "Status",
                 None,
@@ -234,10 +231,7 @@ impl Daemon {
             )
             .await
             .map_err(|error| return StatusError::from_call(&error))
-        {
-            Err(error) => return Err(error),
-            Ok(reply) => reply,
-        };
+            .or_error()?;
         return from_json(&reply).map_err(StatusError::Stopped);
     }
 
@@ -263,7 +257,7 @@ impl Daemon {
     where
         T: DeserializeOwned,
     {
-        let reply = match self
+        let reply = self
             .call(
                 method,
                 None,
@@ -271,10 +265,7 @@ impl Daemon {
                 timeout_ms,
             )
             .await
-        {
-            Err(error) => return Err(error),
-            Ok(reply) => reply,
-        };
+            .or_error()?;
         return from_json(&reply);
     }
 
@@ -478,10 +469,7 @@ where
 
 /// `NameOwnerChanged(name, old owner, new owner)`: an empty owner means that the daemon left.
 fn owner_changed(parameters: &glib::Variant) -> Option<Event> {
-    let (_, _, owner) = match parameters.get::<(String, String, String)>() {
-        None => return None,
-        Some(value) => value,
-    };
+    let (_, _, owner) = parameters.get::<(String, String, String)>().or_none()?;
     return Some(Event::Running(!owner.is_empty()));
 }
 
@@ -495,10 +483,7 @@ fn readable(message: &str) -> &str {
 
 /// `StatesChanged(paths)`.
 fn states_changed(parameters: &glib::Variant) -> Option<Event> {
-    let (paths,) = match parameters.get::<(Vec<String>,)>() {
-        None => return None,
-        Some(value) => value,
-    };
+    let (paths,) = parameters.get::<(Vec<String>,)>().or_none()?;
     return Some(Event::States(
         paths.into_iter().map(PathBuf::from).collect(),
     ));
@@ -513,11 +498,9 @@ fn status_changed(parameters: &glib::Variant) -> Option<Event> {
 
 /// `PropertiesChanged` of the unit: only a failure is an event.
 fn unit_changed(parameters: &glib::Variant) -> Option<Event> {
-    let (_, changed, _) =
-        match parameters.get::<(String, HashMap<String, glib::Variant>, Vec<String>)>() {
-            None => return None,
-            Some(value) => value,
-        };
+    let (_, changed, _) = parameters
+        .get::<(String, HashMap<String, glib::Variant>, Vec<String>)>()
+        .or_none()?;
     let text = |name: &str| changed.get(name).and_then(glib::Variant::get::<String>);
     return unit_failed(text("ActiveState").as_deref(), text("SubState").as_deref())
         .then_some(Event::Failed);

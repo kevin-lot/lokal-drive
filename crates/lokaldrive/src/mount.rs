@@ -15,6 +15,7 @@ use lokaldrive_core::pins::PinKeeper;
 use lokaldrive_core::store::{ApplyOutcome, Inode, Pin, Store, locked};
 use lokaldrive_core::sync::{PullError, full_resync, initial_load, poll_changes};
 use lokaldrive_core::upload::{Uploader, UploaderConfig, device_name};
+use lokaldrive_exit::{OrError as _, OrNone as _};
 use lokaldrive_fs::filesystem::{FsOptions, Hooks, Invalidator, LokalFs};
 use lokaldrive_fs::unmount::{self, Unmounted};
 use lokaldrive_gdrive::files::DriveClient;
@@ -127,10 +128,7 @@ impl Parts {
         writable: bool,
     ) -> Result<LokalFs<DriveClient>> {
         use std::os::unix::fs::MetadataExt as _;
-        let owner = match fs::metadata(mount_point) {
-            Err(error) => return Err(error.into()),
-            Ok(owner) => owner,
-        };
+        let owner = fs::metadata(mount_point).or_error()?;
         return Ok(LokalFs::new(
             Arc::clone(&self.downloads),
             Arc::new(DaemonHooks {
@@ -150,24 +148,16 @@ impl Parts {
     }
 
     fn new(config: &Config, remote: Arc<DriveClient>, store: Arc<Mutex<Store>>) -> Result<Self> {
-        let cache_dir = match config::cache_dir() {
-            Err(error) => return Err(error),
-            Ok(cache_dir) => cache_dir,
-        };
-        let cache_max_bytes = match config.cache_max_bytes() {
-            Err(error) => return Err(error),
-            Ok(bytes) => bytes,
-        };
-        let cache = match Downloads::new(
+        let cache_dir = config::cache_dir().or_error()?;
+        let cache_max_bytes = config.cache_max_bytes().or_error()?;
+        let cache = Downloads::new(
             cache_dir.join("blobs"),
             Handle::current(),
             cache_max_bytes,
             Arc::clone(&remote),
             Arc::clone(&store),
-        ) {
-            Err(error) => return Err(error.into()),
-            Ok(cache) => cache,
-        };
+        )
+        .or_error()?;
         let downloads = Arc::new(cache);
         // The budget may have shrunk since the last run.
         match downloads.evict(0) {
@@ -230,10 +220,7 @@ impl Parts {
             uploader: self.uploader.clone(),
         };
         let server = bus.object_server();
-        match server.at(dbus::OBJECT_PATH, api).await {
-            Err(error) => return Err(error.into()),
-            Ok(_) => {}
-        }
+        server.at(dbus::OBJECT_PATH, api).await.or_error()?;
         return server
             .interface(dbus::OBJECT_PATH)
             .await
@@ -314,72 +301,38 @@ struct SyncLoop {
 }
 
 pub(crate) async fn run(client: DriveClient, chosen_mount_point: Option<PathBuf>) -> Result<()> {
-    let dir = match config::config_dir() {
-        Err(error) => return Err(error),
-        Ok(dir) => dir,
-    };
+    let dir = config::config_dir().or_error()?;
     let config_path = dir.join("config.toml");
-    let config = match Config::load(&config_path) {
-        Err(error) => return Err(error),
-        Ok(config) => config,
-    };
+    let config = Config::load(&config_path).or_error()?;
     let typed_mount_point = match chosen_mount_point {
-        None => match config.mount_point() {
-            Err(error) => return Err(error),
-            Ok(path) => path,
-        },
+        None => config.mount_point().or_error()?,
         Some(path) => path,
     };
-    let full_resync_interval = match config.full_resync_interval() {
-        Err(error) => return Err(error),
-        Ok(interval) => interval,
-    };
+    let full_resync_interval = config.full_resync_interval().or_error()?;
 
-    let bus = match claim_bus_name().await {
-        Err(error) => return Err(error),
-        Ok(bus) => bus,
-    };
+    let bus = claim_bus_name().await.or_error()?;
     // The mount table and the file managers give the real path: the checks and signals use it.
     let mount_point = config::real_path(&typed_mount_point);
-    match prepare_mount_point(&mount_point) {
-        Err(error) => return Err(error),
-        Ok(()) => {}
-    }
+    prepare_mount_point(&mount_point).or_error()?;
     let remote = Arc::new(client);
-    let store = match open_state(&remote).await {
-        Err(error) => return Err(error),
-        Ok(store) => store,
-    };
-    let parts = match Parts::new(&config, remote, store) {
-        Err(error) => return Err(error),
-        Ok(parts) => parts,
-    };
-    let settings = match live_settings(&config, config_path, typed_mount_point, &parts) {
-        Err(error) => return Err(error),
-        Ok(settings) => Arc::new(settings),
-    };
+    let store = open_state(&remote).await.or_error()?;
+    let parts = Parts::new(&config, remote, store).or_error()?;
+    let settings =
+        Arc::new(live_settings(&config, config_path, typed_mount_point, &parts).or_error()?);
     let poll_interval_secs = Arc::clone(&settings.poll_interval_secs);
     let thumbnail_max_bytes = Arc::clone(&settings.thumbnail_max_bytes);
     // Before the mount: the file managers can act on the folder as soon as they see it.
-    let api = match parts.serve(&bus, &mount_point, settings).await {
-        Err(error) => return Err(error),
-        Ok(api) => api,
-    };
+    let api = parts.serve(&bus, &mount_point, settings).await.or_error()?;
 
     let writable = !config.read_only;
-    let fs = match parts.filesystem(&mount_point, thumbnail_max_bytes, writable) {
-        Err(error) => return Err(error),
-        Ok(fs) => fs,
-    };
+    let fs = parts
+        .filesystem(&mount_point, thumbnail_max_bytes, writable)
+        .or_error()?;
     let invalidator = fs.invalidator();
-    let session = match mount(fs, &mount_point, writable) {
-        Err(error) => return Err(error),
-        Ok(session) => session,
-    };
-    match announce_mount(&api, &invalidator, &mount_point).await {
-        Err(error) => return Err(error),
-        Ok(()) => {}
-    }
+    let session = mount(fs, &mount_point, writable).or_error()?;
+    announce_mount(&api, &invalidator, &mount_point)
+        .await
+        .or_error()?;
     return serve_until_end(Mounted {
         api,
         bus,
@@ -408,10 +361,9 @@ async fn announce_mount(
     mount_point: &Path,
 ) -> Result<()> {
     let mounted = invalidator.clone();
-    match task::spawn_blocking(move || mounted.mounted()).await {
-        Err(error) => return Err(error.into()),
-        Ok(()) => {}
-    }
+    task::spawn_blocking(move || mounted.mounted())
+        .await
+        .or_error()?;
     api.get().await.mounted.store(true, Ordering::Release);
     systemd(&[
         sd_notify::NotifyState::Ready,
@@ -436,10 +388,9 @@ async fn apply(
     let invalidator = invalidator.clone();
     let notifier = notifier.clone();
     // Kernel notifications are blocking writes to /dev/fuse.
-    match task::spawn_blocking(move || invalidator.apply(&notifier, &outcome)).await {
-        Err(error) => return Err(error.into()),
-        Ok(()) => {}
-    }
+    task::spawn_blocking(move || invalidator.apply(&notifier, &outcome))
+        .await
+        .or_error()?;
     // New or edited files may be in pinned folders.
     keeper.wake();
     return Ok(());
@@ -448,13 +399,10 @@ async fn apply(
 /// Claims the daemon's bus name, first: a second daemon must fail before touching anything.
 /// Exclusive ownership, without stealing it from a running daemon.
 async fn claim_bus_name() -> Result<zbus::Connection> {
-    let bus = match zbus::Connection::session()
+    let bus = zbus::Connection::session()
         .await
         .context("cannot reach the D-Bus session bus")
-    {
-        Err(error) => return Err(error),
-        Ok(bus) => bus,
-    };
+        .or_error()?;
     match bus
         .request_name_with_flags(dbus::BUS_NAME, RequestNameFlags::DO_NOT_QUEUE)
         .await
@@ -470,15 +418,12 @@ async fn claim_bus_name() -> Result<zbus::Connection> {
 fn clear_stale_mount(path: &Path) -> Result<()> {
     tracing::warn!("clearing a stale mount at {}", path.display());
     // Unmount, lazily (fusermount3 has no long options).
-    let status = match Command::new("fusermount3")
+    let status = Command::new("fusermount3")
         .args(["-u", "-z"])
         .arg(path)
         .status()
         .context("cannot run fusermount3 (is the fuse3 package installed?)")
-    {
-        Err(error) => return Err(error),
-        Ok(status) => status,
-    };
+        .or_error()?;
     if !status.success() {
         bail!("cannot clear the stale mount at {}", path.display());
     }
@@ -595,14 +540,8 @@ fn live_settings(
     mount_point: PathBuf,
     parts: &Parts,
 ) -> Result<settings::Live> {
-    let interval = match config.poll_interval() {
-        Err(error) => return Err(error),
-        Ok(interval) => interval,
-    };
-    let thumbnail_max_bytes = match config.thumbnail_max_bytes() {
-        Err(error) => return Err(error),
-        Ok(bytes) => bytes,
-    };
+    let interval = config.poll_interval().or_error()?;
+    let thumbnail_max_bytes = config.thumbnail_max_bytes().or_error()?;
     return Ok(settings::Live {
         config_path,
         downloads: Arc::clone(&parts.downloads),
@@ -632,12 +571,9 @@ fn mount(
         fuser::MountOption::DefaultPermissions,
     ]);
     fuse_config.n_threads = Some(FUSE_THREADS);
-    let session = match fuser::spawn_mount(fs, mount_point, &fuse_config)
+    let session = fuser::spawn_mount(fs, mount_point, &fuse_config)
         .with_context(|| format!("cannot mount {}", mount_point.display()))
-    {
-        Err(error) => return Err(error),
-        Ok(session) => session,
-    };
+        .or_error()?;
     console::line(&format!(
         "My Drive is mounted {access_word} at {} (Ctrl+C to unmount).",
         mount_point.display()
@@ -701,13 +637,10 @@ async fn notify_loop(
 
 /// The byte of the `\ooo` escape at the start of `field`, and what follows it.
 fn octal_escape(field: &[u8]) -> Option<(u8, &[u8])> {
-    let (digits, rest) = match field
+    let (digits, rest) = field
         .strip_prefix(b"\\")
         .and_then(|escape| return escape.split_at_checked(3))
-    {
-        None => return None,
-        Some(parts) => parts,
-    };
+        .or_none()?;
     return str::from_utf8(digits)
         .ok()
         .and_then(|text| return u8::from_str_radix(text, 8).ok())
@@ -716,26 +649,15 @@ fn octal_escape(field: &[u8]) -> Option<(u8, &[u8])> {
 
 /// The local state of the Drive, listed in full at the first start.
 async fn open_state(remote: &DriveClient) -> Result<Arc<Mutex<Store>>> {
-    let data_dir = match config::data_dir() {
-        Err(error) => return Err(error),
-        Ok(data_dir) => data_dir,
-    };
-    match lokaldrive_core::create_private_dir(&data_dir) {
-        Err(error) => return Err(error.into()),
-        Ok(()) => {}
-    }
-    let opened =
-        match Store::open(&data_dir.join("state.db")).context("cannot open the local state") {
-            Err(error) => return Err(error),
-            Ok(opened) => opened,
-        };
+    let data_dir = config::data_dir().or_error()?;
+    lokaldrive_core::create_private_dir(&data_dir).or_error()?;
+    let opened = Store::open(&data_dir.join("state.db"))
+        .context("cannot open the local state")
+        .or_error()?;
     let store = Arc::new(Mutex::new(opened));
     match locked(&store, |state| return state.is_initialised()) {
         Err(error) => return Err(error.into()),
-        Ok(false) => match first_listing(remote, &store).await {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        },
+        Ok(false) => first_listing(remote, &store).await.or_error()?,
         Ok(true) => {}
     }
     match locked(&store, |state| return state.attached_count()) {
@@ -749,22 +671,15 @@ async fn open_state(remote: &DriveClient) -> Result<Arc<Mutex<Store>>> {
 fn prepare_mount_point(path: &Path) -> Result<()> {
     let table = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
     if left_by_dead_daemon(&table, path) {
-        match clear_stale_mount(path) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
+        clear_stale_mount(path).or_error()?;
     }
     match fs::metadata(path) {
         // Another FUSE filesystem that died there (an old rclone mount, say).
-        Err(error) if error.raw_os_error() == Some(ENOTCONN) => match clear_stale_mount(path) {
-            Err(failure) => return Err(failure),
-            Ok(()) => {}
-        },
+        Err(error) if error.raw_os_error() == Some(ENOTCONN) => {
+            clear_stale_mount(path).or_error()?;
+        }
         Err(error) if error.kind() == ErrorKind::NotFound => {
-            match fs::create_dir_all(path) {
-                Err(failure) => return Err(failure.into()),
-                Ok(()) => {}
-            }
+            fs::create_dir_all(path).or_error()?;
             return Ok(());
         }
         Err(error) => {
@@ -773,11 +688,9 @@ fn prepare_mount_point(path: &Path) -> Result<()> {
         Ok(meta) if !meta.is_dir() => bail!("{} is not a directory", path.display()),
         Ok(_) => {}
     }
-    let mut entries =
-        match fs::read_dir(path).with_context(|| format!("cannot list {}", path.display())) {
-            Err(error) => return Err(error),
-            Ok(entries) => entries,
-        };
+    let mut entries = fs::read_dir(path)
+        .with_context(|| format!("cannot list {}", path.display()))
+        .or_error()?;
     if entries.next().is_some() {
         bail!(
             "{} is not empty: refusing to hide its content under the mount",
@@ -836,16 +749,14 @@ async fn serve_until_end(mounted: Mounted) -> Result<()> {
     let mut tasks = parts.spawn_followers(api, &bus, &mount_point).await;
     tasks.extend(parts.spawn_workers(&invalidator, &notifier));
     let replay = invalidator.clone();
-    let upgrade = match Upgrade::new(
+    let upgrade = Upgrade::new(
         Arc::clone(&parts.changed),
         invalidator.clone(),
         mount_point.clone(),
         parts.uploader,
         parts.upgrade_waits,
-    ) {
-        Err(error) => return Err(error),
-        Ok(upgrade) => upgrade,
-    };
+    )
+    .or_error()?;
     // In its own task so that a long full resync never delays shutdown.
     let sync_task = tokio::spawn(sync_loop(SyncLoop {
         changed: parts.changed,
@@ -859,20 +770,18 @@ async fn serve_until_end(mounted: Mounted) -> Result<()> {
         state: parts.sync,
         store: parts.store,
     }));
-    let end = match wait_for_end(&mount_point, sync_task, &upgrade).await {
-        Err(error) => return Err(error),
-        Ok(end) => end,
-    };
+    let end = wait_for_end(&mount_point, sync_task, &upgrade)
+        .await
+        .or_error()?;
 
     systemd(&[sd_notify::NotifyState::Stopping]);
     for task in &tasks {
         task.abort();
     }
     // An abort does not stop a replay that runs, and the replay keeps the mount busy.
-    match task::spawn_blocking(move || replay.stop()).await {
-        Err(error) => return Err(error.into()),
-        Ok(()) => {}
-    }
+    task::spawn_blocking(move || replay.stop())
+        .await
+        .or_error()?;
     match end {
         End::Ejected => {
             // Unmounted from outside (the file manager's eject button): stop for good, with
@@ -893,10 +802,7 @@ async fn serve_until_end(mounted: Mounted) -> Result<()> {
             // Before the join: systemd kills this process if the join does not end.
             let restarted = task::spawn_blocking(upgrade::restart).await;
             drop(bus);
-            match join(session).await {
-                Err(error) => return Err(error),
-                Ok(()) => {}
-            }
+            join(session).await.or_error()?;
             match restarted {
                 Err(error) => return Err(error.into()),
                 Ok(outcome) => return outcome,
@@ -958,10 +864,7 @@ async fn sync_loop(ctx: SyncLoop) -> Result<()> {
             }
         }
         polls = polls.wrapping_add(1);
-        let last = match locked(&ctx.store, |store| return store.last_full_sync()) {
-            Err(error) => return Err(error.into()),
-            Ok(last) => last,
-        };
+        let last = locked(&ctx.store, |store| return store.last_full_sync()).or_error()?;
         let due = full_resync_due(
             resync_failed_at.map(|at| return at.elapsed()),
             ctx.full_resync_interval,
@@ -972,10 +875,7 @@ async fn sync_loop(ctx: SyncLoop) -> Result<()> {
         let online = ctx.remote.connectivity().is_online();
         record(&result, &ctx.state);
         ctx.changed.notify_one();
-        let pending = match locked(&ctx.store, |store| return store.pending_stats()) {
-            Err(error) => return Err(error.into()),
-            Ok(pending) => pending,
-        };
+        let pending = locked(&ctx.store, |store| return store.pending_stats()).or_error()?;
         let waiting = dbus::pending_count(&pending);
         let link = link_status(online);
         systemd(&[sd_notify::NotifyState::Status(&format!(
@@ -984,10 +884,9 @@ async fn sync_loop(ctx: SyncLoop) -> Result<()> {
         match result {
             Err(_) => {}
             Ok(outcome) => {
-                match apply(&ctx.invalidator, &ctx.keeper, &ctx.notifier, outcome).await {
-                    Err(error) => return Err(error),
-                    Ok(()) => {}
-                }
+                apply(&ctx.invalidator, &ctx.keeper, &ctx.notifier, outcome)
+                    .await
+                    .or_error()?;
             }
         }
     }
@@ -1018,15 +917,12 @@ fn unescape_mountinfo(field: &str) -> String {
 /// Unmounts at the end of a normal stop; files still open are detached.
 async fn unmount(mount_point: &Path, session: fuser::BackgroundSession) -> Result<()> {
     console::line("Unmounting…");
-    let outcome = match task::spawn_blocking(move || return unmount::unmount(session)).await {
-        Err(error) => return Err(error.into()),
-        Ok(outcome) => outcome,
-    };
-    let unmounted =
-        match outcome.with_context(|| format!("cannot unmount {}", mount_point.display())) {
-            Err(error) => return Err(error),
-            Ok(unmounted) => unmounted,
-        };
+    let outcome = task::spawn_blocking(move || return unmount::unmount(session))
+        .await
+        .or_error()?;
+    let unmounted = outcome
+        .with_context(|| format!("cannot unmount {}", mount_point.display()))
+        .or_error()?;
     if unmounted == Unmounted::Detached {
         tracing::warn!(
             "files were still open in {}: detached, they stop working now",
@@ -1042,10 +938,7 @@ async fn wait_for_end(
     sync_task: JoinHandle<Result<()>>,
     upgrade: &Upgrade,
 ) -> Result<End> {
-    let mut terminate = match signal(SignalKind::terminate()) {
-        Err(error) => return Err(error.into()),
-        Ok(terminate) => terminate,
-    };
+    let mut terminate = signal(SignalKind::terminate()).or_error()?;
     return Ok(tokio::select! {
         _ = signal::ctrl_c() => End::Signal,
         _ = terminate.recv() => End::Signal,

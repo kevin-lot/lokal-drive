@@ -24,6 +24,7 @@ use std::time::Duration;
 use adw::prelude::*;
 use futures_channel::oneshot;
 use gtk::glib;
+use lokaldrive_exit::OrNone as _;
 
 use crate::availability::tr;
 use crate::console::log;
@@ -246,10 +247,7 @@ fn main() -> glib::ExitCode {
 /// event to the tree. `None` once the window is closed or the bus is gone.
 async fn next_status(events: &mut Events, tree: &mut tree::Follower, ui: &Ui) -> Option<Status> {
     loop {
-        let event = match events.next().await {
-            None => return None,
-            Some(event) => event,
-        };
+        let event = events.next().await.or_none()?;
         // Closed.
         if ui.window.root().is_none() {
             return None;
@@ -446,10 +444,7 @@ async fn wait_for_start(daemon: &Daemon, events: &mut Events) -> Option<Status> 
         Ok(status) => return Some(status),
     }
     loop {
-        let event = match events.next().await {
-            None => return None,
-            Some(event) => event,
-        };
+        let event = events.next().await.or_none()?;
         match event {
             Event::Failed => return None,
             Event::Running(false) | Event::States(_) => {}

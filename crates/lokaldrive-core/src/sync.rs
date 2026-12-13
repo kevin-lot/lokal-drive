@@ -4,6 +4,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use futures_util::stream::{self, StreamExt as _, TryStreamExt as _};
+use lokaldrive_exit::OrError as _;
 
 use crate::api::{RemoteChange, RemoteDrive, RemoteError, RemoteItem};
 use crate::store::{ApplyOutcome, ResyncDifferences, StateError, Store, locked};
@@ -37,34 +38,17 @@ where
     R: RemoteDrive,
 {
     let started = Instant::now();
-    let token = match remote.start_page_token().await {
-        Err(error) => return Err(error.into()),
-        Ok(token) => token,
-    };
-    let root_id = match remote.root_id().await {
-        Err(error) => return Err(error.into()),
-        Ok(root_id) => root_id,
-    };
-    let items = match remote.list_all().await {
-        Err(error) => return Err(error.into()),
-        Ok(items) => items,
-    };
+    let token = remote.start_page_token().await.or_error()?;
+    let root_id = remote.root_id().await.or_error()?;
+    let items = remote.list_all().await.or_error()?;
     let listed = started.elapsed();
     let count = items.len();
-    let differences = match locked(store, |state| {
+    let differences = locked(store, |state| {
         return state.resync_differences(items, &root_id);
-    }) {
-        Err(error) => return Err(error.into()),
-        Ok(differences) => differences,
-    };
-    let changes = match confirm(differences, remote, &root_id).await {
-        Err(error) => return Err(error),
-        Ok(changes) => changes,
-    };
-    let outcome = match locked(store, |state| return state.finish_resync(&token, &changes)) {
-        Err(error) => return Err(error.into()),
-        Ok(outcome) => outcome,
-    };
+    })
+    .or_error()?;
+    let changes = confirm(differences, remote, &root_id).await.or_error()?;
+    let outcome = locked(store, |state| return state.finish_resync(&token, &changes)).or_error()?;
     tracing::info!(
         items = count,
         listing = ?listed,
@@ -83,25 +67,14 @@ pub async fn initial_load<R>(remote: &R, store: &Mutex<Store>) -> Result<(), Pul
 where
     R: RemoteDrive,
 {
-    let token = match remote.start_page_token().await {
-        Err(error) => return Err(error.into()),
-        Ok(token) => token,
-    };
-    let root_id = match remote.root_id().await {
-        Err(error) => return Err(error.into()),
-        Ok(root_id) => root_id,
-    };
-    let items = match remote.list_all().await {
-        Err(error) => return Err(error.into()),
-        Ok(items) => items,
-    };
+    let token = remote.start_page_token().await.or_error()?;
+    let root_id = remote.root_id().await.or_error()?;
+    let items = remote.list_all().await.or_error()?;
     tracing::info!(items = items.len(), "initial listing received");
-    match locked(store, |state| {
+    locked(store, |state| {
         return state.load_initial(&token, items, &root_id);
-    }) {
-        Err(error) => return Err(error.into()),
-        Ok(()) => {}
-    }
+    })
+    .or_error()?;
     return Ok(());
 }
 
@@ -113,20 +86,11 @@ pub async fn poll_changes<R>(remote: &R, store: &Mutex<Store>) -> Result<ApplyOu
 where
     R: RemoteDrive,
 {
-    let stored = match locked(store, |state| return state.change_token()) {
-        Err(error) => return Err(error.into()),
-        Ok(stored) => stored,
-    };
-    let mut token = match stored.ok_or(StateError::NotInitialised) {
-        Err(error) => return Err(error.into()),
-        Ok(token) => token,
-    };
+    let stored = locked(store, |state| return state.change_token()).or_error()?;
+    let mut token = stored.ok_or(StateError::NotInitialised).or_error()?;
     let mut changes = Vec::new();
     loop {
-        let page = match remote.changes(&token).await {
-            Err(error) => return Err(error.into()),
-            Ok(page) => page,
-        };
+        let page = remote.changes(&token).await.or_error()?;
         changes.extend(page.changes);
         match (page.next_page_token, page.new_start_page_token) {
             (Some(next), _) => token = next,
@@ -161,10 +125,9 @@ where
         listed,
         removed,
     } = differences;
-    let found = match read_all(changed.into_iter().map(|i| return i.id), remote).await {
-        Err(error) => return Err(error.into()),
-        Ok(found) => found,
-    };
+    let found = read_all(changed.into_iter().map(|i| return i.id), remote)
+        .await
+        .or_error()?;
     let mut changes: Vec<RemoteChange> = found
         .into_iter()
         .map(|(file_id, now)| match now {
@@ -174,10 +137,7 @@ where
         .collect();
     let mut known = listed;
     known.insert(root_id.to_owned());
-    let mut pending = match read_all(removed.into_iter(), remote).await {
-        Err(error) => return Err(error.into()),
-        Ok(pending) => pending,
-    };
+    let mut pending = read_all(removed.into_iter(), remote).await.or_error()?;
     // A folder made during the listing comes before its contents: repeat while one is found.
     loop {
         let before = pending.len();
@@ -220,10 +180,7 @@ where
     return stream::iter(ids)
         .map(|id| {
             return async move {
-                let item = match remote.get_item(&id).await {
-                    Err(error) => return Err(error),
-                    Ok(item) => item,
-                };
+                let item = remote.get_item(&id).await.or_error()?;
                 return Ok((id, item));
             };
         })

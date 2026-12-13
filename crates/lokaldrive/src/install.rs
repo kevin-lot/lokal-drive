@@ -8,6 +8,7 @@ use std::process::Command;
 use std::{env, fs};
 
 use anyhow::{Context as _, Result, bail};
+use lokaldrive_exit::{OrError as _, OrNone as _};
 
 use crate::config;
 
@@ -96,10 +97,7 @@ pub(crate) struct Layout {
 impl Layout {
     /// Standard locations, honouring `XDG_CONFIG_HOME` and `XDG_DATA_HOME`.
     pub(crate) fn from_env() -> Result<Self> {
-        let home = match config::home() {
-            Err(error) => return Err(error),
-            Ok(home) => home,
-        };
+        let home = config::home().or_error()?;
         let xdg = |var: &str, fallback: &str| {
             return env::var_os(var)
                 .filter(|value| return !value.is_empty())
@@ -143,10 +141,9 @@ pub(crate) struct Options {
 impl Options {
     /// The window next to the running program.
     pub(crate) fn gui_beside_this_program() -> Result<PathBuf> {
-        let exe = match env::current_exe().context("cannot locate this program") {
-            Err(error) => return Err(error),
-            Ok(exe) => exe,
-        };
+        let exe = env::current_exe()
+            .context("cannot locate this program")
+            .or_error()?;
         return Ok(exe.with_file_name(GUI_PROGRAM));
     }
 }
@@ -192,15 +189,11 @@ pub(crate) fn install(layout: &Layout, options: &Options) -> Result<Report> {
     }
     let mut report = Report::default();
 
-    let current = match env::current_exe().context("cannot locate this program") {
-        Err(error) => return Err(error),
-        Ok(current) => current,
-    };
+    let current = env::current_exe()
+        .context("cannot locate this program")
+        .or_error()?;
     if options.copy_binary {
-        match copy_programs(&current, &options.gui_source, layout, &mut report) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
+        copy_programs(&current, &options.gui_source, layout, &mut report).or_error()?;
     }
     let bin_dir = layout.bin.parent().unwrap_or_else(|| return Path::new("/"));
     if !path_contains(bin_dir) {
@@ -210,32 +203,17 @@ pub(crate) fn install(layout: &Layout, options: &Options) -> Result<Report> {
         ));
     }
 
-    match write_atomic(unit_file(&layout.bin).as_bytes(), 0o644, &layout.unit) {
-        Err(error) => return Err(error),
-        Ok(()) => {}
-    }
+    write_atomic(unit_file(&layout.bin).as_bytes(), 0o644, &layout.unit).or_error()?;
     report
         .done
         .push(format!("systemd unit {}", layout.unit.display()));
 
-    match install_entries(layout, &mut report) {
-        Err(error) => return Err(error),
-        Ok(()) => {}
-    }
-    match install_extensions(layout, &mut report) {
-        Err(error) => return Err(error),
-        Ok(()) => {}
-    }
+    install_entries(layout, &mut report).or_error()?;
+    install_extensions(layout, &mut report).or_error()?;
 
     if options.systemctl {
-        match systemctl(&["daemon-reload"]) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
-        match systemctl(&["enable", "--now", UNIT_NAME]) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
+        systemctl(&["daemon-reload"]).or_error()?;
+        systemctl(&["enable", "--now", UNIT_NAME]).or_error()?;
         report
             .done
             .push("service enabled and started (`systemctl --user status lokaldrive`)".to_owned());
@@ -286,38 +264,27 @@ pub(crate) fn mime_package() -> String {
 
 /// `lokaldrive open FILE`: opens a Google Docs link file in the browser.
 pub(crate) fn open_link(path: &Path) -> Result<()> {
-    let text =
-        match fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display())) {
-            Err(error) => return Err(error),
-            Ok(text) => text,
-        };
-    let url = match link_url(&text)
+    let text = fs::read_to_string(path)
+        .with_context(|| format!("cannot read {}", path.display()))
+        .or_error()?;
+    let url = link_url(&text)
         .with_context(|| format!("{} is not a Lokal Drive link", path.display()))
-    {
-        Err(error) => return Err(error),
-        Ok(url) => url,
-    };
-    match Command::new("xdg-open")
+        .or_error()?;
+    Command::new("xdg-open")
         .arg(&url)
         .spawn()
         .context("cannot run xdg-open")
-    {
-        Err(error) => return Err(error),
-        Ok(_) => {}
-    }
+        .or_error()?;
     return Ok(());
 }
 
 pub(crate) fn systemctl(args: &[&str]) -> Result<()> {
-    let status = match Command::new("systemctl")
+    let status = Command::new("systemctl")
         .arg("--user")
         .args(args)
         .status()
         .context("cannot run systemctl")
-    {
-        Err(error) => return Err(error),
-        Ok(status) => status,
-    };
+        .or_error()?;
     if !status.success() {
         bail!("`systemctl --user {}` failed", args.join(" "));
     }
@@ -329,10 +296,7 @@ pub(crate) fn uninstall(layout: &Layout, options: &Options) -> Result<Report> {
     let mut report = Report::default();
     if packaged() {
         if options.systemctl {
-            match systemctl(&["disable", "--now", UNIT_NAME]) {
-                Err(error) => return Err(error),
-                Ok(()) => {}
-            }
+            systemctl(&["disable", "--now", UNIT_NAME]).or_error()?;
         }
         report.done.push(
             "service stopped and disabled for this user; remove the package to uninstall"
@@ -342,10 +306,7 @@ pub(crate) fn uninstall(layout: &Layout, options: &Options) -> Result<Report> {
     }
     if options.systemctl && layout.unit.exists() {
         // Stopping unmounts; pending local changes stay in the local state.
-        match systemctl(&["disable", "--now", UNIT_NAME]) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
+        systemctl(&["disable", "--now", UNIT_NAME]).or_error()?;
         report.done.push("service stopped and disabled".to_owned());
     }
     let emblems = EMBLEMS.iter().map(|(file, _)| return layout.emblem(file));
@@ -361,19 +322,13 @@ pub(crate) fn uninstall(layout: &Layout, options: &Options) -> Result<Report> {
     .into_iter()
     .chain(emblems)
     {
-        let removed = match remove_if_present(&path) {
-            Err(error) => return Err(error),
-            Ok(removed) => removed,
-        };
+        let removed = remove_if_present(&path).or_error()?;
         if removed {
             report.done.push(format!("removed {}", path.display()));
         }
     }
     if options.systemctl {
-        match systemctl(&["daemon-reload"]) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
+        systemctl(&["daemon-reload"]).or_error()?;
     }
     update_desktop_databases(layout);
     report.hints.push(
@@ -413,27 +368,18 @@ pub(crate) fn unit_file(bin: &Path) -> String {
 /// Writes through a temporary file so a crash never leaves a half-written file.
 pub(crate) fn write_atomic(data: &[u8], mode: u32, path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
-    let dir = match path.parent().context("no parent directory") {
-        Err(error) => return Err(error),
-        Ok(dir) => dir,
-    };
-    match fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display())) {
-        Err(error) => return Err(error),
-        Ok(()) => {}
-    }
+    let dir = path.parent().context("no parent directory").or_error()?;
+    fs::create_dir_all(dir)
+        .with_context(|| format!("cannot create {}", dir.display()))
+        .or_error()?;
     let tmp = path.with_extension("lokaldrive-tmp");
-    match fs::write(&tmp, data).with_context(|| format!("cannot write {}", tmp.display())) {
-        Err(error) => return Err(error),
-        Ok(()) => {}
-    }
-    match fs::set_permissions(&tmp, fs::Permissions::from_mode(mode)) {
-        Err(error) => return Err(error.into()),
-        Ok(()) => {}
-    }
-    match fs::rename(&tmp, path).with_context(|| format!("cannot write {}", path.display())) {
-        Err(error) => return Err(error),
-        Ok(()) => {}
-    }
+    fs::write(&tmp, data)
+        .with_context(|| format!("cannot write {}", tmp.display()))
+        .or_error()?;
+    fs::set_permissions(&tmp, fs::Permissions::from_mode(mode)).or_error()?;
+    fs::rename(&tmp, path)
+        .with_context(|| format!("cannot write {}", path.display()))
+        .or_error()?;
     return Ok(());
 }
 
@@ -460,14 +406,8 @@ fn copy_programs(
         if source == target {
             continue;
         }
-        let program = match fs::read(source) {
-            Err(error) => return Err(error.into()),
-            Ok(program) => program,
-        };
-        match write_atomic(&program, 0o755, target) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
+        let program = fs::read(source).or_error()?;
+        write_atomic(&program, 0o755, target).or_error()?;
         report
             .done
             .push(format!("program copied to {}", target.display()));
@@ -488,15 +428,9 @@ fn install_entries(layout: &Layout, report: &mut Report) -> Result<()> {
             launcher_entry(&layout.gui),
         ),
     ] {
-        match write_atomic(text.as_bytes(), 0o644, &path) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
+        write_atomic(text.as_bytes(), 0o644, &path).or_error()?;
     }
-    match remove_if_present(&layout.applications.join(OLD_LAUNCHER_FILE)) {
-        Err(error) => return Err(error),
-        Ok(_) => {}
-    }
+    remove_if_present(&layout.applications.join(OLD_LAUNCHER_FILE)).or_error()?;
     report
         .done
         .push("\"Lokal Drive\" in the applications menu (opens the window)".to_owned());
@@ -518,23 +452,18 @@ fn install_entries(layout: &Layout, report: &mut Report) -> Result<()> {
 /// The emblems, and the extension of each file manager of this computer.
 fn install_extensions(layout: &Layout, report: &mut Report) -> Result<()> {
     for (file, svg) in EMBLEMS {
-        match write_atomic(svg.as_bytes(), 0o644, &layout.emblem(file)) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
+        write_atomic(svg.as_bytes(), 0o644, &layout.emblem(file)).or_error()?;
     }
     for manager in FILE_MANAGERS {
         if !command_exists(manager.program) {
             continue;
         }
-        match write_atomic(
+        write_atomic(
             FILE_MANAGER_EXTENSION.as_bytes(),
             0o644,
             &layout.extension(manager.host),
-        ) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
+        )
+        .or_error()?;
         report.done.push(format!(
             "{} extension (emblems, menu and Availability column)",
             manager.label
@@ -571,10 +500,7 @@ fn install_packaged(layout: &Layout, options: &Options) -> Result<Report> {
         );
         return Ok(report);
     }
-    match systemctl(&["enable", "--now", UNIT_NAME]) {
-        Err(error) => return Err(error),
-        Ok(()) => {}
-    }
+    systemctl(&["enable", "--now", UNIT_NAME]).or_error()?;
     report
         .done
         .push("installed by a package: service enabled and started for this user".to_owned());
@@ -587,10 +513,7 @@ fn link_url(text: &str) -> Option<String> {
     struct Link {
         url: String,
     }
-    let link: Link = match serde_json::from_str(text).ok() {
-        None => return None,
-        Some(link) => link,
-    };
+    let link: Link = serde_json::from_str(text).ok().or_none()?;
     return link
         .url
         .starts_with("https://drive.google.com/")

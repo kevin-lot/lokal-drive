@@ -5,6 +5,7 @@ use std::path::Path;
 use std::process::Command;
 
 use fuser::BackgroundSession;
+use lokaldrive_exit::OrError as _;
 
 /// How the folder was released.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,14 +23,11 @@ pub enum Unmounted {
 /// # Errors
 /// Gives the message of `fusermount3` when the folder stays mounted.
 pub fn if_unused(mount_point: &Path) -> io::Result<()> {
-    let output = match Command::new("fusermount3")
+    let output = Command::new("fusermount3")
         .arg("-u")
         .arg(mount_point)
         .output()
-    {
-        Err(error) => return Err(error),
-        Ok(output) => output,
-    };
+        .or_error()?;
     if !output.status.success() {
         return Err(io::Error::other(
             String::from_utf8_lossy(&output.stderr).trim().to_owned(),
