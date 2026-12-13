@@ -8,4 +8,5 @@
 - [decision/0005-release-in-the-ci.md](decision/0005-release-in-the-ci.md)
 - [decision/0006-release-secrets-inherit.md](decision/0006-release-secrets-inherit.md)
 - [development.md](development.md)
+- [roadmap.md](roadmap.md)
 - [security-audit.md](security-audit.md)
