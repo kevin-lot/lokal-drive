@@ -1,5 +1,5 @@
 //! The version of this build, for `lokaldrive` and `lokaldrive-gui`: `LOKALDRIVE_BUILD` if set.
-//! Else the last git tag, as `mise-tasks/version` describes it. Else `0.0.0`.
+//! Else the last git tag, as `mise-tasks/local/version` describes it. Else `0.0.0`.
 
 use std::env;
 use std::io::{self, Write as _};
@@ -38,7 +38,7 @@ fn directives() -> Vec<String> {
         ));
     }
     let described = Command::new("bash")
-        .arg(root.join("mise-tasks/version"))
+        .arg(root.join("mise-tasks/local/version"))
         .output()
         .ok()
         .filter(|output| return output.status.success())

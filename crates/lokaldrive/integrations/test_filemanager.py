@@ -1,5 +1,5 @@
 # Tests of the extension without a file manager: a fake `gi` replaces the bindings and D-Bus.
-# `mise run check` runs them: python3 -m unittest discover -s crates/lokaldrive/integrations
+# `mise run local:check` runs them: python3 -m unittest discover -s crates/lokaldrive/integrations
 
 import importlib
 import os

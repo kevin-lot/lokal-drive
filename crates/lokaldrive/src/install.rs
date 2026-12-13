@@ -720,7 +720,7 @@ mod tests {
         );
     }
 
-    /// No file holds the version: it is the last git tag, which `mise run package` gives to
+    /// No file holds the version: it is the last git tag, which `mise run local:package` gives to
     /// the spec's Version and to the deb integrations' dependency.
     #[test]
     fn package_versions_come_from_the_git_tag() {
@@ -863,15 +863,15 @@ mod tests {
         assert!(!unit.contains("Documentation"));
     }
 
-    /// `mise-tasks/version` in a throwaway repository: tag, commits after it, changes.
+    /// `mise-tasks/local/version` in a throwaway repository: tag, commits after it, changes.
     #[test]
     fn the_version_follows_tags_commits_and_changes() {
         let dir = tempfile::tempdir().unwrap();
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        fs::create_dir_all(dir.path().join("mise-tasks")).unwrap();
+        fs::create_dir_all(dir.path().join("mise-tasks/local")).unwrap();
         fs::copy(
-            root.join("mise-tasks/version"),
-            dir.path().join("mise-tasks/version"),
+            root.join("mise-tasks/local/version"),
+            dir.path().join("mise-tasks/local/version"),
         )
         .unwrap();
         let git = |args: &[&str]| {
@@ -887,7 +887,7 @@ mod tests {
         };
         let version = |ci: bool| {
             let mut command = Command::new("bash");
-            command.arg(dir.path().join("mise-tasks/version"));
+            command.arg(dir.path().join("mise-tasks/local/version"));
             command.env_remove("CI");
             if ci {
                 command.env("CI", "true");
@@ -911,7 +911,7 @@ mod tests {
         commit("second");
         assert!(version(true).unwrap().starts_with("1.2.3-1.1.g"));
 
-        // Only the release form of check-tag gives a version.
+        // Only the release form of hardening:create-tag gives a version.
         for tag in [
             "vtest",
             "v1.3.0-rc1",

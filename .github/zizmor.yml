@@ -5,9 +5,3 @@ rules:
   adhoc-packages:
     ignore:
       - dependencies-github-agentic-workflow.lock.yml
-  # The calls of _package.yml and ci.yml keep the form `./.github/workflows/`. GitHub has the form
-  # `$/` since 2026-07, but the release workflow is not tested with it yet.
-  self-repository:
-    ignore:
-      - ci.yml
-      - release.yml

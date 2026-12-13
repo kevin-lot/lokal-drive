@@ -1,7 +1,7 @@
 # 0005. The CI builds and publishes each release
 
 - Date: 2026-12-07
-- Status: accepted
+- Status: replaced by [0007](0007-release-for-each-commit.md)
 
 ## Context
 

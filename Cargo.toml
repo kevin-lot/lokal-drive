@@ -82,5 +82,5 @@ unsafe_code = "forbid"
 edition = "2024"
 license = "GPL-3.0-or-later"
 rust-version = "1.100"
-# Not the version: it is the last git tag v<version>, given to the builds by `mise run package`.
+# Not the version: it is the last git tag v<version>, given to the builds by `mise run local:package`.
 version = "0.0.0"

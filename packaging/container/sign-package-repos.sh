@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Runs in the image of sign-package-repos.containerfile. Makes the signed repositories in
-# /packaging/repo.
+# /packaging/repo, from the packages of /dist.
 # Variables: REF, the git ref of the docs that the website links, REPO_SIGNING_KEY, TEST_KEY,
 # and URL, the address of the website.
 set -o errexit -o nounset -o pipefail
 
-out=/packaging/out
+out=/dist
 site=/packaging/repo
 
 # 1. The key, in a temporary keyring that goes away with the container.

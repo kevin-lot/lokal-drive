@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Runs in the image of build-deb.containerfile: builds the deb packages from the tarball
-# in /packaging/out, into the same folder. LOKALDRIVE_BUILD is the version: <version>-<release>.
+# in /packaging/sources, into /dist. LOKALDRIVE_BUILD is the version: <version>-<release>.
 set -o errexit -o nounset -o pipefail
 
 version=${LOKALDRIVE_BUILD%%-*}
 
 mkdir --parents /build
-tar --directory /build --extract --file "/packaging/out/lokaldrive-$version.tar.gz" --gzip \
+tar --directory /build --extract --file "/packaging/sources/lokaldrive-$version.tar.gz" --gzip \
   --strip-components=1
 cd /build
 
@@ -15,9 +15,9 @@ cd /build
 sed --in-place "s/@VERSION@/$LOKALDRIVE_BUILD/" crates/lokaldrive/Cargo.toml
 
 cargo build --locked --package lokaldrive-gui --release
-cargo deb --deb-version "$LOKALDRIVE_BUILD" --locked --output /packaging/out/ \
+cargo deb --deb-version "$LOKALDRIVE_BUILD" --locked --output /dist/ \
   --package lokaldrive
 for variant in nautilus nemo; do
-  cargo deb --deb-version "$LOKALDRIVE_BUILD" --no-build --output /packaging/out/ \
+  cargo deb --deb-version "$LOKALDRIVE_BUILD" --no-build --output /dist/ \
     --package lokaldrive --variant "$variant"
 done

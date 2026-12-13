@@ -1,8 +1,10 @@
 /.package-cache/
 /target
 __pycache__/
-packaging/out/
+# The files of the release (mise run local:package)
+/dist/
 packaging/repo/
+packaging/sources/
 /PLAN.md
 
 # Local files of each developer: settings, secrets, Claude memory

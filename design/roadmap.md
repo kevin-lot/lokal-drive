@@ -7,7 +7,7 @@ next start of the service or of the session.
 
 - The RPM has no `%post` or `%postun` section.
 - The deb has no `postinst` script.
-- Only `mise run install` restarts the service.
+- Only `mise run local:install` restarts the service.
 
 A restart unmounts the FUSE folder. The files that an application has open there then fail.
 

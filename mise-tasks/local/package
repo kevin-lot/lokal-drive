@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 #MISE description="Build the rpm or deb packages in a container (podman or docker)"
 #USAGE arg "<format>" help="rpm (Fedora) or deb (Debian, Ubuntu)" { choices "deb" "rpm"; }
-# Builds the packages in containers (packaging/container), into packaging/out.
+# Builds the packages in containers (packaging/container), into dist.
 # The images and a Cargo volume stay, so the next build is fast.
 set -o errexit -o nounset -o pipefail
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 # Gives `build_image`, `$engine` (podman or docker), `$debian_image` and `$fedora_image`.
 # shellcheck source=packaging/container/build-image.sh
 source packaging/container/build-image.sh
 
 # The version of this build, from the last git tag: <version>-<release>.
-build=$(mise-tasks/version)
+build=$(mise-tasks/local/version)
 # CLEAN=1: empty the Cargo caches first.
 clean=${CLEAN:-}
 # DEBIAN=<release>: build the debs on this Debian release, not on the pinned image.
@@ -22,11 +22,14 @@ fedora=${FEDORA:-}
 fedora_releases=${FEDORA_RELEASES:?}
 # The <format> argument, from mise (#USAGE).
 format=${usage_format:?}
-out_path=packaging/out
+# The files of the release.
+out_path=dist
 # PACKAGE_CACHE=<folder>: keep the Cargo caches in this folder, not in volumes.
 package_cache_path=${PACKAGE_CACHE:-}
 # The Rust version of mise.toml. A new version makes new images.
 rust=$(mise config get --file mise.toml tools.rust.version)
+# The sources of the build, which the containers read.
+sources_path=packaging/sources
 
 # Builds the deb packages, on the Debian release of DEBIAN when it is set.
 build_deb() {
@@ -45,7 +48,7 @@ build_in() {
   volume=$(cargo_cache "$cache")
   "$engine" run --env CARGO_HOME=/cache/cargo --env CARGO_TARGET_DIR=/cache/target \
     --env LOKALDRIVE_BUILD="$build" --rm --volume "$volume:/cache:Z" \
-    --volume "$PWD/packaging:/packaging:Z" "$image" bash "/packaging/container/$script"
+    --volume "$PWD/$out_path:/dist:Z" --volume "$PWD/packaging:/packaging:Z" "$image" bash "/packaging/container/$script"
 }
 
 # Builds the packages of the format: deb or rpm.
@@ -111,7 +114,7 @@ in_list() {
   return 1
 }
 
-# Lists the files of packaging/out.
+# Lists the files of dist.
 list_packages() {
   ls --format=single-column "$out_path"
 }
@@ -120,11 +123,12 @@ list_packages() {
 pack_sources() {
   local version=${build%%-*}
   echo "Building $build" >&2
-  mkdir --parents "$out_path"
-  # The tarballs of other versions go first: the build would unpack them too.
-  rm --force "$out_path"/lokaldrive-*.tar.gz
-  tar --create --exclude=./.package-cache --exclude=./packaging/out --exclude=./packaging/repo \
-    --exclude=./target --exclude=.git --file "$out_path/lokaldrive-$version.tar.gz" --gzip \
+  # The tarballs of other versions go first.
+  rm --force --recursive "$sources_path"
+  mkdir --parents "$out_path" "$sources_path"
+  tar --create --exclude=./.package-cache --exclude=./dist --exclude=./packaging/repo \
+    --exclude="./$sources_path" --exclude=./target --exclude=.git \
+    --file "$sources_path/lokaldrive-$version.tar.gz" --gzip \
     --transform "s,^\.,lokaldrive-$version," .
 }
 

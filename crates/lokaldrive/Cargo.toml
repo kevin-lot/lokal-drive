@@ -41,7 +41,7 @@ version.workspace = true
 [package.metadata.deb]
 assets = [
     ["target/release/lokaldrive", "usr/bin/", "755"],
-    # Built beforehand by `cargo build --release -p lokaldrive-gui` (mise run package).
+    # Built beforehand by `cargo build --release -p lokaldrive-gui` (mise run local:package).
     ["target/release/lokaldrive-gui", "usr/bin/", "755"],
     ["../../packaging/files/lokaldrive.service", "usr/lib/systemd/user/", "644"],
     ["../../packaging/files/lokaldrive.xml", "usr/share/mime/packages/", "644"],
@@ -72,7 +72,7 @@ section = "net"
 # and `lokaldrive install` tells which one to add when a file manager is present.
 suggests = "lokaldrive-nautilus, lokaldrive-nemo"
 
-# `@VERSION@`: this build's version, put in by `mise run package deb` (cargo-deb cannot).
+# `@VERSION@`: this build's version, put in by `mise run local:package deb` (cargo-deb cannot).
 [package.metadata.deb.variants.nautilus]
 assets = [["integrations/filemanager.py", "usr/share/nautilus-python/extensions/lokaldrive.py", "644"]]
 depends = "lokaldrive (= @VERSION@), python3-nautilus"
