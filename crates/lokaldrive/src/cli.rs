@@ -32,7 +32,7 @@ const COMMANDS: [(&str, &str); 17] = [
     ("ls", "List a Drive folder"),
     (
         "mount",
-        "Mount My Drive (read-only for now) and keep it in sync until interrupted",
+        "Mount My Drive and keep it in sync until interrupted",
     ),
     (
         "open",

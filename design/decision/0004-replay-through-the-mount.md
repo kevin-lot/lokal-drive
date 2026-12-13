@@ -1,7 +1,7 @@
 # 0004. The daemon replays the changes of names through the mount
 
 - Date: 2026-12-06
-- Status: proposed
+- Status: accepted
 - Pull request: [#17](https://github.com/kevin-lot/lokal-drive/pull/17)
 
 ## Context
