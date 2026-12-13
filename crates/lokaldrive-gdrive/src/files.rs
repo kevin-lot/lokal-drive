@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use lokaldrive_core::connectivity::Connectivity;
+use lokaldrive_exit::{OrError as _, OrNone as _};
 use reqwest::header;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, de};
@@ -66,13 +67,10 @@ impl DriveClient {
         struct User {
             email_address: String,
         }
-        let about: About = match self
+        let about: About = self
             .get_json("about", &[("fields", "user(emailAddress)")])
             .await
-        {
-            Err(error) => return Err(error),
-            Ok(about) => about,
-        };
+            .or_error()?;
         return Ok(about.user.email_address);
     }
 
@@ -86,14 +84,8 @@ impl DriveClient {
     /// # Errors
     /// Fails when a URL of Google is not correct.
     pub fn from_source(http: reqwest::Client, source: CredentialSource) -> Result<Self> {
-        let base = match Url::parse(DRIVE_API) {
-            Err(error) => return Err(error.into()),
-            Ok(base) => base,
-        };
-        let endpoints = match OAuthEndpoints::google() {
-            Err(error) => return Err(error),
-            Ok(endpoints) => endpoints,
-        };
+        let base = Url::parse(DRIVE_API).or_error()?;
+        let endpoints = OAuthEndpoints::google().or_error()?;
         return Ok(Self::from_source_with_endpoints(
             base, endpoints, http, source,
         ));
@@ -117,10 +109,7 @@ impl DriveClient {
         endpoint: &str,
         query: &[(&str, &str)],
     ) -> Result<reqwest::Response> {
-        let url = match self.api_url(endpoint) {
-            Err(error) => return Err(error),
-            Ok(url) => url,
-        };
+        let url = self.api_url(endpoint).or_error()?;
         return self.send(None, reqwest::Method::GET, query, url).await;
     }
 
@@ -129,10 +118,7 @@ impl DriveClient {
     where
         T: DeserializeOwned,
     {
-        let found = match self.get(endpoint, query).await {
-            Err(error) => return Err(error),
-            Ok(found) => found,
-        };
+        let found = self.get(endpoint, query).await.or_error()?;
         return found.json().await.map_err(Into::into);
     }
 
@@ -168,10 +154,7 @@ impl DriveClient {
                     query.push(("pageToken", token));
                 }
             }
-            let page: FileList = match self.get_json("files", &query).await {
-                Err(error) => return Err(error),
-                Ok(page) => page,
-            };
+            let page: FileList = self.get_json("files", &query).await.or_error()?;
             files.extend(page.files);
             page_token = page.next_page_token;
             if page_token.is_none() {
@@ -190,14 +173,8 @@ impl DriveClient {
     /// # Errors
     /// Fails when a URL of Google is not correct.
     pub fn new(credentials: StoredLogin, http: reqwest::Client) -> Result<Self> {
-        let base = match Url::parse(DRIVE_API) {
-            Err(error) => return Err(error.into()),
-            Ok(base) => base,
-        };
-        let endpoints = match OAuthEndpoints::google() {
-            Err(error) => return Err(error),
-            Ok(endpoints) => endpoints,
-        };
+        let base = Url::parse(DRIVE_API).or_error()?;
+        let endpoints = OAuthEndpoints::google().or_error()?;
         return Ok(Self::with_endpoints(base, credentials, endpoints, http));
     }
 
@@ -240,10 +217,7 @@ impl DriveClient {
                 Some(folder) if folder.is_folder() => folder.id.clone(),
                 Some(_) => return Err(DriveError::NotFound(path.to_owned())),
             };
-            let children = match self.list_children(&parent_id).await {
-                Err(error) => return Err(error),
-                Ok(children) => children,
-            };
+            let children = self.list_children(&parent_id).await.or_error()?;
             let mut matches: Vec<_> = children
                 .into_iter()
                 .filter(|file| return file.name == component)
@@ -331,17 +305,14 @@ impl DriveClient {
         let mut backoff = self.initial_backoff;
         let mut attempt = 1;
         loop {
-            let response = match self
+            let response = self
                 .send_once(
                     |request| return attach(request.query(query)),
                     method.clone(),
                     url.clone(),
                 )
                 .await
-            {
-                Err(error) => return Err(error),
-                Ok(response) => response,
-            };
+                .or_error()?;
             if response.status().is_success() {
                 return Ok(response);
             }
@@ -396,19 +367,13 @@ impl DriveClient {
             None | Some(_) => {}
         }
         let mut slot = self.credentials.lock().await;
-        let current = match self.current_credentials(&mut slot).await {
-            Err(error) => return Err(error),
-            Ok(current) => current,
-        };
+        let current = self.current_credentials(&mut slot).await.or_error()?;
         let fresh = match self.refresh(&current).await {
             Err(DriveError::OAuth(message)) if message.starts_with("invalid_grant") => {
                 match self.reloaded(&current).await {
                     None => return Err(DriveError::OAuth(message)),
                     Some(newer) => {
-                        let fresh = match self.refresh(&newer).await {
-                            Err(error) => return Err(error),
-                            Ok(fresh) => fresh,
-                        };
+                        let fresh = self.refresh(&newer).await.or_error()?;
                         tracing::info!("using the new Google login");
                         *slot = Some(newer);
                         fresh
@@ -459,24 +424,19 @@ impl DriveClient {
             None => {}
             Some(current) => return Ok(current.clone()),
         }
-        let loaded = match self.load().await {
-            Err(error) => return Err(error),
-            Ok(loaded) => loaded,
-        };
+        let loaded = self.load().await.or_error()?;
         *slot = Some(loaded.clone());
         return Ok(loaded);
     }
 
     /// The credentials from the source; an error until they are there.
     async fn load(&self) -> Result<StoredLogin> {
-        let source = match self.reload.as_ref().ok_or(DriveError::NotLoggedIn) {
-            Err(error) => return Err(error),
-            Ok(source) => source,
-        };
-        let source_read = match read_source(source).await {
-            Err(error) => return Err(error),
-            Ok(source_read) => source_read,
-        };
+        let source = self
+            .reload
+            .as_ref()
+            .ok_or(DriveError::NotLoggedIn)
+            .or_error()?;
+        let source_read = read_source(source).await.or_error()?;
         return source_read.ok_or(DriveError::NotLoggedIn);
     }
 
@@ -492,10 +452,7 @@ impl DriveClient {
 
     /// Stored credentials that differ from `current`, if any.
     async fn reloaded(&self, current: &StoredLogin) -> Option<StoredLogin> {
-        let source = match self.reload.as_ref() {
-            None => return None,
-            Some(source) => source,
-        };
+        let source = self.reload.as_ref().or_none()?;
         match read_source(source).await {
             Err(error) => {
                 tracing::debug!("cannot read the credentials again: {error}");
@@ -512,10 +469,7 @@ impl DriveClient {
         method: reqwest::Method,
         url: Url,
     ) -> Result<reqwest::Response> {
-        let token = match self.access_token().await {
-            Err(error) => return Err(error),
-            Ok(token) => token,
-        };
+        let token = self.access_token().await.or_error()?;
         let request = self.http.request(method, url).bearer_auth(token);
         return attach(request).send().await.map_err(Into::into);
     }
@@ -575,10 +529,7 @@ impl<'de> Deserialize<'de> for TextNumber {
     where
         D: Deserializer<'de>,
     {
-        let text = match String::deserialize(deserializer) {
-            Err(error) => return Err(error),
-            Ok(text) => text,
-        };
+        let text = String::deserialize(deserializer).or_error()?;
         return text.parse().map(Self).map_err(de::Error::custom);
     }
 }
@@ -679,13 +630,10 @@ fn jittered(base: Duration) -> Duration {
 /// Reads the credentials from `source` on a blocking thread: the keyring blocks on D-Bus.
 async fn read_source(source: &CredentialSource) -> Result<Option<StoredLogin>> {
     let source = Arc::clone(source);
-    let outcome = match task::spawn_blocking(move || return source())
+    let outcome = task::spawn_blocking(move || return source())
         .await
         .map_err(|error| return DriveError::Credentials(error.to_string()))
-    {
-        Err(error) => return Err(error),
-        Ok(outcome) => outcome,
-    };
+        .or_error()?;
     return outcome;
 }
 

@@ -2,6 +2,8 @@
 
 use std::io::{self, Write as _};
 
+use lokaldrive_exit::OrError as _;
+
 /// Writes `message` as a line on the standard error.
 pub(crate) fn error(message: &str) {
     match writeln!(io::stderr(), "{message}") {
@@ -25,10 +27,7 @@ pub(crate) fn line(message: &str) {
 /// Writes `message` on the standard output without a new line, and shows it at once.
 pub(crate) fn text(message: &str) -> io::Result<()> {
     let mut stdout = io::stdout();
-    match write!(stdout, "{message}") {
-        Err(error) => return Err(error),
-        Ok(()) => {}
-    }
+    write!(stdout, "{message}").or_error()?;
     return stdout.flush();
 }
 

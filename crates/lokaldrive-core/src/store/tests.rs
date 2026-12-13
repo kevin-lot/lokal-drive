@@ -4,6 +4,7 @@ use std::time::Duration;
 use std::{env, iter, result, thread};
 
 use futures_util::FutureExt as _;
+use lokaldrive_exit::OrNone as _;
 use proptest::prelude::*;
 
 use super::*;
@@ -629,10 +630,7 @@ proptest! {
                 }
             }
             let ids: Vec<String> = (1..=seq).map(|i| format!("n{i}")).collect();
-            match check_pins(&ids, &store) {
-                Err(error) => return Err(error),
-                Ok(()) => {}
-            }
+            check_pins(&ids, &store).or_error()?;
         }
     }
 }
@@ -740,10 +738,7 @@ fn loaded(items: Vec<RemoteItem>) -> Store {
 }
 
 fn local_name(file_id: &str, store: &Store) -> Option<String> {
-    let n = match store.get_by_file_id(file_id).unwrap() {
-        None => return None,
-        Some(n) => n,
-    };
+    let n = store.get_by_file_id(file_id).unwrap().or_none()?;
     return n.local_name;
 }
 
@@ -811,10 +806,7 @@ proptest! {
                 }
             };
             store.apply_changes(&[change], &seq.to_string()).unwrap();
-            match check_invariants(&before, &model, &store, touched.as_deref()) {
-                Err(error) => return Err(error),
-                Ok(()) => {}
-            }
+            check_invariants(&before, &model, &store, touched.as_deref()).or_error()?;
         }
 
         // Persistence: reopening yields exactly the same names.

@@ -7,6 +7,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use futures_util::StreamExt as _;
+use lokaldrive_exit::OrNone as _;
 use tokio::task;
 use zbus::{Proxy, Variant};
 
@@ -184,10 +185,7 @@ impl Notifier {
     /// Shows a notification; its id, when shown.
     async fn send_with(&self, actions: &[&str], body: &str, summary: &str) -> Option<u32> {
         tracing::info!("{summary}: {body}");
-        let proxy = match self.proxy.as_ref() {
-            None => return None,
-            Some(proxy) => proxy,
-        };
+        let proxy = self.proxy.as_ref().or_none()?;
         let shown_body = body_text(body, self.markup);
         // The arguments of the freedesktop specification.
         let arguments = (

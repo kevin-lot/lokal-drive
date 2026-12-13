@@ -11,6 +11,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use lokaldrive_core::api::NodeKind;
 use lokaldrive_core::store::{Inode, Node, ROOT_INODE};
+use lokaldrive_exit::OrError as _;
 use nix::fcntl::{OFlag, open, renameat};
 use nix::sys::stat::{Mode, SFlag, mkdirat, mknodat};
 use nix::sys::statfs::{FUSE_SUPER_MAGIC, fstatfs};
@@ -560,22 +561,13 @@ fn depth(path: &Path) -> usize {
 /// filesystem. A kernel before Linux 6.8 gives no unique ID: then there is no replay.
 fn fuse_root(mount_point: &Path) -> nix::Result<(OwnedFd, u64)> {
     let flags = OFlag::O_CLOEXEC | OFlag::O_DIRECTORY | OFlag::O_PATH;
-    let root = match open(mount_point, flags, Mode::empty()) {
-        Err(error) => return Err(error),
-        Ok(root) => root,
-    };
-    let stats = match fstatfs(&root) {
-        Err(error) => return Err(error),
-        Ok(stats) => stats,
-    };
+    let root = open(mount_point, flags, Mode::empty()).or_error()?;
+    let stats = fstatfs(&root).or_error()?;
     let fuse = stats.filesystem_type() == FUSE_SUPER_MAGIC;
     let unique = StatxFlags::from_bits_retain(STATX_MNT_ID_UNIQUE);
-    let stat = match statx(&root, "", AtFlags::EMPTY_PATH, StatxFlags::INO | unique)
+    let stat = statx(&root, "", AtFlags::EMPTY_PATH, StatxFlags::INO | unique)
         .map_err(|error| return nix::Error::from_raw(error.raw_os_error()))
-    {
-        Err(error) => return Err(error),
-        Ok(stat) => stat,
-    };
+        .or_error()?;
     if !fuse
         || stat.stx_ino != ROOT_INODE
         || !unique.intersects(StatxFlags::from_bits_retain(stat.stx_mask))
@@ -588,10 +580,7 @@ fn fuse_root(mount_point: &Path) -> nix::Result<(OwnedFd, u64)> {
 /// The root of the mount, only while it is this FUSE filesystem. After an unmount, the path
 /// leads to the disk under it, or to another FUSE filesystem: the replay must not write there.
 fn open_mount(mount: Option<u64>, mount_point: &Path) -> nix::Result<OwnedFd> {
-    let (root, found) = match fuse_root(mount_point) {
-        Err(error) => return Err(error),
-        Ok(value) => value,
-    };
+    let (root, found) = fuse_root(mount_point).or_error()?;
     if mount != Some(found) {
         return Err(nix::Error::ENOTCONN);
     }

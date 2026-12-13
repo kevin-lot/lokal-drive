@@ -5,6 +5,7 @@ getrandom = "0.4"
 jiff = "1"
 keyring-core = "1"
 lokaldrive-core = { path = "../lokaldrive-core" }
+lokaldrive-exit = { path = "../lokaldrive-exit" }
 reqwest = { default-features = false, features = ["form", "http2", "json", "query", "rustls", "stream"], version = "0.13" }
 serde = { features = ["derive"], version = "1" }
 serde_json = "1"

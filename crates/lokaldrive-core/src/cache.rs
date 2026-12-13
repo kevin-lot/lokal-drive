@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
+use lokaldrive_exit::OrError as _;
 use md5::{Digest as _, Md5};
 use tokio::runtime::Handle;
 #[cfg(test)]
@@ -94,10 +95,7 @@ impl<R: RemoteDrive> Downloads<R> {
     pub fn discard(&self, inode: Inode) -> io::Result<()> {
         let mut inflight = self.inflight();
         forget(&mut inflight, inode);
-        match File::create(self.blob_path(inode)) {
-            Err(error) => return Err(error),
-            Ok(_) => {}
-        }
+        File::create(self.blob_path(inode)).or_error()?;
         return Ok(());
     }
 
@@ -146,16 +144,13 @@ impl<R: RemoteDrive> Downloads<R> {
     /// Fails when the item has no content, when the download fails, or when the store or the cache
     /// directory gives an error.
     pub async fn ensure_cached(self: &Arc<Self>, node: &Node) -> Result<(), ContentError> {
-        let key = match node.content_key().ok_or(ContentError::NoContent) {
-            Err(error) => return Err(error),
-            Ok(key) => key,
-        };
+        let key = node
+            .content_key()
+            .ok_or(ContentError::NoContent)
+            .or_error()?;
         let transfer = {
             let mut inflight = self.inflight();
-            let cached = match self.cached_file(node) {
-                Err(error) => return Err(error),
-                Ok(cached) => cached,
-            };
+            let cached = self.cached_file(node).or_error()?;
             if cached.is_some() {
                 return Ok(());
             }
@@ -164,10 +159,8 @@ impl<R: RemoteDrive> Downloads<R> {
                 Ok(false) => {}
                 Ok(true) => return Ok(()),
             }
-            match self.transfer(&mut inflight, Join::Keep, key, node) {
-                Err(error) => return Err(error.into()),
-                Ok(transfer) => transfer,
-            }
+            self.transfer(&mut inflight, Join::Keep, key, node)
+                .or_error()?
         };
         return transfer.finished().await.map_err(ContentError::Download);
     }
@@ -189,17 +182,11 @@ impl<R: RemoteDrive> Downloads<R> {
         let editing = self.editing();
         let store = self.store();
         // Pinned content is not subject to the budget.
-        let mut usage = match store.evictable_usage() {
-            Err(error) => return Err(error.into()),
-            Ok(usage) => usage,
-        };
+        let mut usage = store.evictable_usage().or_error()?;
         if usage <= self.max_bytes.load(Ordering::Relaxed) {
             return Ok(());
         }
-        let entries = match store.cached_lru() {
-            Err(error) => return Err(error.into()),
-            Ok(entries) => entries,
-        };
+        let entries = store.cached_lru().or_error()?;
         for entry in entries {
             if usage <= self.max_bytes.load(Ordering::Relaxed) {
                 break;
@@ -207,14 +194,8 @@ impl<R: RemoteDrive> Downloads<R> {
             if entry.inode == keep || editing.contains(&entry.inode) {
                 continue;
             }
-            match remove_if_exists(&self.blob_path(entry.inode)) {
-                Err(error) => return Err(error.into()),
-                Ok(()) => {}
-            }
-            match store.clear_cached(entry.inode) {
-                Err(error) => return Err(error.into()),
-                Ok(()) => {}
-            }
+            remove_if_exists(&self.blob_path(entry.inode)).or_error()?;
+            store.clear_cached(entry.inode).or_error()?;
             usage = usage.saturating_sub(entry.size);
             tracing::debug!(file_id = entry.file_id, "evicted from cache");
         }
@@ -230,10 +211,7 @@ impl<R: RemoteDrive> Downloads<R> {
     pub fn free(&self, inode: Inode) -> Result<(), ContentError> {
         let editing = self.editing();
         // The running downloads too: they would bring the content back.
-        let subtree = match locked(&self.store, |store| return store.subtree(inode)) {
-            Err(error) => return Err(error.into()),
-            Ok(subtree) => subtree,
-        };
+        let subtree = locked(&self.store, |store| return store.subtree(inode)).or_error()?;
         {
             let mut inflight = self.inflight();
             for running in subtree
@@ -244,30 +222,19 @@ impl<R: RemoteDrive> Downloads<R> {
             }
         }
         let store = self.store();
-        let entries = match store.cached_in_subtree(inode) {
-            Err(error) => return Err(error.into()),
-            Ok(entries) => entries,
-        };
+        let entries = store.cached_in_subtree(inode).or_error()?;
         for entry in entries {
             if editing.contains(&entry.inode) {
                 continue;
             }
-            let found = match store.get(entry.inode) {
-                Err(error) => return Err(error.into()),
-                Ok(found) => found,
-            };
+            let found = store.get(entry.inode).or_error()?;
             if found.is_some_and(|n| return n.has_local_content()) {
                 continue; // never lose local work
             }
-            match remove_if_exists(&self.blob_path(entry.inode)) {
-                Err(error) => return Err(error.into()),
-                Ok(()) => {}
-            }
-            match store.clear_cached(entry.inode) {
-                Err(error) => return Err(error.into()),
-                Ok(()) => {}
-            }
+            remove_if_exists(&self.blob_path(entry.inode)).or_error()?;
+            store.clear_cached(entry.inode).or_error()?;
         }
+        drop(store);
         return Ok(());
     }
 
@@ -289,19 +256,10 @@ impl<R: RemoteDrive> Downloads<R> {
         remote: Arc<R>,
         store: Arc<Mutex<Store>>,
     ) -> io::Result<Self> {
-        match crate::create_private_dir(&dir) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
-        let entries = match fs::read_dir(&dir) {
-            Err(error) => return Err(error),
-            Ok(entries) => entries,
-        };
+        crate::create_private_dir(&dir).or_error()?;
+        let entries = fs::read_dir(&dir).or_error()?;
         for entry in entries {
-            let entry = match entry {
-                Err(error) => return Err(error),
-                Ok(entry) => entry,
-            };
+            let entry = entry.or_error()?;
             let path = entry.path();
             // Interrupted downloads, and caches named by Drive ID before schema v3.
             let by_inode = path
@@ -311,10 +269,7 @@ impl<R: RemoteDrive> Downloads<R> {
                     return !n.is_empty() && n.bytes().all(|byte| return byte.is_ascii_digit());
                 });
             if !by_inode && path.is_file() {
-                match fs::remove_file(path) {
-                    Err(error) => return Err(error),
-                    Ok(()) => {}
-                }
+                fs::remove_file(path).or_error()?;
             }
         }
         return Ok(Self {
@@ -338,47 +293,31 @@ impl<R: RemoteDrive> Downloads<R> {
     /// Fails when the item has no content, or when the store or the cache directory gives an error.
     pub fn open(self: &Arc<Self>, node: &Node) -> Result<Content, ContentError> {
         if node.has_local_content() {
-            let opened = match File::open(self.blob_path(node.inode)) {
-                Err(error) => return Err(error.into()),
-                Ok(opened) => opened,
-            };
+            let opened = File::open(self.blob_path(node.inode)).or_error()?;
             return Ok(Content::Local(opened));
         }
-        let key = match node.content_key().ok_or(ContentError::NoContent) {
-            Err(error) => return Err(error),
-            Ok(key) => key,
-        };
+        let key = node
+            .content_key()
+            .ok_or(ContentError::NoContent)
+            .or_error()?;
         let mut inflight = self.inflight();
-        let cached = match self.cached_file(node) {
-            Err(error) => return Err(error),
-            Ok(cached) => cached,
-        };
+        let cached = self.cached_file(node).or_error()?;
         match cached {
             None => {}
             Some(file) => return Ok(Content::Local(file)),
         }
         // Made local after the caller read `node` (`discard`): no download.
-        let is_local = match self.local_now(node.inode) {
-            Err(error) => return Err(error),
-            Ok(is_local) => is_local,
-        };
+        let is_local = self.local_now(node.inode).or_error()?;
         if is_local {
-            let opened = match File::open(self.blob_path(node.inode)) {
-                Err(error) => return Err(error.into()),
-                Ok(opened) => opened,
-            };
+            let opened = File::open(self.blob_path(node.inode)).or_error()?;
             return Ok(Content::Local(opened));
         }
         // A `Reader` at once: its drop gives the count back if the part file does not open.
-        let transfer = match self.transfer(&mut inflight, Join::Read, key, node) {
-            Err(error) => return Err(error.into()),
-            Ok(transfer) => transfer,
-        };
+        let transfer = self
+            .transfer(&mut inflight, Join::Read, key, node)
+            .or_error()?;
         let transfer = Reader(transfer);
-        let file = match File::open(&transfer.part_path) {
-            Err(error) => return Err(error.into()),
-            Ok(file) => file,
-        };
+        let file = File::open(&transfer.part_path).or_error()?;
         // Not before: the end of the download moves the part file under this lock.
         drop(inflight);
         return Ok(Content::Downloading { file, transfer });
@@ -447,19 +386,13 @@ impl<R: RemoteDrive> Downloads<R> {
 
     /// The cached content of `node`, if present and current.
     fn cached_file(&self, node: &Node) -> Result<Option<File>, ContentError> {
-        let current = match locked(&self.store, |store| return store.get(node.inode)) {
-            Err(error) => return Err(error.into()),
-            Ok(current) => current,
-        };
+        let current = locked(&self.store, |store| return store.get(node.inode)).or_error()?;
         if !current.as_ref().is_some_and(Node::is_cached) {
             return Ok(None);
         }
         match File::open(self.blob_path(node.inode)) {
             Ok(file) => {
-                match locked(&self.store, |store| return store.touch(node.inode)) {
-                    Err(error) => return Err(error.into()),
-                    Ok(()) => {}
-                }
+                locked(&self.store, |store| return store.touch(node.inode)).or_error()?;
                 return Ok(Some(file));
             }
             // Removed behind our back: forget it and download again.
@@ -488,10 +421,7 @@ impl<R: RemoteDrive> Downloads<R> {
         let mut hasher = Md5::new();
         let mut written = 0_u64;
         let mut sink = |chunk: &[u8]| -> io::Result<()> {
-            match writer.write_all(chunk) {
-                Err(error) => return Err(error),
-                Ok(()) => {}
-            }
+            writer.write_all(chunk).or_error()?;
             hasher.update(chunk);
             let size = match u64::try_from(chunk.len()) {
                 Err(error) => return Err(io::Error::other(error)),
@@ -533,10 +463,7 @@ impl<R: RemoteDrive> Downloads<R> {
             }
         }
         // The rename must never expose a blob whose data is not on disk.
-        match writer.sync_data().map_err(local) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
+        writer.sync_data().map_err(local).or_error()?;
         match &node.md5 {
             None => {}
             Some(expected) => {
@@ -557,10 +484,7 @@ impl<R: RemoteDrive> Downloads<R> {
 
     /// The content of `inode` is local work now, as the store says under the inflight lock.
     fn local_now(&self, inode: Inode) -> Result<bool, ContentError> {
-        let found = match locked(&self.store, |store| return store.get(inode)) {
-            Err(error) => return Err(error.into()),
-            Ok(found) => found,
-        };
+        let found = locked(&self.store, |store| return store.get(inode)).or_error()?;
         return Ok(found.is_some_and(|current| return current.has_local_content()));
     }
 
@@ -649,14 +573,11 @@ impl<R: RemoteDrive> Downloads<R> {
         }
         let n = self.next_part.fetch_add(1, Ordering::Relaxed);
         let part_path = self.dir.join(format!("{}.{n}.part", node.inode));
-        let writer = match OpenOptions::new()
+        let writer = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&part_path)
-        {
-            Err(error) => return Err(error),
-            Ok(writer) => writer,
-        };
+            .or_error()?;
         let (tx, rx) = watch::channel(Progress::Running(0));
         let transfer = Arc::new(Transfer {
             cancel: Notify::new(),

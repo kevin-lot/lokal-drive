@@ -6,6 +6,7 @@ use std::time::Duration;
 use std::{env, fs, iter};
 
 use anyhow::{Context as _, Result, bail};
+use lokaldrive_exit::{OrError as _, OrNone as _};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -47,15 +48,14 @@ impl Config {
     }
 
     pub(crate) fn full_resync_interval(&self) -> Result<Duration> {
-        let interval = match parse_duration(&self.full_resync_interval).with_context(|| {
-            return format!(
-                "invalid full_resync_interval {:?}",
-                self.full_resync_interval
-            );
-        }) {
-            Err(error) => return Err(error),
-            Ok(interval) => interval,
-        };
+        let interval = parse_duration(&self.full_resync_interval)
+            .with_context(|| {
+                return format!(
+                    "invalid full_resync_interval {:?}",
+                    self.full_resync_interval
+                );
+            })
+            .or_error()?;
         if interval < Duration::from_secs(3600) {
             bail!("full_resync_interval must be at least 1h");
         }
@@ -81,24 +81,15 @@ impl Config {
 
     /// Parses and validates the text of a configuration file.
     pub(crate) fn parse(text: &str) -> Result<Self> {
-        let config: Self = match toml::from_str(text) {
-            Err(error) => return Err(error.into()),
-            Ok(config) => config,
-        };
-        match config.validate() {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
+        let config: Self = toml::from_str(text).or_error()?;
+        config.validate().or_error()?;
         return Ok(config);
     }
 
     pub(crate) fn poll_interval(&self) -> Result<Duration> {
-        let interval = match parse_duration(&self.poll_interval)
+        let interval = parse_duration(&self.poll_interval)
             .with_context(|| format!("invalid poll_interval {:?}", self.poll_interval))
-        {
-            Err(error) => return Err(error),
-            Ok(interval) => interval,
-        };
+            .or_error()?;
         if interval < Duration::from_secs(5) {
             bail!("poll_interval must be at least 5s");
         }
@@ -110,22 +101,10 @@ impl Config {
     }
 
     fn validate(&self) -> Result<()> {
-        match self.thumbnail_max_bytes() {
-            Err(error) => return Err(error),
-            Ok(_) => {}
-        }
-        match self.poll_interval() {
-            Err(error) => return Err(error),
-            Ok(_) => {}
-        }
-        match self.full_resync_interval() {
-            Err(error) => return Err(error),
-            Ok(_) => {}
-        }
-        match self.cache_max_bytes() {
-            Err(error) => return Err(error),
-            Ok(_) => {}
-        }
+        self.thumbnail_max_bytes().or_error()?;
+        self.poll_interval().or_error()?;
+        self.full_resync_interval().or_error()?;
+        self.cache_max_bytes().or_error()?;
         return Ok(());
     }
 }
@@ -169,10 +148,7 @@ pub(crate) fn data_dir() -> Result<PathBuf> {
 }
 
 pub(crate) fn home() -> Result<PathBuf> {
-    let home = match env::var_os("HOME").context("HOME is not set") {
-        Err(error) => return Err(error),
-        Ok(home) => home,
-    };
+    let home = env::var_os("HOME").context("HOME is not set").or_error()?;
     return Ok(PathBuf::from(home));
 }
 
@@ -234,10 +210,8 @@ fn expand_home(path: &str) -> Result<PathBuf> {
         None => return Ok(PathBuf::from(path)),
         Some(rest) => rest,
     };
-    match home() {
-        Err(error) => return Err(error),
-        Ok(home) => return Ok(home.join(rest)),
-    }
+    let home = home().or_error()?;
+    return Ok(home.join(rest));
 }
 
 /// A duration of `config.toml` (`15s`, `1h 30m`, `1d`), with a day of 24 hours. Months and
@@ -249,10 +223,9 @@ fn parse_duration(text: &str) -> Result<Duration> {
         }
         Ok(span) => span,
     };
-    let duration = match span.to_duration(jiff::SpanRelativeTo::days_are_24_hours()) {
-        Err(error) => return Err(error.into()),
-        Ok(duration) => duration,
-    };
+    let duration = span
+        .to_duration(jiff::SpanRelativeTo::days_are_24_hours())
+        .or_error()?;
     return Duration::try_from(duration).map_err(Into::into);
 }
 
@@ -278,13 +251,10 @@ fn scaled(number: &str, multiplier: u64) -> Option<u64> {
         Err(_) => return Some(u64::MAX),
         Ok(units) => units,
     };
-    let scale = match u32::try_from(FRACTION_DIGITS)
+    let scale = u32::try_from(FRACTION_DIGITS)
         .ok()
         .and_then(|digits| return 10_u128.checked_pow(digits))
-    {
-        None => return None,
-        Some(scale) => scale,
-    };
+        .or_none()?;
     let bytes = units
         .checked_mul(u128::from(multiplier))
         .map_or(u128::MAX, |product| return product.div_euclid(scale));
@@ -304,10 +274,8 @@ fn xdg(fallback: &str, var: &str) -> Result<PathBuf> {
         None => {}
         Some(dir) => return Ok(PathBuf::from(dir).join("lokaldrive")),
     }
-    match home() {
-        Err(error) => return Err(error),
-        Ok(home) => return Ok(home.join(fallback).join("lokaldrive")),
-    }
+    let home = home().or_error()?;
+    return Ok(home.join(fallback).join("lokaldrive"));
 }
 
 #[cfg(test)]

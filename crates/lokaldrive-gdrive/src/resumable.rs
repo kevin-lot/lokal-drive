@@ -11,6 +11,7 @@ use std::{future, io};
 
 use futures_util::stream::{self, StreamExt as _};
 use lokaldrive_core::api::RemoteError;
+use lokaldrive_exit::OrError as _;
 use reqwest::{Method, header};
 use serde::de::DeserializeOwned;
 use tokio::fs::{self, File};
@@ -93,13 +94,10 @@ struct Snapshot {
 
 impl Snapshot {
     async fn read(source: &Path) -> Result<Self, RemoteError> {
-        let metadata = match fs::metadata(source)
+        let metadata = fs::metadata(source)
             .await
             .map_err(|error| return io(&error, source))
-        {
-            Err(error) => return Err(error),
-            Ok(metadata) => metadata,
-        };
+            .or_error()?;
         return metadata
             .modified()
             .map(|modified| {
@@ -128,10 +126,7 @@ where
     let key = SessionKey::new(metadata, &method, source, &url);
     // Taken out first: a file that is gone or changed forgets its session.
     let open = client.sessions().take(&key);
-    let snapshot = match Snapshot::read(source).await {
-        Err(error) => return Err(error),
-        Ok(snapshot) => snapshot,
-    };
+    let snapshot = Snapshot::read(source).await.or_error()?;
     let open = open.filter(|open| {
         return open.snapshot == snapshot && open.opened.elapsed() < SESSION_LIFETIME;
     });
@@ -146,10 +141,9 @@ where
     };
     let (session, offset) = match resumed {
         None => {
-            let url = match open_session(client, fields, metadata, method, url).await {
-                Err(error) => return Err(error),
-                Ok(url) => url,
-            };
+            let url = open_session(client, fields, metadata, method, url)
+                .await
+                .or_error()?;
             let session = OpenSession {
                 opened: Instant::now(),
                 snapshot,
@@ -212,7 +206,7 @@ async fn open_session(
     url: Url,
 ) -> Result<Url, RemoteError> {
     let origin = url.origin();
-    let response = match client
+    let response = client
         .send(
             Some(metadata),
             method,
@@ -220,20 +214,14 @@ async fn open_session(
             url,
         )
         .await
-    {
-        Err(error) => return Err(error.into()),
-        Ok(response) => response,
-    };
-    let location = match response
+        .or_error()?;
+    let location = response
         .headers()
         .get(header::LOCATION)
         .and_then(|value| return value.to_str().ok())
         .and_then(|address| return Url::parse(address).ok())
         .ok_or_else(|| return RemoteError::permanent("upload session without location"))
-    {
-        Err(error) => return Err(error),
-        Ok(location) => location,
-    };
+        .or_error()?;
     // The token goes with the content to the session: only on the origin of the request
     // that made it. The address itself is not shown: its `upload_id` is a credential.
     if location.origin() != origin {
@@ -253,10 +241,7 @@ where
     let status = response.status().as_u16();
     match status {
         200 | 201 => {
-            let item = match response.json().await.map_err(DriveError::from) {
-                Err(error) => return Err(error.into()),
-                Ok(item) => item,
-            };
+            let item = response.json().await.map_err(DriveError::from).or_error()?;
             return Ok(Progress::Done(item));
         }
         // "Resume Incomplete": the `Range` header gives the bytes that Drive has.
@@ -287,23 +272,16 @@ where
         // Nothing left to send: the status query also closes the session.
         _ => return session_status(client, len, session).await,
     };
-    let mut file = match File::open(source)
+    let mut file = File::open(source)
         .await
         .map_err(|error| return io(&error, source))
-    {
-        Err(error) => return Err(error),
-        Ok(file) => file,
-    };
-    match file
-        .seek(SeekFrom::Start(offset))
+        .or_error()?;
+    file.seek(SeekFrom::Start(offset))
         .await
         .map_err(|error| return io(&error, source))
-    {
-        Err(error) => return Err(error),
-        Ok(_) => {}
-    }
+        .or_error()?;
     let range = format!("bytes {offset}-{last}/{len}");
-    let response = match client
+    let response = client
         .send_once(
             |request| {
                 return request
@@ -318,10 +296,8 @@ where
         .map_err(|error| match error.local_read() {
             None => return error.into(),
             Some(local) => return io(&local.0, source),
-        }) {
-        Err(error) => return Err(error),
-        Ok(response) => response,
-    };
+        })
+        .or_error()?;
     return progress(response).await;
 }
 
@@ -349,7 +325,7 @@ async fn session_status<T>(
 where
     T: DeserializeOwned,
 {
-    let response = match client
+    let response = client
         .send_once(
             |request| {
                 return request
@@ -360,10 +336,7 @@ where
             session.clone(),
         )
         .await
-    {
-        Err(error) => return Err(error.into()),
-        Ok(response) => response,
-    };
+        .or_error()?;
     return progress(response).await;
 }
 

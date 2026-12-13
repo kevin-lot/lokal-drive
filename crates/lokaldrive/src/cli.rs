@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use clap::error::ErrorKind;
 use clap::{Arg, ArgAction, ArgMatches, value_parser};
+use lokaldrive_exit::OrError as _;
 
 use crate::VERSION;
 
@@ -129,10 +130,7 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    let mut matches = match definition().try_get_matches_from(words) {
-        Err(error) => return Err(error),
-        Ok(matches) => matches,
-    };
+    let mut matches = definition().try_get_matches_from(words).or_error()?;
     let (name, mut args) = match matches.remove_subcommand() {
         None => return Err(clap::Error::new(ErrorKind::MissingSubcommand)),
         Some(subcommand) => subcommand,

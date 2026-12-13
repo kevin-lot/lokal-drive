@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use futures_util::StreamExt as _;
+use lokaldrive_exit::OrError as _;
 use lokaldrive_gdrive::DriveError;
 use lokaldrive_gdrive::credentials::CredentialStore;
 use lokaldrive_gdrive::files::CredentialSource;
@@ -49,26 +50,14 @@ pub(crate) async fn watch() -> Arc<AtomicBool> {
 
 /// Sets `present` now, then follows the announcements of the secret service in a task.
 async fn follow(present: &Arc<AtomicBool>) -> zbus::Result<()> {
-    let bus = match zbus::Connection::session().await {
-        Err(error) => return Err(error),
-        Ok(bus) => bus,
-    };
-    let dbus = match zbus::fdo::DBusProxy::new(&bus).await {
-        Err(error) => return Err(error),
-        Ok(dbus) => dbus,
-    };
+    let bus = zbus::Connection::session().await.or_error()?;
+    let dbus = zbus::fdo::DBusProxy::new(&bus).await.or_error()?;
     // Subscribed before the first check, so an appearance in between is not missed.
-    let mut changes = match dbus
+    let mut changes = dbus
         .receive_name_owner_changed_with_args(&[(0, SECRET_SERVICE)])
         .await
-    {
-        Err(error) => return Err(error),
-        Ok(changes) => changes,
-    };
-    let name = match zbus::names::BusName::try_from(SECRET_SERVICE) {
-        Err(error) => return Err(error),
-        Ok(name) => name,
-    };
+        .or_error()?;
+    let name = zbus::names::BusName::try_from(SECRET_SERVICE).or_error()?;
     present.store(
         dbus.name_has_owner(name).await.unwrap_or(false),
         Ordering::SeqCst,

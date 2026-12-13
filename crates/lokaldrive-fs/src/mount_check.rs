@@ -10,6 +10,7 @@ use fuser::{
     Config, Errno, FileAttr, FileHandle, FileType, Filesystem, INodeNo, LockOwner, MountOption,
     OpenFlags, ReplyAttr, ReplyData, ReplyEntry, Request,
 };
+use lokaldrive_exit::OrError as _;
 
 use crate::filesystem;
 
@@ -106,22 +107,13 @@ impl Filesystem for CheckFs {
 /// # Errors
 /// Fails when the mount, the read or the unmount fails, or when the data is not correct.
 pub fn check() -> Result<(), CheckError> {
-    let dir = match tempfile::Builder::new()
+    let dir = tempfile::Builder::new()
         .prefix("lokaldrive-check-")
         .tempdir()
-    {
-        Err(error) => return Err(error.into()),
-        Ok(dir) => dir,
-    };
+        .or_error()?;
     let mount_point = dir.path().join("mnt");
-    match fs::create_dir_all(&mount_point) {
-        Err(error) => return Err(error.into()),
-        Ok(()) => {}
-    }
-    let owner = match fs::metadata(&mount_point) {
-        Err(error) => return Err(error.into()),
-        Ok(owner) => owner,
-    };
+    fs::create_dir_all(&mount_point).or_error()?;
+    let owner = fs::metadata(&mount_point).or_error()?;
 
     let payload_bytes = match u64::try_from(PAYLOAD.len()) {
         Err(error) => return Err(io::Error::other(error).into()),
@@ -138,23 +130,15 @@ pub fn check() -> Result<(), CheckError> {
     config
         .mount_options
         .push(MountOption::FSName("lokaldrive-check".to_owned()));
-    let session =
-        match fuser::spawn_mount(check_fs, &mount_point, &config).map_err(CheckError::Mount) {
-            Err(error) => return Err(error),
-            Ok(session) => session,
-        };
+    let session = fuser::spawn_mount(check_fs, &mount_point, &config)
+        .map_err(CheckError::Mount)
+        .or_error()?;
 
     let read = fs::read(mount_point.join(FILE_NAME));
     // Unmount before reporting, so a failed read never leaves a stale mount behind.
     let unmounted = session.umount_and_join();
-    let seen = match read.map_err(CheckError::Read) {
-        Err(error) => return Err(error),
-        Ok(seen) => seen,
-    };
-    match unmounted.map_err(CheckError::Unmount) {
-        Err(error) => return Err(error),
-        Ok(()) => {}
-    }
+    let seen = read.map_err(CheckError::Read).or_error()?;
+    unmounted.map_err(CheckError::Unmount).or_error()?;
     if seen != PAYLOAD {
         return Err(CheckError::DataMismatch);
     }

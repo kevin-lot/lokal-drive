@@ -6,6 +6,7 @@ futures-util = { default-features = false, version = "0.3" }
 jiff = "1"
 ksni = { default-features = false, features = ["tokio"], version = "0.3" }
 lokaldrive-core = { path = "../lokaldrive-core" }
+lokaldrive-exit = { path = "../lokaldrive-exit" }
 lokaldrive-fs = { path = "../lokaldrive-fs" }
 lokaldrive-gdrive = { path = "../lokaldrive-gdrive" }
 rpassword = "7"

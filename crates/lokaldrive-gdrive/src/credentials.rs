@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::{fmt, thread};
 
 use keyring_core::{CredentialStore as KeyringBackend, Entry};
+use lokaldrive_exit::OrError as _;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::ClientCredentials;
@@ -36,10 +37,7 @@ impl CredentialStore {
                 _ => return Ok(()),
             },
             Self::Keyring(entry) => {
-                let found = match entry.get() {
-                    Err(error) => return Err(error),
-                    Ok(found) => found,
-                };
+                let found = entry.get().or_error()?;
                 match found.delete_credential() {
                     Ok(()) | Err(keyring_core::Error::NoEntry) => return Ok(()),
                     Err(error) => return Err(DriveError::Credentials(error.to_string())),
@@ -88,10 +86,7 @@ impl CredentialStore {
                 Err(error) => return Err(error.into()),
             },
             Self::Keyring(entry) => {
-                let found = match entry.get() {
-                    Err(error) => return Err(error),
-                    Ok(found) => found,
-                };
+                let found = entry.get().or_error()?;
                 match found.get_password() {
                     Err(keyring_core::Error::NoEntry) => return Ok(None),
                     Err(error) => return Err(DriveError::Credentials(error.to_string())),
@@ -109,19 +104,13 @@ impl CredentialStore {
     /// # Errors
     /// Fails when the file or the keyring refuses the new login.
     pub fn save(&self, credentials: &StoredLogin) -> Result<()> {
-        let json = match serde_json::to_string(credentials)
+        let json = serde_json::to_string(credentials)
             .map_err(|error| return DriveError::Credentials(error.to_string()))
-        {
-            Err(error) => return Err(error),
-            Ok(json) => json,
-        };
+            .or_error()?;
         match self {
             Self::File(path) => return write_private(json.as_bytes(), path),
             Self::Keyring(entry) => {
-                let found = match entry.get() {
-                    Err(error) => return Err(error),
-                    Ok(found) => found,
-                };
+                let found = entry.get().or_error()?;
                 return found
                     .set_password(&json)
                     .map_err(|error| return DriveError::Credentials(error.to_string()));
@@ -130,18 +119,12 @@ impl CredentialStore {
     }
 
     fn keyring() -> Result<Self> {
-        let backend: Arc<KeyringBackend> = match zbus_secret_service_keyring_store::Store::new()
+        let backend: Arc<KeyringBackend> = zbus_secret_service_keyring_store::Store::new()
             .map_err(|error| return DriveError::Credentials(error.to_string()))
-        {
-            Err(error) => return Err(error),
-            Ok(backend) => backend,
-        };
-        let entry = match Entry::new_in_store(&backend, KEYRING_SERVICE, KEYRING_USER)
+            .or_error()?;
+        let entry = Entry::new_in_store(&backend, KEYRING_SERVICE, KEYRING_USER)
             .map_err(|error| return DriveError::Credentials(error.to_string()))
-        {
-            Err(error) => return Err(error),
-            Ok(entry) => entry,
-        };
+            .or_error()?;
         // Probe access now, so an unreachable or locked-out service selects the fallback.
         match entry.get_password() {
             Ok(_) | Err(keyring_core::Error::NoEntry) => {
@@ -222,41 +205,26 @@ fn warn_if_readable_by_others(path: &Path) {
 /// A folder that this creates is open to the owner only.
 fn write_private(data: &[u8], path: &Path) -> Result<()> {
     let dir = path.parent().unwrap_or_else(|| return Path::new("."));
-    match fs::DirBuilder::new()
+    fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(dir)
-    {
-        Err(error) => return Err(error.into()),
-        Ok(()) => {}
-    }
+        .or_error()?;
     let tmp = path.with_extension("tmp");
     // A fresh file, never a leftover or a symbolic link placed there: created with its mode.
     match fs::remove_file(&tmp) {
         Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
         Err(_) | Ok(()) => {}
     }
-    let mut file = match OpenOptions::new()
+    let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(&tmp)
-    {
-        Err(error) => return Err(error.into()),
-        Ok(file) => file,
-    };
-    match file.write_all(data) {
-        Err(error) => return Err(error.into()),
-        Ok(()) => {}
-    }
-    match file.sync_all() {
-        Err(error) => return Err(error.into()),
-        Ok(()) => {}
-    }
-    match fs::rename(&tmp, path) {
-        Err(error) => return Err(error.into()),
-        Ok(()) => {}
-    }
+        .or_error()?;
+    file.write_all(data).or_error()?;
+    file.sync_all().or_error()?;
+    fs::rename(&tmp, path).or_error()?;
     return Ok(());
 }
 

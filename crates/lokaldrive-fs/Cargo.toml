@@ -1,6 +1,7 @@
 [dependencies]
 fuser = "0.19"
 lokaldrive-core = { path = "../lokaldrive-core" }
+lokaldrive-exit = { path = "../lokaldrive-exit" }
 nix = { features = ["fs", "process"], version = "0.31" }
 rustix = { features = ["fs"], version = "1" }
 tempfile = "3"

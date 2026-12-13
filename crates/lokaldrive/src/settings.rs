@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use anyhow::{Context as _, Result, bail};
 use lokaldrive_core::cache::Downloads;
 use lokaldrive_core::upload::Uploader;
+use lokaldrive_exit::OrError as _;
 use lokaldrive_gdrive::files::DriveClient;
 use serde::{Deserialize, Serialize};
 use toml_edit::{DocumentMut, Item, TableLike, value};
@@ -32,32 +33,14 @@ pub(crate) struct Live {
 impl Live {
     /// Saves `prefs` and applies what can be; tells whether a restart is still needed.
     pub(crate) fn apply(&self, prefs: &Prefs) -> Result<bool> {
-        match check_mount_point(Path::new(&prefs.mount_point), &self.mount_point) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
-        let config = match save(&self.config_path, prefs) {
-            Err(error) => return Err(error),
-            Ok(config) => config,
-        };
-        let cache_max_bytes = match config.cache_max_bytes() {
-            Err(error) => return Err(error),
-            Ok(bytes) => bytes,
-        };
-        match self.downloads.set_max_bytes(cache_max_bytes) {
-            Err(error) => return Err(error.into()),
-            Ok(()) => {}
-        }
-        let thumbnail_max_bytes = match config.thumbnail_max_bytes() {
-            Err(error) => return Err(error),
-            Ok(bytes) => bytes,
-        };
+        check_mount_point(Path::new(&prefs.mount_point), &self.mount_point).or_error()?;
+        let config = save(&self.config_path, prefs).or_error()?;
+        let cache_max_bytes = config.cache_max_bytes().or_error()?;
+        self.downloads.set_max_bytes(cache_max_bytes).or_error()?;
+        let thumbnail_max_bytes = config.thumbnail_max_bytes().or_error()?;
         self.thumbnail_max_bytes
             .store(thumbnail_max_bytes, Ordering::Relaxed);
-        let poll_interval = match config.poll_interval() {
-            Err(error) => return Err(error),
-            Ok(interval) => interval,
-        };
+        let poll_interval = config.poll_interval().or_error()?;
         self.poll_interval_secs
             .store(poll_interval.as_secs(), Ordering::Relaxed);
         match &self.uploader {
@@ -70,27 +53,15 @@ impl Live {
     }
 
     pub(crate) fn current(&self) -> Result<Prefs> {
-        let config = match Config::load(&self.config_path) {
-            Err(error) => return Err(error),
-            Ok(config) => config,
-        };
-        let mut prefs = match prefs_of(&config) {
-            Err(error) => return Err(error),
-            Ok(prefs) => prefs,
-        };
-        let needed = match self.restart_needed(&config) {
-            Err(error) => return Err(error),
-            Ok(needed) => needed,
-        };
+        let config = Config::load(&self.config_path).or_error()?;
+        let mut prefs = prefs_of(&config).or_error()?;
+        let needed = self.restart_needed(&config).or_error()?;
         prefs.restart_needed = needed;
         return Ok(prefs);
     }
 
     fn restart_needed(&self, config: &Config) -> Result<bool> {
-        let mount_point = match config.mount_point() {
-            Err(error) => return Err(error),
-            Ok(mount_point) => mount_point,
-        };
+        let mount_point = config.mount_point().or_error()?;
         return Ok(mount_point != self.mount_point || config.read_only == self.writable);
     }
 }
@@ -113,28 +84,13 @@ pub(crate) struct Prefs {
 /// `lokaldrive setup`: the folder and writing chosen before the first start (the window's
 /// first-start assistant). The other settings keep their values.
 pub(crate) fn setup(config_path: &Path, mount_point: &Path, read_only: bool) -> Result<()> {
-    let config = match Config::load(config_path) {
-        Err(error) => return Err(error),
-        Ok(config) => config,
-    };
-    let saved_mount_point = match config.mount_point() {
-        Err(error) => return Err(error),
-        Ok(path) => path,
-    };
-    match check_mount_point(mount_point, &saved_mount_point) {
-        Err(error) => return Err(error),
-        Ok(()) => {}
-    }
-    let mut prefs = match prefs_of(&config) {
-        Err(error) => return Err(error),
-        Ok(prefs) => prefs,
-    };
+    let config = Config::load(config_path).or_error()?;
+    let saved_mount_point = config.mount_point().or_error()?;
+    check_mount_point(mount_point, &saved_mount_point).or_error()?;
+    let mut prefs = prefs_of(&config).or_error()?;
     prefs.mount_point = mount_point.display().to_string();
     prefs.read_only = read_only;
-    match save(config_path, &prefs) {
-        Err(error) => return Err(error),
-        Ok(_) => {}
-    }
+    save(config_path, &prefs).or_error()?;
     let access = if read_only { ", read-only" } else { "" };
     console::line(&format!(
         "My Drive will appear in {}{access}.",
@@ -160,12 +116,9 @@ fn check_mount_point(new: &Path, running: &Path) -> Result<()> {
         bail!("the folder cannot be inside the Drive folder itself");
     }
     if new.exists() {
-        let mut entries = match fs::read_dir(new)
+        let mut entries = fs::read_dir(new)
             .with_context(|| format!("{} is not a usable folder", new.display()))
-        {
-            Err(error) => return Err(error),
-            Ok(entries) => entries,
-        };
+            .or_error()?;
         if entries.next().is_some() {
             bail!("{} is not empty", new.display());
         }
@@ -175,10 +128,7 @@ fn check_mount_point(new: &Path, running: &Path) -> Result<()> {
 
 /// `text` with the keys of `prefs` set, the rest (comments, other keys) unchanged.
 fn edit(home: &Path, prefs: &Prefs, text: &str) -> Result<String> {
-    let mut doc: DocumentMut = match text.parse().context("invalid configuration") {
-        Err(error) => return Err(error),
-        Ok(doc) => doc,
-    };
+    let mut doc: DocumentMut = text.parse().context("invalid configuration").or_error()?;
     let mount_point = match Path::new(&prefs.mount_point).strip_prefix(home) {
         Err(_) => prefs.mount_point.clone(),
         Ok(rest) => format!("~/{}", rest.display()),
@@ -190,44 +140,23 @@ fn edit(home: &Path, prefs: &Prefs, text: &str) -> Result<String> {
         value(format!("{}s", prefs.poll_interval_secs)),
     );
     set(&mut doc, "read_only", value(prefs.read_only));
-    let cache = match table(&mut doc, "cache") {
-        Err(error) => return Err(error),
-        Ok(cache) => cache,
-    };
+    let cache = table(&mut doc, "cache").or_error()?;
     cache.insert("max_size", value(size_text(prefs.cache_max_bytes)));
     cache.insert(
         "thumbnail_max_size",
         value(size_text(prefs.thumbnail_max_bytes)),
     );
-    let safety = match table(&mut doc, "safety") {
-        Err(error) => return Err(error),
-        Ok(safety) => safety,
-    };
-    let max_delete = match i64::try_from(prefs.max_delete) {
-        Err(error) => return Err(error.into()),
-        Ok(count) => count,
-    };
+    let safety = table(&mut doc, "safety").or_error()?;
+    let max_delete = i64::try_from(prefs.max_delete).or_error()?;
     safety.insert("max_delete", value(max_delete));
     return Ok(doc.to_string());
 }
 
 fn prefs_of(config: &Config) -> Result<Prefs> {
-    let cache_max_bytes = match config.cache_max_bytes() {
-        Err(error) => return Err(error),
-        Ok(bytes) => bytes,
-    };
-    let mount_point = match config.mount_point() {
-        Err(error) => return Err(error),
-        Ok(path) => path,
-    };
-    let poll_interval = match config.poll_interval() {
-        Err(error) => return Err(error),
-        Ok(interval) => interval,
-    };
-    let thumbnail_max_bytes = match config.thumbnail_max_bytes() {
-        Err(error) => return Err(error),
-        Ok(bytes) => bytes,
-    };
+    let cache_max_bytes = config.cache_max_bytes().or_error()?;
+    let mount_point = config.mount_point().or_error()?;
+    let poll_interval = config.poll_interval().or_error()?;
+    let thumbnail_max_bytes = config.thumbnail_max_bytes().or_error()?;
     return Ok(Prefs {
         cache_max_bytes,
         max_delete: config.safety.max_delete,
@@ -246,22 +175,10 @@ fn save(config_path: &Path, prefs: &Prefs) -> Result<Config> {
         Err(error) => return Err(error).context("cannot read the configuration"),
         Ok(text) => text,
     };
-    let home = match config::home() {
-        Err(error) => return Err(error),
-        Ok(home) => home,
-    };
-    let updated = match edit(&home, prefs, &text) {
-        Err(error) => return Err(error),
-        Ok(updated) => updated,
-    };
-    let config = match Config::parse(&updated) {
-        Err(error) => return Err(error),
-        Ok(config) => config,
-    };
-    match install::write_atomic(updated.as_bytes(), 0o644, config_path) {
-        Err(error) => return Err(error),
-        Ok(()) => {}
-    }
+    let home = config::home().or_error()?;
+    let updated = edit(&home, prefs, &text).or_error()?;
+    let config = Config::parse(&updated).or_error()?;
+    install::write_atomic(updated.as_bytes(), 0o644, config_path).or_error()?;
     return Ok(config);
 }
 

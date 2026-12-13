@@ -48,6 +48,8 @@ from tracked files.
 ## Conventions
 
 - Keep clippy clean: all its groups are on (`Cargo.toml`), and the code has no exception.
+- Each `?` follows `.or_error()` or `.or_none()` (`lokaldrive-exit`): the reader of one line
+  knows what leaves the function. Keep a `match` when a case does something different.
 - Write the text of the window and of the notifications in English and in French
   (`tr(en, fr)`).
 - Put test code under `#[cfg(test)]`: a `mod tests`, or the full file `tests/daemon.rs`.

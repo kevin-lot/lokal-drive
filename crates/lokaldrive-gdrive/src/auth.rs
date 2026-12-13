@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use lokaldrive_exit::OrError as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -57,18 +58,9 @@ impl OAuthEndpoints {
     /// # Errors
     /// Fails when a URL of Google is not correct.
     pub fn google() -> Result<Self> {
-        let authorize = match Url::parse("https://accounts.google.com/o/oauth2/v2/auth") {
-            Err(error) => return Err(error.into()),
-            Ok(authorize) => authorize,
-        };
-        let revoke = match Url::parse("https://oauth2.googleapis.com/revoke") {
-            Err(error) => return Err(error.into()),
-            Ok(revoke) => revoke,
-        };
-        let token = match Url::parse("https://oauth2.googleapis.com/token") {
-            Err(error) => return Err(error.into()),
-            Ok(token) => token,
-        };
+        let authorize = Url::parse("https://accounts.google.com/o/oauth2/v2/auth").or_error()?;
+        let revoke = Url::parse("https://oauth2.googleapis.com/revoke").or_error()?;
+        let token = Url::parse("https://oauth2.googleapis.com/token").or_error()?;
         return Ok(Self {
             authorize,
             revoke,
@@ -99,10 +91,7 @@ impl Pkce {
     /// # Errors
     /// Fails when the system gives no random bytes.
     pub fn generate() -> Result<Self> {
-        let verifier = match random_token() {
-            Err(error) => return Err(error),
-            Ok(verifier) => verifier,
-        };
+        let verifier = random_token().or_error()?;
         return Ok(Self::from_verifier(verifier));
     }
 }
@@ -191,12 +180,9 @@ pub async fn exchange_code(
 /// Fails when the system gives no random bytes.
 pub fn random_token() -> Result<String> {
     let mut bytes = [0_u8; 32];
-    match getrandom::fill(&mut bytes)
+    getrandom::fill(&mut bytes)
         .map_err(|error| return DriveError::OAuth(format!("no randomness: {error}")))
-    {
-        Err(error) => return Err(error),
-        Ok(()) => {}
-    }
+        .or_error()?;
     return Ok(URL_SAFE_NO_PAD.encode(bytes));
 }
 
@@ -237,15 +223,12 @@ pub async fn refresh_access_token(
 /// # Errors
 /// Fails when the request fails or when Google refuses it.
 pub async fn revoke(endpoints: &OAuthEndpoints, http: &reqwest::Client, token: &str) -> Result<()> {
-    let response = match http
+    let response = http
         .post(endpoints.revoke.clone())
         .form(&[("token", token)])
         .send()
         .await
-    {
-        Err(error) => return Err(error.into()),
-        Ok(response) => response,
-    };
+        .or_error()?;
     if !response.status().is_success() {
         return Err(DriveError::OAuth(format!(
             "revocation failed: {}",
@@ -261,10 +244,7 @@ async fn read_request_target(stream: &mut TcpStream) -> Result<Option<String>> {
     let mut head = Vec::with_capacity(1024);
     let mut chunk = [0_u8; 1024];
     while !head.windows(4).any(|w| return w == b"\r\n\r\n") {
-        let count = match stream.read(&mut chunk).await {
-            Err(error) => return Err(error.into()),
-            Ok(count) => count,
-        };
+        let count = stream.read(&mut chunk).await.or_error()?;
         let read = chunk.get(..count).unwrap_or_default();
         if read.is_empty() || head.len().saturating_add(read.len()) > MAX_HEAD {
             return Ok(None);
@@ -285,10 +265,7 @@ async fn receive_code_within(
     request_timeout: Duration,
 ) -> Result<String> {
     loop {
-        let (mut stream, _) = match listener.accept().await {
-            Err(error) => return Err(error.into()),
-            Ok(value) => value,
-        };
+        let (mut stream, _) = listener.accept().await.or_error()?;
         let request = time::timeout(request_timeout, read_request_target(&mut stream));
         let target = match request.await {
             Ok(Ok(Some(target))) => target,
@@ -377,10 +354,12 @@ async fn token_request(
     form: &[(&str, &str)],
     http: &reqwest::Client,
 ) -> Result<TokenResponse> {
-    let response = match http.post(endpoints.token.clone()).form(form).send().await {
-        Err(error) => return Err(error.into()),
-        Ok(response) => response,
-    };
+    let response = http
+        .post(endpoints.token.clone())
+        .form(form)
+        .send()
+        .await
+        .or_error()?;
     if response.status().is_success() {
         return response.json().await.map_err(Into::into);
     }
