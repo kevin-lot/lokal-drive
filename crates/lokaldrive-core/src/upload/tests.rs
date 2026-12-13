@@ -735,6 +735,23 @@ async fn the_desktop_trash_sends_items_to_the_drive_trash_and_keeps_them_here() 
     assert_eq!(fixture.pending().deletions, 0);
 }
 
+#[tokio::test]
+async fn the_restart_of_the_daemon_waits_for_the_pass_and_stops_the_next_ones() {
+    let fixture = fixture().await;
+    fixture.create(NodeKind::Directory, "New", ROOT_INODE);
+    assert!(fixture.uploader.pause());
+    assert!(!fixture.uploader.pause(), "already stopped");
+    let pass = fixture.uploader.pass();
+    tokio::pin!(pass);
+    assert!(pass.as_mut().now_or_never().is_none(), "no pass starts");
+    assert_eq!(fixture.drive.children(ROOT_ID).len(), 1);
+
+    fixture.uploader.resume();
+    pass.await;
+    assert_eq!(fixture.drive.children(ROOT_ID).len(), 2);
+    assert!(fixture.uploader.pause(), "the pass gave its permit back");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_return_of_the_network_sends_the_waiting_changes() {
     let fixture = fixture().await;

@@ -1,34 +1,68 @@
 //! Desktop notifications for what needs the user's attention: conflicts, held-back deletions,
 //! changes or pinned files that cannot be synchronised. Quiet otherwise.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::env;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use futures_util::StreamExt as _;
+use tokio::task;
 use zbus::{Proxy, Variant};
 
-/// Action key of the "Sign in again" button; "default" is a click on the notification itself.
-const LOGIN_ACTIONS: [&str; 2] = ["default", "login"];
+use crate::upgrade;
+
 /// The bus name and the interface of the notification server.
 const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
 const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
 
+/// What the button of a notification does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Action {
+    /// Starts `lokaldrive login`.
+    Login,
+    /// Restarts the service, also when files are open.
+    Restart,
+}
+
+impl Action {
+    /// The keys and the labels of the specification. The key `default` is a click on the
+    /// notification itself: it must not stop the open files, so a restart does not have it.
+    const fn buttons(self, fr: bool) -> &'static [&'static str] {
+        match (self, fr) {
+            (Self::Login, false) => {
+                return &["default", "Sign in again", "login", "Sign in again"];
+            }
+            (Self::Login, true) => {
+                return &["default", "Se reconnecter", "login", "Se reconnecter"];
+            }
+            (Self::Restart, false) => return &["restart", "Restart"],
+            (Self::Restart, true) => return &["restart", "Redémarrer"],
+        }
+    }
+
+    /// Whether `key` is a click on this action.
+    fn has(self, key: &str) -> bool {
+        return self
+            .buttons(false)
+            .chunks(2)
+            .any(|button| return button.first() == Some(&key));
+    }
+}
+
 /// A notification to show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Event {
+    pub action: Option<Action>,
     pub body: String,
-    /// Offers a button that starts `lokaldrive login`.
-    pub login: bool,
     pub summary: String,
 }
 
 impl Event {
     const fn new(body: String, summary: String) -> Self {
         return Self {
+            action: None,
             body,
-            login: false,
             summary,
         };
     }
@@ -36,9 +70,9 @@ impl Event {
 
 /// Sends notifications; failures (no notification server) are only logged.
 pub(crate) struct Notifier {
+    /// The notifications with a button, by their id.
+    actions: Arc<Mutex<HashMap<u32, Action>>>,
     fr: bool,
-    /// Notifications whose click starts a login.
-    login_ids: Arc<Mutex<HashSet<u32>>>,
     /// The server reads markup in the body (`body-markup`).
     markup: bool,
     /// The notification server of the desktop. The `proxy` macro of zbus does not pass the lints.
@@ -59,35 +93,39 @@ impl Notifier {
         .await;
     }
 
-    /// Starts `lokaldrive login` when a login notification is clicked. Runs until the bus closes.
+    /// Does the action of a notification when its button is clicked. Runs until the bus closes.
     pub(crate) async fn handle_actions(&self) {
         let proxy = match &self.proxy {
             None => return,
             Some(proxy) => proxy,
         };
-        let mut actions = match proxy.receive_signal("ActionInvoked").await {
+        let mut clicks = match proxy.receive_signal("ActionInvoked").await {
             Err(error) => {
                 tracing::debug!("cannot follow notification actions: {error}");
                 return;
             }
-            Ok(actions) => actions,
+            Ok(clicks) => clicks,
         };
         let mut login: Option<Child> = None;
-        while let Some(signal) = actions.next().await {
-            let (id, action_key): (u32, String) = match signal.body().deserialize() {
+        while let Some(signal) = clicks.next().await {
+            let (id, key): (u32, String) = match signal.body().deserialize() {
                 Err(error) => {
                     tracing::debug!("cannot read a notification action: {error}");
                     continue;
                 }
-                Ok(action) => action,
+                Ok(click) => click,
             };
-            let ours = self
-                .login_ids
+            let action = self
+                .actions
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .contains(&id);
-            if ours && LOGIN_ACTIONS.contains(&action_key.as_str()) {
-                start_login(&mut login);
+                .get(&id)
+                .copied()
+                .filter(|action| return action.has(&key));
+            match action {
+                None => {}
+                Some(Action::Login) => start_login(&mut login),
+                Some(Action::Restart) => restart_service().await,
             }
         }
         return;
@@ -113,8 +151,8 @@ impl Notifier {
                 ),
             };
         return Self {
+            actions: Arc::default(),
             fr: french(),
-            login_ids: Arc::default(),
             markup,
             proxy,
         };
@@ -122,27 +160,21 @@ impl Notifier {
 
     pub(crate) async fn report(&self, before: &Snapshot, now: &Snapshot) {
         for event in events(before, self.fr, now) {
-            let actions = self.actions(event.login);
-            match self.send_with(&actions, &event.body, &event.summary).await {
-                Some(id) if event.login => {
-                    self.login_ids
+            let buttons = event
+                .action
+                .map_or_default(|action| return action.buttons(self.fr));
+            let shown = self.send_with(buttons, &event.body, &event.summary).await;
+            match (shown, event.action) {
+                (Some(id), Some(action)) => {
+                    self.actions
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
-                        .insert(id);
+                        .insert(id, action);
                 }
-                None | Some(_) => {}
+                (None, _) | (_, None) => {}
             }
         }
         return;
-    }
-
-    /// The buttons of a notification: "Sign in again" for an expired login, none otherwise.
-    fn actions(&self, login: bool) -> Vec<&'static str> {
-        if !login {
-            return Vec::new();
-        }
-        let sign_in = pick("Sign in again", self.fr, "Se reconnecter");
-        return vec!["default", sign_in, "login", sign_in];
     }
 
     async fn send(&self, body: &str, summary: &str) {
@@ -186,6 +218,8 @@ pub(crate) struct Snapshot {
     /// Google revoked the login (7 days in Testing mode, or access removed).
     pub login_expired: bool,
     pub pin_failures: usize,
+    /// A new version is installed, and its start waits for the end of the use of the folder.
+    pub upgrade_waits: bool,
     pub upload_failures: usize,
 }
 
@@ -226,11 +260,23 @@ pub(crate) fn events(before: &Snapshot, fr: bool, now: &Snapshot) -> Vec<Event> 
     }
     if !before.login_expired && now.login_expired {
         out.push(Event {
-            login: true,
+            action: Some(Action::Login),
             ..Event::new(text(
                     "Sign in again to resume syncing. Nothing is lost meanwhile.",
                     "Reconnectez-vous pour reprendre la synchronisation. Rien n'est perdu en attendant.",
                 ), text("Google login expired", "Connexion Google expirée"))
+        });
+    }
+    if !before.upgrade_waits && now.upgrade_waits {
+        out.push(Event {
+            action: Some(Action::Restart),
+            ..Event::new(
+                text(
+                    "Lokal Drive restarts when nothing uses its folder and no upload runs. Close its files and its terminals, or restart now: the open files stop working.",
+                    "Lokal Drive redémarre dès que rien n'utilise son dossier et qu'aucun envoi n'est en cours. Fermez ses fichiers et ses terminaux, ou redémarrez maintenant : les fichiers ouverts cessent de fonctionner.",
+                ),
+                text("New version installed", "Nouvelle version installée"),
+            )
         });
     }
     if before.upload_failures == 0 && now.upload_failures > 0 {
@@ -288,6 +334,15 @@ fn body_text(body: &str, markup: bool) -> String {
         .replace('>', "&gt;");
 }
 
+/// The same restart as the one of the *Preferences* tab.
+async fn restart_service() {
+    match task::spawn_blocking(upgrade::restart).await {
+        Err(error) => tracing::warn!("cannot restart the service: {error}"),
+        Ok(Err(error)) => tracing::warn!("cannot restart the service: {error:#}"),
+        Ok(Ok(())) => {}
+    }
+}
+
 /// Runs `lokaldrive login`, which opens the browser; at most one at a time. The daemon picks
 /// up the new login by itself.
 fn start_login(running: &mut Option<Child>) {
@@ -317,6 +372,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_click_on_a_notification_never_restarts_the_service() {
+        assert!(Action::Login.has("default") && Action::Login.has("login"));
+        assert!(!Action::Login.has("Sign in again"), "a label is not a key");
+        assert!(Action::Restart.has("restart"));
+        assert!(!Action::Restart.has("default"));
+    }
+
+    #[test]
     fn file_names_are_not_markup() {
         let body = "a <a href=\"https://example.com\">b</a> & c.txt";
         assert_eq!(
@@ -336,13 +399,22 @@ mod tests {
             deletions_paused: Some(60),
             login_expired: true,
             pin_failures: 1,
+            upgrade_waits: true,
             upload_failures: 2,
         };
         let first = events(&quiet, false, &troubled);
-        assert_eq!(first.len(), 5);
-        let login: Vec<_> = first.iter().filter(|event| return event.login).collect();
-        assert_eq!(login.len(), 1);
-        assert_eq!(login[0].summary, "Google login expired");
+        assert_eq!(first.len(), 6);
+        let actions: Vec<_> = first
+            .iter()
+            .filter_map(|event| return event.action.map(|it| return (it, &*event.summary)))
+            .collect();
+        assert_eq!(
+            actions,
+            [
+                (Action::Login, "Google login expired"),
+                (Action::Restart, "New version installed"),
+            ]
+        );
         assert!(first[0].body.contains("a (conflict x).txt"));
         assert!(first[1].summary.contains("60"));
         // The same situation is not notified again.
@@ -356,6 +428,6 @@ mod tests {
         assert_eq!(next.len(), 1);
         assert!(next[0].body.contains("b (conflict x).txt"));
         assert!(next[0].summary.contains("Modifié"));
-        assert!(!next[0].login);
+        assert_eq!(next[0].action, None);
     }
 }

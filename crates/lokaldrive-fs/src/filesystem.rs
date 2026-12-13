@@ -9,7 +9,7 @@ use std::os::unix::fs::FileExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use std::{io, str};
 
 use fuser::{
@@ -107,6 +107,13 @@ impl<R: RemoteDrive> Invalidator<R> {
                 .reveal
                 .replay(&changes, &self.shared.mount_point);
         }
+    }
+
+    /// The last time that a program opened, listed, closed or changed something in the folder. A
+    /// scan can list for minutes and open no file.
+    #[must_use]
+    pub fn last_use(&self) -> Instant {
+        return *self.shared.last_use();
     }
 
     /// Call it after the mount, before a change from Drive: the replay then writes only in this
@@ -302,6 +309,7 @@ impl<R: RemoteDrive> LokalFs<R> {
             options,
             shared: Arc::new(Shared {
                 downloads,
+                last_use: Mutex::new(Instant::now()),
                 mount_point,
                 quota: Mutex::default(),
                 reveal: Reveal::default(),
@@ -648,6 +656,7 @@ impl<R: RemoteDrive> LokalFs<R> {
     /// The entries of `dir` after `offset`. A listing from the start makes the new items
     /// revealable.
     fn listing(&self, dir: INodeNo, offset: u64) -> Result<Vec<(u64, Node)>, Errno> {
+        self.shared.used();
         let mut entries = match self.entries(dir) {
             Err(error) => return Err(error),
             Ok(entries) => entries,
@@ -659,9 +668,14 @@ impl<R: RemoteDrive> LokalFs<R> {
         return Ok(entries);
     }
 
+    fn local_change(&self) {
+        self.shared.used();
+        self.hooks.local_change();
+    }
+
     fn local_changed(&self, inode: Inode) {
         self.shared.served().remove(&inode);
-        self.hooks.local_change();
+        self.local_change();
     }
 
     /// A visible node (shortcuts only when their target is in the visible tree).
@@ -842,6 +856,7 @@ impl<R: RemoteDrive> LokalFs<R> {
     fn register(&self, file: OpenFile) -> u64 {
         let fh = self.next_fh.fetch_add(1, Ordering::Relaxed);
         self.handles().insert(fh, Arc::new(file));
+        self.shared.used();
         return fh;
     }
 
@@ -1082,7 +1097,7 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
                     FopenFlags::empty(),
                 );
                 self.learn(&node, parent);
-                self.hooks.local_change();
+                self.local_change();
             }
         }
     }
@@ -1236,7 +1251,7 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
             Ok(node) => {
                 reply.entry(&self.ttl(&node), &self.attr(&node), fuser::Generation(0));
                 self.learn(&node, parent);
-                self.hooks.local_change();
+                self.local_change();
             }
         }
     }
@@ -1436,6 +1451,7 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         reply: ReplyEmpty,
     ) {
         let handle = self.handles().remove(&fh.0);
+        self.shared.used();
         match handle.as_deref() {
             None | Some(OpenFile::Downloading(_) | OpenFile::Local(_) | OpenFile::Memory(_)) => {}
             Some(OpenFile::Writable(copy)) => self.local_changed(copy.inode),
@@ -1691,6 +1707,7 @@ trait OrEio<T> {
 /// State shared between the filesystem and the change poller.
 struct Shared<R> {
     downloads: Arc<Downloads<R>>,
+    last_use: Mutex<Instant>,
     mount_point: PathBuf,
     quota: Mutex<Option<Quota>>,
     reveal: Reveal,
@@ -1701,6 +1718,10 @@ struct Shared<R> {
 }
 
 impl<R> Shared<R> {
+    fn last_use(&self) -> MutexGuard<'_, Instant> {
+        return self.last_use.lock().unwrap_or_else(PoisonError::into_inner);
+    }
+
     /// Relative path from a shortcut to its target, if the target is in My Drive.
     fn link_target(&self, shortcut: &Node) -> Option<String> {
         return locked(&self.store, |store| return link_between(shortcut, store));
@@ -1720,6 +1741,10 @@ impl<R> Shared<R> {
 
     fn served(&self) -> MutexGuard<'_, HashMap<Inode, String>> {
         return self.served.lock().unwrap_or_else(PoisonError::into_inner);
+    }
+
+    fn used(&self) {
+        *self.last_use() = Instant::now();
     }
 
     /// A visible node (shortcuts only when their target is in the visible tree).
