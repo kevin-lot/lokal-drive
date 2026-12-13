@@ -210,10 +210,8 @@ fn expand_home(path: &str) -> Result<PathBuf> {
         None => return Ok(PathBuf::from(path)),
         Some(rest) => rest,
     };
-    match home() {
-        Err(error) => return Err(error),
-        Ok(home) => return Ok(home.join(rest)),
-    }
+    let home = home().or_error()?;
+    return Ok(home.join(rest));
 }
 
 /// A duration of `config.toml` (`15s`, `1h 30m`, `1d`), with a day of 24 hours. Months and
@@ -276,10 +274,8 @@ fn xdg(fallback: &str, var: &str) -> Result<PathBuf> {
         None => {}
         Some(dir) => return Ok(PathBuf::from(dir).join("lokaldrive")),
     }
-    match home() {
-        Err(error) => return Err(error),
-        Ok(home) => return Ok(home.join(fallback).join("lokaldrive")),
-    }
+    let home = home().or_error()?;
+    return Ok(home.join(fallback).join("lokaldrive"));
 }
 
 #[cfg(test)]

@@ -251,10 +251,10 @@ pub(crate) async fn connect() -> Result<Daemon> {
     if !running {
         bail!("the Lokal Drive daemon is not running: start it with `lokaldrive mount`");
     }
-    match zbus::Proxy::new(&connection, BUS_NAME, OBJECT_PATH, INTERFACE).await {
-        Err(error) => return Err(error.into()),
-        Ok(proxy) => return Ok(Daemon { proxy }),
-    }
+    let proxy = zbus::Proxy::new(&connection, BUS_NAME, OBJECT_PATH, INTERFACE)
+        .await
+        .or_error()?;
+    return Ok(Daemon { proxy });
 }
 
 /// Says that the daemon does not answer, rather than the I/O error of a call that timed out.

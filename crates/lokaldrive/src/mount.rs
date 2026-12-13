@@ -513,10 +513,10 @@ fn is_mounted(mountinfo: &str, path: &Path) -> bool {
 
 /// Waits for the threads of a mount that is already gone.
 async fn join(session: fuser::BackgroundSession) -> Result<()> {
-    match task::spawn_blocking(move || return session.join()).await {
-        Err(error) => return Err(error.into()),
-        Ok(joined) => return joined.map_err(Into::into),
-    }
+    let joined = task::spawn_blocking(move || return session.join())
+        .await
+        .or_error()?;
+    return joined.map_err(Into::into);
 }
 
 /// Whether `path` is still a Lokal Drive mount. The caller holds the D-Bus name, so a dead daemon
@@ -660,10 +660,8 @@ async fn open_state(remote: &DriveClient) -> Result<Arc<Mutex<Store>>> {
         Ok(false) => first_listing(remote, &store).await.or_error()?,
         Ok(true) => {}
     }
-    match locked(&store, |state| return state.attached_count()) {
-        Err(error) => return Err(error.into()),
-        Ok(count) => console::line(&format!("{count} items known.")),
-    }
+    let count = locked(&store, |state| return state.attached_count()).or_error()?;
+    console::line(&format!("{count} items known."));
     return Ok(store);
 }
 
@@ -803,10 +801,7 @@ async fn serve_until_end(mounted: Mounted) -> Result<()> {
             let restarted = task::spawn_blocking(upgrade::restart).await;
             drop(bus);
             join(session).await.or_error()?;
-            match restarted {
-                Err(error) => return Err(error.into()),
-                Ok(outcome) => return outcome,
-            }
+            return restarted.or_error()?;
         }
     }
     drop(bus);

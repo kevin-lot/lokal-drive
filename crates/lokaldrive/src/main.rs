@@ -125,16 +125,12 @@ async fn authorize(client: &ClientCredentials, endpoints: &OAuthEndpoints) -> Re
         .await
         .context("timed out waiting for the browser authorization")
         .or_error()?;
-    match received {
-        Err(error) => return Err(error.into()),
-        Ok(code) => {
-            return Ok(Grant {
-                code,
-                pkce,
-                redirect_uri,
-            });
-        }
-    }
+    let code = received.or_error()?;
+    return Ok(Grant {
+        code,
+        pkce,
+        redirect_uri,
+    });
 }
 
 fn connection(status: &dbus::Status) -> String {
@@ -306,10 +302,8 @@ fn install_desktop(systemctl: bool) -> Result<()> {
         gui_source,
         systemctl,
     };
-    match install::install(&layout, &options) {
-        Err(error) => return Err(error),
-        Ok(report) => print_report(&report),
-    }
+    let report = install::install(&layout, &options).or_error()?;
+    print_report(&report);
     return Ok(());
 }
 
@@ -714,19 +708,15 @@ fn start(open: bool) -> Result<()> {
 
 async fn status() -> Result<()> {
     let daemon = dbus::connect().await.or_error()?;
-    match daemon_status(&daemon).await {
-        Err(error) => return Err(error),
-        Ok(status) => print_status(&status),
-    }
+    let status = daemon_status(&daemon).await.or_error()?;
+    print_status(&status);
     return Ok(());
 }
 
 /// The place of the login, and the login if there is one.
 async fn stored_login() -> Result<(CredentialStore, Option<StoredLogin>)> {
-    match credential_store().await {
-        Err(error) => return Err(error),
-        Ok(store) => return load_credentials(store).await,
-    }
+    let store = credential_store().await.or_error()?;
+    return load_credentials(store).await;
 }
 
 /// The number nearest to `bytes`, for the display only.
@@ -743,10 +733,8 @@ fn uninstall_desktop() -> Result<()> {
         gui_source: PathBuf::new(),
         systemctl: true,
     };
-    match install::uninstall(&layout, &options) {
-        Err(error) => return Err(error),
-        Ok(report) => print_report(&report),
-    }
+    let report = install::uninstall(&layout, &options).or_error()?;
+    print_report(&report);
     return Ok(());
 }
 

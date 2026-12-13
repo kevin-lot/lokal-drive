@@ -1232,10 +1232,13 @@ impl Store {
     /// # Errors
     /// Fails when the database cannot be written.
     pub fn set_cached(&self, inode: Inode, key: &str, size: u64) -> Result<()> {
-        self.db().write_nodes(
-            "UPDATE nodes SET cached_key = ?2, cached_size = ?3, last_access = ?4 WHERE inode = ?1",
-            params![inode, key, size, now_secs()],
-        ).or_error()?;
+        self.db()
+            .write_nodes(
+                "UPDATE nodes SET cached_key = ?2, cached_size = ?3, last_access = ?4 \
+                 WHERE inode = ?1",
+                params![inode, key, size, now_secs()],
+            )
+            .or_error()?;
         return Ok(());
     }
 
@@ -1684,7 +1687,7 @@ fn cached_entry(row: &Row<'_>) -> rusqlite::Result<CachedEntry> {
     return Ok(CachedEntry {
         file_id: row.get(1).or_error()?,
         inode: row.get(0).or_error()?,
-        size: (row.get::<_, Option<u64>>(2).or_error()?).unwrap_or(0),
+        size: row.get::<_, Option<u64>>(2).or_error()?.unwrap_or(0),
     });
 }
 
