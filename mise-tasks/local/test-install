@@ -44,7 +44,8 @@ check() {
 check_install() {
   local format=$1 package program
   package=$(package_version "$format")
-  program=$(lokaldrive --version | cut --delimiter=' ' --fields=2)
+  # Not the lokaldrive of PATH: another build can come first.
+  program=$(/usr/bin/lokaldrive --version | cut --delimiter=' ' --fields=2)
   check "lokaldrive $program, from the package $package" same_version "$package" "$program"
   if [[ $format == rpm ]]; then
     check "the RPM of this Fedora release" for_this_fedora "$package"
