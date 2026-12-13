@@ -31,6 +31,7 @@ use crate::console;
 use crate::dbus::{self, Api, SyncState};
 use crate::events::Events;
 use crate::notify::{Notifier, Snapshot};
+use crate::upgrade::{self, Upgrade};
 use crate::{settings, tray};
 
 const ENOTCONN: i32 = 107;
@@ -83,6 +84,8 @@ enum End {
     Signal,
     /// The loop only ends on an internal failure.
     SyncLoop(Result<Result<()>, JoinError>),
+    /// A new version is installed, and the folder is unmounted for its start.
+    Upgraded,
 }
 
 /// A mounted folder, and what its daemon needs to run.
@@ -109,6 +112,8 @@ struct Parts {
     remote: Arc<DriveClient>,
     store: Arc<Mutex<Store>>,
     sync: Arc<Mutex<SyncState>>,
+    /// The restart after an upgrade waits for too long.
+    upgrade_waits: Arc<AtomicBool>,
     /// `None` when mounted read-only.
     uploader: Option<Arc<Uploader<DriveClient>>>,
 }
@@ -200,6 +205,7 @@ impl Parts {
             remote,
             store,
             sync: Arc::default(),
+            upgrade_waits: Arc::default(),
             uploader,
         });
     }
@@ -248,6 +254,7 @@ impl Parts {
                 Notifier::new(bus).await,
                 Arc::clone(&self.sync),
                 updated.subscribe(),
+                Arc::clone(&self.upgrade_waits),
                 self.uploader.clone(),
             ))
             .abort_handle(),
@@ -663,6 +670,7 @@ async fn notify_loop(
     notifier: Notifier,
     sync: Arc<Mutex<SyncState>>,
     mut updated: watch::Receiver<()>,
+    upgrade_waits: Arc<AtomicBool>,
     uploader: Option<Arc<Uploader<DriveClient>>>,
 ) {
     let watch = async {
@@ -681,6 +689,7 @@ async fn notify_loop(
                     .as_deref()
                     .is_some_and(dbus::login_expired),
                 pin_failures: keeper.report().failures.len(),
+                upgrade_waits: upgrade_waits.load(Ordering::Acquire),
                 upload_failures: uploads.failures.len(),
             };
             notifier.report(&before, &now).await;
@@ -827,6 +836,16 @@ async fn serve_until_end(mounted: Mounted) -> Result<()> {
     let mut tasks = parts.spawn_followers(api, &bus, &mount_point).await;
     tasks.extend(parts.spawn_workers(&invalidator, &notifier));
     let replay = invalidator.clone();
+    let upgrade = match Upgrade::new(
+        Arc::clone(&parts.changed),
+        invalidator.clone(),
+        mount_point.clone(),
+        parts.uploader,
+        parts.upgrade_waits,
+    ) {
+        Err(error) => return Err(error),
+        Ok(upgrade) => upgrade,
+    };
     // In its own task so that a long full resync never delays shutdown.
     let sync_task = tokio::spawn(sync_loop(SyncLoop {
         changed: parts.changed,
@@ -840,7 +859,7 @@ async fn serve_until_end(mounted: Mounted) -> Result<()> {
         state: parts.sync,
         store: parts.store,
     }));
-    let end = match wait_for_end(&mount_point, sync_task).await {
+    let end = match wait_for_end(&mount_point, sync_task, &upgrade).await {
         Err(error) => return Err(error),
         Ok(end) => end,
     };
@@ -869,6 +888,20 @@ async fn serve_until_end(mounted: Mounted) -> Result<()> {
         End::Signal | End::SyncLoop(Ok(Ok(()))) => {}
         End::SyncLoop(Err(error)) => return Err(error.into()),
         End::SyncLoop(Ok(Err(error))) => return Err(error),
+        End::Upgraded => {
+            console::line("A new version is installed: restarting.");
+            // Before the join: systemd kills this process if the join does not end.
+            let restarted = task::spawn_blocking(upgrade::restart).await;
+            drop(bus);
+            match join(session).await {
+                Err(error) => return Err(error),
+                Ok(()) => {}
+            }
+            match restarted {
+                Err(error) => return Err(error.into()),
+                Ok(outcome) => return outcome,
+            }
+        }
     }
     drop(bus);
     return unmount(&mount_point, session).await;
@@ -1004,7 +1037,11 @@ async fn unmount(mount_point: &Path, session: fuser::BackgroundSession) -> Resul
 }
 
 /// Waits for the reason to stop the daemon.
-async fn wait_for_end(mount_point: &Path, sync_task: JoinHandle<Result<()>>) -> Result<End> {
+async fn wait_for_end(
+    mount_point: &Path,
+    sync_task: JoinHandle<Result<()>>,
+    upgrade: &Upgrade,
+) -> Result<End> {
     let mut terminate = match signal(SignalKind::terminate()) {
         Err(error) => return Err(error.into()),
         Ok(terminate) => terminate,
@@ -1014,6 +1051,7 @@ async fn wait_for_end(mount_point: &Path, sync_task: JoinHandle<Result<()>>) -> 
         _ = terminate.recv() => End::Signal,
         () = wait_for_unmount(mount_point) => End::Ejected,
         result = sync_task => End::SyncLoop(result),
+        () = upgrade.unmounted() => End::Upgraded,
     });
 }
 

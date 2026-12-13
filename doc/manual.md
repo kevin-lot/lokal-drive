@@ -26,6 +26,12 @@ With Nemo, install `lokaldrive-nemo` instead of `lokaldrive-nautilus`.
 `dnf upgrade` and `apt upgrade` install the new versions. On Fedora, dnf also installs the
 Nautilus or Nemo integration if that file manager is installed.
 
+After an upgrade, Lokal Drive restarts by itself with the new version. It waits until nothing uses
+its folder for 5 minutes: no open file, no terminal or script in the folder, no upload. After one
+hour, a notification tells you that it still waits. Its *Restart* button restarts at once: close the
+files first, because the open files stop working. Your changes that are not on Drive yet are not
+lost.
+
 The packages and the repositories are signed with this key:
 
 ```text

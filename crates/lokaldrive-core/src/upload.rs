@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use futures_util::stream::{self, StreamExt as _};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore, SemaphorePermit};
 use tokio::time;
 
 use crate::api::{RemoteChange, RemoteDrive, RemoteError, RemoteItem};
@@ -47,6 +47,8 @@ pub struct Uploader<R> {
     downloads: Arc<Downloads<R>>,
     /// Starts as `config.max_delete`; changed live by the preferences.
     max_delete: AtomicUsize,
+    /// One permit: the pass that runs has it, or `pause` took it.
+    passing: Semaphore,
     remote: Arc<R>,
     report: Mutex<PassReport>,
     store: Arc<Mutex<Store>>,
@@ -75,6 +77,7 @@ impl<R: RemoteDrive> Uploader<R> {
             deletions_confirmed: AtomicUsize::new(0),
             downloads,
             max_delete,
+            passing: Semaphore::new(1),
             remote,
             report: Mutex::default(),
             store,
@@ -84,6 +87,8 @@ impl<R: RemoteDrive> Uploader<R> {
 
     /// Sends every pending local change once.
     pub async fn pass(&self) -> ApplyOutcome {
+        // Nothing closes the semaphore, so there is always a permit.
+        let _permit = self.passing.acquire().await;
         let mut report = PassReport {
             conflicts: self.report().conflicts,
             last_pass: Some(SystemTime::now()),
@@ -124,6 +129,16 @@ impl<R: RemoteDrive> Uploader<R> {
         return outcome;
     }
 
+    /// Stops the uploads until `resume`. Does nothing and gives `false` when a pass runs.
+    #[must_use]
+    pub fn pause(&self) -> bool {
+        return self
+            .passing
+            .try_acquire()
+            .map(SemaphorePermit::forget)
+            .is_ok();
+    }
+
     #[must_use]
     pub fn report(&self) -> PassReport {
         return self
@@ -131,6 +146,11 @@ impl<R: RemoteDrive> Uploader<R> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
+    }
+
+    /// Ends a `pause` that gave `true`.
+    pub fn resume(&self) {
+        self.passing.add_permits(1);
     }
 
     /// Runs the passes for ever: after each wake-up, and after failures when a new try can

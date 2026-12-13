@@ -36,8 +36,8 @@ from tracked files.
 - Each merge to `main` publishes a release, and the CI creates its tag: never push a tag. `feat`
   gives a minor version, a breaking change (`!`) a major version, the other types a patch.
 - Push or merge only when the user asks for it.
-- Keep the test hooks (`LOKALDRIVE_TEST_GOOGLE`, `LOKALDRIVE_TEST_CALL_TIMEOUT_MS`) in debug
-  builds only.
+- Keep the test hooks (`LOKALDRIVE_TEST_GOOGLE`, `LOKALDRIVE_TEST_CALL_TIMEOUT_MS`,
+  `LOKALDRIVE_TEST_UPGRADE_MS`) in debug builds only.
 - In GitHub Actions, use the official `actions/*` actions. The only other actions are those of
   the vendors: `github/gh-aw-actions` and `jdx/mise-action`.
 

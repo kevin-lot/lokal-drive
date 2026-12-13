@@ -25,7 +25,7 @@ use tokio::sync::Semaphore;
 
 use crate::filesystem::{FsOptions, Hooks, Invalidator, LokalFs};
 use crate::reveal::{Arrival, Change, Departure, Known, NewItem, Place, Relocation};
-use crate::unmount::{Unmounted, unmount};
+use crate::unmount::{self, Unmounted, unmount};
 
 struct Mounted {
     dir: tempfile::TempDir,
@@ -704,6 +704,45 @@ fn an_item_that_leaves_a_renamed_folder_wakes_the_folder_watchers() {
 
 #[test]
 #[ignore = "mounts a FUSE filesystem"]
+fn an_unused_folder_is_unmounted_and_a_used_one_is_not() {
+    let drive = FakeDrive::default();
+    drive.create_file(b"frames", "film.mkv", ROOT_ID);
+    let mut mounted = Mounted::new(drive);
+
+    let open = fs::File::open(mounted.path("film.mkv")).unwrap();
+    let refused = unmount::if_unused(&mounted.mount_point).unwrap_err();
+    assert!(refused.to_string().contains("busy"), "{refused}");
+    drop(open);
+
+    // A terminal or a script in the folder, with no file open.
+    let mut script = Command::new("sleep")
+        .arg("60")
+        .current_dir(&mounted.mount_point)
+        .spawn()
+        .unwrap();
+    let in_use = unmount::if_unused(&mounted.mount_point);
+    script.kill().unwrap();
+    script.wait().unwrap();
+    assert!(in_use.unwrap_err().to_string().contains("busy"));
+    assert_eq!(read(&mounted.path("film.mkv")), b"frames", "still served");
+
+    // A file manager that watches the folder does not hold it.
+    let inotify = Inotify::init(InitFlags::IN_NONBLOCK).unwrap();
+    inotify
+        .add_watch(&mounted.mount_point, AddWatchFlags::IN_CREATE)
+        .unwrap();
+    // The kernel can close the files some milliseconds after the program.
+    let closed = Instant::now();
+    while unmount::if_unused(&mounted.mount_point).is_err() {
+        assert!(closed.elapsed() < Duration::from_secs(10), "still in use");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!mounted_at(&mounted.mount_point));
+    mounted.session.take().unwrap().join().unwrap();
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
 fn atomic_saves_keep_the_drive_identity() {
     let drive = FakeDrive::default();
     let docs = drive.add_folder("Documents", ROOT_ID);
@@ -1181,6 +1220,34 @@ fn the_file_manager_trash_is_the_drive_trash() {
     fs::remove_dir_all(mounted.path(".Trash-1000")).unwrap();
     mounted.push();
     assert_eq!(mounted.ls(""), ["Documents"]);
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn the_last_use_follows_the_files_and_the_changes() {
+    let drive = FakeDrive::default();
+    drive.create_file(b"hello", "notes.txt", ROOT_ID);
+    let mounted = Mounted::writable(drive);
+    let mut before = mounted.invalidator.last_use();
+    let mut used = |what: &str| {
+        // The release of a file comes after its close.
+        let start = Instant::now();
+        while mounted.invalidator.last_use() <= before {
+            assert!(start.elapsed() < Duration::from_secs(10), "{what}");
+            thread::sleep(Duration::from_millis(20));
+        }
+        thread::sleep(Duration::from_millis(100));
+        before = mounted.invalidator.last_use();
+    };
+
+    let open = fs::File::open(mounted.path("notes.txt")).unwrap();
+    used("open");
+    drop(open);
+    used("close");
+    fs::create_dir_all(mounted.path("new")).unwrap();
+    used("create a folder");
+    fs::rename(mounted.path("new"), mounted.path("old")).unwrap();
+    used("rename");
 }
 
 #[test]

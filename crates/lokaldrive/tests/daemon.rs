@@ -4,13 +4,14 @@
 // In a test module: clippy.toml then allows `expect()` and `unwrap()` in the helpers too.
 #[cfg(test)]
 mod tests {
+    use std::fs::Permissions;
     use std::io::{self, BufRead as _, BufReader, Write as _};
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
     use std::path::{Path, PathBuf};
-    use std::process::{Child, Command, Output, Stdio};
+    use std::process::{Child, Command, ExitStatus, Output, Stdio};
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
-    use std::{fs, thread};
+    use std::{env, fs, thread};
 
     use futures_util::StreamExt as _;
     use tokio::runtime::Handle;
@@ -59,6 +60,71 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "mounts a FUSE filesystem"]
+    async fn an_upgrade_restarts_the_daemon_when_nothing_uses_the_folder() {
+        let google = fake_google().await;
+        let dir = tempfile::tempdir().unwrap();
+        let real_dir = fs::canonicalize(dir.path()).unwrap();
+        let home = real_dir.join("home");
+        let mount_point = real_dir.join("Drive");
+        sign_in(&home);
+        let (_bus, address) = session_bus(dir.path());
+
+        // The program, as a package installs it, and a `systemctl` that writes its arguments.
+        let bin = real_dir.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let program = bin.join("lokaldrive");
+        fs::copy(env!("CARGO_BIN_EXE_lokaldrive"), &program).unwrap();
+        let calls = real_dir.join("calls");
+        let systemctl = bin.join("systemctl");
+        fs::write(
+            &systemctl,
+            format!("#!/bin/sh\necho \"$@\" >> '{}'\n", calls.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&systemctl, Permissions::from_mode(0o755)).unwrap();
+        let path = env::var("PATH").unwrap();
+
+        let _unmount = Unmount(mount_point.clone());
+        let daemon = lokaldrive_at(&program, &address, &google.uri(), &home)
+            .arg("mount")
+            .arg(&mount_point)
+            .env("LOKALDRIVE_TEST_UPGRADE_MS", "200")
+            .env("PATH", format!("{}:{path}", bin.display()))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut daemon = Process(daemon);
+        task::block_in_place(|| {
+            let waits = Duration::from_secs(2);
+            wait_for(&mut daemon, || return mounted(&mount_point), "the mount");
+            thread::sleep(waits);
+            assert!(mounted(&mount_point), "no upgrade, no restart");
+
+            // A package manager writes the new file, then renames it. A file stays open.
+            let open = fs::File::open(mount_point.join("hello.txt")).unwrap();
+            let new = bin.join("lokaldrive;new");
+            fs::copy(&program, &new).unwrap();
+            fs::rename(&new, &program).unwrap();
+            thread::sleep(waits);
+            assert!(daemon.0.try_wait().unwrap().is_none(), "a file is open");
+            assert!(mounted(&mount_point), "a file is open");
+            assert!(!calls.exists(), "a file is open");
+            assert_eq!(io::read_to_string(&open).unwrap(), "hello");
+
+            drop(open);
+            let exit = wait_for_exit(&mut daemon);
+            assert!(exit.success(), "stopped with {exit}");
+            assert!(!mounted(&mount_point), "still mounted after the stop");
+            assert_eq!(
+                fs::read_to_string(&calls).unwrap(),
+                "--user daemon-reload\n--user --no-block restart lokaldrive.service\n"
+            );
+        });
     }
 
     /// The signals of the daemon on the bus at `address`.
@@ -119,7 +185,17 @@ mod tests {
 
     /// `lokaldrive` with the test's home, bus and Google.
     fn lokaldrive(bus: &str, google: &str, home: &Path) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_lokaldrive"));
+        return lokaldrive_at(
+            Path::new(env!("CARGO_BIN_EXE_lokaldrive")),
+            bus,
+            google,
+            home,
+        );
+    }
+
+    /// The same with another copy of the program.
+    fn lokaldrive_at(program: &Path, bus: &str, google: &str, home: &Path) -> Command {
+        let mut command = Command::new(program);
         command
             .env("DBUS_SESSION_BUS_ADDRESS", bus)
             .env("HOME", home)
@@ -197,6 +273,16 @@ mod tests {
         return (Process(bus), address.trim().to_owned());
     }
 
+    /// No keyring on the private bus: the login is read from the file.
+    fn sign_in(home: &Path) {
+        fs::create_dir_all(home.join("config/lokaldrive")).unwrap();
+        fs::write(
+            home.join("config/lokaldrive/credentials.json"),
+            r#"{"client":{"client_id":"id","client_secret":"cs"},"refresh_token":"rt"}"#,
+        )
+        .unwrap();
+    }
+
     fn signal(name: &str, process: &Process) {
         let sent = Command::new("kill")
             .arg(format!("-{name}"))
@@ -222,18 +308,12 @@ mod tests {
         let real_dir = fs::canonicalize(dir.path()).unwrap();
         let home = real_dir.join("home");
         let mount_point: PathBuf = real_dir.join("Drive");
-        fs::create_dir_all(home.join("config/lokaldrive")).unwrap();
+        sign_in(&home);
         fs::create_dir_all(&mount_point).unwrap();
         // The daemon gets the folder through a symbolic link, and works with its real path.
         let link = real_dir.join("link");
         symlink(&real_dir, &link).unwrap();
         let typed_mount_point = link.join("Drive");
-        // No keyring on the private bus: the login is read from the file.
-        fs::write(
-            home.join("config/lokaldrive/credentials.json"),
-            r#"{"client":{"client_id":"id","client_secret":"cs"},"refresh_token":"rt"}"#,
-        )
-        .unwrap();
         let (_bus, address) = session_bus(dir.path());
         let google_url = google.uri();
 
@@ -300,20 +380,7 @@ mod tests {
 
             // SIGTERM, as systemd stops it: a normal exit, the folder released.
             signal("TERM", &daemon);
-            let stopping = Instant::now();
-            let exit = loop {
-                match daemon.0.try_wait().unwrap() {
-                    None => {}
-                    Some(exit) => {
-                        break exit;
-                    }
-                }
-                assert!(
-                    stopping.elapsed() < Duration::from_secs(30),
-                    "the daemon did not stop"
-                );
-                thread::sleep(Duration::from_millis(100));
-            };
+            let exit = wait_for_exit(&mut daemon);
             assert!(exit.success(), "stopped with {exit}");
             assert!(!mounted(&mount_point), "still mounted after the stop");
         });
@@ -332,6 +399,21 @@ mod tests {
             assert!(
                 start.elapsed() < Duration::from_secs(30),
                 "timed out waiting for {what}"
+            );
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn wait_for_exit(daemon: &mut Process) -> ExitStatus {
+        let start = Instant::now();
+        loop {
+            match daemon.0.try_wait().unwrap() {
+                None => {}
+                Some(exit) => return exit,
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "the daemon did not stop"
             );
             thread::sleep(Duration::from_millis(100));
         }

@@ -11,6 +11,7 @@ mod mount;
 mod notify;
 mod settings;
 mod tray;
+mod upgrade;
 
 use std::env;
 use std::io::{self, IsTerminal as _};

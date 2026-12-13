@@ -30,6 +30,10 @@ The daemon starts in this order (`mount.rs`):
 When the user ejects the folder, the daemon stops with success. Thus systemd does not start it
 again. The watchdog of systemd restarts a frozen daemon.
 
+When a package replaces the program, the daemon (`upgrade.rs`) waits until nothing uses the folder,
+unmounts it and asks systemd for a restart. The decision
+[0008](decision/0008-restart-after-an-upgrade.md) gives the conditions and their reasons.
+
 ## The store
 
 The store (`store.rs`) is a SQLite database with the full tree of My Drive. The filesystem reads
@@ -147,5 +151,5 @@ A part that changes the status wakes the events task (`notify_one`). A client fo
 | `lokaldrive/tests/daemon.rs` | The full daemon, with a fake Google and a private bus. |
 | `lokaldrive/integrations` | The extension, with a fake file manager. |
 
-The hooks of the tests (`LOKALDRIVE_TEST_GOOGLE`, `LOKALDRIVE_TEST_CALL_TIMEOUT_MS`) are in debug
-builds only: in a release, the first one would send the login to a different server.
+The hooks of the tests (`LOKALDRIVE_TEST_GOOGLE`, `LOKALDRIVE_TEST_CALL_TIMEOUT_MS`,
+`LOKALDRIVE_TEST_UPGRADE_MS`) are in debug builds only: in a release, the first one would send the login to a different server.
