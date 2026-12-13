@@ -1,7 +1,7 @@
 # 0008. The daemon restarts by itself after an upgrade
 
 - Date: 2026-12-13
-- Status: draft
+- Status: accepted
 
 ## Context
 
