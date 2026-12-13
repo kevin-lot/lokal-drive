@@ -39,7 +39,29 @@ key is in the `.sources` file. To see its fingerprint:
 curl --fail --location --show-error --silent https://kevin-lot.github.io/lokal-drive/lokaldrive.asc | gpg --show-keys
 ```
 
-To build the packages or to install from source, see [development.md](development.md).
+The changes of each version are in its
+[GitHub release](https://github.com/kevin-lot/lokal-drive/releases). To see the installed version,
+use `lokaldrive --version`, or look below the title of the window.
+
+### From source
+
+You need the Rust of `mise.toml`, `fuse3`, GTK 4.14 or later and libadwaita 1.5 or later. You
+also need their development files:
+
+- Debian, Ubuntu: `libgtk-4-dev libadwaita-1-dev`
+- Fedora: `gtk4-devel libadwaita-devel`
+
+```bash
+cargo build --release
+target/release/lokaldrive install
+```
+
+- `lokaldrive install` copies `lokaldrive` and `lokaldrive-gui` to `~/.local/bin`.
+- It adds the service, the desktop files and the file manager integration to your home folder.
+  Then it starts the service.
+- `lokaldrive uninstall` stops the service and removes what `install` added, but not the two
+  programs in `~/.local/bin`. It keeps the settings and the data.
+- Without the window, sign in with `lokaldrive login`.
 
 ## Start
 
@@ -50,8 +72,8 @@ To build the packages or to install from source, see [development.md](developmen
 The first start reads the list of all your files. For 100 000 items, this takes
 approximately one minute.
 
-The folder is read-only by default. To change files, enable *Send local changes to Drive* in
-the preferences.
+The assistant turns on *Send local changes to Drive*. If you turn it off, the folder is read-only.
+Without the assistant, the folder is read-only by default. You can change this in the preferences.
 
 ## Use
 
@@ -69,7 +91,8 @@ window (on GNOME, install the AppIndicator extension).
 | `lokaldrive unpin PATH…` | Use the setting of the parent folder again. |
 
 **Trash.** *Move to Trash* in the file manager moves the item to the Drive trash. To restore
-the item, use drive.google.com. If you empty the desktop trash, Drive does not change.
+the item, use the *Trash* tab of the window or drive.google.com. If you empty the desktop trash,
+Drive does not change.
 
 Scripts can use the extended attributes `user.lokaldrive.pin` (read and write) and
 `user.lokaldrive.state` (read).
@@ -91,5 +114,6 @@ optional. Sizes use decimal units (`10G` is 10 GB). For binary units, write `10G
 | `read_only` | `true` | If `true`, Lokal Drive does not accept or send local changes. |
 | `safety.max_delete` | `50` | Above this number, deletions wait for `lokaldrive resume --confirm`. |
 
-If you change `mount_point` or `read_only`, the service restarts. Close the files of the
-Drive folder before you do this.
+A change of `mount_point` or `read_only` needs a restart of the service: click *Restart* in the
+*Preferences* tab. Close the files of the Drive folder before you do this. After a change in the
+file, restart the service with `lokaldrive stop`, then `lokaldrive start`.

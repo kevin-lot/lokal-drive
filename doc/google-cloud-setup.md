@@ -89,7 +89,7 @@ lokaldrive login
 2. The browser opens. Give access.
 
 Lokal Drive keeps the client and the login in the keyring of the system. The next sign-ins
-do not ask for them again. `lokaldrive logout` cancels the login and removes it.
+do not ask for them again. `lokaldrive logout` cancels the login, and removes it and the client.
 
 For scripts, give the client ID with `--client-id` or `LOKALDRIVE_CLIENT_ID`, and the secret
 with `LOKALDRIVE_CLIENT_SECRET`. Lokal Drive does not accept the secret on the command line,

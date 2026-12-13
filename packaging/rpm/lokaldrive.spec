@@ -79,7 +79,7 @@ install -D --mode=0644 --preserve-timestamps crates/lokaldrive/integrations/file
 install -D --mode=0644 --preserve-timestamps README.md %{buildroot}%{_docdir}/%{name}/README.md
 install -D --mode=0644 --preserve-timestamps \
   --target-directory=%{buildroot}%{_docdir}/%{name}/doc \
-  doc/DOC.md doc/development.md doc/google-cloud-setup.md doc/manual.md doc/security-audit.md
+  doc/DOC.md doc/google-cloud-setup.md doc/manual.md
 
 %files
 %license LICENSE TRADEMARKS.md

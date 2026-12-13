@@ -1,10 +1,10 @@
 # Lokal Drive: notes for Claude
 
-The commands are in doc/manual.md (install, use) and doc/development.md (tasks, packages,
-build from source). Do not copy them here. The release and the maintainer tasks are local only,
+The commands are in doc/manual.md (install, use, build from source) and design/development.md
+(tasks, packages). Do not copy them here. The release and the maintainer tasks are local only,
 in `.memory/` (see Memory below).
 
-The design docs and the decision records are in [design/DESIGN.md](design/DESIGN.md). The
+The design docs and the decision records are in [design/INDEX.md](design/INDEX.md). The
 plan is in PLAN.md, in French. This file is local only, not in git. Do not link to it
 from tracked files.
 
