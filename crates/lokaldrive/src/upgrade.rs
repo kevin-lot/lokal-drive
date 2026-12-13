@@ -11,7 +11,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use std::{env, fs, io};
 
-use anyhow::{Context as _, Result};
 use lokaldrive_core::upload::Uploader;
 use lokaldrive_exit::OrError as _;
 use lokaldrive_fs::filesystem::Invalidator;
@@ -20,7 +19,7 @@ use lokaldrive_gdrive::files::DriveClient;
 use tokio::sync::Notify;
 use tokio::{task, time};
 
-use crate::install::{UNIT_NAME, systemctl};
+use crate::install::{InstallError, UNIT_NAME, systemctl};
 
 /// Time between two checks.
 const CHECK: Duration = Duration::from_mins(1);
@@ -55,9 +54,9 @@ impl Upgrade {
         mount_point: PathBuf,
         uploader: Option<Arc<Uploader<DriveClient>>>,
         waits: Arc<AtomicBool>,
-    ) -> Result<Self> {
+    ) -> Result<Self, InstallError> {
         let running = env::current_exe()
-            .context("cannot locate this program")
+            .map_err(InstallError::Program)
             .or_error()?;
         return Ok(Self {
             changed,
@@ -149,7 +148,7 @@ struct Timing {
 
 /// Asks systemd for a restart of the service, with the new unit file. It does not wait: systemd
 /// stops this process for it.
-pub(crate) fn restart() -> Result<()> {
+pub(crate) fn restart() -> Result<(), InstallError> {
     systemctl(&["daemon-reload"]).or_error()?;
     return systemctl(&["--no-block", "restart", UNIT_NAME]);
 }

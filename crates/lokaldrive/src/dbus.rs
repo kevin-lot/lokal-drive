@@ -4,16 +4,15 @@
 #[cfg(debug_assertions)]
 use std::env;
 use std::fmt::Display;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::{self, Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context as _, Result, bail};
 use lokaldrive_core::api::{Quota, RemoteDrive as _};
 use lokaldrive_core::pins::PinKeeper;
-use lokaldrive_core::store::{Inode, PendingStats, Pin, Store, locked};
+use lokaldrive_core::store::{Inode, PendingStats, Pin, StateError, Store, locked};
 use lokaldrive_core::upload::Uploader;
 use lokaldrive_exit::OrError as _;
 use lokaldrive_gdrive::files::DriveClient;
@@ -22,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 use tokio::task;
 use zbus::object_server::SignalEmitter;
-use zbus::{fdo, interface};
+use zbus::{DBusError as _, fdo, interface};
 
 use crate::settings::{Live, Prefs};
 
@@ -138,18 +137,14 @@ impl Api {
             .await
             .map_err(failed)
             .or_error()?;
-        let restart = outcome.map_err(|error| return fdo::Error::Failed(format!("{error:#}")));
+        let restart = outcome.map_err(failed);
         self.changed.notify_one();
         return restart;
     }
 
     /// The preferences, as JSON (see `settings::Prefs`).
     fn settings(&self) -> fdo::Result<String> {
-        let prefs = self
-            .settings
-            .current()
-            .map_err(|error| return fdo::Error::Failed(format!("{error:#}")))
-            .or_error()?;
+        let prefs = self.settings.current().map_err(failed).or_error()?;
         return serde_json::to_string(&prefs).map_err(failed);
     }
 
@@ -196,6 +191,61 @@ impl Daemon {
     }
 }
 
+/// Why a command cannot use the daemon.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum DaemonError {
+    #[error("{0}")]
+    Call(#[source] zbus::Error),
+    #[error("cannot reach the D-Bus session bus: {0}")]
+    NoSessionBus(#[source] zbus::Error),
+    /// The seconds of the wait.
+    #[error(
+        "Lokal Drive is not responding (no answer within {0} s): it may be busy or stuck; \
+         see `journalctl --user -u lokaldrive`"
+    )]
+    NotResponding(u64),
+    #[error("the Lokal Drive daemon is not running: start it with `lokaldrive mount`")]
+    NotRunning,
+    #[error("{}: not valid UTF-8", .0.display())]
+    NotUtf8(PathBuf),
+    #[error("cannot find the absolute path of {}: {source}", .path.display())]
+    Path { path: PathBuf, source: io::Error },
+    /// The message of the daemon.
+    #[error("{0}")]
+    Refused(String),
+    #[error("unexpected status from the daemon: {0}")]
+    Status(#[source] serde_json::Error),
+}
+
+impl DaemonError {
+    /// The error of a call to the daemon: its message, without the name of the D-Bus error.
+    pub(crate) fn from_call(error: zbus::Error) -> Self {
+        let message = match &error {
+            zbus::Error::FDO(cause)
+                if matches!(**cause, fdo::Error::Failed(_) | fdo::Error::InvalidArgs(_)) =>
+            {
+                cause.description().map(ToOwned::to_owned)
+            }
+            zbus::Error::MethodError(_, detail, _) => detail.clone(),
+            // The other errors of zbus.
+            zbus::Error::FDO(_) | _ => None,
+        };
+        match message {
+            None => return unless_silent(error, Self::Call),
+            Some(message) => return Self::Refused(message),
+        }
+    }
+}
+
+/// Why the daemon cannot give its status.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SnapshotError {
+    #[error("{0}")]
+    Json(#[source] serde_json::Error),
+    #[error(transparent)]
+    Store(#[from] StateError),
+}
+
 /// Snapshot returned by `Status`, serialised as JSON so the interface can evolve freely.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Status {
@@ -238,41 +288,33 @@ pub(crate) struct SyncState {
 }
 
 /// Connects to the running daemon, with a clear error when there is none.
-pub(crate) async fn connect() -> Result<Daemon> {
+pub(crate) async fn connect() -> Result<Daemon, DaemonError> {
     let connection = zbus::connection::Builder::session()
         .method_timeout(call_timeout())
         .build()
         .await
-        .context("cannot reach the D-Bus session bus")
+        .map_err(|error| return unless_silent(error, DaemonError::NoSessionBus))
         .or_error()?;
-    let bus = fdo::DBusProxy::new(&connection).await.or_error()?;
-    let name = zbus::names::BusName::try_from(BUS_NAME).or_error()?;
-    let running = bus.name_has_owner(name).await.or_error()?;
+    let bus = fdo::DBusProxy::new(&connection)
+        .await
+        .map_err(|error| return unless_silent(error, DaemonError::Call))
+        .or_error()?;
+    let name = zbus::names::BusName::try_from(BUS_NAME)
+        .map_err(DaemonError::Call)
+        .or_error()?;
+    let running = bus
+        .name_has_owner(name)
+        .await
+        .map_err(|error| return unless_silent(error.into(), DaemonError::Call))
+        .or_error()?;
     if !running {
-        bail!("the Lokal Drive daemon is not running: start it with `lokaldrive mount`");
+        return Err(DaemonError::NotRunning);
     }
     let proxy = zbus::Proxy::new(&connection, BUS_NAME, OBJECT_PATH, INTERFACE)
         .await
+        .map_err(|error| return unless_silent(error, DaemonError::Call))
         .or_error()?;
     return Ok(Daemon { proxy });
-}
-
-/// Says that the daemon does not answer, rather than the I/O error of a call that timed out.
-pub(crate) fn explained(error: anyhow::Error) -> anyhow::Error {
-    let timed_out = error.chain().any(|cause| {
-        return matches!(
-            cause.downcast_ref::<zbus::Error>(),
-            Some(zbus::Error::InputOutput(io)) if io.kind() == ErrorKind::TimedOut
-        );
-    });
-    if !timed_out {
-        return error;
-    }
-    return anyhow::anyhow!(
-        "Lokal Drive is not responding (no answer within {} s): it may be busy or stuck; \
-         see `journalctl --user -u lokaldrive`",
-        call_timeout().as_secs()
-    );
 }
 
 /// Whether a sync error means Google revoked the login (expired in Testing mode, or removed).
@@ -282,8 +324,15 @@ pub(crate) fn login_expired(error: &str) -> bool {
 
 /// Makes a path absolute and removes `.`/`..` without following symlinks (inside the mount,
 /// a symlink is a Drive shortcut: pinning it must not pin its target).
-pub(crate) fn normalise(path: &Path) -> Result<String> {
-    let absolute = path::absolute(path).or_error()?;
+pub(crate) fn normalise(path: &Path) -> Result<String, DaemonError> {
+    let absolute = path::absolute(path)
+        .map_err(|source| {
+            return DaemonError::Path {
+                path: path.to_path_buf(),
+                source,
+            };
+        })
+        .or_error()?;
     let mut out = PathBuf::new();
     for component in absolute.components() {
         match component {
@@ -299,7 +348,7 @@ pub(crate) fn normalise(path: &Path) -> Result<String> {
     return out
         .into_os_string()
         .into_string()
-        .map_err(|text| return anyhow::anyhow!("{}: not valid UTF-8", text.display()));
+        .map_err(|text| return DaemonError::NotUtf8(text.into()));
 }
 
 /// The local changes that wait to be sent to Drive.
@@ -312,9 +361,9 @@ pub(crate) const fn pending_count(stats: &PendingStats) -> u64 {
 }
 
 /// The current state of the daemon, as JSON (see `Status`).
-pub(crate) fn status_json(api: &Api) -> Result<String> {
+pub(crate) fn status_json(api: &Api) -> Result<String, SnapshotError> {
     let snapshot = status_snapshot(api).or_error()?;
-    return serde_json::to_string(&snapshot).map_err(Into::into);
+    return serde_json::to_string(&snapshot).map_err(SnapshotError::Json);
 }
 
 /// [`CALL_TIMEOUT`], shortened in debug builds by `LOKALDRIVE_TEST_CALL_TIMEOUT_MS` (the
@@ -404,7 +453,7 @@ fn resolve_all(api: &Api, paths: &[String]) -> fdo::Result<Vec<Inode>> {
     return paths.iter().map(|path| return resolve(api, path)).collect();
 }
 
-fn status_snapshot(api: &Api) -> Result<Status> {
+fn status_snapshot(api: &Api) -> Result<Status, StateError> {
     let report = api.keeper.report();
     let sync = api.sync.lock().unwrap_or_else(PoisonError::into_inner);
     let store = api.store.lock().unwrap_or_else(PoisonError::into_inner);
@@ -455,22 +504,32 @@ fn unix_secs(time: SystemTime) -> u64 {
         .map_or(0, |duration| return duration.as_secs());
 }
 
+/// Says that the daemon does not answer when the call timed out, rather than the I/O error of the
+/// call. `other` makes the error in the other cases.
+fn unless_silent(error: zbus::Error, other: fn(zbus::Error) -> DaemonError) -> DaemonError {
+    let timed_out = matches!(
+        &error,
+        zbus::Error::InputOutput(cause) if cause.kind() == ErrorKind::TimedOut
+    );
+    if timed_out {
+        return DaemonError::NotResponding(call_timeout().as_secs());
+    }
+    return other(error);
+}
+
 #[cfg(test)]
 mod tests {
-    use std::io;
-
     use super::*;
 
     #[test]
     fn a_call_that_timed_out_says_the_daemon_does_not_answer() {
         let timed_out = zbus::Error::InputOutput(Arc::new(io::Error::from(ErrorKind::TimedOut)));
-        let error = anyhow::Error::new(timed_out).context("status");
-        assert!(explained(error).to_string().contains("not responding"));
-        let other = anyhow::anyhow!("the Lokal Drive daemon is not running");
-        assert_eq!(
-            explained(other).to_string(),
-            "the Lokal Drive daemon is not running"
-        );
+        let shown = DaemonError::from_call(timed_out).to_string();
+        assert!(shown.contains("not responding"), "{shown}");
+        // Another I/O error keeps its cause.
+        let closed = zbus::Error::InputOutput(Arc::new(io::Error::from(ErrorKind::BrokenPipe)));
+        let other = DaemonError::from_call(closed);
+        assert!(matches!(other, DaemonError::Call(_)), "{other}");
     }
 
     #[test]
@@ -480,6 +539,15 @@ mod tests {
         assert_eq!(inside("/var/home/u/Drive/a.txt"), Some(Path::new("a.txt")));
         assert_eq!(inside("/home/u/Drive/a.txt"), Some(Path::new("a.txt")));
         assert_eq!(inside("/home/u/Other/a.txt"), None);
+    }
+
+    #[test]
+    fn a_refused_call_shows_only_the_message_of_the_daemon() {
+        let refused = zbus::Error::FDO(Box::new(failed("mounted read-only")));
+        assert_eq!(
+            DaemonError::from_call(refused).to_string(),
+            "mounted read-only"
+        );
     }
 
     #[test]

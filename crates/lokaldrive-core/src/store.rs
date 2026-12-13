@@ -331,7 +331,7 @@ pub enum StateError {
     NotInitialised,
     #[error("the local state belongs to another Google account (root {}, now {})", .0.stored, .0.actual)]
     RootMismatch(Roots),
-    #[error("database error: {0}")]
+    #[error("database error: {}", sqlite_text(.0))]
     Sqlite(#[from] rusqlite::Error),
     #[error("no such item (inode {0})")]
     UnknownNode(Inode),
@@ -2327,6 +2327,15 @@ fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<()> {
     )
     .or_error()?;
     return Ok(());
+}
+
+/// The text of an SQLite error, with its extended code: the text alone is the same for many causes
+/// (`disk I/O error`).
+fn sqlite_text(error: &rusqlite::Error) -> String {
+    match error.sqlite_extended_error_code() {
+        None => return error.to_string(),
+        Some(code) => return format!("{error} (SQLite code {code})"),
+    }
 }
 
 /// An item restored from the Drive trash: its copy in the desktop trash becomes the Drive item.

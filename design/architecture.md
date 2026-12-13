@@ -35,6 +35,21 @@ When a package replaces the program, the daemon (`upgrade.rs`) waits until nothi
 unmounts it and asks systemd for a restart. A listing of a folder is a use too. The decision
 [0008](decision/0008-restart-after-an-upgrade.md) gives the conditions and their reasons.
 
+## The errors
+
+The error types use `thiserror`, and no code uses `anyhow`. The rules of the program
+(`crates/lokaldrive`):
+
+- A module that can fail has an `enum` with one variant for each failure, such as `MountError`.
+  `CommandError` (`main.rs`) groups them: a command shows it after `error:`.
+- The message of a variant contains the message of its cause. Show an error with `{error}`, not
+  with its chain of sources: the cause would show two times.
+- `#[from]` is only for an error type of this project. For the others, as `io::Error`, write
+  `.map_err(…)`: the line tells what failed.
+
+The other crates have one general variant for an error of a library (`DriveError::Io`,
+`StateError::Sqlite`), with `#[from]`. The program adds what it did.
+
 ## The store
 
 The store (`store.rs`) is a SQLite database with the full tree of My Drive. The filesystem reads

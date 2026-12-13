@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::mpsc;
 use std::time::Duration;
-use std::{env, iter, result, thread};
+use std::{env, fs, iter, result, thread};
 
 use futures_util::FutureExt as _;
 use lokaldrive_exit::OrNone as _;
@@ -73,6 +73,18 @@ fn a_bad_item_does_not_stop_the_other_changes() {
     assert!(store.get_by_file_id("good").unwrap().is_some());
     assert!(store.get_by_file_id("bad").unwrap().is_none());
     assert_eq!(store.change_token().unwrap().as_deref(), Some("t1"));
+}
+
+#[test]
+fn a_database_error_gives_the_sqlite_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.db");
+    fs::write(&path, "not a database, only text".repeat(100)).unwrap();
+    let shown = Store::open(&path).err().unwrap().to_string();
+    assert_eq!(
+        shown,
+        "database error: file is not a database (SQLite code 26)"
+    );
 }
 
 #[test]

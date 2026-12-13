@@ -2,15 +2,14 @@
 //! and the file manager extensions. All goes under the home of the user: no root access is needed.
 
 use std::ffi::OsStr;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
 
-use anyhow::{Context as _, Result, bail};
 use lokaldrive_exit::{OrError as _, OrNone as _};
 
-use crate::config;
+use crate::config::{self, ConfigError};
 
 /// The window, installed next to `lokaldrive`.
 pub(crate) const GUI_PROGRAM: &str = "lokaldrive-gui";
@@ -81,6 +80,39 @@ const OLD_LAUNCHER_FILE: &str = "lokaldrive.desktop";
 /// Unit installed by the RPM and deb packages.
 const SYSTEM_UNIT: &str = "/usr/lib/systemd/user/lokaldrive.service";
 
+/// Why the integration with the desktop cannot change.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum InstallError {
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    #[error("cannot create {}: {source}", .path.display())]
+    CreateFolder { path: PathBuf, source: io::Error },
+    #[error("{} is missing: build everything with `cargo build --release`", .0.display())]
+    GuiMissing(PathBuf),
+    #[error("no parent directory")]
+    NoParent,
+    #[error("{} is not a Lokal Drive link", .0.display())]
+    NotALink(PathBuf),
+    #[error("cannot locate this program: {0}")]
+    Program(#[source] io::Error),
+    #[error("cannot read {}: {source}", .path.display())]
+    Read { path: PathBuf, source: io::Error },
+    #[error("cannot remove {}: {source}", .path.display())]
+    Remove { path: PathBuf, source: io::Error },
+    #[error("cannot run {program}: {source}")]
+    Run {
+        program: &'static str,
+        source: io::Error,
+    },
+    #[error("cannot set the permissions of {}: {source}", .path.display())]
+    SetMode { path: PathBuf, source: io::Error },
+    /// The arguments of the command that failed.
+    #[error("`systemctl --user {0}` failed")]
+    Systemctl(String),
+    #[error("cannot write {}: {source}", .path.display())]
+    Write { path: PathBuf, source: io::Error },
+}
+
 /// Where each installed file goes.
 #[derive(Debug, Clone)]
 pub(crate) struct Layout {
@@ -96,7 +128,7 @@ pub(crate) struct Layout {
 
 impl Layout {
     /// Standard locations, honouring `XDG_CONFIG_HOME` and `XDG_DATA_HOME`.
-    pub(crate) fn from_env() -> Result<Self> {
+    pub(crate) fn from_env() -> Result<Self, InstallError> {
         let home = config::home().or_error()?;
         let xdg = |var: &str, fallback: &str| {
             return env::var_os(var)
@@ -140,9 +172,9 @@ pub(crate) struct Options {
 
 impl Options {
     /// The window next to the running program.
-    pub(crate) fn gui_beside_this_program() -> Result<PathBuf> {
+    pub(crate) fn gui_beside_this_program() -> Result<PathBuf, InstallError> {
         let exe = env::current_exe()
-            .context("cannot locate this program")
+            .map_err(InstallError::Program)
             .or_error()?;
         return Ok(exe.with_file_name(GUI_PROGRAM));
     }
@@ -183,14 +215,14 @@ pub(crate) fn desktop_entry(bin: &Path) -> String {
     );
 }
 
-pub(crate) fn install(layout: &Layout, options: &Options) -> Result<Report> {
+pub(crate) fn install(layout: &Layout, options: &Options) -> Result<Report, InstallError> {
     if packaged() {
         return install_packaged(layout, options);
     }
     let mut report = Report::default();
 
     let current = env::current_exe()
-        .context("cannot locate this program")
+        .map_err(InstallError::Program)
         .or_error()?;
     if options.copy_binary {
         copy_programs(&current, &options.gui_source, layout, &mut report).or_error()?;
@@ -263,36 +295,51 @@ pub(crate) fn mime_package() -> String {
 }
 
 /// `lokaldrive open FILE`: opens a Google Docs link file in the browser.
-pub(crate) fn open_link(path: &Path) -> Result<()> {
+pub(crate) fn open_link(path: &Path) -> Result<(), InstallError> {
     let text = fs::read_to_string(path)
-        .with_context(|| format!("cannot read {}", path.display()))
+        .map_err(|source| {
+            return InstallError::Read {
+                path: path.to_path_buf(),
+                source,
+            };
+        })
         .or_error()?;
     let url = link_url(&text)
-        .with_context(|| format!("{} is not a Lokal Drive link", path.display()))
+        .ok_or_else(|| return InstallError::NotALink(path.to_path_buf()))
         .or_error()?;
     Command::new("xdg-open")
         .arg(&url)
         .spawn()
-        .context("cannot run xdg-open")
+        .map_err(|source| {
+            return InstallError::Run {
+                program: "xdg-open",
+                source,
+            };
+        })
         .or_error()?;
     return Ok(());
 }
 
-pub(crate) fn systemctl(args: &[&str]) -> Result<()> {
+pub(crate) fn systemctl(args: &[&str]) -> Result<(), InstallError> {
     let status = Command::new("systemctl")
         .arg("--user")
         .args(args)
         .status()
-        .context("cannot run systemctl")
+        .map_err(|source| {
+            return InstallError::Run {
+                program: "systemctl",
+                source,
+            };
+        })
         .or_error()?;
     if !status.success() {
-        bail!("`systemctl --user {}` failed", args.join(" "));
+        return Err(InstallError::Systemctl(args.join(" ")));
     }
     return Ok(());
 }
 
 /// Removes what `install` added. The configuration, local state and cache are kept.
-pub(crate) fn uninstall(layout: &Layout, options: &Options) -> Result<Report> {
+pub(crate) fn uninstall(layout: &Layout, options: &Options) -> Result<Report, InstallError> {
     let mut report = Report::default();
     if packaged() {
         if options.systemctl {
@@ -366,19 +413,41 @@ pub(crate) fn unit_file(bin: &Path) -> String {
 }
 
 /// Writes through a temporary file so a crash never leaves a half-written file.
-pub(crate) fn write_atomic(data: &[u8], mode: u32, path: &Path) -> Result<()> {
+pub(crate) fn write_atomic(data: &[u8], mode: u32, path: &Path) -> Result<(), InstallError> {
     use std::os::unix::fs::PermissionsExt as _;
-    let dir = path.parent().context("no parent directory").or_error()?;
+    let dir = path.parent().ok_or(InstallError::NoParent).or_error()?;
     fs::create_dir_all(dir)
-        .with_context(|| format!("cannot create {}", dir.display()))
+        .map_err(|source| {
+            return InstallError::CreateFolder {
+                path: dir.to_path_buf(),
+                source,
+            };
+        })
         .or_error()?;
     let tmp = path.with_extension("lokaldrive-tmp");
     fs::write(&tmp, data)
-        .with_context(|| format!("cannot write {}", tmp.display()))
+        .map_err(|source| {
+            return InstallError::Write {
+                path: tmp.clone(),
+                source,
+            };
+        })
         .or_error()?;
-    fs::set_permissions(&tmp, fs::Permissions::from_mode(mode)).or_error()?;
+    fs::set_permissions(&tmp, fs::Permissions::from_mode(mode))
+        .map_err(|source| {
+            return InstallError::SetMode {
+                path: tmp.clone(),
+                source,
+            };
+        })
+        .or_error()?;
     fs::rename(&tmp, path)
-        .with_context(|| format!("cannot write {}", path.display()))
+        .map_err(|source| {
+            return InstallError::Write {
+                path: path.to_path_buf(),
+                source,
+            };
+        })
         .or_error()?;
     return Ok(());
 }
@@ -395,18 +464,22 @@ fn copy_programs(
     gui_source: &Path,
     layout: &Layout,
     report: &mut Report,
-) -> Result<()> {
+) -> Result<(), InstallError> {
     if !gui_source.is_file() {
-        bail!(
-            "{} is missing: build everything with `cargo build --release`",
-            gui_source.display()
-        );
+        return Err(InstallError::GuiMissing(gui_source.to_path_buf()));
     }
     for (source, target) in [(current, &layout.bin), (gui_source, &layout.gui)] {
         if source == target {
             continue;
         }
-        let program = fs::read(source).or_error()?;
+        let program = fs::read(source)
+            .map_err(|error| {
+                return InstallError::Read {
+                    path: source.to_path_buf(),
+                    source: error,
+                };
+            })
+            .or_error()?;
         write_atomic(&program, 0o755, target).or_error()?;
         report
             .done
@@ -416,7 +489,7 @@ fn copy_programs(
 }
 
 /// The applications menu, and the program that opens the Google Docs links.
-fn install_entries(layout: &Layout, report: &mut Report) -> Result<()> {
+fn install_entries(layout: &Layout, report: &mut Report) -> Result<(), InstallError> {
     for (path, text) in [
         (layout.mime.join("packages/lokaldrive.xml"), mime_package()),
         (
@@ -450,7 +523,7 @@ fn install_entries(layout: &Layout, report: &mut Report) -> Result<()> {
 }
 
 /// The emblems, and the extension of each file manager of this computer.
-fn install_extensions(layout: &Layout, report: &mut Report) -> Result<()> {
+fn install_extensions(layout: &Layout, report: &mut Report) -> Result<(), InstallError> {
     for (file, svg) in EMBLEMS {
         write_atomic(svg.as_bytes(), 0o644, &layout.emblem(file)).or_error()?;
     }
@@ -483,7 +556,7 @@ fn install_extensions(layout: &Layout, report: &mut Report) -> Result<()> {
 }
 
 /// Package installation: the files are system-wide, only the per-user service is left.
-fn install_packaged(layout: &Layout, options: &Options) -> Result<Report> {
+fn install_packaged(layout: &Layout, options: &Options) -> Result<Report, InstallError> {
     let mut report = Report::default();
     if layout.unit.exists() {
         // An earlier installation in the home directory overrides the package's unit.
@@ -533,11 +606,14 @@ fn path_contains(dir: &Path) -> bool {
 }
 
 /// Whether `path` was there.
-fn remove_if_present(path: &Path) -> Result<bool> {
+fn remove_if_present(path: &Path) -> Result<bool, InstallError> {
     match fs::remove_file(path) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
         Err(error) => {
-            return Err(error).with_context(|| format!("cannot remove {}", path.display()));
+            return Err(InstallError::Remove {
+                path: path.to_path_buf(),
+                source: error,
+            });
         }
         Ok(()) => return Ok(true),
     }
