@@ -26,7 +26,8 @@ starts it: choose the version, push the tag, wait for the end.
    the real key signs the repositories.
 3. `create-release` runs `mise run hardening:create-release`. The release has all the artifacts
    `dist-*` of the run, and GitHub writes its notes.
-4. `publish-package-repos` publishes the repositories of this run on GitHub Pages.
+4. `publish-package-repos` publishes the repositories of this run on GitHub Pages, unless a newer
+   release exists: a run that starts again must not bring old packages back.
 
 The workflow has a queue (`queue: max`): two close merges give two releases, in their order.
 

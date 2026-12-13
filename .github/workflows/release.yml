@@ -98,14 +98,30 @@ jobs:
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
-    needs: create-release
+    needs: [create-release, create-tag]
     permissions:
       # deploy-pages v5 reads the artifact of this run through the Actions API.
       actions: read
+      contents: read
       id-token: write
       pages: write
     runs-on: ubuntu-latest
     steps:
+      # A run that starts again after a newer release must not bring its old packages back.
+      - env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.create-tag.outputs.tag }}
+        id: newest
+        name: Look for a newer release
+        run: |
+          latest="$(gh release view --jq .tagName --json tagName)"
+          newest="$(printf '%s\n' "${latest}" "${TAG}" | sort --version-sort | tail --lines=1)"
+          if [[ "${newest}" != "${TAG}" ]]; then
+            echo "::notice::The release ${newest} is newer than ${TAG}: its repositories stay."
+          fi
+          echo "tag=${newest}" >>"${GITHUB_OUTPUT}"
       - id: deploy
+        if: steps.newest.outputs.tag == needs.create-tag.outputs.tag
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
     timeout-minutes: 10
