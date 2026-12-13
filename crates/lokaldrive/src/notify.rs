@@ -336,7 +336,7 @@ fn body_text(body: &str, markup: bool) -> String {
 async fn restart_service() {
     match task::spawn_blocking(upgrade::restart).await {
         Err(error) => tracing::warn!("cannot restart the service: {error}"),
-        Ok(Err(error)) => tracing::warn!("cannot restart the service: {error:#}"),
+        Ok(Err(error)) => tracing::warn!("cannot restart the service: {error}"),
         Ok(Ok(())) => {}
     }
 }

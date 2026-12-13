@@ -35,6 +35,18 @@ When a package replaces the program, the daemon (`upgrade.rs`) waits until nothi
 unmounts it and asks systemd for a restart. A listing of a folder is a use too. The decision
 [0008](decision/0008-restart-after-an-upgrade.md) gives the conditions and their reasons.
 
+## The errors
+
+Each crate has its own error types, with `thiserror`. The name of a type ends in `Error`, and no
+code uses `anyhow`.
+
+- In the program, each module has one `enum` for its errors, with one variant for each failure.
+  `CommandError` (`main.rs`) groups them: a command shows it after `error:`.
+- The message of a variant contains the message of its cause. Show an error with `{error}`, not
+  with its chain of sources: the cause would show two times.
+- `#[from]` is only for an error type of this project. For the others, as `io::Error`, write
+  `.map_err(…)`: the line tells what failed.
+
 ## The store
 
 The store (`store.rs`) is a SQLite database with the full tree of My Drive. The filesystem reads

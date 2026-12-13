@@ -2,21 +2,22 @@
 //! Limits and intervals apply at once. The folder and the writing need a restart, for a new mount.
 
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
+use std::num::TryFromIntError;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use anyhow::{Context as _, Result, bail};
-use lokaldrive_core::cache::Downloads;
+use lokaldrive_core::cache::{ContentError, Downloads};
 use lokaldrive_core::upload::Uploader;
 use lokaldrive_exit::OrError as _;
 use lokaldrive_gdrive::files::DriveClient;
 use serde::{Deserialize, Serialize};
 use toml_edit::{DocumentMut, Item, TableLike, value};
 
-use crate::config::{self, Config};
-use crate::{console, install};
+use crate::config::{self, Config, ConfigError};
+use crate::console;
+use crate::install::{self, InstallError};
 
 /// The running daemon's settings that can change without a restart.
 pub(crate) struct Live {
@@ -32,11 +33,14 @@ pub(crate) struct Live {
 
 impl Live {
     /// Saves `prefs` and applies what can be; tells whether a restart is still needed.
-    pub(crate) fn apply(&self, prefs: &Prefs) -> Result<bool> {
+    pub(crate) fn apply(&self, prefs: &Prefs) -> Result<bool, SettingsError> {
         check_mount_point(Path::new(&prefs.mount_point), &self.mount_point).or_error()?;
         let config = save(&self.config_path, prefs).or_error()?;
         let cache_max_bytes = config.cache_max_bytes().or_error()?;
-        self.downloads.set_max_bytes(cache_max_bytes).or_error()?;
+        self.downloads
+            .set_max_bytes(cache_max_bytes)
+            .map_err(SettingsError::Cache)
+            .or_error()?;
         let thumbnail_max_bytes = config.thumbnail_max_bytes().or_error()?;
         self.thumbnail_max_bytes
             .store(thumbnail_max_bytes, Ordering::Relaxed);
@@ -52,7 +56,7 @@ impl Live {
         return self.restart_needed(&config);
     }
 
-    pub(crate) fn current(&self) -> Result<Prefs> {
+    pub(crate) fn current(&self) -> Result<Prefs, SettingsError> {
         let config = Config::load(&self.config_path).or_error()?;
         let mut prefs = prefs_of(&config).or_error()?;
         let needed = self.restart_needed(&config).or_error()?;
@@ -60,7 +64,7 @@ impl Live {
         return Ok(prefs);
     }
 
-    fn restart_needed(&self, config: &Config) -> Result<bool> {
+    fn restart_needed(&self, config: &Config) -> Result<bool, SettingsError> {
         let mount_point = config.mount_point().or_error()?;
         return Ok(mount_point != self.mount_point || config.read_only == self.writable);
     }
@@ -81,9 +85,40 @@ pub(crate) struct Prefs {
     pub thumbnail_max_bytes: u64,
 }
 
+/// Why the preferences cannot be read or saved.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SettingsError {
+    #[error("{0}")]
+    Cache(#[source] ContentError),
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    #[error("the folder cannot be inside the Drive folder itself")]
+    InsideDrive,
+    #[error(transparent)]
+    Install(#[from] InstallError),
+    #[error("invalid max_delete: {0}")]
+    MaxDelete(#[source] TryFromIntError),
+    #[error("invalid configuration: `{0}` must be a table")]
+    NotATable(&'static str),
+    #[error("{} is not an absolute path", .0.display())]
+    NotAbsolute(PathBuf),
+    #[error("{} is not empty", .0.display())]
+    NotEmpty(PathBuf),
+    #[error("cannot read the configuration: {0}")]
+    Read(#[source] io::Error),
+    #[error("invalid configuration: {0}")]
+    Syntax(#[source] toml_edit::TomlError),
+    #[error("{} is not a usable folder: {source}", .path.display())]
+    Unusable { path: PathBuf, source: io::Error },
+}
+
 /// `lokaldrive setup`: the folder and writing chosen before the first start (the window's
 /// first-start assistant). The other settings keep their values.
-pub(crate) fn setup(config_path: &Path, mount_point: &Path, read_only: bool) -> Result<()> {
+pub(crate) fn setup(
+    config_path: &Path,
+    mount_point: &Path,
+    read_only: bool,
+) -> Result<(), SettingsError> {
     let config = Config::load(config_path).or_error()?;
     let saved_mount_point = config.mount_point().or_error()?;
     check_mount_point(mount_point, &saved_mount_point).or_error()?;
@@ -100,12 +135,12 @@ pub(crate) fn setup(config_path: &Path, mount_point: &Path, read_only: bool) -> 
 }
 
 /// A new folder must be absolute, outside the Drive, and empty (or not exist yet).
-fn check_mount_point(new: &Path, running: &Path) -> Result<()> {
+fn check_mount_point(new: &Path, running: &Path) -> Result<(), SettingsError> {
     if new == running {
         return Ok(());
     }
     if !new.is_absolute() {
-        bail!("{} is not an absolute path", new.display());
+        return Err(SettingsError::NotAbsolute(new.to_path_buf()));
     }
     // The window can give the path of the config or the real path.
     let (real_new, real_running) = (config::real_path(new), config::real_path(running));
@@ -113,22 +148,27 @@ fn check_mount_point(new: &Path, running: &Path) -> Result<()> {
         return Ok(());
     }
     if new.starts_with(running) || real_new.starts_with(&real_running) {
-        bail!("the folder cannot be inside the Drive folder itself");
+        return Err(SettingsError::InsideDrive);
     }
     if new.exists() {
         let mut entries = fs::read_dir(new)
-            .with_context(|| format!("{} is not a usable folder", new.display()))
+            .map_err(|source| {
+                return SettingsError::Unusable {
+                    path: new.to_path_buf(),
+                    source,
+                };
+            })
             .or_error()?;
         if entries.next().is_some() {
-            bail!("{} is not empty", new.display());
+            return Err(SettingsError::NotEmpty(new.to_path_buf()));
         }
     }
     return Ok(());
 }
 
 /// `text` with the keys of `prefs` set, the rest (comments, other keys) unchanged.
-fn edit(home: &Path, prefs: &Prefs, text: &str) -> Result<String> {
-    let mut doc: DocumentMut = text.parse().context("invalid configuration").or_error()?;
+fn edit(home: &Path, prefs: &Prefs, text: &str) -> Result<String, SettingsError> {
+    let mut doc: DocumentMut = text.parse().map_err(SettingsError::Syntax).or_error()?;
     let mount_point = match Path::new(&prefs.mount_point).strip_prefix(home) {
         Err(_) => prefs.mount_point.clone(),
         Ok(rest) => format!("~/{}", rest.display()),
@@ -147,12 +187,14 @@ fn edit(home: &Path, prefs: &Prefs, text: &str) -> Result<String> {
         value(size_text(prefs.thumbnail_max_bytes)),
     );
     let safety = table(&mut doc, "safety").or_error()?;
-    let max_delete = i64::try_from(prefs.max_delete).or_error()?;
+    let max_delete = i64::try_from(prefs.max_delete)
+        .map_err(SettingsError::MaxDelete)
+        .or_error()?;
     safety.insert("max_delete", value(max_delete));
     return Ok(doc.to_string());
 }
 
-fn prefs_of(config: &Config) -> Result<Prefs> {
+fn prefs_of(config: &Config) -> Result<Prefs, SettingsError> {
     let cache_max_bytes = config.cache_max_bytes().or_error()?;
     let mount_point = config.mount_point().or_error()?;
     let poll_interval = config.poll_interval().or_error()?;
@@ -169,10 +211,10 @@ fn prefs_of(config: &Config) -> Result<Prefs> {
 }
 
 /// Writes `prefs` into the configuration file, keeping its comments and other keys.
-fn save(config_path: &Path, prefs: &Prefs) -> Result<Config> {
+fn save(config_path: &Path, prefs: &Prefs) -> Result<Config, SettingsError> {
     let text = match fs::read_to_string(config_path) {
         Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(error).context("cannot read the configuration"),
+        Err(error) => return Err(SettingsError::Read(error)),
         Ok(text) => text,
     };
     let home = config::home().or_error()?;
@@ -205,12 +247,15 @@ fn size_text(bytes: u64) -> String {
 
 /// The table `key` of `doc`, made when missing. A file edited by hand may hold something else
 /// there: an error, where indexing would panic.
-fn table<'doc>(doc: &'doc mut DocumentMut, key: &str) -> Result<&'doc mut dyn TableLike> {
+fn table<'doc>(
+    doc: &'doc mut DocumentMut,
+    key: &'static str,
+) -> Result<&'doc mut dyn TableLike, SettingsError> {
     return doc
         .entry(key)
         .or_insert_with(toml_edit::table)
         .as_table_like_mut()
-        .with_context(|| format!("invalid configuration: `{key}` must be a table"));
+        .ok_or(SettingsError::NotATable(key));
 }
 
 #[cfg(test)]

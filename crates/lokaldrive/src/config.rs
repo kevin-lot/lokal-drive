@@ -1,13 +1,13 @@
 //! User configuration (`~/.config/lokaldrive/config.toml`) and XDG paths.
 
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{env, fs, iter};
 
-use anyhow::{Context as _, Result, bail};
 use lokaldrive_exit::{OrError as _, OrNone as _};
 use serde::Deserialize;
+use toml::de::Error as TomlError;
 
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -43,64 +43,81 @@ pub(crate) struct Config {
 }
 
 impl Config {
-    pub(crate) fn cache_max_bytes(&self) -> Result<u64> {
+    pub(crate) fn cache_max_bytes(&self) -> Result<u64, ConfigError> {
         return parse_size(&self.cache.max_size);
     }
 
-    pub(crate) fn full_resync_interval(&self) -> Result<Duration> {
+    pub(crate) fn full_resync_interval(&self) -> Result<Duration, ConfigError> {
         let interval = parse_duration(&self.full_resync_interval)
-            .with_context(|| {
-                return format!(
-                    "invalid full_resync_interval {:?}",
-                    self.full_resync_interval
-                );
+            .map_err(|source| {
+                return ConfigError::Interval {
+                    key: "full_resync_interval",
+                    source,
+                    text: self.full_resync_interval.clone(),
+                };
             })
             .or_error()?;
         if interval < Duration::from_secs(3600) {
-            bail!("full_resync_interval must be at least 1h");
+            return Err(ConfigError::FullResyncTooShort);
         }
         return Ok(interval);
     }
 
     /// Reads the configuration file; a missing file means defaults.
-    pub(crate) fn load(path: &Path) -> Result<Self> {
+    pub(crate) fn load(path: &Path) -> Result<Self, ConfigError> {
         match fs::read_to_string(path) {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Self::default()),
             Err(error) => {
-                return Err(error).with_context(|| format!("cannot read {}", path.display()));
+                return Err(ConfigError::Read {
+                    path: path.to_path_buf(),
+                    source: error,
+                });
             }
             Ok(text) => {
-                return Self::parse(&text).with_context(|| format!("invalid {}", path.display()));
+                return Self::parse(&text).map_err(|error| {
+                    return ConfigError::File {
+                        path: path.to_path_buf(),
+                        source: Box::new(error),
+                    };
+                });
             }
         }
     }
 
-    pub(crate) fn mount_point(&self) -> Result<PathBuf> {
+    pub(crate) fn mount_point(&self) -> Result<PathBuf, ConfigError> {
         return expand_home(&self.mount_point);
     }
 
     /// Parses and validates the text of a configuration file.
-    pub(crate) fn parse(text: &str) -> Result<Self> {
-        let config: Self = toml::from_str(text).or_error()?;
+    pub(crate) fn parse(text: &str) -> Result<Self, ConfigError> {
+        let config: Self = toml::from_str(text)
+            .map_err(ConfigError::Syntax)
+            .or_error()?;
         config.validate().or_error()?;
         return Ok(config);
     }
 
-    pub(crate) fn poll_interval(&self) -> Result<Duration> {
+    pub(crate) fn poll_interval(&self) -> Result<Duration, ConfigError> {
         let interval = parse_duration(&self.poll_interval)
-            .with_context(|| format!("invalid poll_interval {:?}", self.poll_interval))
+            .map_err(|source| {
+                return ConfigError::Interval {
+                    key: "poll_interval",
+                    source,
+                    text: self.poll_interval.clone(),
+                };
+            })
             .or_error()?;
         if interval < Duration::from_secs(5) {
-            bail!("poll_interval must be at least 5s");
+            return Err(ConfigError::PollTooShort);
         }
         return Ok(interval);
     }
 
-    pub(crate) fn thumbnail_max_bytes(&self) -> Result<u64> {
+    pub(crate) fn thumbnail_max_bytes(&self) -> Result<u64, ConfigError> {
         return parse_size(&self.cache.thumbnail_max_size);
     }
 
-    fn validate(&self) -> Result<()> {
+    fn validate(&self) -> Result<(), ConfigError> {
         self.thumbnail_max_bytes().or_error()?;
         self.poll_interval().or_error()?;
         self.full_resync_interval().or_error()?;
@@ -122,6 +139,34 @@ impl Default for Config {
     }
 }
 
+/// Why the configuration cannot be used.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ConfigError {
+    /// Another error of this type, in the text of a file.
+    #[error("invalid {}: {source}", .path.display())]
+    File { path: PathBuf, source: Box<Self> },
+    #[error("full_resync_interval must be at least 1h")]
+    FullResyncTooShort,
+    #[error("HOME is not set")]
+    HomeNotSet,
+    #[error("invalid {key} {text:?}: {source}")]
+    Interval {
+        key: &'static str,
+        source: jiff::Error,
+        text: String,
+    },
+    #[error("poll_interval must be at least 5s")]
+    PollTooShort,
+    #[error("cannot read {}: {source}", .path.display())]
+    Read { path: PathBuf, source: io::Error },
+    #[error("invalid size {0:?}")]
+    Size(String),
+    #[error("invalid size {0:?} (expected e.g. 500M or 10G)")]
+    SizeUnit(String),
+    #[error("{0}")]
+    Syntax(#[source] TomlError),
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct SafetyConfig {
@@ -135,26 +180,28 @@ impl Default for SafetyConfig {
     }
 }
 
-pub(crate) fn cache_dir() -> Result<PathBuf> {
+pub(crate) fn cache_dir() -> Result<PathBuf, ConfigError> {
     return xdg(".cache", "XDG_CACHE_HOME");
 }
 
-pub(crate) fn config_dir() -> Result<PathBuf> {
+pub(crate) fn config_dir() -> Result<PathBuf, ConfigError> {
     return xdg(".config", "XDG_CONFIG_HOME");
 }
 
-pub(crate) fn data_dir() -> Result<PathBuf> {
+pub(crate) fn data_dir() -> Result<PathBuf, ConfigError> {
     return xdg(".local/share", "XDG_DATA_HOME");
 }
 
-pub(crate) fn home() -> Result<PathBuf> {
-    let home = env::var_os("HOME").context("HOME is not set").or_error()?;
+pub(crate) fn home() -> Result<PathBuf, ConfigError> {
+    let home = env::var_os("HOME")
+        .ok_or(ConfigError::HomeNotSet)
+        .or_error()?;
     return Ok(PathBuf::from(home));
 }
 
 /// Parses `10G`, `500M`, `1.5T`, `4096`…: decimal units like the desktop shows sizes
 /// (`10G` = 10 000 000 000 bytes), binary ones with `iB` (`10GiB`); an optional `B` suffix.
-pub(crate) fn parse_size(text: &str) -> Result<u64> {
+pub(crate) fn parse_size(text: &str) -> Result<u64, ConfigError> {
     let upper = text.trim().to_ascii_uppercase();
     let (without_b, binary) = match upper.strip_suffix("IB") {
         None => (upper.strip_suffix('B').unwrap_or(&upper), false),
@@ -170,13 +217,13 @@ pub(crate) fn parse_size(text: &str) -> Result<u64> {
         "K" => 1,
         "M" => 2,
         "T" => 4,
-        _ => bail!("invalid size {text:?} (expected e.g. 500M or 10G)"),
+        _ => return Err(ConfigError::SizeUnit(text.to_owned())),
     };
     let size = unit_base(binary).checked_pow(power).and_then(|multiplier| {
         let digits = number.trim();
         return scaled(digits.strip_prefix('+').unwrap_or(digits), multiplier);
     });
-    return size.with_context(|| return format!("invalid size {text:?}"));
+    return size.ok_or_else(|| return ConfigError::Size(text.to_owned()));
 }
 
 /// `path` without symbolic links. The end that does not exist yet, or a dead mount at the end,
@@ -204,7 +251,7 @@ pub(crate) fn real_path(path: &Path) -> PathBuf {
     }
 }
 
-fn expand_home(path: &str) -> Result<PathBuf> {
+fn expand_home(path: &str) -> Result<PathBuf, ConfigError> {
     let rest = match path.strip_prefix("~/") {
         None if path == "~" => return home(),
         None => return Ok(PathBuf::from(path)),
@@ -216,17 +263,12 @@ fn expand_home(path: &str) -> Result<PathBuf> {
 
 /// A duration of `config.toml` (`15s`, `1h 30m`, `1d`), with a day of 24 hours. Months and
 /// years have no fixed length: they are refused.
-fn parse_duration(text: &str) -> Result<Duration> {
-    let span = match text.trim().parse::<jiff::Span>() {
-        Err(error) => {
-            return Err(error.into());
-        }
-        Ok(span) => span,
-    };
+fn parse_duration(text: &str) -> Result<Duration, jiff::Error> {
+    let span: jiff::Span = text.trim().parse().or_error()?;
     let duration = span
         .to_duration(jiff::SpanRelativeTo::days_are_24_hours())
         .or_error()?;
-    return Duration::try_from(duration).map_err(Into::into);
+    return Duration::try_from(duration);
 }
 
 /// `number` (`1.5`, without a sign) times `multiplier`, rounded down. A size past `u64` is the
@@ -269,7 +311,7 @@ const fn unit_base(binary: bool) -> u64 {
     return 1000;
 }
 
-fn xdg(fallback: &str, var: &str) -> Result<PathBuf> {
+fn xdg(fallback: &str, var: &str) -> Result<PathBuf, ConfigError> {
     match env::var_os(var).filter(|value| return !value.is_empty()) {
         None => {}
         Some(dir) => return Ok(PathBuf::from(dir).join("lokaldrive")),

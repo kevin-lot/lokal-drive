@@ -1,18 +1,17 @@
 //! `lokaldrive mount`: the daemon.
 
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
-use anyhow::{Context as _, Result, bail};
 use lokaldrive_core::api::{Quota, RemoteDrive as _};
 use lokaldrive_core::cache::Downloads;
 use lokaldrive_core::pins::PinKeeper;
-use lokaldrive_core::store::{ApplyOutcome, Inode, Pin, Store, locked};
+use lokaldrive_core::store::{ApplyOutcome, Inode, Pin, StateError, Store, locked};
 use lokaldrive_core::sync::{PullError, full_resync, initial_load, poll_changes};
 use lokaldrive_core::upload::{Uploader, UploaderConfig, device_name};
 use lokaldrive_exit::{OrError as _, OrNone as _};
@@ -27,10 +26,11 @@ use tokio::{signal, task, time};
 use zbus::fdo::{RequestNameFlags, RequestNameReply};
 use zbus::object_server::InterfaceRef;
 
-use crate::config::{self, Config};
+use crate::config::{self, Config, ConfigError};
 use crate::console;
 use crate::dbus::{self, Api, SyncState};
 use crate::events::Events;
+use crate::install::InstallError;
 use crate::notify::{Notifier, Snapshot};
 use crate::upgrade::{self, Upgrade};
 use crate::{settings, tray};
@@ -52,6 +52,58 @@ const PINNED_DOWNLOADS: usize = 4;
 const QUOTA_EVERY: u32 = 20;
 /// A file is uploaded once it has not been written for this long.
 const UPLOAD_IDLE: Duration = Duration::from_secs(2);
+
+/// Why the daemon cannot start, or stops.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum MountError {
+    #[error("Lokal Drive is already running (see `lokaldrive status`)")]
+    AlreadyRunning,
+    #[error("cannot open the cache: {0}")]
+    CacheFolder(#[source] io::Error),
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    #[error("cannot create {}: {source}", .path.display())]
+    CreateFolder { path: PathBuf, source: io::Error },
+    #[error("cannot run fusermount3 (is the fuse3 package installed?): {0}")]
+    Fusermount(#[source] io::Error),
+    #[error("cannot access {}: {source}", .path.display())]
+    Inspect { path: PathBuf, source: io::Error },
+    #[error(transparent)]
+    Install(#[from] InstallError),
+    #[error("cannot list {}: {source}", .path.display())]
+    List { path: PathBuf, source: io::Error },
+    /// The first listing of My Drive failed.
+    #[error("{0}")]
+    Listing(#[source] PullError),
+    #[error("cannot mount {}: {source}", .path.display())]
+    Mount { path: PathBuf, source: io::Error },
+    #[error("cannot reach the D-Bus session bus: {0}")]
+    NoSessionBus(#[source] zbus::Error),
+    #[error("{} is not a directory", .0.display())]
+    NotDirectory(PathBuf),
+    #[error("{} is not empty: refusing to hide its content under the mount", .0.display())]
+    NotEmpty(PathBuf),
+    #[error("cannot open the local state: {0}")]
+    OpenState(#[source] StateError),
+    #[error("cannot publish the D-Bus interface: {0}")]
+    Publish(#[source] zbus::Error),
+    #[error("cannot register on the D-Bus session bus: {0}")]
+    Register(#[source] zbus::Error),
+    /// The threads of the mount stopped with an error.
+    #[error("the mount failed: {0}")]
+    Session(#[source] io::Error),
+    #[error("cannot listen for the stop signal: {0}")]
+    Signal(#[source] io::Error),
+    #[error("cannot clear the stale mount at {}", .0.display())]
+    StaleMount(PathBuf),
+    #[error(transparent)]
+    Store(#[from] StateError),
+    /// A task of the runtime panicked.
+    #[error("internal error: {0}")]
+    Task(#[source] JoinError),
+    #[error("cannot unmount {}: {source}", .path.display())]
+    Unmount { path: PathBuf, source: io::Error },
+}
 
 /// The daemon side of the filesystem's requests.
 struct DaemonHooks {
@@ -84,7 +136,7 @@ enum End {
     /// Ctrl+C, or the stop of systemd.
     Signal,
     /// The loop only ends on an internal failure.
-    SyncLoop(Result<Result<()>, JoinError>),
+    SyncLoop(Result<Result<(), MountError>, JoinError>),
     /// A new version is installed, and the folder is unmounted for its start.
     Upgraded,
 }
@@ -126,9 +178,16 @@ impl Parts {
         mount_point: &Path,
         thumbnail_max_bytes: Arc<AtomicU64>,
         writable: bool,
-    ) -> Result<LokalFs<DriveClient>> {
+    ) -> Result<LokalFs<DriveClient>, MountError> {
         use std::os::unix::fs::MetadataExt as _;
-        let owner = fs::metadata(mount_point).or_error()?;
+        let owner = fs::metadata(mount_point)
+            .map_err(|source| {
+                return MountError::Inspect {
+                    path: mount_point.to_path_buf(),
+                    source,
+                };
+            })
+            .or_error()?;
         return Ok(LokalFs::new(
             Arc::clone(&self.downloads),
             Arc::new(DaemonHooks {
@@ -147,7 +206,11 @@ impl Parts {
         ));
     }
 
-    fn new(config: &Config, remote: Arc<DriveClient>, store: Arc<Mutex<Store>>) -> Result<Self> {
+    fn new(
+        config: &Config,
+        remote: Arc<DriveClient>,
+        store: Arc<Mutex<Store>>,
+    ) -> Result<Self, MountError> {
         let cache_dir = config::cache_dir().or_error()?;
         let cache_max_bytes = config.cache_max_bytes().or_error()?;
         let cache = Downloads::new(
@@ -157,6 +220,7 @@ impl Parts {
             Arc::clone(&remote),
             Arc::clone(&store),
         )
+        .map_err(MountError::CacheFolder)
         .or_error()?;
         let downloads = Arc::new(cache);
         // The budget may have shrunk since the last run.
@@ -206,7 +270,7 @@ impl Parts {
         bus: &zbus::Connection,
         mount_point: &Path,
         settings: Arc<settings::Live>,
-    ) -> Result<InterfaceRef<Api>> {
+    ) -> Result<InterfaceRef<Api>, MountError> {
         let api = Api {
             changed: Arc::clone(&self.changed),
             keeper: Arc::clone(&self.keeper),
@@ -220,11 +284,15 @@ impl Parts {
             uploader: self.uploader.clone(),
         };
         let server = bus.object_server();
-        server.at(dbus::OBJECT_PATH, api).await.or_error()?;
+        server
+            .at(dbus::OBJECT_PATH, api)
+            .await
+            .map_err(MountError::Publish)
+            .or_error()?;
         return server
             .interface(dbus::OBJECT_PATH)
             .await
-            .map_err(Into::into);
+            .map_err(MountError::Publish);
     }
 
     /// The tasks that follow the changes: the D-Bus signals, the notifications and the tray.
@@ -300,7 +368,10 @@ struct SyncLoop {
     store: Arc<Mutex<Store>>,
 }
 
-pub(crate) async fn run(client: DriveClient, chosen_mount_point: Option<PathBuf>) -> Result<()> {
+pub(crate) async fn run(
+    client: DriveClient,
+    chosen_mount_point: Option<PathBuf>,
+) -> Result<(), MountError> {
     let dir = config::config_dir().or_error()?;
     let config_path = dir.join("config.toml");
     let config = Config::load(&config_path).or_error()?;
@@ -359,10 +430,11 @@ async fn announce_mount(
     api: &InterfaceRef<Api>,
     invalidator: &Invalidator<DriveClient>,
     mount_point: &Path,
-) -> Result<()> {
+) -> Result<(), MountError> {
     let mounted = invalidator.clone();
     task::spawn_blocking(move || mounted.mounted())
         .await
+        .map_err(MountError::Task)
         .or_error()?;
     api.get().await.mounted.store(true, Ordering::Release);
     systemd(&[
@@ -377,7 +449,7 @@ async fn apply(
     keeper: &PinKeeper<DriveClient>,
     notifier: &fuser::Notifier,
     outcome: ApplyOutcome,
-) -> Result<()> {
+) -> Result<(), MountError> {
     if outcome == ApplyOutcome::default() {
         return Ok(());
     }
@@ -390,6 +462,7 @@ async fn apply(
     // Kernel notifications are blocking writes to /dev/fuse.
     task::spawn_blocking(move || invalidator.apply(&notifier, &outcome))
         .await
+        .map_err(MountError::Task)
         .or_error()?;
     // New or edited files may be in pinned folders.
     keeper.wake();
@@ -398,10 +471,10 @@ async fn apply(
 
 /// Claims the daemon's bus name, first: a second daemon must fail before touching anything.
 /// Exclusive ownership, without stealing it from a running daemon.
-async fn claim_bus_name() -> Result<zbus::Connection> {
+async fn claim_bus_name() -> Result<zbus::Connection, MountError> {
     let bus = zbus::Connection::session()
         .await
-        .context("cannot reach the D-Bus session bus")
+        .map_err(MountError::NoSessionBus)
         .or_error()?;
     match bus
         .request_name_with_flags(dbus::BUS_NAME, RequestNameFlags::DO_NOT_QUEUE)
@@ -409,23 +482,23 @@ async fn claim_bus_name() -> Result<zbus::Connection> {
     {
         Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => return Ok(bus),
         Err(zbus::Error::NameTaken) | Ok(_) => {
-            bail!("Lokal Drive is already running (see `lokaldrive status`)")
+            return Err(MountError::AlreadyRunning);
         }
-        Err(error) => return Err(error).context("cannot register on the D-Bus session bus"),
+        Err(error) => return Err(MountError::Register(error)),
     }
 }
 
-fn clear_stale_mount(path: &Path) -> Result<()> {
+fn clear_stale_mount(path: &Path) -> Result<(), MountError> {
     tracing::warn!("clearing a stale mount at {}", path.display());
     // Unmount, lazily (fusermount3 has no long options).
     let status = Command::new("fusermount3")
         .args(["-u", "-z"])
         .arg(path)
         .status()
-        .context("cannot run fusermount3 (is the fuse3 package installed?)")
+        .map_err(MountError::Fusermount)
         .or_error()?;
     if !status.success() {
-        bail!("cannot clear the stale mount at {}", path.display());
+        return Err(MountError::StaleMount(path.to_path_buf()));
     }
     return Ok(());
 }
@@ -458,7 +531,7 @@ async fn fetch_changes(
 
 /// Lists the whole Drive: minutes on a large one, so systemd's start timeout is pushed back
 /// meanwhile.
-async fn first_listing(remote: &DriveClient, store: &Mutex<Store>) -> Result<()> {
+async fn first_listing(remote: &DriveClient, store: &Mutex<Store>) -> Result<(), MountError> {
     console::line("First start: listing My Drive (this can take a while)…");
     let started = Instant::now();
     let keepalive = tokio::spawn(async move {
@@ -477,7 +550,7 @@ async fn first_listing(remote: &DriveClient, store: &Mutex<Store>) -> Result<()>
     });
     let listed = initial_load(remote, store).await;
     keepalive.abort();
-    return listed.map_err(Into::into);
+    return listed.map_err(MountError::Listing);
 }
 
 /// Sends the writes of `store` to the events task, from now on.
@@ -512,11 +585,12 @@ fn is_mounted(mountinfo: &str, path: &Path) -> bool {
 }
 
 /// Waits for the threads of a mount that is already gone.
-async fn join(session: fuser::BackgroundSession) -> Result<()> {
+async fn join(session: fuser::BackgroundSession) -> Result<(), MountError> {
     let joined = task::spawn_blocking(move || return session.join())
         .await
+        .map_err(MountError::Task)
         .or_error()?;
-    return joined.map_err(Into::into);
+    return joined.map_err(MountError::Session);
 }
 
 /// Whether `path` is still a Lokal Drive mount. The caller holds the D-Bus name, so a dead daemon
@@ -539,7 +613,7 @@ fn live_settings(
     config_path: PathBuf,
     mount_point: PathBuf,
     parts: &Parts,
-) -> Result<settings::Live> {
+) -> Result<settings::Live, MountError> {
     let interval = config.poll_interval().or_error()?;
     let thumbnail_max_bytes = config.thumbnail_max_bytes().or_error()?;
     return Ok(settings::Live {
@@ -558,7 +632,7 @@ fn mount(
     fs: impl fuser::Filesystem + 'static,
     mount_point: &Path,
     writable: bool,
-) -> Result<fuser::BackgroundSession> {
+) -> Result<fuser::BackgroundSession, MountError> {
     let (access_option, access_word) = access(writable);
     let mut fuse_config = fuser::Config::default();
     fuse_config.mount_options.extend([
@@ -572,7 +646,12 @@ fn mount(
     ]);
     fuse_config.n_threads = Some(FUSE_THREADS);
     let session = fuser::spawn_mount(fs, mount_point, &fuse_config)
-        .with_context(|| format!("cannot mount {}", mount_point.display()))
+        .map_err(|source| {
+            return MountError::Mount {
+                path: mount_point.to_path_buf(),
+                source,
+            };
+        })
         .or_error()?;
     console::line(&format!(
         "My Drive is mounted {access_word} at {} (Ctrl+C to unmount).",
@@ -648,15 +727,22 @@ fn octal_escape(field: &[u8]) -> Option<(u8, &[u8])> {
 }
 
 /// The local state of the Drive, listed in full at the first start.
-async fn open_state(remote: &DriveClient) -> Result<Arc<Mutex<Store>>> {
+async fn open_state(remote: &DriveClient) -> Result<Arc<Mutex<Store>>, MountError> {
     let data_dir = config::data_dir().or_error()?;
-    lokaldrive_core::create_private_dir(&data_dir).or_error()?;
+    lokaldrive_core::create_private_dir(&data_dir)
+        .map_err(|source| {
+            return MountError::CreateFolder {
+                path: data_dir.clone(),
+                source,
+            };
+        })
+        .or_error()?;
     let opened = Store::open(&data_dir.join("state.db"))
-        .context("cannot open the local state")
+        .map_err(MountError::OpenState)
         .or_error()?;
     let store = Arc::new(Mutex::new(opened));
     match locked(&store, |state| return state.is_initialised()) {
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(MountError::Store(error)),
         Ok(false) => first_listing(remote, &store).await.or_error()?,
         Ok(true) => {}
     }
@@ -666,7 +752,7 @@ async fn open_state(remote: &DriveClient) -> Result<Arc<Mutex<Store>>> {
 }
 
 /// Creates the mount point, clears a stale mount left by a crash, and refuses to hide files.
-fn prepare_mount_point(path: &Path) -> Result<()> {
+fn prepare_mount_point(path: &Path) -> Result<(), MountError> {
     let table = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
     if left_by_dead_daemon(&table, path) {
         clear_stale_mount(path).or_error()?;
@@ -677,23 +763,35 @@ fn prepare_mount_point(path: &Path) -> Result<()> {
             clear_stale_mount(path).or_error()?;
         }
         Err(error) if error.kind() == ErrorKind::NotFound => {
-            fs::create_dir_all(path).or_error()?;
+            fs::create_dir_all(path)
+                .map_err(|source| {
+                    return MountError::CreateFolder {
+                        path: path.to_path_buf(),
+                        source,
+                    };
+                })
+                .or_error()?;
             return Ok(());
         }
         Err(error) => {
-            return Err(error).with_context(|| format!("cannot access {}", path.display()));
+            return Err(MountError::Inspect {
+                path: path.to_path_buf(),
+                source: error,
+            });
         }
-        Ok(meta) if !meta.is_dir() => bail!("{} is not a directory", path.display()),
+        Ok(meta) if !meta.is_dir() => return Err(MountError::NotDirectory(path.to_path_buf())),
         Ok(_) => {}
     }
     let mut entries = fs::read_dir(path)
-        .with_context(|| format!("cannot list {}", path.display()))
+        .map_err(|source| {
+            return MountError::List {
+                path: path.to_path_buf(),
+                source,
+            };
+        })
         .or_error()?;
     if entries.next().is_some() {
-        bail!(
-            "{} is not empty: refusing to hide its content under the mount",
-            path.display()
-        );
+        return Err(MountError::NotEmpty(path.to_path_buf()));
     }
     return Ok(());
 }
@@ -729,7 +827,7 @@ fn record_failure(error: &PullError, state: &mut SyncState) {
 }
 
 /// Runs the daemon on a mounted folder until something stops it, then unmounts the folder.
-async fn serve_until_end(mounted: Mounted) -> Result<()> {
+async fn serve_until_end(mounted: Mounted) -> Result<(), MountError> {
     let Mounted {
         api,
         bus,
@@ -779,6 +877,7 @@ async fn serve_until_end(mounted: Mounted) -> Result<()> {
     // An abort does not stop a replay that runs, and the replay keeps the mount busy.
     task::spawn_blocking(move || replay.stop())
         .await
+        .map_err(MountError::Task)
         .or_error()?;
     match end {
         End::Ejected => {
@@ -793,7 +892,7 @@ async fn serve_until_end(mounted: Mounted) -> Result<()> {
             return join(session).await;
         }
         End::Signal | End::SyncLoop(Ok(Ok(()))) => {}
-        End::SyncLoop(Err(error)) => return Err(error.into()),
+        End::SyncLoop(Err(error)) => return Err(MountError::Task(error)),
         End::SyncLoop(Ok(Err(error))) => return Err(error),
         End::Upgraded => {
             console::line("A new version is installed: restarting.");
@@ -801,7 +900,8 @@ async fn serve_until_end(mounted: Mounted) -> Result<()> {
             let restarted = task::spawn_blocking(upgrade::restart).await;
             drop(bus);
             join(session).await.or_error()?;
-            return restarted.or_error()?;
+            let outcome = restarted.map_err(MountError::Task).or_error()?;
+            return outcome.map_err(MountError::Install);
         }
     }
     drop(bus);
@@ -841,7 +941,7 @@ fn spawn_watchdog() -> Option<JoinHandle<()>> {
 }
 
 /// Polls the change log, with a complete listing when one is due.
-async fn sync_loop(ctx: SyncLoop) -> Result<()> {
+async fn sync_loop(ctx: SyncLoop) -> Result<(), MountError> {
     let mut polls = 0_u32;
     let mut resync_failed_at: Option<Instant> = None;
     loop {
@@ -910,13 +1010,19 @@ fn unescape_mountinfo(field: &str) -> String {
 }
 
 /// Unmounts at the end of a normal stop; files still open are detached.
-async fn unmount(mount_point: &Path, session: fuser::BackgroundSession) -> Result<()> {
+async fn unmount(mount_point: &Path, session: fuser::BackgroundSession) -> Result<(), MountError> {
     console::line("Unmounting…");
     let outcome = task::spawn_blocking(move || return unmount::unmount(session))
         .await
+        .map_err(MountError::Task)
         .or_error()?;
     let unmounted = outcome
-        .with_context(|| format!("cannot unmount {}", mount_point.display()))
+        .map_err(|source| {
+            return MountError::Unmount {
+                path: mount_point.to_path_buf(),
+                source,
+            };
+        })
         .or_error()?;
     if unmounted == Unmounted::Detached {
         tracing::warn!(
@@ -930,10 +1036,12 @@ async fn unmount(mount_point: &Path, session: fuser::BackgroundSession) -> Resul
 /// Waits for the reason to stop the daemon.
 async fn wait_for_end(
     mount_point: &Path,
-    sync_task: JoinHandle<Result<()>>,
+    sync_task: JoinHandle<Result<(), MountError>>,
     upgrade: &Upgrade,
-) -> Result<End> {
-    let mut terminate = signal(SignalKind::terminate()).or_error()?;
+) -> Result<End, MountError> {
+    let mut terminate = signal(SignalKind::terminate())
+        .map_err(MountError::Signal)
+        .or_error()?;
     return Ok(tokio::select! {
         _ = signal::ctrl_c() => End::Signal,
         _ = terminate.recv() => End::Signal,
