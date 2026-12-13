@@ -31,7 +31,7 @@ When the user ejects the folder, the daemon stops with success. Thus systemd doe
 again. The watchdog of systemd restarts a frozen daemon.
 
 When a package replaces the program, the daemon (`upgrade.rs`) waits until nothing uses the folder,
-unmounts it and asks systemd for a restart. The decision
+unmounts it and asks systemd for a restart. A listing of a folder is a use too. The decision
 [0008](decision/0008-restart-after-an-upgrade.md) gives the conditions and their reasons.
 
 ## The store

@@ -272,8 +272,8 @@ pub(crate) fn events(before: &Snapshot, fr: bool, now: &Snapshot) -> Vec<Event> 
             action: Some(Action::Restart),
             ..Event::new(
                 text(
-                    "Lokal Drive restarts when nothing uses its folder. Close its files and its terminals, or restart now: the open files stop working.",
-                    "Lokal Drive redémarre dès que rien n'utilise son dossier. Fermez ses fichiers et ses terminaux, ou redémarrez maintenant : les fichiers ouverts cessent de fonctionner.",
+                    "Lokal Drive restarts when nothing uses its folder and no upload runs. Close its files and its terminals, or restart now: the open files stop working.",
+                    "Lokal Drive redémarre dès que rien n'utilise son dossier et qu'aucun envoi n'est en cours. Fermez ses fichiers et ses terminaux, ou redémarrez maintenant : les fichiers ouverts cessent de fonctionner.",
                 ),
                 text("New version installed", "Nouvelle version installée"),
             )

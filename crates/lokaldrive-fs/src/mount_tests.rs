@@ -1240,6 +1240,8 @@ fn the_last_use_follows_the_files_and_the_changes() {
         before = mounted.invalidator.last_use();
     };
 
+    assert_eq!(mounted.ls(""), ["notes.txt"]);
+    used("list");
     let open = fs::File::open(mounted.path("notes.txt")).unwrap();
     used("open");
     drop(open);

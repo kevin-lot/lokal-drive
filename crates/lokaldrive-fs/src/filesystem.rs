@@ -109,7 +109,8 @@ impl<R: RemoteDrive> Invalidator<R> {
         }
     }
 
-    /// The last time that a program opened, closed or changed something in the folder.
+    /// The last time that a program opened, listed, closed or changed something in the folder. A
+    /// scan can list for minutes and open no file.
     #[must_use]
     pub fn last_use(&self) -> Instant {
         return *self.shared.last_use();
@@ -655,6 +656,7 @@ impl<R: RemoteDrive> LokalFs<R> {
     /// The entries of `dir` after `offset`. A listing from the start makes the new items
     /// revealable.
     fn listing(&self, dir: INodeNo, offset: u64) -> Result<Vec<(u64, Node)>, Errno> {
+        self.shared.used();
         let mut entries = match self.entries(dir) {
             Err(error) => return Err(error),
             Ok(entries) => entries,

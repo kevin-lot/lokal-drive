@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use std::{env, fs};
+use std::{env, fs, io};
 
 use anyhow::{Context as _, Result};
 use lokaldrive_core::upload::Uploader;
@@ -29,6 +29,9 @@ const NOTICE: Duration = Duration::from_hours(1);
 const QUIET: Duration = Duration::from_mins(5);
 /// The program that runs, also when its file is replaced.
 const RUNNING: &str = "/proc/self/exe";
+
+/// The device and the inode of a program: another file is another version.
+type Version = (u64, u64);
 
 /// Waits for an upgrade, then for a folder that nothing uses.
 pub(crate) struct Upgrade {
@@ -73,22 +76,34 @@ impl Upgrade {
     /// The unmount and the end of this future are in one poll. Thus a `select!` that also looks
     /// at the mount table does not take this unmount for an eject.
     pub(crate) async fn unmounted(&self) {
-        while !replaced(&self.program, Path::new(RUNNING)) {
-            time::sleep(self.timing.check).await;
-        }
+        let first = loop {
+            match new_version(&self.program, Path::new(RUNNING)) {
+                None => time::sleep(self.timing.check).await,
+                Some(version) => break version,
+            }
+        };
         if !is_service() {
             tracing::warn!("a new version is installed: start Lokal Drive again to use it");
             future::pending::<()>().await;
         }
         tracing::info!("a new version is installed: restarting when nothing uses the folder");
-        let found = Instant::now();
+        let start = Instant::now();
+        let mut found = Found {
+            at: start,
+            version: first,
+        };
         loop {
             time::sleep(self.timing.check).await;
-            match task::block_in_place(|| return self.try_unmount(found)) {
+            match new_version(&self.program, Path::new(RUNNING)) {
+                // The program is removed: no new version can start.
+                None => continue,
+                Some(version) => found.see(Instant::now(), version),
+            }
+            match task::block_in_place(|| return self.try_unmount(found.at)) {
                 Err(reason) => tracing::debug!("the restart waits: {reason}"),
                 Ok(()) => return,
             }
-            if found.elapsed() >= self.timing.notice && !self.waits.swap(true, Ordering::AcqRel) {
+            if start.elapsed() >= self.timing.notice && !self.waits.swap(true, Ordering::AcqRel) {
                 self.changed.notify_one();
             }
         }
@@ -96,9 +111,6 @@ impl Upgrade {
 
     /// Unmounts the folder, or gives the reason to wait.
     fn try_unmount(&self, found: Instant) -> Result<(), String> {
-        if !replaced(&self.program, Path::new(RUNNING)) {
-            return Err("the new version is gone".to_owned());
-        }
         if found.max(self.invalidator.last_use()).elapsed() < self.timing.quiet {
             return Err("the folder or the program changed a short time ago".to_owned());
         }
@@ -110,6 +122,21 @@ impl Upgrade {
             uploader.inspect(|uploader| uploader.resume());
             return error.to_string();
         });
+    }
+}
+
+/// The installed version, and when the daemon found it.
+struct Found {
+    at: Instant,
+    version: Version,
+}
+
+impl Found {
+    /// Another upgrade starts the wait again: its package manager can still run.
+    fn see(&mut self, now: Instant, version: Version) {
+        if version != self.version {
+            *self = Self { at: now, version };
+        }
     }
 }
 
@@ -157,13 +184,11 @@ fn is_service() -> bool {
     return test_wait().is_some() || runs_in_service();
 }
 
-/// Whether `program` is now another file than `running`. A removed program is not replaced.
-fn replaced(program: &Path, running: &Path) -> bool {
-    match (fs::metadata(program), fs::metadata(running)) {
-        (Ok(installed), Ok(current)) => {
-            return (installed.dev(), installed.ino()) != (current.dev(), current.ino());
-        }
-        _ => return false,
+/// The version of `program`, if it is not the one of `running`. A removed program has none.
+fn new_version(program: &Path, running: &Path) -> Option<Version> {
+    match (version(program), version(running)) {
+        (Ok(installed), Ok(current)) => return (installed != current).then_some(installed),
+        (Err(_), _) | (_, Err(_)) => return None,
     }
 }
 
@@ -207,6 +232,10 @@ const fn timing() -> Timing {
     };
 }
 
+fn version(program: &Path) -> io::Result<Version> {
+    return fs::metadata(program).map(|file| return (file.dev(), file.ino()));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,16 +248,32 @@ mod tests {
         fs::write(&program, "old").unwrap();
         // A second name of the file, as `/proc/self/exe` is.
         fs::hard_link(&program, &running).unwrap();
-        assert!(!replaced(&program, &running));
+        assert_eq!(new_version(&program, &running), None);
 
         // A package manager writes a new file, then renames it.
         let new = dir.path().join("lokaldrive;new");
         fs::write(&new, "new").unwrap();
         fs::rename(&new, &program).unwrap();
-        assert!(replaced(&program, &running));
+        let installed = new_version(&program, &running);
+        assert_eq!(installed, version(&program).ok());
+        assert!(installed.is_some());
 
         fs::remove_file(&program).unwrap();
-        assert!(!replaced(&program, &running), "removed");
+        assert_eq!(new_version(&program, &running), None, "removed");
+    }
+
+    #[test]
+    fn another_upgrade_starts_the_wait_again() {
+        let start = Instant::now();
+        let later = start + QUIET;
+        let mut found = Found {
+            at: start,
+            version: (1, 1),
+        };
+        found.see(later, (1, 1));
+        assert_eq!(found.at, start, "the same version");
+        found.see(later, (1, 2));
+        assert_eq!((found.at, found.version), (later, (1, 2)));
     }
 
     #[test]
