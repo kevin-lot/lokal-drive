@@ -23,7 +23,8 @@ on:
   # release.yml calls it for each commit of main.
   workflow_call:
     inputs:
-      # For a release, the packages do not use the Cargo cache.
+      # For a release, the real key signs the repositories, the website is made for GitHub Pages,
+      # and the packages do not use the Cargo cache. For a pull request, a temporary key signs.
       release:
         default: false
         required: false
