@@ -37,15 +37,18 @@ unmounts it and asks systemd for a restart. A listing of a folder is a use too. 
 
 ## The errors
 
-Each crate has its own error types, with `thiserror`. The name of a type ends in `Error`, and no
-code uses `anyhow`.
+The error types use `thiserror`, and no code uses `anyhow`. The rules of the program
+(`crates/lokaldrive`):
 
-- In the program, each module has one `enum` for its errors, with one variant for each failure.
+- A module that can fail has an `enum` with one variant for each failure, such as `MountError`.
   `CommandError` (`main.rs`) groups them: a command shows it after `error:`.
 - The message of a variant contains the message of its cause. Show an error with `{error}`, not
   with its chain of sources: the cause would show two times.
 - `#[from]` is only for an error type of this project. For the others, as `io::Error`, write
   `.map_err(…)`: the line tells what failed.
+
+The other crates have one general variant for an error of a library (`DriveError::Io`,
+`StateError::Sqlite`), with `#[from]`. The program adds what it did.
 
 ## The store
 
