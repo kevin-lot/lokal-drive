@@ -12,7 +12,7 @@ mod resumable;
 #[cfg(test)]
 mod testing;
 
-use std::error::Error as _;
+use std::error::Error as StdError;
 use std::time::Duration;
 use std::{io, result};
 
@@ -39,7 +39,7 @@ pub enum DriveError {
     #[error("credential store error: {0}")]
     Credentials(String),
     /// Without the query of its URL (`From<reqwest::Error>`).
-    #[error("HTTP request failed: {0}")]
+    #[error("HTTP request failed: {}", http_text(.0))]
     Http(reqwest::Error),
     #[error("I/O error: {0}")]
     Io(#[from] io::Error),
@@ -159,6 +159,21 @@ pub fn http_client(version: &str) -> Result<reqwest::Client> {
     return client_with(Duration::from_secs(60), version);
 }
 
+/// The text of one cause of a failed request. `serde_json` quotes the value that it refuses, and an
+/// answer can hold a token or a file name: only the place is shown.
+fn cause_text(cause: &(dyn StdError + 'static)) -> String {
+    match cause.downcast_ref::<serde_json::Error>() {
+        None => return cause.to_string(),
+        Some(json) => {
+            return format!(
+                "unexpected JSON at line {} column {}",
+                json.line(),
+                json.column()
+            );
+        }
+    }
+}
+
 /// `read_timeout` limits each wait for data, not the whole request: a large download or
 /// upload lasts as long as data comes, and a silent server fails.
 fn client_with(read_timeout: Duration, version: &str) -> Result<reqwest::Client> {
@@ -174,6 +189,19 @@ fn client_with(read_timeout: Duration, version: &str) -> Result<reqwest::Client>
         }))
         .build()
         .map_err(Into::into);
+}
+
+/// The text of `error`, then each of its causes: the text of reqwest alone does not say if the
+/// name, the connection or the certificate failed.
+fn http_text(error: &reqwest::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause_text(cause));
+        source = cause.source();
+    }
+    return text;
 }
 
 /// Why a redirect to `next` is refused: `https` to `http` sends the content in clear text.
@@ -197,8 +225,11 @@ mod tests {
 
     use tokio::net::TcpListener;
     use tokio::time;
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
+    use crate::auth::TokenResponse;
 
     #[tokio::test]
     async fn a_long_transfer_lasts_while_data_comes() {
@@ -256,6 +287,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn http_errors_do_not_show_the_content_of_the_answer() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("\"SECRET\""))
+            .mount(&server)
+            .await;
+        let response = reqwest::get(server.uri()).await.unwrap();
+        let error = response.json::<TokenResponse>().await.unwrap_err();
+        let shown = DriveError::from(error).to_string();
+        assert!(!shown.contains("SECRET"), "{shown}");
+        assert!(
+            shown.ends_with(": unexpected JSON at line 1 column 8"),
+            "{shown}"
+        );
+    }
+
+    #[tokio::test]
     async fn http_errors_do_not_show_the_query_of_the_url() {
         // The URI of a resumable upload session is enough to upload to it, without the token.
         let url =
@@ -264,6 +312,29 @@ mod tests {
         let shown = DriveError::from(error).to_string();
         assert!(!shown.contains("SECRET"), "{shown}");
         assert!(shown.contains("/upload/drive/v3/files/x"), "{shown}");
+    }
+
+    #[tokio::test]
+    async fn http_errors_show_their_cause() {
+        // Nothing listens on port 1 of localhost.
+        let client = http_client("test").unwrap();
+        let refused = client.get("http://127.0.0.1:1/").send().await.unwrap_err();
+        let shown = DriveError::from(refused).to_string();
+        assert!(
+            shown.ends_with(": Connection refused (os error 111)"),
+            "{shown}"
+        );
+        // The answer starts, then no data comes.
+        let cut = client_with(Duration::from_millis(500), "test")
+            .unwrap()
+            .get(slow_server(1, Duration::from_secs(5)).await)
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await;
+        let late = DriveError::from(cut.unwrap_err()).to_string();
+        assert!(late.ends_with(": operation timed out"), "{late}");
     }
 
     /// A local server that sends `chunks` bytes, one every `gap`, after the headers.
