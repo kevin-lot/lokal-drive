@@ -455,18 +455,9 @@ pub(crate) fn order(changes: Vec<Change>) -> Vec<Change> {
         .map(|(index, step)| return Reverse((step.rank, index)))
         .collect();
     loop {
-        let next = match ready.pop() {
-            // A cycle: the change with the smallest rank goes first.
-            None => match steps
-                .iter()
-                .enumerate()
-                .filter(|(_, step)| return step.change.is_some())
-                .min_by_key(|(index, step)| return (step.rank, *index))
-            {
-                None => return sequence,
-                Some((index, _)) => index,
-            },
-            Some(Reverse((_, index))) => index,
+        let next = match next_step(&mut ready, &steps) {
+            None => return sequence,
+            Some(next) => next,
         };
         let (after, change) = match steps
             .get_mut(next)
@@ -487,6 +478,27 @@ pub(crate) fn order(changes: Vec<Change>) -> Vec<Change> {
                 }
             }
         }
+    }
+}
+
+/// `mkdir`, `mknod` or `symlink` of a new item.
+fn create(arrival: &Arrival, root: &OwnedFd) -> nix::Result<()> {
+    let Arrival { item, to } = arrival;
+    match (&item.node.kind, &item.link) {
+        (NodeKind::Directory, _) => {
+            return mkdirat(root, &to.path, Mode::from_bits_truncate(0o755));
+        }
+        (NodeKind::File | NodeKind::GoogleDoc, _) => {
+            return mknodat(
+                root,
+                &to.path,
+                SFlag::S_IFREG,
+                Mode::from_bits_truncate(0o644),
+                0,
+            );
+        }
+        (NodeKind::Shortcut, None) => return Ok(()),
+        (NodeKind::Shortcut, Some(link)) => return symlinkat(link.as_str(), root, &to.path),
     }
 }
 
@@ -528,14 +540,14 @@ fn dependencies(changes: &[Change]) -> Vec<(usize, usize)> {
                 }
             }
         }
-        match change.to() {
+        let previous = change
+            .to()
+            .and_then(|to| return frees.get(&(to.parent, to.name.as_str())));
+        match previous {
             None => {}
-            Some(to) => match frees.get(&(to.parent, to.name.as_str())) {
-                None => {}
-                Some(first) => {
-                    links.push((*first, index));
-                }
-            },
+            Some(first) => {
+                links.push((*first, index));
+            }
         }
         let folders = change
             .from()
@@ -577,6 +589,22 @@ fn fuse_root(mount_point: &Path) -> nix::Result<(OwnedFd, u64)> {
     return Ok((root, stat.stx_mnt_id));
 }
 
+/// The step that goes next, or `None` when each step has its place.
+fn next_step(ready: &mut BinaryHeap<Reverse<(Rank, usize)>>, steps: &[Step]) -> Option<usize> {
+    match ready.pop() {
+        // A cycle: the change with the smallest rank goes first.
+        None => {
+            return steps
+                .iter()
+                .enumerate()
+                .filter(|(_, step)| return step.change.is_some())
+                .min_by_key(|(index, step)| return (step.rank, *index))
+                .map(|(index, _)| return index);
+        }
+        Some(Reverse((_, index))) => return Some(index),
+    }
+}
+
 /// The root of the mount, only while it is this FUSE filesystem. After an unmount, the path
 /// leads to the disk under it, or to another FUSE filesystem: the replay must not write there.
 fn open_mount(mount: Option<u64>, mount_point: &Path) -> nix::Result<OwnedFd> {
@@ -590,22 +618,7 @@ fn open_mount(mount: Option<u64>, mount_point: &Path) -> nix::Result<OwnedFd> {
 /// The system call that the kernel reports to inotify for `change`. The paths start at `root`.
 fn system_call(change: &Change, root: &OwnedFd) -> nix::Result<()> {
     match change {
-        Change::Create(Arrival { item, to }) => match (&item.node.kind, &item.link) {
-            (NodeKind::Directory, _) => {
-                return mkdirat(root, &to.path, Mode::from_bits_truncate(0o755));
-            }
-            (NodeKind::File | NodeKind::GoogleDoc, _) => {
-                return mknodat(
-                    root,
-                    &to.path,
-                    SFlag::S_IFREG,
-                    Mode::from_bits_truncate(0o644),
-                    0,
-                );
-            }
-            (NodeKind::Shortcut, None) => return Ok(()),
-            (NodeKind::Shortcut, Some(link)) => return symlinkat(link.as_str(), root, &to.path),
-        },
+        Change::Create(arrival) => return create(arrival, root),
         Change::Move(relocation) => {
             return renameat(root, &relocation.from.path, root, &relocation.to.path);
         }

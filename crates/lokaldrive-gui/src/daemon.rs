@@ -170,7 +170,7 @@ impl Daemon {
     /// Asks systemd to send (`true`) or to stop the changes of its units. It sends them only to
     /// subscribers.
     pub(crate) async fn follow_service(&self, follow: bool) {
-        let method = if follow { "Subscribe" } else { "Unsubscribe" };
+        let method = subscription_method(follow);
         let answer = self
             .bus
             .call_future(
@@ -509,6 +509,14 @@ fn status_changed(parameters: &glib::Variant) -> Option<Event> {
     return from_json(parameters)
         .ok()
         .map(|status| return Event::Status(Box::new(status)));
+}
+
+/// The method of systemd that starts or stops the changes of its units.
+const fn subscription_method(follow: bool) -> &'static str {
+    if follow {
+        return "Subscribe";
+    }
+    return "Unsubscribe";
 }
 
 /// `PropertiesChanged` of the unit: only a failure is an event.

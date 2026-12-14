@@ -369,17 +369,10 @@ impl DriveClient {
         let mut slot = self.credentials.lock().await;
         let current = self.current_credentials(&mut slot).await.or_error()?;
         let fresh = match self.refresh(&current).await {
-            Err(DriveError::OAuth(message)) if message.starts_with("invalid_grant") => {
-                match self.reloaded(&current).await {
-                    None => return Err(DriveError::OAuth(message)),
-                    Some(newer) => {
-                        let fresh = self.refresh(&newer).await.or_error()?;
-                        tracing::info!("using the new Google login");
-                        *slot = Some(newer);
-                        fresh
-                    }
-                }
-            }
+            Err(DriveError::OAuth(message)) if message.starts_with("invalid_grant") => self
+                .refresh_reloaded(&current, message, &mut slot)
+                .await
+                .or_error()?,
             Err(error) => return Err(error),
             Ok(fresh) => fresh,
         };
@@ -448,6 +441,24 @@ impl DriveClient {
             &credentials.refresh_token,
         )
         .await;
+    }
+
+    /// Uses the login of a new sign-in, after Google refused `current` with `message`.
+    async fn refresh_reloaded(
+        &self,
+        current: &StoredLogin,
+        message: String,
+        slot: &mut Option<StoredLogin>,
+    ) -> Result<auth::TokenResponse> {
+        let newer = self
+            .reloaded(current)
+            .await
+            .ok_or(DriveError::OAuth(message))
+            .or_error()?;
+        let fresh = self.refresh(&newer).await.or_error()?;
+        tracing::info!("using the new Google login");
+        *slot = Some(newer);
+        return Ok(fresh);
     }
 
     /// Stored credentials that differ from `current`, if any.
