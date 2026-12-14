@@ -684,7 +684,8 @@ impl<R: RemoteDrive> LokalFs<R> {
         }));
     }
 
-    /// Opens the item for the process `pid`. A background reader does not start a download.
+    /// Opens the item for the process `pid`. An indexer does not start a download, and a
+    /// thumbnailer starts one only for a small file.
     fn open_to_read(&self, ino: INodeNo, pid: u32) -> Result<(OpenFile, FopenFlags), Errno> {
         let node = self.node(ino).or_error()?;
         let remote_only =
