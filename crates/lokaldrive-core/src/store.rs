@@ -271,18 +271,14 @@ impl Pin {
 }
 
 impl FromStr for Pin {
-    type Err = String;
+    type Err = UnknownPinError;
 
-    fn from_str(s: &str) -> result::Result<Self, String> {
+    fn from_str(s: &str) -> result::Result<Self, UnknownPinError> {
         match s {
             "inherit" => return Ok(Self::Inherit),
             "online-only" => return Ok(Self::OnlineOnly),
             "pinned" => return Ok(Self::Pinned),
-            other => {
-                return Err(format!(
-                    "unknown pin state {other:?} (expected inherit, pinned or online-only)"
-                ));
-            }
+            other => return Err(UnknownPinError(other.to_owned())),
         }
     }
 }
@@ -1442,6 +1438,11 @@ pub struct Tombstone {
     pub file_id: String,
     pub name: String,
 }
+
+/// The text is not the name of a pin state (`Pin::as_str`).
+#[derive(Debug, thiserror::Error)]
+#[error("unknown pin state {0:?} (expected inherit, pinned or online-only)")]
+pub struct UnknownPinError(pub String);
 
 /// A connection or a transaction, with the journal of its writes to the nodes.
 struct Db<'store> {

@@ -12,7 +12,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use lokaldrive_core::api::{Quota, RemoteDrive as _};
 use lokaldrive_core::pins::PinKeeper;
-use lokaldrive_core::store::{Inode, PendingStats, Pin, StateError, Store, locked};
+use lokaldrive_core::store::{
+    Inode, PendingStats, Pin, StateError, Store, UnknownPinError, locked,
+};
 use lokaldrive_core::upload::Uploader;
 use lokaldrive_exit::OrError as _;
 use lokaldrive_gdrive::files::DriveClient;
@@ -110,7 +112,10 @@ impl Api {
 
     /// Sets the pin state (`pinned`, `inherit` or `online-only`) of items given by absolute path.
     async fn set_pin(&self, paths: Vec<String>, state: String) -> fdo::Result<()> {
-        let pin: Pin = state.parse().map_err(fdo::Error::InvalidArgs).or_error()?;
+        let pin: Pin = state
+            .parse()
+            .map_err(|error: UnknownPinError| return fdo::Error::InvalidArgs(error.to_string()))
+            .or_error()?;
         let inodes = resolve_all(self, &paths).or_error()?;
         let keeper = Arc::clone(&self.keeper);
         // Large subtrees mean many SQLite updates and file deletions: keep them off the loop.

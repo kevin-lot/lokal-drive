@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use fuser::{BackgroundSession, Config, MountOption, Notifier};
 use lokaldrive_core::api::{Quota, RemoteItem};
 use lokaldrive_core::cache::Downloads;
+use lokaldrive_core::pins::PinError;
 use lokaldrive_core::store::{Inode, Pin, ROOT_INODE, Store, locked};
 use lokaldrive_core::sync::{initial_load, poll_changes};
 use lokaldrive_core::testing::{FakeDrive, ROOT_ID};
@@ -202,9 +203,9 @@ impl Hooks for TestHooks {
         self.changes.fetch_add(1, Ordering::SeqCst);
     }
 
-    fn set_pin(&self, inode: Inode, pin: Pin) -> Result<(), String> {
+    fn set_pin(&self, inode: Inode, pin: Pin) -> Result<(), PinError> {
         return locked(&self.store, |store| return store.set_pin(inode, pin))
-            .map_err(|error| return error.to_string());
+            .map_err(PinError::Store);
     }
 }
 

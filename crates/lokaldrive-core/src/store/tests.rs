@@ -1241,6 +1241,17 @@ fn the_genuine_name_wins_over_a_disambiguated_one() {
     );
 }
 
+#[test]
+fn the_text_of_an_unknown_pin_gives_the_possible_values() {
+    for pin in [Pin::Inherit, Pin::OnlineOnly, Pin::Pinned] {
+        assert_eq!(pin.as_str().parse::<Pin>().unwrap(), pin);
+    }
+    assert_eq!(
+        "kept".parse::<Pin>().unwrap_err().to_string(),
+        "unknown pin state \"kept\" (expected inherit, pinned or online-only)"
+    );
+}
+
 fn to_remote(model_item: &ModelItem) -> RemoteItem {
     return file(
         &model_item.id,

@@ -109,17 +109,17 @@ impl Upgrade {
     }
 
     /// Unmounts the folder, or gives the reason to wait.
-    fn try_unmount(&self, found: Instant) -> Result<(), String> {
+    fn try_unmount(&self, found: Instant) -> Result<(), WaitError> {
         if found.max(self.invalidator.last_use()).elapsed() < self.timing.quiet {
-            return Err("the folder or the program changed a short time ago".to_owned());
+            return Err(WaitError::RecentUse);
         }
         let uploader = self.uploader.as_ref();
         if uploader.is_some_and(|uploader| return !uploader.pause()) {
-            return Err("an upload runs".to_owned());
+            return Err(WaitError::Upload);
         }
         return unmount::if_unused(&self.mount_point).map_err(|error| {
             uploader.inspect(|uploader| uploader.resume());
-            return error.to_string();
+            return WaitError::Unmount(error);
         });
     }
 }
@@ -144,6 +144,17 @@ struct Timing {
     check: Duration,
     notice: Duration,
     quiet: Duration,
+}
+
+/// Why the restart waits.
+#[derive(Debug, thiserror::Error)]
+enum WaitError {
+    #[error("the folder or the program changed a short time ago")]
+    RecentUse,
+    #[error("cannot unmount the folder: {0}")]
+    Unmount(#[source] io::Error),
+    #[error("an upload runs")]
+    Upload,
 }
 
 /// Asks systemd for a restart of the service, with the new unit file. It does not wait: systemd

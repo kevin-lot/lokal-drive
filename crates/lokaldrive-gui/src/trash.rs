@@ -26,7 +26,7 @@ impl TrashPage {
     pub(crate) async fn load(self: &Rc<Self>) {
         match self.daemon.trash().await {
             Err(error) => {
-                toast::show(&error, &self.toasts);
+                toast::show(&error.to_string(), &self.toasts);
             }
             Ok(items) => {
                 self.show(&items);
@@ -105,7 +105,7 @@ impl TrashPage {
         }
         match self.daemon.delete_forever(vec![item.id.clone()]).await {
             Err(error) => {
-                toast::show(&error, &self.toasts);
+                toast::show(&error.to_string(), &self.toasts);
             }
             Ok(()) => {}
         }
@@ -131,7 +131,7 @@ impl TrashPage {
         }
         match self.daemon.empty_trash().await {
             Err(error) => {
-                toast::show(&error, &self.toasts);
+                toast::show(&error.to_string(), &self.toasts);
             }
             Ok(()) => {}
         }
@@ -140,7 +140,7 @@ impl TrashPage {
 
     async fn restore(self: &Rc<Self>, item: &TrashItem) {
         match self.daemon.restore(vec![item.id.clone()]).await {
-            Err(error) => toast::show(&error, &self.toasts),
+            Err(error) => toast::show(&error.to_string(), &self.toasts),
             Ok(()) => toast::show(
                 &format!(
                     "{} « {} » {}",

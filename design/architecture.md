@@ -37,11 +37,13 @@ unmounts it and asks systemd for a restart. A listing of a folder is a use too. 
 
 ## The errors
 
-The error types use `thiserror`, and no code uses `anyhow`. The rules of the program
-(`crates/lokaldrive`):
+The error types use `thiserror`. No code uses `anyhow`, or a `String` as the error of a `Result`.
+The rules of the programs (`crates/lokaldrive` and `crates/lokaldrive-gui`):
 
 - A module that can fail has an `enum` with one variant for each failure, such as `MountError`.
   `CommandError` (`main.rs`) groups them: a command shows it after `error:`.
+- The window shows the message of a `CallError` (`daemon.rs`) or of a `SetupError` (`setup.rs`)
+  as it is, without the name of the D-Bus error.
 - The message of a variant contains the message of its cause. Show an error with `{error}`, not
   with its chain of sources: the cause would show two times.
 - `#[from]` is only for an error type of this project. For the others, as `io::Error`, write

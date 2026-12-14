@@ -22,6 +22,18 @@ const CONSOLE_URL: &str = "https://console.cloud.google.com/apis/credentials";
 // The same path as `install::SETUP_GUIDE` of `lokaldrive` (a test there makes sure).
 const GUIDE: &str = "/usr/share/doc/lokaldrive/doc/google-cloud-setup.md";
 
+/// Why `lokaldrive` did not do a step: the assistant shows the message.
+#[derive(Debug, thiserror::Error)]
+enum SetupError {
+    #[error("{0}")]
+    Output(#[source] glib::Error),
+    /// The last line of its error output.
+    #[error("{0}")]
+    Program(String),
+    #[error("{0}")]
+    Start(#[source] glib::Error),
+}
+
 /// Whether a Google login is stored (`lokaldrive account --json`). When it cannot tell, it
 /// answers yes, so the window falls back to starting the service as before.
 pub(crate) async fn logged_in() -> bool {
@@ -174,7 +186,7 @@ fn default_folder() -> PathBuf {
 }
 
 /// The sign-in failed: answers `true` to try again with the same client, `false` to go back.
-async fn failed_sign_in(error: &str, toolbar: &adw::ToolbarView) -> bool {
+async fn failed_sign_in(error: &SetupError, toolbar: &adw::ToolbarView) -> bool {
     let again = suggested(tr("Try again", "Réessayer"));
     let back = gtk::Button::builder()
         .label(tr("Change the client", "Changer de client"))
@@ -188,7 +200,7 @@ async fn failed_sign_in(error: &str, toolbar: &adw::ToolbarView) -> bool {
     buttons.append(&again);
     toolbar.set_content(Some(&page(
         &buttons,
-        error,
+        &error.to_string(),
         "dialog-warning-symbolic",
         tr("The sign-in did not work", "La connexion n'a pas abouti"),
     )));
@@ -272,7 +284,7 @@ async fn folder_page(
             args.push("--read-only");
         }
         match lokaldrive(&args, &[]).await {
-            Err(error) => toast::show(&error, toasts),
+            Err(error) => toast::show(&error.to_string(), toasts),
             Ok(_) => break,
         }
     }
@@ -293,8 +305,8 @@ fn last_error_line(err: &str) -> String {
         );
 }
 
-/// Runs `lokaldrive` with `args` and extra environment; its output, or its error message.
-async fn lokaldrive(args: &[&str], env: &[(&str, &str)]) -> Result<String, String> {
+/// Runs `lokaldrive` with `args` and extra environment; its output.
+async fn lokaldrive(args: &[&str], env: &[(&str, &str)]) -> Result<String, SetupError> {
     let launcher = gio::SubprocessLauncher::new(
         gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_PIPE,
     );
@@ -304,17 +316,18 @@ async fn lokaldrive(args: &[&str], env: &[(&str, &str)]) -> Result<String, Strin
     let program = lokaldrive_program();
     let mut command: Vec<&OsStr> = vec![program.as_os_str()];
     command.extend(args.iter().map(OsStr::new));
-    let process = match launcher.spawn(&command) {
-        Err(error) => return Err(error.to_string()),
-        Ok(process) => process,
-    };
-    let (out, err) = match process.communicate_utf8_future(None).await {
-        Err(error) => return Err(error.to_string()),
-        Ok(value) => value,
-    };
+    let process = launcher
+        .spawn(&command)
+        .map_err(SetupError::Start)
+        .or_error()?;
+    let (out, err) = process
+        .communicate_utf8_future(None)
+        .await
+        .map_err(SetupError::Output)
+        .or_error()?;
     if !process.is_successful() {
         let err = err.map_or_default(|text| return text.to_string());
-        return Err(last_error_line(&err));
+        return Err(SetupError::Program(last_error_line(&err)));
     }
     return Ok(out.map_or_default(|text| return text.to_string()));
 }
@@ -349,7 +362,7 @@ async fn sign_in(
     client_id: &str,
     client_secret: &str,
     toolbar: &adw::ToolbarView,
-) -> Result<String, String> {
+) -> Result<String, SetupError> {
     let spinner = gtk::Spinner::builder()
         .spinning(true)
         .width_request(32)

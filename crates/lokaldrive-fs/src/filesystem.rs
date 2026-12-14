@@ -20,6 +20,7 @@ use fuser::{
 };
 use lokaldrive_core::api::{NodeKind, Quota, RemoteDrive, google_doc_content};
 use lokaldrive_core::cache::{Content, Downloads, Edit, Reader};
+use lokaldrive_core::pins::PinError;
 use lokaldrive_core::store::{
     ApplyOutcome, Inode, Invalidation, Node, Pin, ROOT_INODE, StateError, Store, locked,
 };
@@ -68,8 +69,8 @@ pub trait Hooks: Send + Sync + 'static {
     /// `setfattr -n user.lokaldrive.pin`: same as `lokaldrive pin|unpin|free`.
     ///
     /// # Errors
-    /// Gives the message of the failure when the pin cannot change.
-    fn set_pin(&self, inode: Inode, pin: Pin) -> Result<(), String>;
+    /// Fails when the local state or the cache cannot change.
+    fn set_pin(&self, inode: Inode, pin: Pin) -> Result<(), PinError>;
 }
 
 /// Lets the change poller invalidate kernel caches after the filesystem is mounted.
