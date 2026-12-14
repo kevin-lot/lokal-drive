@@ -1506,20 +1506,12 @@ struct Incoming<'item> {
 impl<'item> Incoming<'item> {
     fn new(conn: &Connection, item: &'item RemoteItem) -> Result<Self> {
         let parent_file_id = item.parents.first();
-        let parent_inode = match parent_file_id {
-            None => None,
-            Some(folder_id) => inode_of_directory(conn, folder_id).or_error()?,
-        };
+        let parent_inode = inode_of_parent(conn, parent_file_id).or_error()?;
         let kind = item.kind();
         let size = match kind {
             NodeKind::Directory | NodeKind::Shortcut => 0,
             NodeKind::File => item.size.unwrap_or(0),
-            NodeKind::GoogleDoc => match u64::try_from(google_doc_content(&item.id).len()) {
-                Err(error) => {
-                    return Err(rusqlite::Error::ToSqlConversionFailure(error.into()).into());
-                }
-                Ok(size) => size,
-            },
+            NodeKind::GoogleDoc => google_doc_size(&item.id).or_error()?,
         };
         return Ok(Self {
             base: base_name_for(kind, &item.mime_type, &item.name),
@@ -1790,6 +1782,20 @@ fn forget_subtree(db: &Db<'_>, outcome: &mut ApplyOutcome, top: Inode) -> Result
     return Ok(());
 }
 
+/// Forgets the `.trashinfo` of the item `name` of the desktop trash folder `files`.
+fn forget_trash_info(
+    db: &Db<'_>,
+    files: Inode,
+    name: &str,
+    outcome: &mut ApplyOutcome,
+) -> Result<()> {
+    let found = trash_info_of(db, files, name).or_error()?;
+    match found {
+        None => return Ok(()),
+        Some(info) => return forget_subtree(db, outcome, info),
+    }
+}
+
 /// First variant of `base` that is neither held nor the base name of another sibling.
 fn free_name(base: &str, conn: &Connection, except: Inode, parent: Inode) -> Result<String> {
     let mut stmt = conn
@@ -1815,13 +1821,11 @@ fn free_name(base: &str, conn: &Connection, except: Inode, parent: Inode) -> Res
 
 fn from_ns(ns: i64) -> SystemTime {
     let magnitude = Duration::from_nanos(ns.unsigned_abs());
-    let time = if ns < 0 {
-        UNIX_EPOCH.checked_sub(magnitude)
-    } else {
-        UNIX_EPOCH.checked_add(magnitude)
-    };
-    // Never: the 292 years of an `i64` of nanoseconds are in the range of the system.
-    return time.unwrap_or(UNIX_EPOCH);
+    // Never out of range: an `i64` of nanoseconds is 292 years.
+    if ns < 0 {
+        return UNIX_EPOCH.checked_sub(magnitude).unwrap_or(UNIX_EPOCH);
+    }
+    return UNIX_EPOCH.checked_add(magnitude).unwrap_or(UNIX_EPOCH);
 }
 
 fn get_meta(conn: &Connection, key: &str) -> Result<Option<String>> {
@@ -1831,6 +1835,12 @@ fn get_meta(conn: &Connection, key: &str) -> Result<Option<String>> {
         })
         .optional()
         .map_err(Into::into);
+}
+
+/// The size of the local file that opens a Google document.
+fn google_doc_size(file_id: &str) -> Result<u64> {
+    return u64::try_from(google_doc_content(file_id).len())
+        .map_err(|error| return rusqlite::Error::ToSqlConversionFailure(error.into()).into());
 }
 
 /// Whether `inode` or anything below it holds data that exists only on this device.
@@ -1856,6 +1866,13 @@ fn inode_of_directory(conn: &Connection, file_id: &str) -> Result<Option<Inode>>
         )
         .optional()
         .map_err(Into::into);
+}
+
+fn inode_of_parent(conn: &Connection, folder_id: Option<&String>) -> Result<Option<Inode>> {
+    match folder_id {
+        None => return Ok(None),
+        Some(folder_id) => return inode_of_directory(conn, folder_id),
+    }
 }
 
 /// An item seen for the first time.
@@ -1943,6 +1960,18 @@ fn is_ignored_node(conn: &Connection, inode: Inode) -> Result<bool> {
         .optional()
         .or_error()?;
     return Ok(found.unwrap_or(false));
+}
+
+/// Whether the folder `existing` moves to `parent`, one of its own subfolders.
+fn is_moved_into_itself(
+    conn: &Connection,
+    existing: Option<&Node>,
+    parent: Option<Inode>,
+) -> Result<bool> {
+    match (existing, parent) {
+        (None, _) | (_, None) => return Ok(false),
+        (Some(old), Some(parent)) => return inside(old.inode, conn, parent),
+    }
 }
 
 fn is_tombstoned(conn: &Connection, file_id: &str) -> Result<bool> {
@@ -2360,11 +2389,7 @@ fn take_back_from_desktop_trash(
     };
     match (parent, local_name) {
         (None, _) | (_, None) => {}
-        (Some(files), Some(name)) => match trash_info_of(db, files, &name) {
-            Err(error) => return Err(error),
-            Ok(None) => {}
-            Ok(Some(info)) => forget_subtree(db, outcome, info).or_error()?,
-        },
+        (Some(files), Some(name)) => forget_trash_info(db, files, &name, outcome).or_error()?,
     }
     let subtree = trash_copies(db, top).or_error()?;
     for (inode, from_drive) in &subtree {
@@ -2574,13 +2599,9 @@ fn upsert(db: &Db<'_>, item: &RemoteItem, outcome: &mut ApplyOutcome) -> Result<
     let mut incoming = Incoming::new(db, item).or_error()?;
     // A folder moved into its own subfolder waits detached until `adopt_orphans` finds its parent.
     // Drive lists each item once, at its last change. A loop would make the queries run for ever.
-    match (&existing, incoming.parent_inode) {
-        (None, _) | (_, None) => {}
-        (Some(old), Some(parent)) => match inside(old.inode, db, parent) {
-            Err(error) => return Err(error),
-            Ok(false) => {}
-            Ok(true) => incoming.parent_inode = None,
-        },
+    let loops = is_moved_into_itself(db, existing.as_ref(), incoming.parent_inode).or_error()?;
+    if loops {
+        incoming.parent_inode = None;
     }
     let inode = match &existing {
         None => insert_new(db, &incoming, outcome).or_error()?,
@@ -2602,16 +2623,15 @@ fn visible_directory(conn: &Connection, inode: Inode) -> Result<String> {
         )
         .optional()
         .or_error()?;
-    match found {
-        Some((file_id, kind)) if NodeKind::from_db(kind) == NodeKind::Directory => {
-            match is_visible(conn, inode) {
-                Err(error) => return Err(error),
-                Ok(false) => return Err(StateError::UnknownNode(inode)),
-                Ok(true) => return Ok(file_id),
-            }
-        }
+    let file_id = match found {
+        Some((file_id, kind)) if NodeKind::from_db(kind) == NodeKind::Directory => file_id,
         _ => return Err(StateError::UnknownNode(inode)),
+    };
+    let visible = is_visible(conn, inode).or_error()?;
+    if !visible {
+        return Err(StateError::UnknownNode(inode));
     }
+    return Ok(file_id);
 }
 
 #[cfg(test)]

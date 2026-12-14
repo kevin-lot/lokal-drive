@@ -43,12 +43,7 @@ struct CheckFs {
 
 impl CheckFs {
     fn attr(&self, ino: INodeNo) -> FileAttr {
-        // A read-only root with one read-only file.
-        let (kind, size, perm, nlink) = if ino == INodeNo::ROOT {
-            (FileType::Directory, 0, 0o500, 2)
-        } else {
-            (FileType::RegularFile, self.payload_bytes, 0o400, 1)
-        };
+        let (kind, size, perm, nlink) = self.shape(ino);
         return FileAttr {
             atime: self.mounted_at,
             blksize: 4096,
@@ -66,6 +61,15 @@ impl CheckFs {
             size,
             uid: self.uid,
         };
+    }
+
+    /// The kind, the size, the permissions and the links of `ino`: a read-only root with one
+    /// read-only file.
+    fn shape(&self, ino: INodeNo) -> (FileType, u64, u16, u32) {
+        if ino == INodeNo::ROOT {
+            return (FileType::Directory, 0, 0o500, 2);
+        }
+        return (FileType::RegularFile, self.payload_bytes, 0o400, 1);
     }
 }
 

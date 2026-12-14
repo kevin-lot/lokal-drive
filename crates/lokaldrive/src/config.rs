@@ -219,11 +219,12 @@ pub(crate) fn parse_size(text: &str) -> Result<u64, ConfigError> {
         "T" => 4,
         _ => return Err(ConfigError::SizeUnit(text.to_owned())),
     };
-    let size = unit_base(binary).checked_pow(power).and_then(|multiplier| {
-        let digits = number.trim();
-        return scaled(digits.strip_prefix('+').unwrap_or(digits), multiplier);
-    });
-    return size.ok_or_else(|| return ConfigError::Size(text.to_owned()));
+    let trimmed = number.trim();
+    let digits = trimmed.strip_prefix('+').unwrap_or(trimmed);
+    return unit_base(binary)
+        .checked_pow(power)
+        .and_then(|multiplier| return scaled(digits, multiplier))
+        .ok_or_else(|| return ConfigError::Size(text.to_owned()));
 }
 
 /// `path` without symbolic links. The end that does not exist yet, or a dead mount at the end,

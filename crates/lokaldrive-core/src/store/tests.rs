@@ -358,25 +358,22 @@ fn check_invariants(
 
     // A created, renamed or moved item gets its genuine name unless a true duplicate already
     // holds it. (Re-applying the same name and parent is a no-op that keeps the name stable.)
-    match touched_inode {
-        None => {}
-        Some(inode) => match after.get(&inode) {
-            Some((parent, local, base))
-                if local != base
-                    && before.get(&inode).is_none_or(|(old_parent, _, old_base)| {
-                        return old_parent != parent || old_base != base;
-                    }) =>
-            {
-                let holder = after
-                    .iter()
-                    .find(|(_, (holder_parent, holder_name, _))| {
-                        return holder_parent == parent && holder_name == base;
-                    })
-                    .map(|(_, (_, _, holder_base))| return holder_base.clone());
-                prop_assert_eq!(holder.as_deref(), Some(base.as_str()));
-            }
-            None | Some(_) => {}
-        },
+    match touched_inode.and_then(|inode| return after.get_key_value(&inode)) {
+        Some((inode, (parent, local, base)))
+            if local != base
+                && before.get(inode).is_none_or(|(old_parent, _, old_base)| {
+                    return old_parent != parent || old_base != base;
+                }) =>
+        {
+            let holder = after
+                .iter()
+                .find(|(_, (holder_parent, holder_name, _))| {
+                    return holder_parent == parent && holder_name == base;
+                })
+                .map(|(_, (_, _, holder_base))| return holder_base.clone());
+            prop_assert_eq!(holder.as_deref(), Some(base.as_str()));
+        }
+        None | Some(_) => {}
     }
 
     // Stability: untouched nodes keep their name, unless displaced by the genuine owner.

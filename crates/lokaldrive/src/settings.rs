@@ -126,12 +126,20 @@ pub(crate) fn setup(
     prefs.mount_point = mount_point.display().to_string();
     prefs.read_only = read_only;
     save(config_path, &prefs).or_error()?;
-    let access = if read_only { ", read-only" } else { "" };
+    let access = access_text(read_only);
     console::line(&format!(
         "My Drive will appear in {}{access}.",
         mount_point.display()
     ));
     return Ok(());
+}
+
+/// The end of the confirmation of `setup`: nothing when writing is on.
+const fn access_text(read_only: bool) -> &'static str {
+    if read_only {
+        return ", read-only";
+    }
+    return "";
 }
 
 /// A new folder must be absolute, outside the Drive, and empty (or not exist yet).

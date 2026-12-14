@@ -434,12 +434,15 @@ fn resolve(api: &Api, path: &str) -> fdo::Result<Inode> {
                     "{path}: not a normalised path"
                 )));
             }
-            Component::Normal(name) => match name.to_str() {
-                None => {
-                    return Err(fdo::Error::InvalidArgs(format!("{path}: not valid UTF-8")));
-                }
-                Some(text) => components.push(text),
-            },
+            Component::Normal(name) => {
+                let text = name
+                    .to_str()
+                    .ok_or_else(|| {
+                        return fdo::Error::InvalidArgs(format!("{path}: not valid UTF-8"));
+                    })
+                    .or_error()?;
+                components.push(text);
+            }
         }
     }
     match locked(&api.store, |store| return store.resolve(&components)) {

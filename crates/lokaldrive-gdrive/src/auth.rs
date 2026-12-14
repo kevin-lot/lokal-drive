@@ -238,6 +238,14 @@ pub async fn revoke(endpoints: &OAuthEndpoints, http: &reqwest::Client, token: &
     return Ok(());
 }
 
+/// The error of Google, with its description when there is one.
+fn error_text(body: OAuthErrorBody) -> String {
+    match body.error_description {
+        None => return body.error,
+        Some(description) => return format!("{}: {description}", body.error),
+    }
+}
+
 /// Reads an HTTP/1.x request head and returns its request target, if it is a GET.
 async fn read_request_target(stream: &mut TcpStream) -> Result<Option<String>> {
     const MAX_HEAD: usize = 16 * 1024;
@@ -366,10 +374,7 @@ async fn token_request(
     let status = response.status();
     let message = match response.json::<OAuthErrorBody>().await {
         Err(_) => status.to_string(),
-        Ok(body) => match body.error_description {
-            None => body.error,
-            Some(desc) => format!("{}: {desc}", body.error),
-        },
+        Ok(body) => error_text(body),
     };
     return Err(DriveError::OAuth(message));
 }

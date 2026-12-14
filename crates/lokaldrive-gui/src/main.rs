@@ -447,13 +447,14 @@ async fn wait_for_start(daemon: &Daemon, events: &mut Events) -> Option<Status> 
         let event = events.next().await.or_none()?;
         match event {
             Event::Failed => return None,
-            Event::Running(false) | Event::States(_) => {}
-            // On the bus while its first listing goes on: the status comes after it.
-            Event::Running(true) => match daemon.status().await {
-                Err(_) => {}
-                Ok(status) => return Some(status),
-            },
+            Event::Running(false) | Event::States(_) => continue,
+            Event::Running(true) => {}
             Event::Status(status) => return Some(*status),
+        }
+        // On the bus while its first listing goes on: the status comes after it.
+        match daemon.status().await {
+            Err(_) => {}
+            Ok(status) => return Some(status),
         }
     }
 }

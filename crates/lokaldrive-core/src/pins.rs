@@ -12,7 +12,7 @@ use tokio::task::JoinSet;
 use crate::api::RemoteDrive;
 use crate::cache::{ContentError, Downloads};
 use crate::connectivity::{PassFailures, RetryDelay};
-use crate::store::{Inode, Pin, StateError, Store, locked};
+use crate::store::{Inode, Node, Pin, StateError, Store, locked};
 
 /// Failures kept for `status`.
 const MAX_REPORTED_FAILURES: usize = 20;
@@ -201,15 +201,22 @@ pub fn released(own: Pin, parent_kept: bool) -> Pin {
     return Pin::OnlineOnly;
 }
 
+/// Whether the folder of `node` is kept on this device.
+fn is_parent_kept(node: &Node, store: &Store) -> Result<bool, StateError> {
+    match node.parent_inode {
+        None => return Ok(false),
+        Some(parent_inode) => {
+            let parent = store.get(parent_inode).or_error()?;
+            return Ok(parent.is_some_and(|folder| return folder.pinned));
+        }
+    }
+}
+
 /// The pin of `inode` that stops keeping it (see [`released`]).
 fn released_pin(inode: Inode, store: &Store) -> Result<Pin, StateError> {
     let found = store.get(inode).or_error()?;
     let node = found.ok_or(StateError::UnknownNode(inode)).or_error()?;
-    let parent = match node.parent_inode {
-        None => None,
-        Some(parent_inode) => store.get(parent_inode).or_error()?,
-    };
-    let parent_kept = parent.is_some_and(|folder| return folder.pinned);
+    let parent_kept = is_parent_kept(&node, store).or_error()?;
     return Ok(released(node.pin, parent_kept));
 }
 

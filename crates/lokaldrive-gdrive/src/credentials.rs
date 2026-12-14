@@ -32,17 +32,8 @@ impl CredentialStore {
     /// Fails when the file or the keyring refuses the deletion.
     pub fn delete(&self) -> Result<()> {
         match self {
-            Self::File(path) => match fs::remove_file(path) {
-                Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
-                _ => return Ok(()),
-            },
-            Self::Keyring(entry) => {
-                let found = entry.get().or_error()?;
-                match found.delete_credential() {
-                    Ok(()) | Err(keyring_core::Error::NoEntry) => return Ok(()),
-                    Err(error) => return Err(DriveError::Credentials(error.to_string())),
-                }
-            }
+            Self::File(path) => return delete_file(path),
+            Self::Keyring(entry) => return entry.delete(),
         }
     }
 
@@ -76,23 +67,13 @@ impl CredentialStore {
     /// # Errors
     /// Fails when the file or the keyring cannot be read, or when its content is not correct.
     pub fn load(&self) -> Result<Option<StoredLogin>> {
-        let json = match self {
-            Self::File(path) => match fs::read_to_string(path) {
-                Ok(json) => {
-                    warn_if_readable_by_others(path);
-                    json
-                }
-                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-                Err(error) => return Err(error.into()),
-            },
-            Self::Keyring(entry) => {
-                let found = entry.get().or_error()?;
-                match found.get_password() {
-                    Err(keyring_core::Error::NoEntry) => return Ok(None),
-                    Err(error) => return Err(DriveError::Credentials(error.to_string())),
-                    Ok(json) => json,
-                }
-            }
+        let stored = match self {
+            Self::File(path) => read_file(path).or_error()?,
+            Self::Keyring(entry) => entry.password().or_error()?,
+        };
+        let json = match stored {
+            None => return Ok(None),
+            Some(json) => json,
         };
         return serde_json::from_str(&json).map(Some).map_err(|error| {
             return DriveError::Credentials(format!("corrupted credentials: {error}"));
@@ -149,12 +130,31 @@ impl Debug for CredentialStore {
 pub struct KeyringEntry(Option<Entry>);
 
 impl KeyringEntry {
+    /// Forgets the login. No stored login is not an error.
+    fn delete(&self) -> Result<()> {
+        let entry = self.get().or_error()?;
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring_core::Error::NoEntry) => return Ok(()),
+            Err(error) => return Err(DriveError::Credentials(error.to_string())),
+        }
+    }
+
     /// The entry: only gone once dropped.
     fn get(&self) -> Result<&Entry> {
         return self
             .0
             .as_ref()
             .ok_or_else(|| return DriveError::Credentials("keyring entry closed".to_owned()));
+    }
+
+    /// The stored text, or `None` before the first login.
+    fn password(&self) -> Result<Option<String>> {
+        let entry = self.get().or_error()?;
+        match entry.get_password() {
+            Err(keyring_core::Error::NoEntry) => return Ok(None),
+            Err(error) => return Err(DriveError::Credentials(error.to_string())),
+            Ok(json) => return Ok(Some(json)),
+        }
     }
 }
 
@@ -186,6 +186,26 @@ impl Debug for StoredLogin {
             .field("client", &self.client)
             .field("refresh_token", &"<redacted>")
             .finish();
+    }
+}
+
+/// Deletes the file of the login. A missing file is not an error.
+fn delete_file(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
+        _ => return Ok(()),
+    }
+}
+
+/// The text of the file of the login, or `None` before the first login.
+fn read_file(path: &Path) -> Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(json) => {
+            warn_if_readable_by_others(path);
+            return Ok(Some(json));
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
     }
 }
 

@@ -130,14 +130,15 @@ where
     let open = open.filter(|open| {
         return open.snapshot == snapshot && open.opened.elapsed() < SESSION_LIFETIME;
     });
-    let resumed = match open {
-        None => None,
-        Some(open) => match session_status(client, snapshot.len, &open.url).await {
-            Ok(Progress::Done(item)) => return Ok(item),
-            Ok(Progress::Expired) => None,
-            Ok(Progress::Received(received)) => Some((open, received)),
-            other => return settle(client, key, other, open).await,
-        },
+    let status = match &open {
+        None => Ok(Progress::Expired),
+        Some(open) => session_status(client, snapshot.len, &open.url).await,
+    };
+    let resumed = match (open, status) {
+        (_, Ok(Progress::Done(item))) => return Ok(item),
+        (None, _) | (_, Ok(Progress::Expired)) => None,
+        (Some(open), Ok(Progress::Received(received))) => Some((open, received)),
+        (Some(open), other) => return settle(client, key, other, open).await,
     };
     let (session, offset) = match resumed {
         None => {
