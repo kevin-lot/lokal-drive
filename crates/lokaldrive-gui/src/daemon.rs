@@ -54,7 +54,6 @@ const SIGNALS: [Signal; 4] = [
     },
 ];
 const SYSTEMD: &str = "org.freedesktop.systemd1";
-const UNEXPECTED_REPLY: &str = "unexpected reply from the daemon";
 /// The object of `lokaldrive.service` in the user's systemd.
 const UNIT_PATH: &str = "/org/freedesktop/systemd1/unit/lokaldrive_2eservice";
 
@@ -80,6 +79,20 @@ impl Attention {
     }
 }
 
+/// Why a call to the daemon fails: the window shows the message.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CallError {
+    #[error("{0}")]
+    Decode(#[source] serde_json::Error),
+    #[error("{0}")]
+    Encode(#[source] serde_json::Error),
+    /// The daemon or the bus refused the call, or no answer came.
+    #[error("{}", readable(.0.message()))]
+    Refused(#[source] glib::Error),
+    #[error("unexpected reply from the daemon")]
+    ReplyType,
+}
+
 #[derive(Clone)]
 pub(crate) struct Daemon {
     bus: gio::DBusConnection,
@@ -88,7 +101,7 @@ pub(crate) struct Daemon {
 impl Daemon {
     /// Sends the deletions held back by the safety limit to the Drive trash: `count`, the
     /// number shown. More deletions that came since stay paused.
-    pub(crate) async fn confirm_deletions(&self, count: usize) -> Result<(), String> {
+    pub(crate) async fn confirm_deletions(&self, count: usize) -> Result<(), CallError> {
         let count = u64::try_from(count).unwrap_or(u64::MAX);
         return self
             .call(
@@ -108,7 +121,7 @@ impl Daemon {
     }
 
     /// Irreversible: confirmed by the user first.
-    pub(crate) async fn delete_forever(&self, ids: Vec<String>) -> Result<(), String> {
+    pub(crate) async fn delete_forever(&self, ids: Vec<String>) -> Result<(), CallError> {
         return self
             .call("DeleteForever", Some(&(ids,).to_variant()), None, 60_000)
             .await
@@ -116,7 +129,7 @@ impl Daemon {
     }
 
     /// Irreversible: confirmed by the user first.
-    pub(crate) async fn empty_trash(&self) -> Result<(), String> {
+    pub(crate) async fn empty_trash(&self) -> Result<(), CallError> {
         return self.call("EmptyTrash", None, None, 120_000).await.map(drop);
     }
 
@@ -180,7 +193,7 @@ impl Daemon {
         }
     }
 
-    pub(crate) async fn restore(&self, ids: Vec<String>) -> Result<(), String> {
+    pub(crate) async fn restore(&self, ids: Vec<String>) -> Result<(), CallError> {
         return self
             .call("Restore", Some(&(ids,).to_variant()), None, 60_000)
             .await
@@ -188,7 +201,7 @@ impl Daemon {
     }
 
     /// Checks or unchecks "Always keep on this device".
-    pub(crate) async fn set_kept(&self, kept: bool, paths: Vec<String>) -> Result<(), String> {
+    pub(crate) async fn set_kept(&self, kept: bool, paths: Vec<String>) -> Result<(), CallError> {
         let parameters = (paths, kept).to_variant();
         return self
             .call("SetKept", Some(&parameters), None, 60_000)
@@ -197,9 +210,9 @@ impl Daemon {
     }
 
     /// Saves and applies `prefs`; tells whether a restart is needed for the rest.
-    pub(crate) async fn set_settings(&self, prefs: &Prefs) -> Result<bool, String> {
+    pub(crate) async fn set_settings(&self, prefs: &Prefs) -> Result<bool, CallError> {
         let json = serde_json::to_string(prefs)
-            .map_err(|error| return error.to_string())
+            .map_err(CallError::Encode)
             .or_error()?;
         let reply = self
             .call(
@@ -213,10 +226,10 @@ impl Daemon {
         return reply
             .get::<(bool,)>()
             .map(|(restart,)| return restart)
-            .ok_or_else(|| return UNEXPECTED_REPLY.to_owned());
+            .ok_or(CallError::ReplyType);
     }
 
-    pub(crate) async fn settings(&self) -> Result<Prefs, String> {
+    pub(crate) async fn settings(&self) -> Result<Prefs, CallError> {
         return self.call_json("Settings", 10_000).await;
     }
 
@@ -230,12 +243,12 @@ impl Daemon {
                 10_000,
             )
             .await
-            .map_err(|error| return StatusError::from_call(&error))
+            .map_err(StatusError::from_call)
             .or_error()?;
         return from_json(&reply).map_err(StatusError::Stopped);
     }
 
-    pub(crate) async fn trash(&self) -> Result<Vec<TrashItem>, String> {
+    pub(crate) async fn trash(&self) -> Result<Vec<TrashItem>, CallError> {
         return self.call_json("Trash", 60_000).await;
     }
 
@@ -245,15 +258,15 @@ impl Daemon {
         parameters: Option<&glib::Variant>,
         reply_type: Option<&glib::VariantTy>,
         timeout_ms: i32,
-    ) -> Result<glib::Variant, String> {
+    ) -> Result<glib::Variant, CallError> {
         return self
             .call_raw(method, parameters, reply_type, timeout_ms)
             .await
-            .map_err(|error| return readable(error.message()).to_owned());
+            .map_err(CallError::Refused);
     }
 
     /// Calls `method`, whose reply is one JSON string.
-    async fn call_json<T>(&self, method: &str, timeout_ms: i32) -> Result<T, String>
+    async fn call_json<T>(&self, method: &str, timeout_ms: i32) -> Result<T, CallError>
     where
         T: DeserializeOwned,
     {
@@ -412,20 +425,22 @@ impl Status {
 }
 
 /// Why the daemon's status is missing.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, thiserror::Error)]
 pub(crate) enum StatusError {
     /// Running but silent: suspended, or too busy to answer.
+    #[error("the daemon does not answer")]
     NotResponding,
     /// Not on the bus, or the reply made no sense.
-    Stopped(String),
+    #[error(transparent)]
+    Stopped(#[from] CallError),
 }
 
 impl StatusError {
-    fn from_call(error: &glib::Error) -> Self {
+    fn from_call(error: glib::Error) -> Self {
         if error.matches(gio::IOErrorEnum::TimedOut) {
             return Self::NotResponding;
         }
-        return Self::Stopped(readable(error.message()).to_owned());
+        return Self::Stopped(CallError::Refused(error));
     }
 }
 
@@ -456,15 +471,15 @@ struct Signal {
 }
 
 /// The value of a reply or of a signal that holds one JSON string.
-fn from_json<T>(parameters: &glib::Variant) -> Result<T, String>
+fn from_json<T>(parameters: &glib::Variant) -> Result<T, CallError>
 where
     T: DeserializeOwned,
 {
     let (json,) = match parameters.get::<(String,)>() {
-        None => return Err(UNEXPECTED_REPLY.to_owned()),
+        None => return Err(CallError::ReplyType),
         Some(value) => value,
     };
-    return serde_json::from_str(&json).map_err(|error| return error.to_string());
+    return serde_json::from_str(&json).map_err(CallError::Decode);
 }
 
 /// `NameOwnerChanged(name, old owner, new owner)`: an empty owner means that the daemon left.
@@ -540,15 +555,15 @@ mod tests {
     #[test]
     fn a_timeout_means_not_responding_anything_else_stopped() {
         let timeout = glib::Error::new(gio::IOErrorEnum::TimedOut, "Timeout was reached");
-        assert_eq!(StatusError::from_call(&timeout), StatusError::NotResponding);
+        let silent = StatusError::from_call(timeout);
+        assert!(matches!(silent, StatusError::NotResponding), "{silent}");
         let gone = glib::Error::new(
             gio::DBusError::ServiceUnknown,
             "GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable",
         );
-        assert_eq!(
-            StatusError::from_call(&gone),
-            StatusError::Stopped("The name is not activatable".to_owned())
-        );
+        let stopped = StatusError::from_call(gone);
+        assert!(matches!(stopped, StatusError::Stopped(_)), "{stopped}");
+        assert_eq!(stopped.to_string(), "The name is not activatable");
     }
 
     #[test]
@@ -571,11 +586,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(prefs.cache_max_bytes, 5);
-        assert_eq!(
-            from_json::<Prefs>(&(true,).to_variant()),
-            Err(UNEXPECTED_REPLY.to_owned())
-        );
-        from_json::<Prefs>(&("not json",).to_variant()).unwrap_err();
+        let wrong_type = from_json::<Prefs>(&(true,).to_variant()).unwrap_err();
+        assert!(matches!(wrong_type, CallError::ReplyType), "{wrong_type}");
+        assert_eq!(wrong_type.to_string(), "unexpected reply from the daemon");
+        let not_json = from_json::<Prefs>(&("not json",).to_variant()).unwrap_err();
+        assert!(matches!(not_json, CallError::Decode(_)), "{not_json}");
     }
 
     #[test]

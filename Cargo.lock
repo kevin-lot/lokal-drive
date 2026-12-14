@@ -1814,6 +1814,7 @@ dependencies = [
  "lokaldrive-exit",
  "serde",
  "serde_json",
+ "thiserror",
  "xattr",
 ]
 

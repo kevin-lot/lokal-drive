@@ -6,6 +6,7 @@ gtk = { features = ["v4_14"], package = "gtk4", version = "0.11" }
 lokaldrive-exit = { path = "../lokaldrive-exit" }
 serde = { features = ["derive"], version = "1" }
 serde_json = "1"
+thiserror = "2"
 xattr = "1"
 
 [lints]

@@ -143,7 +143,7 @@ impl StatusPage {
             glib::spawn_future_local(async move {
                 match daemon.confirm_deletions(count).await {
                     Err(error) => {
-                        toast::show(&error, &toasts);
+                        toast::show(&error.to_string(), &toasts);
                     }
                     Ok(()) => {}
                 }

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use lokaldrive_core::api::{Quota, RemoteDrive as _};
 use lokaldrive_core::cache::Downloads;
-use lokaldrive_core::pins::PinKeeper;
+use lokaldrive_core::pins::{PinError, PinKeeper};
 use lokaldrive_core::store::{ApplyOutcome, Inode, Pin, StateError, Store, locked};
 use lokaldrive_core::sync::{PullError, full_resync, initial_load, poll_changes};
 use lokaldrive_core::upload::{Uploader, UploaderConfig, device_name};
@@ -121,11 +121,8 @@ impl Hooks for DaemonHooks {
         }
     }
 
-    fn set_pin(&self, inode: Inode, pin: Pin) -> Result<(), String> {
-        return self
-            .keeper
-            .set_pin(inode, pin)
-            .map_err(|error| return error.to_string());
+    fn set_pin(&self, inode: Inode, pin: Pin) -> Result<(), PinError> {
+        return self.keeper.set_pin(inode, pin);
     }
 }
 

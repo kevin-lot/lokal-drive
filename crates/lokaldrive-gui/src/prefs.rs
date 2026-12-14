@@ -42,7 +42,7 @@ impl PrefsPage {
     pub(crate) async fn load(&self) {
         match self.daemon.settings().await {
             Err(error) => {
-                toast::show(&error, &self.toasts);
+                toast::show(&error.to_string(), &self.toasts);
             }
             Ok(prefs) => {
                 self.fill(&prefs);
@@ -199,7 +199,7 @@ impl PrefsPage {
         self.apply.set_sensitive(false);
         match self.daemon.set_settings(&prefs).await {
             Err(error) => {
-                toast::show(&error, &self.toasts);
+                toast::show(&error.to_string(), &self.toasts);
                 self.update_apply();
             }
             Ok(restart) => {

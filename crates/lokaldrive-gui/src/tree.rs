@@ -228,7 +228,7 @@ impl Row {
                 // When it works, the daemon signals the new states, also of the children.
                 match daemon.set_kept(kept, vec![target]).await {
                     Err(error) => {
-                        toast::show(&error, &toasts);
+                        toast::show(&error.to_string(), &toasts);
                         rows.request(Wanted::Paths(HashSet::from([path])));
                     }
                     Ok(()) => {}
