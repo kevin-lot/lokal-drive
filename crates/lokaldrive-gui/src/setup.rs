@@ -301,7 +301,7 @@ fn last_error_line(err: &str) -> String {
         .find(|line| return !line.trim().is_empty())
         .map_or_else(
             || return tr("Lokal Drive failed", "Lokal Drive a échoué").to_owned(),
-            |line| return line.trim().trim_start_matches("Error: ").to_owned(),
+            |line| return line.trim().trim_start_matches("error: ").to_owned(),
         );
 }
 
@@ -419,7 +419,7 @@ mod tests {
     #[test]
     fn errors_show_their_last_line_without_prefix() {
         assert_eq!(
-            last_error_line("warning\nError: timed out waiting for the browser\n\n"),
+            last_error_line("warning\nerror: timed out waiting for the browser\n\n"),
             "timed out waiting for the browser"
         );
     }

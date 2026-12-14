@@ -37,8 +37,9 @@ unmounts it and asks systemd for a restart. A listing of a folder is a use too. 
 
 ## The errors
 
-The error types use `thiserror`. No code uses `anyhow`, or a `String` as the error of a `Result`.
-The rules of the programs (`crates/lokaldrive` and `crates/lokaldrive-gui`):
+The error types use `thiserror`. No code uses `anyhow`, and only a test helper can have a `String`
+as the error of a `Result`. The rules of the programs (`crates/lokaldrive` and
+`crates/lokaldrive-gui`):
 
 - A module that can fail has an `enum` with one variant for each failure, such as `MountError`.
   `CommandError` (`main.rs`) groups them: a command shows it after `error:`.
