@@ -130,6 +130,7 @@ where
     let open = open.filter(|open| {
         return open.snapshot == snapshot && open.opened.elapsed() < SESSION_LIFETIME;
     });
+    // Without an open session, the upload starts a new one, as after an expired session.
     let status = match &open {
         None => Ok(Progress::Expired),
         Some(open) => session_status(client, snapshot.len, &open.url).await,
