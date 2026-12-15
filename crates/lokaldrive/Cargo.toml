@@ -1,6 +1,6 @@
 [dependencies]
 clap = { features = ["env"], version = "4" }
-fuser = "0.19"
+fuser = "0.20"
 futures-util = { default-features = false, version = "0.3" }
 jiff = "1"
 ksni = { default-features = false, features = ["tokio"], version = "0.3" }
