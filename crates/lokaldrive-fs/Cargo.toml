@@ -1,5 +1,5 @@
 [dependencies]
-fuser = "0.19"
+fuser = "0.20"
 lokaldrive-core = { path = "../lokaldrive-core" }
 lokaldrive-exit = { path = "../lokaldrive-exit" }
 nix = { features = ["fs", "process"], version = "0.31" }
@@ -10,7 +10,7 @@ tokio = { features = ["rt"], version = "1" }
 tracing = "0.1"
 
 [dev-dependencies]
-fuser = "0.19"
+fuser = "0.20"
 lokaldrive-core = { features = ["testing"], path = "../lokaldrive-core" }
 nix = { features = ["inotify"], version = "0.31" }
 tokio = { features = ["rt-multi-thread", "time"], version = "1" }
