@@ -39,8 +39,7 @@ scripts in `mise run local:check`.
 
 ## Packages
 
-`mise run local:package` builds the packages in a container. It needs podman. On macOS:
-`brew install podman`, then `podman machine init` and `podman machine start`.
+`mise run local:package` builds the packages in a container. It needs podman.
 
 | Package | Contents |
 | --- | --- |
