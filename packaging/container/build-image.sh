@@ -28,7 +28,8 @@ build_image() {
   } | sha256sum | cut --characters=1-12)"
   if ! podman image inspect "$tag" >/dev/null 2>&1; then
     echo "Building the image $tag (once)…" >&2
-    podman build "${args[@]}" --file "$file" --quiet --tag "$tag" "$dir" >/dev/null
+    # The callers run this function in $(…), where errexit does not stop a failed build.
+    podman build "${args[@]}" --file "$file" --quiet --tag "$tag" "$dir" >/dev/null || return
   fi
   echo "$tag"
 }
