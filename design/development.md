@@ -39,7 +39,7 @@ scripts in `mise run local:check`.
 
 ## Packages
 
-`mise run local:package` builds the packages in a container. It needs podman or docker.
+`mise run local:package` builds the packages in a container. It needs podman.
 
 | Package | Contents |
 | --- | --- |

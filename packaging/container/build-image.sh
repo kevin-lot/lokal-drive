@@ -1,6 +1,6 @@
 # shellcheck shell=bash disable=SC2034 # the tasks that load this file use its variables
 # mise-tasks/local/package and mise-tasks/local/sign-package-repos load this file. It builds the
-# images of this folder.
+# images of this folder with podman: it runs rootless, with no daemon that runs as root.
 
 # The base images, pinned by digest, with its date: a tag can move, a digest cannot.
 # The signing key goes into the Debian image.
@@ -9,10 +9,6 @@ declare -A fedora_image=(
   [44]=registry.fedoraproject.org/fedora:44@sha256:d317f1db22b7782036867979e7333f58c81d46a3d9a5ca8e07812118b3373709 # 2026-12-03
   [45]=registry.fedoraproject.org/fedora:45@sha256:e61010c2e5b14f0805903f20f7f91d336c1a9fd9ecd064b9bc0821a4f2e968e3 # 2026-12-03
 )
-
-# podman, else docker. `command -v` has no long form. Not `command -v podman docker | head`:
-# when head stops first, SIGPIPE makes the pipe fail.
-engine=$(command -v podman || command -v docker || true)
 
 # Builds packaging/container/<name>.containerfile with NAME=value arguments, and prints its tag.
 # The tag has a hash of the files and the arguments: only a change builds the image again.
@@ -30,9 +26,9 @@ build_image() {
     cat "$file" "${copied[@]/#/$dir/}"
     printf '%s\n' "$@"
   } | sha256sum | cut --characters=1-12)"
-  if ! "$engine" image inspect "$tag" >/dev/null 2>&1; then
+  if ! podman image inspect "$tag" >/dev/null 2>&1; then
     echo "Building the image $tag (once)…" >&2
-    "$engine" build "${args[@]}" --file "$file" --quiet --tag "$tag" "$dir" >/dev/null
+    podman build "${args[@]}" --file "$file" --quiet --tag "$tag" "$dir" >/dev/null
   fi
   echo "$tag"
 }

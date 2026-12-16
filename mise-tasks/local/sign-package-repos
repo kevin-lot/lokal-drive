@@ -29,7 +29,7 @@ done
 
 image=$(build_image sign-package-repos BASE="$debian_image")
 # The key goes into the container through the environment, never on a command line.
-"$engine" run --env REF="$ref" --env REPO_SIGNING_KEY --env TEST_KEY --env URL="$url" --rm \
+podman run --env REF="$ref" --env REPO_SIGNING_KEY --env TEST_KEY --env URL="$url" --rm \
   --volume "$PWD/dist:/dist:Z" --volume "$PWD/packaging:/packaging:Z" "$image" \
   bash /packaging/container/sign-package-repos.sh
 find packaging/repo -maxdepth 2 -type f | sort
