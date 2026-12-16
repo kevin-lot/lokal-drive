@@ -10,10 +10,6 @@ declare -A fedora_image=(
   [45]=registry.fedoraproject.org/fedora:45@sha256:e61010c2e5b14f0805903f20f7f91d336c1a9fd9ecd064b9bc0821a4f2e968e3 # 2026-12-03
 )
 
-# podman, else docker. `command -v` has no long form. Not `command -v podman docker | head`:
-# when head stops first, SIGPIPE makes the pipe fail.
-engine=$(command -v podman || command -v docker || true)
-
 # Builds packaging/container/<name>.containerfile with NAME=value arguments, and prints its tag.
 # The tag has a hash of the files and the arguments: only a change builds the image again.
 build_image() {
@@ -30,9 +26,10 @@ build_image() {
     cat "$file" "${copied[@]/#/$dir/}"
     printf '%s\n' "$@"
   } | sha256sum | cut --characters=1-12)"
-  if ! "$engine" image inspect "$tag" >/dev/null 2>&1; then
+  if ! podman image inspect "$tag" >/dev/null 2>&1; then
     echo "Building the image $tag (once)…" >&2
-    "$engine" build "${args[@]}" --file "$file" --quiet --tag "$tag" "$dir" >/dev/null
+    # The callers run this function in $(…), where errexit does not stop a failed build.
+    podman build "${args[@]}" --file "$file" --quiet --tag "$tag" "$dir" >/dev/null || return
   fi
   echo "$tag"
 }
