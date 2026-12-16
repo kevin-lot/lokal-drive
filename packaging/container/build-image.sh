@@ -1,6 +1,6 @@
 # shellcheck shell=bash disable=SC2034 # the tasks that load this file use its variables
 # mise-tasks/local/package and mise-tasks/local/sign-package-repos load this file. It builds the
-# images of this folder with podman: it runs rootless, with no daemon that runs as root.
+# images of this folder.
 
 # The base images, pinned by digest, with its date: a tag can move, a digest cannot.
 # The signing key goes into the Debian image.
