@@ -56,8 +56,10 @@ The checks of a change are in one workflow: `.github/workflows/ci.yml`.
 - The ruleset of the main branch asks for a pull request and for the check `check-all-jobs`.
 - Each commit of `main` is a release. A push to `main` starts `release.yml`, and
   no other workflow. Its first job runs `generated:hardening:create-tag`. Its
-  next job calls `ci.yml` (`on: workflow_call`) on this commit. Then come the
-  job that runs `generated:hardening:create-release` and the jobs that publish.
+  next job calls `ci.yml` (`on: workflow_call`) on this commit, with the
+  output `version` of the tag. Then come the job that runs
+  `generated:hardening:create-release` with the output `tag`, and the jobs that
+  publish. No other task looks for the tag.
 - `release.yml` has one group with `queue: max`: two merges give two releases, in their order.
 - A project with no release has no `release.yml`: its `ci.yml` also runs on a push to `main`.
 - A workflow of gh aw has a source, the `.md` file. Change the `.md` file, then run
