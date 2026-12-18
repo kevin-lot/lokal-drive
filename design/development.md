@@ -10,14 +10,14 @@ those of `mise-tasks/local/`. `generated:hardening:` holds the copies of the tas
 same tasks.
 
 ```bash
-mise install                  # Rust and cargo-audit
+mise install                       # Rust and cargo-audit
 mise run generated:hardening:audit # the OSV advisories of the crates in Cargo.lock
-mise run local:audit          # their RustSec advisories
-mise run local:check          # format, clippy, tests
-mise run local:install        # install the last packages, and restart the service if it runs (sudo)
-mise run local:package rpm    # or deb: the packages, built in a container (dist)
-mise run local:test-fuse      # real FUSE mounts and the full daemon (needs fuse3, dbus)
-mise run local:test-install   # in a container: install the packages as root and examine them
+mise run local:audit               # their RustSec advisories
+mise run local:check               # format, clippy, tests
+mise run local:install             # install the last packages, and restart the service if it runs (sudo)
+mise run local:package rpm         # or deb: the packages, built in a container (dist)
+mise run local:test-fuse           # real FUSE mounts and the full daemon (needs fuse3, dbus)
+mise run local:test-install        # in a container: install the packages as root and examine them
 ```
 
 Before each commit, `mise run local:check` must pass. When you change the FUSE layer or the mount,
