@@ -964,6 +964,7 @@ mod tests {
         assert_eq!(version(false, ""), None, "no git");
         assert_eq!(version(false, "1.3.0"), None, "no git, a release");
         git(&["init", "--quiet"]);
+        assert_eq!(version(false, ""), None, "no commit");
         commit("first");
         assert!(version(false, "").unwrap().starts_with("0.0.0-1.1.g"));
         commit("second");

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #MISE description="Print this build's version: RELEASE_VERSION in a release, else 0.0.0"
 set -o errexit -o nounset -o pipefail
-# A failed git in a function stops the script, also in a command substitution.
+# A failed git in an assignment stops the script, also in a command substitution.
 shopt -s inherit_errexit
 
 # Prints the version of this build: <version>-<release>. Only generated:hardening:create-tag
@@ -17,7 +17,10 @@ release_field() {
     echo 1
     return
   fi
-  echo "1.$(git rev-list --count HEAD).g$(git rev-parse --short HEAD)"
+  local commits hash
+  commits=$(git rev-list --count HEAD)
+  hash=$(git rev-parse --short HEAD)
+  echo "1.$commits.g$hash"
 }
 
 # Stops if a build of the CI has uncommitted changes. Prints the changes.

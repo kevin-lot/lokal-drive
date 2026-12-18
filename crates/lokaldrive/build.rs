@@ -20,8 +20,13 @@ fn directives() -> Vec<String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     // Run again after a commit or a staged change. Only paths that exist: Cargo runs again at
     // each build for a missing path. Git gives them: a worktree has its own.
+    let branch = git(&["rev-parse", "--symbolic-full-name", "HEAD"], &root).unwrap_or_default();
+    // A commit or a reset changes the ref of the branch, not HEAD.
+    let refs = branch
+        .lines()
+        .filter(|name| return name.starts_with("refs/"));
     let mut args = vec!["rev-parse"];
-    for name in ["HEAD", "index"] {
+    for name in ["HEAD", "index", "packed-refs"].into_iter().chain(refs) {
         args.extend(["--git-path", name]);
     }
     let git_paths = git(&args, &root);
