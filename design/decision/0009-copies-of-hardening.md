@@ -21,7 +21,11 @@ and writes its files in them. A project never reads Hardening.
 
 ## Decision
 
-This decision replaces "The tasks" of decision 0007, and the task names in its "The release".
+This decision replaces:
+
+- "The tasks" of decision 0007, and the task names in its "The release";
+- in decision [0001](0001-shell-tasks.md), the text that `mise run check` runs `shellcheck` and
+  `shfmt`. Hardening runs them now (see "The checks").
 
 ### The copies
 
