@@ -12,16 +12,9 @@ fail() {
   exit 1
 }
 
-# Without leading zeros: rpm, dpkg and the IDE compare 08 and 8 as equal.
+# Without leading zeros: rpm, dpkg and the IDE compare 08 and 8 as equal. The tasks use it.
+# shellcheck disable=SC2034
 readonly RELEASE_FORM='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
-
-# The highest release tag, or nothing. The arguments are options of git tag.
-highest_release_tag() {
-  local tags
-  tags="$(git tag --sort=version:refname "$@")" || return
-  # Another tag, such as vtest, is not a release. grep fails when there is no release.
-  { grep --extended-regexp "${RELEASE_FORM}" <<<"${tags}" || true; } | tail --lines=1
-}
 
 # Stops on a computer: GitHub makes each release.
 require_ci() {
@@ -29,6 +22,14 @@ require_ci() {
     return
   fi
   fail "This task runs only in the CI, not on a computer."
+}
+
+# The highest release tag, or nothing. The arguments are options of git tag.
+highest_release_tag() {
+  local tags
+  tags="$(git tag --sort=version:refname "$@")" || return
+  # Another tag, such as vtest, is not a release. grep fails when there is no release.
+  { grep --extended-regexp "${RELEASE_FORM}" <<<"${tags}" || true; } | tail --lines=1
 }
 
 # The tag that comes after the last release tag.
