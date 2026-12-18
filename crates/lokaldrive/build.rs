@@ -6,6 +6,9 @@ use std::io::{self, Write as _};
 use std::path::Path;
 use std::process::Command;
 
+/// The start of a warning: the build has no version, so it shows 0.0.0.
+const NO_VERSION: &str = "cargo::warning=The version is 0.0.0";
+
 /// What Cargo reads: when to run again, and the version.
 fn directives() -> Vec<String> {
     let mut lines = vec!["cargo::rerun-if-env-changed=LOKALDRIVE_BUILD".to_owned()];
@@ -41,8 +44,13 @@ fn directives() -> Vec<String> {
             root.join(file).display()
         ));
     }
-    // Without git (an archive of the sources): 0.0.0, and no warning.
+    // Without git (an archive of the sources): 0.0.0. A release needs a checkout.
     if !in_git {
+        if env::var_os("RELEASE_VERSION").is_some() {
+            lines.push(format!(
+                "{NO_VERSION}: RELEASE_VERSION needs a git checkout"
+            ));
+        }
         return lines;
     }
     lines.extend(version_directives(&root));
@@ -56,11 +64,7 @@ fn version_directives(root: &Path) -> Vec<String> {
         .arg(root.join("mise-tasks/local/version"))
         .output();
     match output {
-        Err(error) => {
-            return vec![format!(
-                "cargo::warning=The version is 0.0.0: bash: {error}"
-            )];
-        }
+        Err(error) => return vec![format!("{NO_VERSION}: bash: {error}")],
         Ok(output) if output.status.success() => {
             return vec![format!(
                 "cargo::rustc-env=LOKALDRIVE_BUILD={}",
@@ -68,10 +72,15 @@ fn version_directives(root: &Path) -> Vec<String> {
             )];
         }
         Ok(output) => {
-            return String::from_utf8_lossy(&output.stderr)
+            let failed = format!(
+                "{NO_VERSION}: mise-tasks/local/version failed ({})",
+                output.status
+            );
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let reasons = stderr
                 .lines()
-                .map(|line| return format!("cargo::warning=The version is 0.0.0: {line}"))
-                .collect();
+                .map(|line| return format!("{NO_VERSION}: {line}"));
+            return [failed].into_iter().chain(reasons).collect();
         }
     }
 }

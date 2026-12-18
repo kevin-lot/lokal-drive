@@ -851,14 +851,46 @@ mod tests {
         }
     }
 
+    /// Runs `git args` in `dir`, as a test user that does not sign.
+    fn test_git(dir: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+            .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap()
+            .status;
+        assert!(status.success(), "git {args:?}");
+    }
+
+    /// A throwaway git repository with these files of the project, in one commit.
+    fn task_repo(files: &[&str]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for file in files {
+            let path = dir.path().join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::copy(root.join(file), path).unwrap();
+        }
+        test_git(dir.path(), &["init", "--quiet"]);
+        test_git(dir.path(), &["add", "--all"]);
+        test_git(dir.path(), &["commit", "--message", "first", "--quiet"]);
+        return dir;
+    }
+
     /// `local:sign-package-repos` links the docs of `v<RELEASE_VERSION>`, and stops on a bad
     /// version. Without a signing key, it stops before podman.
     #[test]
     fn the_site_links_the_tag_of_a_valid_release_version() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let dir = task_repo(&[
+            "mise-tasks/local/sign-package-repos",
+            "mise-tasks/local/version",
+            "packaging/container/build-image.sh",
+        ]);
         let stderr = |release: &str| {
             let output = Command::new("bash")
-                .arg(root.join("mise-tasks/local/sign-package-repos"))
+                .arg(dir.path().join("mise-tasks/local/sign-package-repos"))
                 .env_remove("CI")
                 .env_remove("REPO_SIGNING_KEY")
                 .env_remove("TEST_KEY")
@@ -906,21 +938,13 @@ mod tests {
             dir.path().join("mise-tasks/local/version"),
         )
         .unwrap();
-        let git = |args: &[&str]| {
-            let status = Command::new("git")
-                .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
-                .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
-                .args(args)
-                .current_dir(dir.path())
-                .output()
-                .unwrap()
-                .status;
-            assert!(status.success(), "git {args:?}");
-        };
+        let git = |args: &[&str]| test_git(dir.path(), args);
         let version = |ci: bool, release: &str| {
             let mut command = Command::new("bash");
             command.arg(dir.path().join("mise-tasks/local/version"));
             command.env_remove("CI").env_remove("RELEASE_VERSION");
+            // Git does not look for a repository above the throwaway folder.
+            command.env("GIT_CEILING_DIRECTORIES", dir.path().parent().unwrap());
             if ci {
                 command.env("CI", "true");
             }
@@ -937,6 +961,8 @@ mod tests {
             git(&["add", "--all"]);
             git(&["commit", "--allow-empty", "--message", message, "--quiet"]);
         };
+        assert_eq!(version(false, ""), None, "no git");
+        assert_eq!(version(false, "1.3.0"), None, "no git, a release");
         git(&["init", "--quiet"]);
         commit("first");
         assert!(version(false, "").unwrap().starts_with("0.0.0-1.1.g"));

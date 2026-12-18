@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 #MISE description="Print this build's version: RELEASE_VERSION in a release, else 0.0.0"
 set -o errexit -o nounset -o pipefail
+# A failed git in a function stops the script, also in a command substitution.
+shopt -s inherit_errexit
 
 # Prints the version of this build: <version>-<release>. Only generated:hardening:create-tag
 # chooses the version of a release: this script looks for no tag.
