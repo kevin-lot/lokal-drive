@@ -33,8 +33,8 @@ Be careful with these items. A move can change the behaviour:
   order of the text. Sort them only when no value runs code. The positional
   arguments keep their order.
 
-Each language has its own order:
-[Dart](order-dart.md), [Kotlin](order-kotlin.md) and [Rust](order-rust.md).
+Each language has its own order, in the rule `order-<language>`: Dart,
+Kotlin and Rust. A project has only the rules of its languages.
 
 ## Reason
 
