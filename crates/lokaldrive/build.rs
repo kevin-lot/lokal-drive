@@ -21,7 +21,9 @@ fn directives() -> Vec<String> {
     for name in ["HEAD", "index"] {
         args.extend(["--git-path", name]);
     }
-    for name in git(&args, &root).unwrap_or_default().lines() {
+    let git_paths = git(&args, &root);
+    let in_git = git_paths.is_some();
+    for name in git_paths.unwrap_or_default().lines() {
         let path = root.join(name);
         if path.exists() {
             lines.push(format!("cargo::rerun-if-changed={}", path.display()));
@@ -39,23 +41,39 @@ fn directives() -> Vec<String> {
             root.join(file).display()
         ));
     }
-    let described = Command::new("bash")
+    // Without git (an archive of the sources): 0.0.0, and no warning.
+    if !in_git {
+        return lines;
+    }
+    lines.extend(version_directives(&root));
+    return lines;
+}
+
+/// The version of `mise-tasks/local/version`. If the script fails, the build is 0.0.0, and a
+/// warning gives the reason: a bad `RELEASE_VERSION` is not silent.
+fn version_directives(root: &Path) -> Vec<String> {
+    let output = Command::new("bash")
         .arg(root.join("mise-tasks/local/version"))
-        .output()
-        .ok()
-        .filter(|output| return output.status.success())
-        .and_then(|output| return String::from_utf8(output.stdout).ok());
-    // Without git (an archive of the sources): 0.0.0.
-    match described {
-        None => {}
-        Some(version) => {
-            lines.push(format!(
+        .output();
+    match output {
+        Err(error) => {
+            return vec![format!(
+                "cargo::warning=The version is 0.0.0: bash: {error}"
+            )];
+        }
+        Ok(output) if output.status.success() => {
+            return vec![format!(
                 "cargo::rustc-env=LOKALDRIVE_BUILD={}",
-                version.trim()
-            ));
+                String::from_utf8_lossy(&output.stdout).trim()
+            )];
+        }
+        Ok(output) => {
+            return String::from_utf8_lossy(&output.stderr)
+                .lines()
+                .map(|line| return format!("cargo::warning=The version is 0.0.0: {line}"))
+                .collect();
         }
     }
-    return lines;
 }
 
 /// The output of `git args` in `root`, if git runs there.

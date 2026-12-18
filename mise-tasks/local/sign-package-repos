@@ -14,7 +14,9 @@ url=${REPO_URL:-https://kevin-lot.github.io/lokal-drive}
 release_version=${RELEASE_VERSION:-}
 ref=main
 if [[ -n "$release_version" ]]; then
-  ref="v$release_version"
+  # The version task stops on a RELEASE_VERSION that is not <major>.<minor>.<patch>.
+  build=$(mise-tasks/local/version)
+  ref="v${build%%-*}"
 fi
 echo "The website links the docs of $ref" >&2
 if [[ -z "${REPO_SIGNING_KEY:-}" && -z "${TEST_KEY:-}" ]]; then

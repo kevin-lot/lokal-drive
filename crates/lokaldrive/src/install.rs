@@ -851,6 +851,38 @@ mod tests {
         }
     }
 
+    /// `local:sign-package-repos` links the docs of `v<RELEASE_VERSION>`, and stops on a bad
+    /// version. Without a signing key, it stops before podman.
+    #[test]
+    fn the_site_links_the_tag_of_a_valid_release_version() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let stderr = |release: &str| {
+            let output = Command::new("bash")
+                .arg(root.join("mise-tasks/local/sign-package-repos"))
+                .env_remove("CI")
+                .env_remove("REPO_SIGNING_KEY")
+                .env_remove("TEST_KEY")
+                .env("RELEASE_VERSION", release)
+                .output()
+                .unwrap();
+            assert!(
+                !output.status.success(),
+                "no key: RELEASE_VERSION={release}"
+            );
+            return String::from_utf8(output.stderr).unwrap();
+        };
+        let valid = stderr("1.3.0");
+        assert!(valid.contains("links the docs of v1.3.0\n"), "{valid}");
+        for release in ["v1.3.0", "1.3.08"] {
+            let refused = stderr(release);
+            assert!(
+                refused.contains("is not <major>.<minor>.<patch>"),
+                "{refused}"
+            );
+            assert!(!refused.contains("links the docs"), "{refused}");
+        }
+    }
+
     #[test]
     fn the_unit_notifies_systemd_and_restarts_on_failure() {
         let unit = unit_file(Path::new("/home/u/.local/bin/lokaldrive"));
@@ -916,7 +948,17 @@ mod tests {
         assert!(untagged.starts_with("0.0.0-1.2.g"), "a tag: {untagged}");
         assert_eq!(version(true, "1.3.0").unwrap(), "1.3.0-1");
         assert_eq!(version(true, "1.10.0").unwrap(), "1.10.0-1");
-        for release in ["v1.3.0", "1.3.0-rc1", "1.3", "1.3.0.1", " 1.3.0"] {
+        assert_eq!(version(true, "0.0.0").unwrap(), "0.0.0-1");
+        for release in [
+            "v1.3.0",
+            "1.3.0-rc1",
+            "1.3",
+            "1.3.0.1",
+            " 1.3.0",
+            "01.3.0",
+            "1.03.0",
+            "1.3.08",
+        ] {
             assert_eq!(version(true, release), None, "RELEASE_VERSION={release}");
         }
 

@@ -55,4 +55,4 @@ The check fails when the program shows no version, or `0.0.0`.
 - Each task reads from top to bottom: what it needs, what it can do, then what it does.
 - A new task has the same layout. `shellcheck` and `shfmt` check it.
 - A change of the output of `lokaldrive --version` needs a change of `same_version` in
-  `mise-tasks/test-install`.
+  `mise-tasks/local/test-install`.
