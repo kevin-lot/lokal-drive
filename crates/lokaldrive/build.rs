@@ -3,6 +3,7 @@
 
 use std::env;
 use std::io::{self, Write as _};
+use std::iter;
 use std::path::Path;
 use std::process::Command;
 
@@ -55,7 +56,7 @@ fn directives() -> Vec<String> {
     }
     // Without git (an archive of the sources): 0.0.0. A release needs a checkout.
     if !in_git {
-        if env::var_os("RELEASE_VERSION").is_some() {
+        if env::var_os("RELEASE_VERSION").is_some_and(|value| return !value.is_empty()) {
             lines.push(format!(
                 "{NO_VERSION}: RELEASE_VERSION needs a git checkout"
             ));
@@ -116,7 +117,7 @@ fn version_directives(root: &Path) -> Vec<String> {
             let reasons = stderr
                 .lines()
                 .map(|line| return format!("{NO_VERSION}: {line}"));
-            return [failed].into_iter().chain(reasons).collect();
+            return iter::once(failed).chain(reasons).collect();
         }
     }
 }
