@@ -67,15 +67,19 @@ change of the output of `lokaldrive --version` needs a change of `same_version` 
 
 ## Version
 
-The version is the highest release tag `v<major>.<minor>.<patch>` in the history. Other tags,
-such as `vtest` or `v1.2`, do not count. No file contains the version. `mise run local:version`
-shows it, and only this task calculates it.
+Only `generated:hardening:create-tag` chooses the version of a release. `release.yml` gives it to
+`ci.yml` in the input `version`, and `ci.yml` gives it to the tasks in `RELEASE_VERSION`. No task
+looks for a git tag: two searches could give two versions. No file contains the version.
+`mise run local:version` shows the version of a build, and only this task writes it.
 
-- On the tag `v0.1.0`, a build has the version `0.1.0-1`.
-- Three commits after the tag, a build has the version `0.1.0-1.3.gabc1234`.
+- In the release `v0.1.0`, `RELEASE_VERSION=0.1.0`, and a build has the version `0.1.0-1`.
+- Without `RELEASE_VERSION`, in a pull request or on a computer, the version is `0.0.0`. The
+  release field has the number of commits and the commit: `0.0.0-1.42.gabc1234`. Thus a build of
+  a later commit installs over the last one.
 - A local build with uncommitted changes also gets the time of the build:
-  `0.1.0-1.3.gabc1234.dirty.202612021430`. Thus each new try installs over the last one.
+  `0.0.0-1.42.gabc1234.dirty.202612021430`. Thus each new try installs over the last one.
 - The CI does not accept uncommitted changes.
+- The website of the repositories links the docs of the tag `v<RELEASE_VERSION>`, else of `main`.
 - To see the version of an installed build, use `lokaldrive --version` or `rpm -q lokaldrive`,
   or look below the title of the window.
 
