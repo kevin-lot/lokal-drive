@@ -1,5 +1,5 @@
 //! The version of this build, for `lokaldrive` and `lokaldrive-gui`: `LOKALDRIVE_BUILD` if set.
-//! Else the last git tag, as `mise-tasks/local/version` describes it. Else `0.0.0`.
+//! Else the output of `mise-tasks/local/version`. Else `0.0.0`.
 
 use std::env;
 use std::io::{self, Write as _};
@@ -12,11 +12,13 @@ fn directives() -> Vec<String> {
     if env::var_os("LOKALDRIVE_BUILD").is_some() {
         return lines;
     }
+    // `mise-tasks/local/version` reads it.
+    lines.push("cargo::rerun-if-env-changed=RELEASE_VERSION".to_owned());
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    // Run again after a commit, a new tag or a staged change. Only paths that exist:
-    // Cargo runs again at each build for a missing path. Git gives them: a worktree has its own.
+    // Run again after a commit or a staged change. Only paths that exist: Cargo runs again at
+    // each build for a missing path. Git gives them: a worktree has its own.
     let mut args = vec!["rev-parse"];
-    for name in ["HEAD", "index", "packed-refs", "refs/tags"] {
+    for name in ["HEAD", "index"] {
         args.extend(["--git-path", name]);
     }
     for name in git(&args, &root).unwrap_or_default().lines() {

@@ -719,10 +719,10 @@ mod tests {
         );
     }
 
-    /// No file holds the version: it is the last git tag, which `mise run local:package` gives to
-    /// the spec's Version and to the deb integrations' dependency.
+    /// No file holds the version: `mise run local:package` gives it to the spec's Version and to
+    /// the deb integrations' dependency.
     #[test]
-    fn package_versions_come_from_the_git_tag() {
+    fn package_versions_come_from_the_build() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         assert_eq!(
             env!("CARGO_PKG_VERSION"),
@@ -862,9 +862,10 @@ mod tests {
         assert!(!unit.contains("Documentation"));
     }
 
-    /// `mise-tasks/local/version` in a throwaway repository: tag, commits after it, changes.
+    /// `mise-tasks/local/version` in a throwaway repository: `RELEASE_VERSION`, commits, changes.
+    /// A tag gives no version: only `generated:hardening:create-tag` chooses it.
     #[test]
-    fn the_version_follows_tags_commits_and_changes() {
+    fn the_version_comes_from_release_version() {
         let dir = tempfile::tempdir().unwrap();
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         fs::create_dir_all(dir.path().join("mise-tasks/local")).unwrap();
@@ -884,12 +885,15 @@ mod tests {
                 .status;
             assert!(status.success(), "git {args:?}");
         };
-        let version = |ci: bool| {
+        let version = |ci: bool, release: &str| {
             let mut command = Command::new("bash");
             command.arg(dir.path().join("mise-tasks/local/version"));
-            command.env_remove("CI");
+            command.env_remove("CI").env_remove("RELEASE_VERSION");
             if ci {
                 command.env("CI", "true");
+            }
+            if !release.is_empty() {
+                command.env("RELEASE_VERSION", release);
             }
             let output = command.output().unwrap();
             return output
@@ -903,35 +907,34 @@ mod tests {
         };
         git(&["init", "--quiet"]);
         commit("first");
-        assert!(version(false).unwrap().starts_with("0.0.0-1.1.g"));
+        assert!(version(false, "").unwrap().starts_with("0.0.0-1.1.g"));
+        commit("second");
+        assert!(version(true, "").unwrap().starts_with("0.0.0-1.2.g"));
 
         git(&["tag", "--annotate", "--message", "1.2.3", "v1.2.3"]);
-        assert_eq!(version(true).unwrap(), "1.2.3-1");
-        commit("second");
-        assert!(version(true).unwrap().starts_with("1.2.3-1.1.g"));
-
-        // Only the release form of generated:hardening:create-tag gives a version.
-        for tag in [
-            "vtest",
-            "v1.3.0-rc1",
-            "v1.3.08",
-            "v01.3.0",
-            "v1.3",
-            "v1.3.0.1",
-        ] {
-            git(&["tag", tag]);
-            let version = version(true).unwrap();
-            assert!(version.starts_with("1.2.3-1.1.g"), "{tag}: {version}");
+        let untagged = version(true, "").unwrap();
+        assert!(untagged.starts_with("0.0.0-1.2.g"), "a tag: {untagged}");
+        assert_eq!(version(true, "1.3.0").unwrap(), "1.3.0-1");
+        assert_eq!(version(true, "1.10.0").unwrap(), "1.10.0-1");
+        for release in ["v1.3.0", "1.3.0-rc1", "1.3", "1.3.0.1", " 1.3.0"] {
+            assert_eq!(version(true, release), None, "RELEASE_VERSION={release}");
         }
-        // A zero that is not a leading zero.
-        git(&["tag", "v1.10.0"]);
-        assert_eq!(version(true).unwrap(), "1.10.0-1");
 
         fs::write(dir.path().join("new.txt"), "change").unwrap();
-        let dirty = version(false).unwrap();
+        let dirty = version(false, "").unwrap();
         let (_, time) = dirty.split_once(".dirty.").unwrap();
         assert_eq!(time.len(), 12, "{dirty}: one number, YYYYMMDDhhmm");
         assert!(time.starts_with("20") && time.bytes().all(|byte| return byte.is_ascii_digit()));
-        assert_eq!(version(true), None, "the CI refuses uncommitted changes");
+        assert!(
+            version(false, "1.3.0")
+                .unwrap()
+                .starts_with("1.3.0-1.dirty.")
+        );
+        assert_eq!(
+            version(true, ""),
+            None,
+            "the CI refuses uncommitted changes"
+        );
+        assert_eq!(version(true, "1.3.0"), None, "a release too");
     }
 }

@@ -10,7 +10,7 @@ cd "$(dirname "$0")/../.."
 # shellcheck source=packaging/container/build-image.sh
 source packaging/container/build-image.sh
 
-# The version of this build, from the last git tag: <version>-<release>.
+# The version of this build, from RELEASE_VERSION in a release: <version>-<release>.
 build=$(mise-tasks/local/version)
 # CLEAN=1: empty the Cargo caches first.
 clean=${CLEAN:-}
