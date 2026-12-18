@@ -1,7 +1,7 @@
 # 0007. Each commit of `main` is a release
 
 - Date: 2026-12-13
-- Status: accepted; "The tasks" replaced by [0009](0009-copies-of-hardening.md)
+- Status: accepted
 
 ## Context
 

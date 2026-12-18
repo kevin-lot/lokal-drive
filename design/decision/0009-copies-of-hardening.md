@@ -42,8 +42,8 @@ project. DO NOT EDIT.":
 
 - The CI of the project runs the build, the tests and the audits: `local:check`,
   `generated:hardening:audit` and `local:audit`.
-- `local:check` no longer runs the tools of Hardening. The CI of Hardening checks the project with
-  them later.
+- `local:check` no longer runs the tools of Hardening. A control tower in the CI of Hardening is to
+  check the project with them. Until it is there, Hardening checks the project only on request.
 - `local:audit` keeps what Hardening does not have: `cargo audit`, and the same IDs in the two
   files of accepted advisories.
 
@@ -58,5 +58,5 @@ project. DO NOT EDIT.":
 
 - Do not change a copy. Change its source in Hardening, which writes the copies again.
 - A new version of a task of Hardening comes to the project only in a commit of the project.
-- A finding of the tools of Hardening (workflows, shell scripts, rules) comes from the CI of
-  Hardening, not from the CI of the project.
+- A finding of the tools of Hardening (workflows, shell scripts, rules) comes from Hardening, not
+  from the CI of the project. A pull request of the project can merge with such a finding.
