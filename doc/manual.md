@@ -70,7 +70,8 @@ target/release/lokaldrive install
 - `lokaldrive uninstall` stops the service and removes what `install` added, but not the two
   programs in `~/.local/bin`. It keeps the settings and the data.
 - A build from source has the version `0.0.0`, with the number of commits and the commit:
-  `0.0.0-1.42.gabc1234`. Only the packages of a release have the version of the release.
+  `0.0.0-1.42.gabc1234`. A build without git shows only `0.0.0`. Only the packages of a release
+  have the version of the release.
 - Without the window, sign in with `lokaldrive login`.
 
 ## Start

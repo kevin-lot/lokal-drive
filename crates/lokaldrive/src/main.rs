@@ -1,5 +1,8 @@
 //! `lokaldrive`: on-demand Google Drive sync for Linux.
 
+#[cfg(test)]
+#[path = "../build/version.rs"]
+mod build_version;
 mod cli;
 mod config;
 mod console;

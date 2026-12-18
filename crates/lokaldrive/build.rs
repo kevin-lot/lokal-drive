@@ -3,12 +3,11 @@
 
 use std::env;
 use std::io::{self, Write as _};
-use std::iter;
 use std::path::Path;
 use std::process::Command;
 
-/// The start of a warning: the build has no version, so it shows 0.0.0.
-const NO_VERSION: &str = "cargo::warning=The version is 0.0.0";
+#[path = "build/version.rs"]
+mod version;
 
 /// What Cargo reads: when to run again, and the version.
 fn directives() -> Vec<String> {
@@ -19,6 +18,15 @@ fn directives() -> Vec<String> {
     // `mise-tasks/local/version` reads it.
     lines.push("cargo::rerun-if-env-changed=RELEASE_VERSION".to_owned());
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let in_checkout = git(&["rev-parse", "--show-toplevel"], &root)
+        .is_some_and(|toplevel| return version::is_checkout(&root, &toplevel));
+    // Without a checkout of its own (an archive of the sources): 0.0.0.
+    if !in_checkout {
+        lines.extend(version::without_checkout(
+            env::var_os("RELEASE_VERSION").as_deref(),
+        ));
+        return lines;
+    }
     // Run again after a commit or a staged change. Only paths that exist: Cargo runs again at
     // each build for a missing path. Git gives them: a worktree has its own.
     let branch = git(&["rev-parse", "--symbolic-full-name", "HEAD"], &root).unwrap_or_default();
@@ -34,9 +42,7 @@ fn directives() -> Vec<String> {
     {
         args.extend(["--git-path", name]);
     }
-    let git_paths = git(&args, &root);
-    let in_git = git_paths.is_some();
-    for name in git_paths.unwrap_or_default().lines() {
+    for name in git(&args, &root).unwrap_or_default().lines() {
         let path = root.join(name);
         if path.exists() {
             lines.push(format!("cargo::rerun-if-changed={}", path.display()));
@@ -54,16 +60,10 @@ fn directives() -> Vec<String> {
             root.join(file).display()
         ));
     }
-    // Without git (an archive of the sources): 0.0.0. A release needs a checkout.
-    if !in_git {
-        if env::var_os("RELEASE_VERSION").is_some_and(|value| return !value.is_empty()) {
-            lines.push(format!(
-                "{NO_VERSION}: RELEASE_VERSION needs a git checkout"
-            ));
-        }
-        return lines;
-    }
-    lines.extend(version_directives(&root));
+    let output = Command::new("bash")
+        .arg(root.join("mise-tasks/local/version"))
+        .output();
+    lines.extend(version::version_directives(output));
     return lines;
 }
 
@@ -92,32 +92,4 @@ fn main() -> io::Result<()> {
         }
     }
     return Ok(());
-}
-
-/// The version of `mise-tasks/local/version`. If the script fails, the build is 0.0.0, and a
-/// warning gives the reason: a bad `RELEASE_VERSION` is not silent.
-fn version_directives(root: &Path) -> Vec<String> {
-    let output = Command::new("bash")
-        .arg(root.join("mise-tasks/local/version"))
-        .output();
-    match output {
-        Err(error) => return vec![format!("{NO_VERSION}: bash: {error}")],
-        Ok(output) if output.status.success() => {
-            return vec![format!(
-                "cargo::rustc-env=LOKALDRIVE_BUILD={}",
-                String::from_utf8_lossy(&output.stdout).trim()
-            )];
-        }
-        Ok(output) => {
-            let failed = format!(
-                "{NO_VERSION}: mise-tasks/local/version failed ({})",
-                output.status
-            );
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let reasons = stderr
-                .lines()
-                .map(|line| return format!("{NO_VERSION}: {line}"));
-            return iter::once(failed).chain(reasons).collect();
-        }
-    }
 }
