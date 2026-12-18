@@ -26,7 +26,11 @@ fn directives() -> Vec<String> {
         .lines()
         .filter(|name| return name.starts_with("refs/"));
     let mut args = vec!["rev-parse"];
-    for name in ["HEAD", "index", "packed-refs"].into_iter().chain(refs) {
+    // The reflog of HEAD changes at each move, also when the ref of the branch was packed.
+    for name in ["HEAD", "index", "logs/HEAD", "packed-refs"]
+        .into_iter()
+        .chain(refs)
+    {
         args.extend(["--git-path", name]);
     }
     let git_paths = git(&args, &root);
@@ -62,6 +66,33 @@ fn directives() -> Vec<String> {
     return lines;
 }
 
+/// The output of `git args` in `root`, if git runs there.
+fn git(args: &[&str], root: &Path) -> Option<String> {
+    let output = match Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .ok()
+        .filter(|output| return output.status.success())
+    {
+        None => return None,
+        Some(output) => output,
+    };
+    return String::from_utf8(output.stdout).ok();
+}
+
+fn main() -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    for line in directives() {
+        match writeln!(out, "{line}") {
+            Err(error) => return Err(error),
+            Ok(()) => {}
+        }
+    }
+    return Ok(());
+}
+
 /// The version of `mise-tasks/local/version`. If the script fails, the build is 0.0.0, and a
 /// warning gives the reason: a bad `RELEASE_VERSION` is not silent.
 fn version_directives(root: &Path) -> Vec<String> {
@@ -88,31 +119,4 @@ fn version_directives(root: &Path) -> Vec<String> {
             return [failed].into_iter().chain(reasons).collect();
         }
     }
-}
-
-/// The output of `git args` in `root`, if git runs there.
-fn git(args: &[&str], root: &Path) -> Option<String> {
-    let output = match Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .output()
-        .ok()
-        .filter(|output| return output.status.success())
-    {
-        None => return None,
-        Some(output) => output,
-    };
-    return String::from_utf8(output.stdout).ok();
-}
-
-fn main() -> io::Result<()> {
-    let mut out = io::stdout().lock();
-    for line in directives() {
-        match writeln!(out, "{line}") {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
-    }
-    return Ok(());
 }

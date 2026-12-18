@@ -80,9 +80,9 @@ tools:
     - "mise install"
     - "mise latest:*"
     - "mise lock --platform linux-x64"
+    - "mise run generated:hardening:audit"
     - "mise run local:audit"
     - "mise run local:check"
-    - "mise run generated:hardening:audit"
   edit:
   # The time limit of a command, in seconds. The default is 60: too short for the check.
   timeout: 1800

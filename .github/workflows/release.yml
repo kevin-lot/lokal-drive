@@ -70,7 +70,7 @@ jobs:
       version: ${{ needs.create-tag.outputs.version }}
 
   create-release:
-    needs: [create-tag, ci]
+    needs: [ci, create-tag]
     permissions:
       contents: write
     runs-on: ubuntu-latest
