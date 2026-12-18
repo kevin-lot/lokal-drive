@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
-#MISE description="Coding rules, format, lint and test everything, the extension too; the CI runs the same"
+#MISE description="Format, lint and test everything, the extension too; the CI runs the same"
 set -o errexit -o nounset -o pipefail
 
-# The workflows and the shell scripts too, with those that run in the build containers.
-mise run hardening:check-code
 cargo fmt --all --check
 cargo clippy --all-targets --locked -- --deny warnings
 cargo test --locked --workspace

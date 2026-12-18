@@ -17,11 +17,11 @@ from tracked files.
 - Write the mise tasks (`mise-tasks/`) in bash, like the other tasks. Not in Python.
 - Only `mise-tasks/local/version` calculates the version. The packages use it, and
   `crates/lokaldrive/build.rs` uses it for builds from source (`lokaldrive-gui` too).
-- After a change, run `mise run hardening:fix-code`, then `mise run local:check`.
+- After a change, run `mise run local:check`.
 - When you change the FUSE layer or the mount, make sure that `mise run local:test-fuse` passes.
 - Run `mise run local:test-install` only in a container or in the CI.
-- `mise run hardening:audit` (OSV) and `mise run local:audit` (RustSec) are the `audit` job of the
-  CI, apart from `check`. They fail on:
+- `mise run generated:hardening:audit` (OSV) and `mise run local:audit` (RustSec) are the `audit`
+  job of the CI, apart from `check`. They fail on:
   - a new advisory, also for an unmaintained crate;
   - an accepted advisory after its `effectiveUntil` date, or that no longer applies;
   - different IDs in `.cargo/audit.toml` and `osv-scanner.toml`.

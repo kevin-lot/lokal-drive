@@ -96,7 +96,7 @@ machine, the network.
 
 #### zizmor 1.33.1
 
-`hardening:check-code` runs it, with its version. `zizmor --offline .github/workflows/` gives 71
+The check of Hardening runs it, with its version. `zizmor --offline .github/workflows/` gives 71
 findings, 60 of them suppressed by its defaults. The 11 others:
 
 | zizmor | Where | Reading |

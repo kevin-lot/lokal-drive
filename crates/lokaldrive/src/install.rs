@@ -910,7 +910,7 @@ mod tests {
         commit("second");
         assert!(version(true).unwrap().starts_with("1.2.3-1.1.g"));
 
-        // Only the release form of hardening:create-tag gives a version.
+        // Only the release form of generated:hardening:create-tag gives a version.
         for tag in [
             "vtest",
             "v1.3.0-rc1",

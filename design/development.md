@@ -5,15 +5,15 @@ How to check, build and release Lokal Drive.
 ## Tools
 
 [mise](https://mise.jdx.dev) installs the tools of `mise.toml` and runs the tasks: `local:` is for
-those of `mise-tasks/local/`, and `hardening:` for those of
+those of `mise-tasks/local/`. `generated:hardening:` holds the copies of the tasks of
 [Hardening](https://github.com/kevin-lot/hardening), which bring their own tools. The CI runs the
 same tasks.
 
 ```bash
 mise install                  # Rust and cargo-audit
-mise run hardening:audit      # the OSV advisories of the crates in Cargo.lock
+mise run generated:hardening:audit # the OSV advisories of the crates in Cargo.lock
 mise run local:audit          # their RustSec advisories
-mise run local:check          # workflows, shell, format, coding rules, clippy, tests
+mise run local:check          # format, clippy, tests
 mise run local:install        # install the last packages, and restart the service if it runs (sudo)
 mise run local:package rpm    # or deb: the packages, built in a container (dist)
 mise run local:test-fuse      # real FUSE mounts and the full daemon (needs fuse3, dbus)
@@ -35,7 +35,7 @@ The tasks are bash scripts. A long task has this layout, and a new task has the 
 4. `main "$@"`.
 
 The name of a variable that holds a path ends in `_path`. `shellcheck` and `shfmt` check the
-scripts in `mise run local:check`.
+scripts in the check of Hardening.
 
 ## Packages
 

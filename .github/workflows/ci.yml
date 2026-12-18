@@ -61,7 +61,7 @@ jobs:
           # Only the tool of this task, which comes from Hardening.
           MISE_ENABLE_TOOLS: osv-scanner
         name: Audit
-        run: mise run hardening:audit
+        run: mise run generated:hardening:audit
       - env:
           MISE_TASK_RUN_AUTO_INSTALL: false
         name: RustSec audit
