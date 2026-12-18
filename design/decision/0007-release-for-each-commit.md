@@ -18,14 +18,14 @@ starts it: choose the version, push the tag, wait for the end.
 
 `.github/workflows/release.yml` runs on a push to `main`. Its jobs run in this sequence:
 
-1. `create-tag` runs `mise run hardening:create-tag`. The version comes from the Conventional
-   Commits since the last release tag: `feat` gives a minor version, a breaking change (`!`) a major
-   version, all the others a patch. It replaces `mise run check-tag`: the new tag is always higher
-   than the last one, on a later commit of `main`.
+1. `create-tag` runs `mise run generated:hardening:create-tag`. The version comes from the
+   Conventional Commits since the last release tag: `feat` gives a minor version, a breaking change
+   (`!`) a major version, all the others a patch. It replaces `mise run check-tag`: the new tag is
+   always higher than the last one, on a later commit of `main`.
 2. `ci` runs the full CI on this commit, with the input `release`. The packages use no cache, and
    the real key signs the repositories.
-3. `create-release` runs `mise run hardening:create-release`. The release has all the artifacts
-   `dist-*` of the run, and GitHub writes its notes.
+3. `create-release` runs `mise run generated:hardening:create-release`. The release has all the
+   artifacts `dist-*` of the run, and GitHub writes its notes.
 4. `publish-package-repos` publishes the repositories of this run on GitHub Pages, unless a newer
    release exists: a run that starts again must not bring old packages back.
 
@@ -48,9 +48,9 @@ replaces `_package.yml`, which only the CI called. `mise run local:package` writ
 ### The tasks
 
 - The tasks of the project are in `mise-tasks/local/`, with the names `local:<task>`.
-- `hardening:audit` looks for the OSV advisories. `local:audit` keeps what Hardening does not have:
-  `cargo audit`, and the same IDs in the two files of accepted advisories.
-- Hardening brings `actionlint`, `osv-scanner`, `shellcheck`, `shfmt` and `zizmor`.
+- The tasks in `mise-tasks/generated/` are copies that Hardening writes: change them in Hardening.
+- `generated:hardening:audit` looks for the OSV advisories. `local:audit` keeps what Hardening does
+  not have: `cargo audit`, and the same IDs in the two files of accepted advisories.
 
 ## Other options
 

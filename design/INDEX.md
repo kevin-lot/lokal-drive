@@ -9,7 +9,6 @@
 - [decision/0006-release-secrets-inherit.md](decision/0006-release-secrets-inherit.md)
 - [decision/0007-release-for-each-commit.md](decision/0007-release-for-each-commit.md)
 - [decision/0008-restart-after-an-upgrade.md](decision/0008-restart-after-an-upgrade.md)
-- [decision/0009-copies-of-hardening.md](decision/0009-copies-of-hardening.md)
 - [development.md](development.md)
 - [roadmap.md](roadmap.md)
 - [security-audit.md](security-audit.md)
