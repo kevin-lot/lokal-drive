@@ -38,11 +38,12 @@ is_published() {
 
 # The argument is the output tag of generated:hardening:create-tag: only that task chooses the tag.
 main() {
-  local file latest=false tag="${1:-}"
+  local file latest=false tag="${1:-}" tag_commit
   local -a files=()
   require_ci
   cd "${PROJECT_PATH}"
-  if ! grep --extended-regexp --quiet "${RELEASE_FORM}" <<<"${tag}"; then
+  # The whole argument must match: grep accepts a value with more than one line.
+  if [[ ! "${tag}" =~ ${RELEASE_FORM} ]]; then
     fail "'${tag}' is not a release tag. Give the output tag of generated:hardening:create-tag."
   fi
   for file in dist/*; do
@@ -52,6 +53,11 @@ main() {
   done
   if ((${#files[@]} == 0)); then
     fail "No file in dist/. The packages of the release go there."
+  fi
+  # The release gets the files of this build, so its tag must name this commit.
+  tag_commit="$(gh api "repos/{owner}/{repo}/commits/${tag}" --jq=.sha)" || fail "gh cannot read the commit of ${tag}."
+  if [[ "${tag_commit}" != "$(git rev-parse HEAD)" ]]; then
+    fail "${tag} does not name this commit. Give the output tag of generated:hardening:create-tag."
   fi
   # A build that runs again does not change a public release.
   if is_published "${tag}"; then
