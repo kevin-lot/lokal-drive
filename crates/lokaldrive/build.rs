@@ -1,13 +1,13 @@
 //! The version of this build, for `lokaldrive` and `lokaldrive-gui`: `LOKALDRIVE_BUILD` if set.
 //! Else the output of `mise-tasks/local/version`. Else `0.0.0`.
 
+#[path = "build/version.rs"]
+mod version;
+
 use std::env;
 use std::io::{self, Write as _};
 use std::path::Path;
 use std::process::Command;
-
-#[path = "build/version.rs"]
-mod version;
 
 /// What Cargo reads: when to run again, and the version.
 fn directives() -> Vec<String> {

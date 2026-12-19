@@ -65,15 +65,6 @@ mod tests {
 
     use super::*;
 
-    /// The output of a script that ends with `status`, a raw wait status.
-    fn output(status: i32, stdout: &str, stderr: &str) -> Output {
-        return Output {
-            status: ExitStatus::from_raw(status),
-            stderr: stderr.as_bytes().to_vec(),
-            stdout: stdout.as_bytes().to_vec(),
-        };
-    }
-
     #[test]
     fn a_failed_script_gives_its_reason_in_warnings() {
         let lines = version_directives(Ok(output(256, "", "bad version\nsecond line\n")));
@@ -116,5 +107,14 @@ mod tests {
             "an archive in another repository"
         );
         assert!(!is_checkout(dir.path(), "/a/missing/folder"));
+    }
+
+    /// The output of a script that ends with `status`, a raw wait status.
+    fn output(status: i32, stdout: &str, stderr: &str) -> Output {
+        return Output {
+            status: ExitStatus::from_raw(status),
+            stderr: stderr.as_bytes().to_vec(),
+            stdout: stdout.as_bytes().to_vec(),
+        };
     }
 }
