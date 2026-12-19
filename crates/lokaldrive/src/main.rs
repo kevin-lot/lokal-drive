@@ -1,5 +1,8 @@
 //! `lokaldrive`: on-demand Google Drive sync for Linux.
 
+#[cfg(test)]
+#[path = "../build/version.rs"]
+mod build_version;
 mod cli;
 mod config;
 mod console;
@@ -40,8 +43,8 @@ use crate::settings::SettingsError;
 /// Where `login` reads the OAuth client secret when it cannot ask for it.
 const CLIENT_SECRET_VARIABLE: &str = "LOKALDRIVE_CLIENT_SECRET";
 
-/// The version from the last git tag: `0.1.0-1` on it, `0.1.0-1.3.gabc1234` three commits
-/// later (`LOKALDRIVE_BUILD`, from `mise run local:package` or `build.rs`); `0.0.0` without git.
+/// `0.1.0-1` in the release 0.1.0, `0.0.0-1.42.gabc1234` out of a release (`LOKALDRIVE_BUILD`,
+/// from `mise run local:package` or `build.rs`); `0.0.0` without git.
 const VERSION: &str = match option_env!("LOKALDRIVE_BUILD") {
     None => env!("CARGO_PKG_VERSION"),
     Some(build) => build,

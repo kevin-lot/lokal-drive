@@ -52,7 +52,7 @@ jobs:
           MISE_TASK_RUN_AUTO_INSTALL: false
         id: tag
         name: Create the tag
-        run: mise run hardening:create-tag
+        run: mise run generated:hardening:create-tag
     timeout-minutes: 5
 
   # The same checks and packages as in the pull request, on the tagged commit.
@@ -64,18 +64,19 @@ jobs:
     secrets: inherit
     # actionlint does not know the form `$/` yet, and this call is always in this repository.
     uses: ./.github/workflows/ci.yml # zizmor: ignore[secrets-inherit,self-repository]
+    # Only create-tag chooses the version: the packages and the website get it from here.
     with:
       release: true
+      version: ${{ needs.create-tag.outputs.version }}
 
   create-release:
-    needs: ci
+    needs: [ci, create-tag]
     permissions:
       contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
@@ -89,8 +90,9 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           MISE_TASK_RUN_AUTO_INSTALL: false
+          TAG: ${{ needs.create-tag.outputs.tag }}
         name: Create the release
-        run: mise run hardening:create-release
+        run: mise run generated:hardening:create-release "${TAG}"
     timeout-minutes: 10
 
   # Publishes the repositories that the CI signed with the real key. This job cannot read the key.

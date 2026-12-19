@@ -5,19 +5,19 @@ How to check, build and release Lokal Drive.
 ## Tools
 
 [mise](https://mise.jdx.dev) installs the tools of `mise.toml` and runs the tasks: `local:` is for
-those of `mise-tasks/local/`, and `hardening:` for those of
+those of `mise-tasks/local/`. `generated:hardening:` holds the copies of the tasks of
 [Hardening](https://github.com/kevin-lot/hardening), which bring their own tools. The CI runs the
 same tasks.
 
 ```bash
-mise install                  # Rust and cargo-audit
-mise run hardening:audit      # the OSV advisories of the crates in Cargo.lock
-mise run local:audit          # their RustSec advisories
-mise run local:check          # workflows, shell, format, coding rules, clippy, tests
-mise run local:install        # install the last packages, and restart the service if it runs (sudo)
-mise run local:package rpm    # or deb: the packages, built in a container (dist)
-mise run local:test-fuse      # real FUSE mounts and the full daemon (needs fuse3, dbus)
-mise run local:test-install   # in a container: install the packages as root and examine them
+mise install                       # Rust and cargo-audit
+mise run generated:hardening:audit # the OSV advisories of the crates in Cargo.lock
+mise run local:audit               # their RustSec advisories
+mise run local:check               # format, clippy, tests
+mise run local:install             # install the last packages, and restart the service if it runs (sudo)
+mise run local:package rpm         # or deb: the packages, built in a container (dist)
+mise run local:test-fuse           # real FUSE mounts and the full daemon (needs fuse3, dbus)
+mise run local:test-install        # in a container: install the packages as root and examine them
 ```
 
 Before each commit, `mise run local:check` must pass. When you change the FUSE layer or the mount,
@@ -35,7 +35,7 @@ The tasks are bash scripts. A long task has this layout, and a new task has the 
 4. `main "$@"`.
 
 The name of a variable that holds a path ends in `_path`. `shellcheck` and `shfmt` check the
-scripts in `mise run local:check`.
+scripts in the check of Hardening.
 
 ## Packages
 
@@ -67,15 +67,19 @@ change of the output of `lokaldrive --version` needs a change of `same_version` 
 
 ## Version
 
-The version is the highest release tag `v<major>.<minor>.<patch>` in the history. Other tags,
-such as `vtest` or `v1.2`, do not count. No file contains the version. `mise run local:version`
-shows it, and only this task calculates it.
+Only `generated:hardening:create-tag` chooses the version of a release. `release.yml` gives it to
+`ci.yml` in the input `version`, and `ci.yml` gives it to the tasks in `RELEASE_VERSION`. No task
+looks for a git tag: two searches could give two versions. No file contains the version.
+`mise run local:version` shows the version of a build, and only this task writes it.
 
-- On the tag `v0.1.0`, a build has the version `0.1.0-1`.
-- Three commits after the tag, a build has the version `0.1.0-1.3.gabc1234`.
+- In the release `v0.1.0`, `RELEASE_VERSION=0.1.0`, and a build has the version `0.1.0-1`.
+- Without `RELEASE_VERSION`, in a pull request or on a computer, the version is `0.0.0`. The
+  release field has the number of commits and the commit: `0.0.0-1.42.gabc1234`. Thus a build of
+  a later commit installs over the last one.
 - A local build with uncommitted changes also gets the time of the build:
-  `0.1.0-1.3.gabc1234.dirty.202612021430`. Thus each new try installs over the last one.
+  `0.0.0-1.42.gabc1234.dirty.202612021430`. Thus each new try installs over the last one.
 - The CI does not accept uncommitted changes.
+- The website of the repositories links the docs of the tag `v<RELEASE_VERSION>`, else of `main`.
 - To see the version of an installed build, use `lokaldrive --version` or `rpm -q lokaldrive`,
   or look below the title of the window.
 

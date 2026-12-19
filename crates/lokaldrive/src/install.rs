@@ -719,10 +719,10 @@ mod tests {
         );
     }
 
-    /// No file holds the version: it is the last git tag, which `mise run local:package` gives to
-    /// the spec's Version and to the deb integrations' dependency.
+    /// No file holds the version: `mise run local:package` gives it to the spec's Version and to
+    /// the deb integrations' dependency.
     #[test]
-    fn package_versions_come_from_the_git_tag() {
+    fn package_versions_come_from_the_build() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         assert_eq!(
             env!("CARGO_PKG_VERSION"),
@@ -819,6 +819,34 @@ mod tests {
         }
     }
 
+    /// A throwaway git repository with these files of the project, in one commit.
+    fn task_repo(files: &[&str]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for file in files {
+            let path = dir.path().join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::copy(root.join(file), path).unwrap();
+        }
+        test_git(dir.path(), &["init", "--quiet"]);
+        test_git(dir.path(), &["add", "--all"]);
+        test_git(dir.path(), &["commit", "--message", "first", "--quiet"]);
+        return dir;
+    }
+
+    /// Runs `git args` in `dir`, as a test user that does not sign.
+    fn test_git(dir: &Path, args: &[&str]) {
+        let status = without_git_variables(&mut Command::new("git"))
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+            .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap()
+            .status;
+        assert!(status.success(), "git {args:?}");
+    }
+
     #[test]
     fn the_mime_package_covers_every_link_extension() {
         let xml = mime_package();
@@ -851,6 +879,42 @@ mod tests {
         }
     }
 
+    /// `local:sign-package-repos` links the docs of `v<RELEASE_VERSION>`, and stops on a bad
+    /// version. Without a signing key, it stops before podman.
+    #[test]
+    fn the_site_links_the_tag_of_a_valid_release_version() {
+        let dir = task_repo(&[
+            "mise-tasks/local/sign-package-repos",
+            "mise-tasks/local/version",
+            "packaging/container/build-image.sh",
+        ]);
+        let stderr = |release: &str| {
+            let output = without_git_variables(&mut Command::new("bash"))
+                .arg(dir.path().join("mise-tasks/local/sign-package-repos"))
+                .env_remove("CI")
+                .env_remove("REPO_SIGNING_KEY")
+                .env_remove("TEST_KEY")
+                .env("RELEASE_VERSION", release)
+                .output()
+                .unwrap();
+            assert!(
+                !output.status.success(),
+                "no key: RELEASE_VERSION={release}"
+            );
+            return String::from_utf8(output.stderr).unwrap();
+        };
+        let valid = stderr("1.3.0");
+        assert!(valid.contains("links the docs of v1.3.0\n"), "{valid}");
+        for release in ["v1.3.0", "1.3.08"] {
+            let refused = stderr(release);
+            assert!(
+                refused.contains("is not <major>.<minor>.<patch>"),
+                "{refused}"
+            );
+            assert!(!refused.contains("links the docs"), "{refused}");
+        }
+    }
+
     #[test]
     fn the_unit_notifies_systemd_and_restarts_on_failure() {
         let unit = unit_file(Path::new("/home/u/.local/bin/lokaldrive"));
@@ -862,9 +926,10 @@ mod tests {
         assert!(!unit.contains("Documentation"));
     }
 
-    /// `mise-tasks/local/version` in a throwaway repository: tag, commits after it, changes.
+    /// `mise-tasks/local/version` in a throwaway repository: `RELEASE_VERSION`, commits, changes.
+    /// A tag gives no version: only `generated:hardening:create-tag` chooses it.
     #[test]
-    fn the_version_follows_tags_commits_and_changes() {
+    fn the_version_comes_from_release_version() {
         let dir = tempfile::tempdir().unwrap();
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         fs::create_dir_all(dir.path().join("mise-tasks/local")).unwrap();
@@ -873,23 +938,19 @@ mod tests {
             dir.path().join("mise-tasks/local/version"),
         )
         .unwrap();
-        let git = |args: &[&str]| {
-            let status = Command::new("git")
-                .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
-                .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
-                .args(args)
-                .current_dir(dir.path())
-                .output()
-                .unwrap()
-                .status;
-            assert!(status.success(), "git {args:?}");
-        };
-        let version = |ci: bool| {
+        let git = |args: &[&str]| test_git(dir.path(), args);
+        let version = |ci: bool, release: &str| {
             let mut command = Command::new("bash");
+            without_git_variables(&mut command);
             command.arg(dir.path().join("mise-tasks/local/version"));
-            command.env_remove("CI");
+            command.env_remove("CI").env_remove("RELEASE_VERSION");
+            // Git does not look for a repository above the throwaway folder.
+            command.env("GIT_CEILING_DIRECTORIES", dir.path().parent().unwrap());
             if ci {
                 command.env("CI", "true");
+            }
+            if !release.is_empty() {
+                command.env("RELEASE_VERSION", release);
             }
             let output = command.output().unwrap();
             return output
@@ -901,37 +962,63 @@ mod tests {
             git(&["add", "--all"]);
             git(&["commit", "--allow-empty", "--message", message, "--quiet"]);
         };
+        assert_eq!(version(false, ""), None, "no git");
+        assert_eq!(version(false, "1.3.0"), None, "no git, a release");
         git(&["init", "--quiet"]);
+        assert_eq!(version(false, ""), None, "no commit");
         commit("first");
-        assert!(version(false).unwrap().starts_with("0.0.0-1.1.g"));
+        assert!(version(false, "").unwrap().starts_with("0.0.0-1.1.g"));
+        commit("second");
+        assert!(version(true, "").unwrap().starts_with("0.0.0-1.2.g"));
 
         git(&["tag", "--annotate", "--message", "1.2.3", "v1.2.3"]);
-        assert_eq!(version(true).unwrap(), "1.2.3-1");
-        commit("second");
-        assert!(version(true).unwrap().starts_with("1.2.3-1.1.g"));
-
-        // Only the release form of hardening:create-tag gives a version.
-        for tag in [
-            "vtest",
-            "v1.3.0-rc1",
-            "v1.3.08",
-            "v01.3.0",
-            "v1.3",
-            "v1.3.0.1",
+        let untagged = version(true, "").unwrap();
+        assert!(untagged.starts_with("0.0.0-1.2.g"), "a tag: {untagged}");
+        assert_eq!(version(true, "1.3.0").unwrap(), "1.3.0-1");
+        assert_eq!(version(true, "1.10.0").unwrap(), "1.10.0-1");
+        assert_eq!(version(true, "0.0.0").unwrap(), "0.0.0-1");
+        for release in [
+            "v1.3.0",
+            "1.3.0-rc1",
+            "1.3",
+            "1.3.0.1",
+            " 1.3.0",
+            "01.3.0",
+            "1.03.0",
+            "1.3.08",
         ] {
-            git(&["tag", tag]);
-            let version = version(true).unwrap();
-            assert!(version.starts_with("1.2.3-1.1.g"), "{tag}: {version}");
+            assert_eq!(version(true, release), None, "RELEASE_VERSION={release}");
         }
-        // A zero that is not a leading zero.
-        git(&["tag", "v1.10.0"]);
-        assert_eq!(version(true).unwrap(), "1.10.0-1");
 
         fs::write(dir.path().join("new.txt"), "change").unwrap();
-        let dirty = version(false).unwrap();
+        let dirty = version(false, "").unwrap();
         let (_, time) = dirty.split_once(".dirty.").unwrap();
         assert_eq!(time.len(), 12, "{dirty}: one number, YYYYMMDDhhmm");
         assert!(time.starts_with("20") && time.bytes().all(|byte| return byte.is_ascii_digit()));
-        assert_eq!(version(true), None, "the CI refuses uncommitted changes");
+        assert!(
+            version(false, "1.3.0")
+                .unwrap()
+                .starts_with("1.3.0-1.dirty.")
+        );
+        assert_eq!(
+            version(true, ""),
+            None,
+            "the CI refuses uncommitted changes"
+        );
+        assert_eq!(version(true, "1.3.0"), None, "a release too");
+    }
+
+    /// Removes the variables that point git to another repository, as in a git hook: the tests
+    /// must not change the repository of the project.
+    fn without_git_variables(command: &mut Command) -> &mut Command {
+        for name in [
+            "GIT_COMMON_DIR",
+            "GIT_DIR",
+            "GIT_INDEX_FILE",
+            "GIT_WORK_TREE",
+        ] {
+            command.env_remove(name);
+        }
+        return command;
     }
 }

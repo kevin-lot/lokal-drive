@@ -26,8 +26,7 @@ scripts: `package`, `release` and `test-install`.
 - Read each environment variable one time, at the top of the script, into a constant.
 - The functions read only their arguments and these constants.
 - The name of a variable that holds a path ends in `_path`.
-- `shfmt` checks the format with the options of `.editorconfig`. `mise run check` runs it after
-  `shellcheck`.
+- `shfmt` checks the format with the options of `.editorconfig`, after `shellcheck`.
 
 ### The version check of `test-install`
 
@@ -54,6 +53,6 @@ The check fails when the program shows no version, or `0.0.0`.
 ## Consequences
 
 - Each task reads from top to bottom: what it needs, what it can do, then what it does.
-- A new task has the same layout. `shellcheck` and `shfmt` check it in `mise run check`.
+- A new task has the same layout. `shellcheck` and `shfmt` check it.
 - A change of the output of `lokaldrive --version` needs a change of `same_version` in
-  `mise-tasks/test-install`.
+  `mise-tasks/local/test-install`.

@@ -13,7 +13,7 @@ xattr = "1"
 workspace = true
 
 [package]
-# The version of this build, from the last git tag: the same as `lokaldrive`'s.
+# The version of this build: the same as `lokaldrive`'s.
 build = "../lokaldrive/build.rs"
 description = "Window of Lokal Drive: choose what stays on this device"
 edition.workspace = true

@@ -29,6 +29,11 @@ on:
         default: false
         required: false
         type: boolean
+      # The version of the release, from create-tag. A pull request has none.
+      version:
+        default: ""
+        required: false
+        type: string
     # No `secrets` key: the Release workflow sends its secrets with `inherit` (decision 0006).
     # Only sign-package-repos reads REPO_SIGNING_KEY, from the `signing` environment.
 
@@ -61,7 +66,7 @@ jobs:
           # Only the tool of this task, which comes from Hardening.
           MISE_ENABLE_TOOLS: osv-scanner
         name: Audit
-        run: mise run hardening:audit
+        run: mise run generated:hardening:audit
       - env:
           MISE_TASK_RUN_AUTO_INSTALL: false
         name: RustSec audit
@@ -123,7 +128,14 @@ jobs:
     name: package (${{ matrix.name }})
     runs-on: ubuntu-latest
     steps:
-      # The whole history, tags included: the version is the highest release tag.
+      # A release without the version of create-tag would publish files of version 0.0.0.
+      - if: github.event_name != 'pull_request' && inputs.version == ''
+        name: Stop a release without its version
+        run: |
+          echo "::error::No version: see the outputs of the job create-tag in release.yml."
+          exit 1
+      # The whole history: the release field of a pull request counts the commits, so that a
+      # later build installs over an earlier one.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -147,6 +159,7 @@ jobs:
           MISE_TASK_RUN_AUTO_INSTALL: false
           # If empty, the cache is in a volume of this runner only.
           PACKAGE_CACHE: ${{ !inputs.release && '.package-cache' || '' }}
+          RELEASE_VERSION: ${{ inputs.version }}
         name: Package
         run: mise run local:package ${{ matrix.format }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -205,10 +218,8 @@ jobs:
     needs: [package]
     runs-on: ubuntu-latest
     steps:
-      # The tags too: the website links the docs of the release tag of this commit.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -223,6 +234,8 @@ jobs:
           install: false
       - env:
           MISE_TASK_RUN_AUTO_INSTALL: false
+          # The website links the docs of the release tag, v<version>.
+          RELEASE_VERSION: ${{ inputs.version }}
           REPO_SIGNING_KEY: ${{ inputs.release && secrets.REPO_SIGNING_KEY || '' }}
           TEST_KEY: ${{ !inputs.release && '1' || '' }}
         name: Repositories

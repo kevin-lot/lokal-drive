@@ -18,14 +18,14 @@ starts it: choose the version, push the tag, wait for the end.
 
 `.github/workflows/release.yml` runs on a push to `main`. Its jobs run in this sequence:
 
-1. `create-tag` runs `mise run hardening:create-tag`. The version comes from the Conventional
-   Commits since the last release tag: `feat` gives a minor version, a breaking change (`!`) a major
-   version, all the others a patch. It replaces `mise run check-tag`: the new tag is always higher
-   than the last one, on a later commit of `main`.
-2. `ci` runs the full CI on this commit, with the input `release`. The packages use no cache, and
-   the real key signs the repositories.
-3. `create-release` runs `mise run hardening:create-release`. The release has all the artifacts
-   `dist-*` of the run, and GitHub writes its notes.
+1. `create-tag` runs `mise run generated:hardening:create-tag`. The version comes from the
+   Conventional Commits since the last release tag: `feat` gives a minor version, a breaking change
+   (`!`) a major version, all the others a patch. It replaces `mise run check-tag`: the new tag is
+   always higher than the last one, on a later commit of `main`.
+2. `ci` runs the full CI on this commit, with the inputs `release` and `version`. The version comes
+   from `create-tag`. The packages use no cache, and the real key signs the repositories.
+3. `create-release` runs `mise run generated:hardening:create-release "<tag>"`, with the tag of
+   `create-tag`. The release has all the artifacts `dist-*` of the run, and GitHub writes its notes.
 4. `publish-package-repos` publishes the repositories of this run on GitHub Pages, unless a newer
    release exists: a run that starts again must not bring old packages back.
 
@@ -43,14 +43,21 @@ replaces `_package.yml`, which only the CI called. `mise run local:package` writ
   with a temporary key for a pull request. Thus `test-install` tests the repositories that the
   release publishes. Decision [0006](0006-release-secrets-inherit.md) gives the way of the key.
 - A pull request makes the same packages, the same repositories and the same install test.
-- The version comes only from the tag, and no file holds it.
+- No file holds the version.
+
+### The version
+
+Only `create-tag` chooses the version. `ci.yml` gives it to `local:package` and to
+`local:sign-package-repos` in `RELEASE_VERSION`. No other task looks for a git tag: two searches
+could give two versions. Without `RELEASE_VERSION`, in a pull request or on a computer, the version
+is `0.0.0`.
 
 ### The tasks
 
 - The tasks of the project are in `mise-tasks/local/`, with the names `local:<task>`.
-- `hardening:audit` looks for the OSV advisories. `local:audit` keeps what Hardening does not have:
-  `cargo audit`, and the same IDs in the two files of accepted advisories.
-- Hardening brings `actionlint`, `osv-scanner`, `shellcheck`, `shfmt` and `zizmor`.
+- The tasks in `mise-tasks/generated/` are copies that Hardening writes: change them in Hardening.
+- `generated:hardening:audit` looks for the OSV advisories. `local:audit` keeps what Hardening does
+  not have: `cargo audit`, and the same IDs in the two files of accepted advisories.
 
 ## Other options
 
@@ -64,6 +71,7 @@ replaces `_package.yml`, which only the CI called. `mise run local:package` writ
 ## Consequences
 
 - Each merge is public about 10 minutes later, also when it changes only the docs.
+- A build out of a release has the version `0.0.0`.
 - Nobody pushes a tag. The title of a pull request, and the commits in the body of its squash
   commit, give the version.
 - `main` gets one CI run for each commit.

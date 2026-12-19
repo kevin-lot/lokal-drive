@@ -1,5 +1,8 @@
 //! The version of this build, for `lokaldrive` and `lokaldrive-gui`: `LOKALDRIVE_BUILD` if set.
-//! Else the last git tag, as `mise-tasks/local/version` describes it. Else `0.0.0`.
+//! Else the output of `mise-tasks/local/version`. Else `0.0.0`.
+
+#[path = "build/version.rs"]
+mod version;
 
 use std::env;
 use std::io::{self, Write as _};
@@ -12,11 +15,31 @@ fn directives() -> Vec<String> {
     if env::var_os("LOKALDRIVE_BUILD").is_some() {
         return lines;
     }
+    // `mise-tasks/local/version` reads it.
+    lines.push("cargo::rerun-if-env-changed=RELEASE_VERSION".to_owned());
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    // Run again after a commit, a new tag or a staged change. Only paths that exist:
-    // Cargo runs again at each build for a missing path. Git gives them: a worktree has its own.
+    let in_checkout = git(&["rev-parse", "--show-toplevel"], &root)
+        .is_some_and(|toplevel| return version::is_checkout(&root, &toplevel));
+    // Without a checkout of its own (an archive of the sources): 0.0.0.
+    if !in_checkout {
+        lines.extend(version::without_checkout(
+            env::var_os("RELEASE_VERSION").as_deref(),
+        ));
+        return lines;
+    }
+    // Run again after a commit or a staged change. Only paths that exist: Cargo runs again at
+    // each build for a missing path. Git gives them: a worktree has its own.
+    let branch = git(&["rev-parse", "--symbolic-full-name", "HEAD"], &root).unwrap_or_default();
+    // A commit or a reset changes the ref of the branch, not HEAD.
+    let refs = branch
+        .lines()
+        .filter(|name| return name.starts_with("refs/"));
     let mut args = vec!["rev-parse"];
-    for name in ["HEAD", "index", "packed-refs", "refs/tags"] {
+    // The reflog of HEAD changes at each move, also when the ref of the branch was packed.
+    for name in ["HEAD", "index", "logs/HEAD", "packed-refs"]
+        .into_iter()
+        .chain(refs)
+    {
         args.extend(["--git-path", name]);
     }
     for name in git(&args, &root).unwrap_or_default().lines() {
@@ -37,22 +60,10 @@ fn directives() -> Vec<String> {
             root.join(file).display()
         ));
     }
-    let described = Command::new("bash")
+    let output = Command::new("bash")
         .arg(root.join("mise-tasks/local/version"))
-        .output()
-        .ok()
-        .filter(|output| return output.status.success())
-        .and_then(|output| return String::from_utf8(output.stdout).ok());
-    // Without git (an archive of the sources): 0.0.0.
-    match described {
-        None => {}
-        Some(version) => {
-            lines.push(format!(
-                "cargo::rustc-env=LOKALDRIVE_BUILD={}",
-                version.trim()
-            ));
-        }
-    }
+        .output();
+    lines.extend(version::version_directives(output));
     return lines;
 }
 
