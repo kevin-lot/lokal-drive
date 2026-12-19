@@ -32,14 +32,16 @@ stale_advisories() {
 # hardening-rule: dependency-audit
 main() {
   local excluded folder output stale status=0
-  local -a options=()
+  local -a folders=() options=()
   cd "${PROJECT_PATH}"
   if [[ -f "${CONFIG_PATH}" ]]; then
     options+=("--config=${CONFIG_PATH}")
   fi
   options+=(--recursive)
   excluded="$(mise config get --file mise.toml env.HARDENING_AUDIT_EXCLUDE 2>/dev/null || true)"
-  for folder in ${excluded}; do
+  # read splits on spaces but does not expand a glob: osv-scanner gets each pattern as it is.
+  read -r -a folders <<<"${excluded}"
+  for folder in "${folders[@]}"; do
     options+=("--x-exclude=${folder}")
   done
   output="$(osv-scanner scan source "${options[@]}" . 2>&1)" || status=$?
