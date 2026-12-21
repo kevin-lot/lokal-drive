@@ -1052,11 +1052,12 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         _req: &Request,
         parent: INodeNo,
         name: &OsStr,
-        _mode: u32,
-        _umask: u32,
-        _flags: i32,
+        _mode: fuser::Mode,
+        _umask: fuser::Mode,
+        _flags: OpenFlags,
         _kill_suid_gid: bool,
         _owner: fuser::Owner,
+        _security_contexts: &[fuser::SecurityContext<'_>],
         reply: ReplyCreate,
     ) {
         let created = self.create_file(name, parent);
@@ -1210,9 +1211,10 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         req: &Request,
         parent: INodeNo,
         name: &OsStr,
-        _mode: u32,
-        _umask: u32,
+        _mode: fuser::Mode,
+        _umask: fuser::Mode,
         _owner: fuser::Owner,
+        _security_contexts: &[fuser::SecurityContext<'_>],
         reply: ReplyEntry,
     ) {
         if self.shared.reveal.is_revealer(req.pid()) {
@@ -1234,10 +1236,12 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         req: &Request,
         parent: INodeNo,
         name: &OsStr,
-        _mode: u32,
-        _umask: u32,
+        _kind: FileType,
+        _mode: fuser::Mode,
+        _umask: fuser::Mode,
         _rdev: u32,
         _owner: fuser::Owner,
+        _security_contexts: &[fuser::SecurityContext<'_>],
         reply: ReplyEntry,
     ) {
         if self.shared.reveal.is_revealer(req.pid()) {
@@ -1343,14 +1347,7 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         for (off, node) in &entries {
             let attr = self.attr(node);
             let name = Self::entry_name(node, *off);
-            if reply.add(
-                INodeNo(node.inode),
-                *off,
-                name,
-                &self.ttl(node),
-                &attr,
-                fuser::Generation(0),
-            ) {
+            if reply.add(*off, name, &self.ttl(node), &attr, fuser::Generation(0)) {
                 break;
             }
         }
@@ -1427,23 +1424,13 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         &self,
         _req: &Request,
         ino: INodeNo,
-        _mode: Option<u32>,
-        _uid: Option<u32>,
-        _gid: Option<u32>,
-        size: Option<u64>,
-        _atime: Option<TimeOrNow>,
-        mtime: Option<TimeOrNow>,
-        _ctime: Option<SystemTime>,
+        changes: fuser::SetAttr,
         fh: Option<FileHandle>,
-        _crtime: Option<SystemTime>,
-        _chgtime: Option<SystemTime>,
-        _bkuptime: Option<SystemTime>,
-        _flags: Option<fuser::BsdFileFlags>,
         _kill_suid_gid: bool,
         reply: ReplyAttr,
     ) {
         // Ownership and permissions are not stored on Drive: accepted and ignored.
-        let result = self.set_attributes(fh, ino, mtime, size);
+        let result = self.set_attributes(fh, ino, changes.mtime, changes.size);
         match result {
             Err(error) => reply.error(error),
             Ok(node) => reply.attr(&self.ttl(&node), &self.attr(&node)),
@@ -1456,8 +1443,9 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         ino: INodeNo,
         name: &OsStr,
         value: &[u8],
-        _flags: i32,
+        _flags: fuser::XattrFlags,
         _position: u32,
+        _kill_sgid: bool,
         reply: ReplyEmpty,
     ) {
         if name.to_str() != Some(XATTR_PIN) {
@@ -1500,6 +1488,7 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         link_name: &OsStr,
         _target: &Path,
         _owner: fuser::Owner,
+        _security_contexts: &[fuser::SecurityContext<'_>],
         reply: ReplyEntry,
     ) {
         if self.shared.reveal.is_revealer(req.pid()) {
