@@ -40,8 +40,8 @@ from tracked files.
 - Push or merge only when the user asks for it.
 - Keep the test hooks (`LOKALDRIVE_TEST_GOOGLE`, `LOKALDRIVE_TEST_CALL_TIMEOUT_MS`,
   `LOKALDRIVE_TEST_UPGRADE_MS`) in debug builds only.
-- In GitHub Actions, use the official `actions/*` actions. The only other actions are those of
-  the vendors: `github/gh-aw-actions` and `jdx/mise-action`.
+- In GitHub Actions, use the official `actions/*` actions. The only other action is the one
+  of its vendor: `jdx/mise-action`.
 
 ## Memory
 
