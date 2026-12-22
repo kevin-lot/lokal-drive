@@ -329,9 +329,8 @@ impl Reveal {
         }
     }
 
-    /// Replays each change through the mount. The filesystem answers the requests of this
-    /// thread from the hidden names and the ghosts, and changes nothing on Drive. The caller
-    /// holds [`Self::pass`].
+    /// Replays each change through the mount: the filesystem answers this thread from the hidden
+    /// names and the ghosts, not from Drive. The caller holds [`Self::pass`].
     pub(crate) fn replay(&self, changes: &[Change], mount_point: &Path) {
         let tid = u32::try_from(unistd::gettid().as_raw()).unwrap_or(0);
         self.revealer.store(tid, Ordering::Release);

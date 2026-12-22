@@ -46,6 +46,9 @@ pub enum DriveError {
     Http(reqwest::Error),
     #[error("I/O error: {0}")]
     Io(#[from] io::Error),
+    /// Google refuses the login or its OAuth client: the user must sign in again.
+    #[error("OAuth error: {0}")]
+    LoginRefused(String),
     #[error("path not found: {0}")]
     NotFound(String),
     #[error("not logged in: run `lokaldrive login` first")]
@@ -69,6 +72,7 @@ impl DriveError {
             | Self::Api(_)
             | Self::Credentials(_)
             | Self::Io(_)
+            | Self::LoginRefused(_)
             | Self::NotFound(_)
             | Self::NotLoggedIn
             | Self::NotTrashed(_)
@@ -108,6 +112,7 @@ impl DriveError {
             | Self::Credentials(_)
             | Self::Http(_)
             | Self::Io(_)
+            | Self::LoginRefused(_)
             | Self::NotFound(_)
             | Self::NotLoggedIn
             | Self::NotTrashed(_)

@@ -18,10 +18,10 @@ use lokaldrive_gdrive::DriveError;
 use lokaldrive_gdrive::credentials::CredentialStore;
 use lokaldrive_gdrive::files::CredentialSource;
 
-/// Shown by `status` and the window while the session's keyring has not appeared yet.
-pub(crate) const WAITING: &str = "waiting for the session's keyring";
 /// The desktop's secret service.
 const SECRET_SERVICE: &str = "org.freedesktop.secrets";
+/// Shown by `status` and the window while the session's keyring has not appeared yet.
+const WAITING: &str = "waiting for the session's keyring";
 
 /// The login for the Drive client: from `file` when it exists (no desktop), else from the
 /// keyring once `present`; an error meanwhile, so the client simply tries again later.

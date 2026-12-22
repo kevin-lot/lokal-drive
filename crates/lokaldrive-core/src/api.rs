@@ -71,6 +71,19 @@ pub struct Quota {
     pub used: u64,
 }
 
+/// The failures that a caller handles apart. The text of an error is only for the user.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RemoteCause {
+    /// Nobody reads the download any more.
+    Cancelled,
+    /// The login cannot be read yet: the session's keyring is starting.
+    LoginNotReady,
+    /// Google refuses the login: the user must sign in again.
+    LoginRefused,
+    #[default]
+    Other,
+}
+
 /// One entry of the Drive change log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteChange {
@@ -159,6 +172,7 @@ pub trait RemoteDrive: Send + Sync + 'static {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{message}")]
 pub struct RemoteError {
+    pub cause: RemoteCause,
     pub message: String,
     /// Drive did not answer: the network failed. Also transient.
     pub no_answer: bool,
@@ -173,6 +187,7 @@ impl RemoteError {
         T: Into<String>,
     {
         return Self {
+            cause: RemoteCause::Other,
             message: message.into(),
             no_answer: true,
             transient: true,
@@ -184,6 +199,7 @@ impl RemoteError {
         T: Into<String>,
     {
         return Self {
+            cause: RemoteCause::Other,
             message: message.into(),
             no_answer: false,
             transient: false,
@@ -195,6 +211,7 @@ impl RemoteError {
         T: Into<String>,
     {
         return Self {
+            cause: RemoteCause::Other,
             message: message.into(),
             no_answer: false,
             transient: true,

@@ -318,8 +318,8 @@ fn folder_group() -> (
     let group = adw::PreferencesGroup::builder()
         .title(tr("Folder", "Dossier"))
         .description(tr(
-            "Changing these restarts Lokal Drive: the folder is mounted again. Nothing is downloaded again.",
-            "Les changer redémarre Lokal Drive : le dossier est monté à nouveau. Rien n'est téléchargé à nouveau.",
+            "A change here needs a restart of Lokal Drive: the folder is mounted again. Nothing is downloaded again.",
+            "Un changement ici demande un redémarrage de Lokal Drive : le dossier est monté à nouveau. Rien n'est téléchargé à nouveau.",
         ))
         .build();
     group.add(&folder);

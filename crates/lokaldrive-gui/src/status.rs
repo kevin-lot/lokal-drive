@@ -22,6 +22,7 @@ use crate::availability::{
 use crate::daemon::{
     Attention,
     Daemon,
+    Login,
     Status,
 };
 use crate::toast;
@@ -276,10 +277,10 @@ fn kept(status: &Status) -> String {
 
 /// The state of the link to Google.
 fn link(status: &Status) -> &'static str {
-    if status.login_expired() {
+    if status.login == Login::Expired {
         return tr("Google login expired", "Connexion Google expirée");
     }
-    if status.waiting_for_keyring() {
+    if status.login == Login::Waiting {
         return tr("Waiting for the keyring", "En attente du trousseau");
     }
     return either(

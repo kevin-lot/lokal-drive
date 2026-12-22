@@ -7,6 +7,16 @@ use std::process::Command;
 use fuser::BackgroundSession;
 use lokaldrive_exit::OrError as _;
 
+/// Why the folder stays mounted.
+#[derive(Debug, thiserror::Error)]
+pub enum InUseError {
+    #[error("cannot run fusermount3: {0}")]
+    Fusermount(#[source] io::Error),
+    /// The message of `fusermount3`, usually that the folder is busy.
+    #[error("{0}")]
+    Refused(String),
+}
+
 /// How the folder was released.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unmounted {
@@ -21,15 +31,16 @@ pub enum Unmounted {
 /// listing that runs or a current directory in the folder refuses the unmount.
 ///
 /// # Errors
-/// Gives the message of `fusermount3` when the folder stays mounted.
-pub fn if_unused(mount_point: &Path) -> io::Result<()> {
+/// Fails when the folder stays mounted.
+pub fn if_unused(mount_point: &Path) -> Result<(), InUseError> {
     let output = Command::new("fusermount3")
         .arg("-u")
         .arg(mount_point)
         .output()
+        .map_err(InUseError::Fusermount)
         .or_error()?;
     if !output.status.success() {
-        return Err(io::Error::other(
+        return Err(InUseError::Refused(
             String::from_utf8_lossy(&output.stderr).trim().to_owned(),
         ));
     }

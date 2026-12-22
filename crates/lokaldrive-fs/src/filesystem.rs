@@ -484,7 +484,7 @@ impl<R: RemoteDrive> LokalFs<R> {
         })
         .errno()
         .or_error()?;
-        // Open descriptors keep working: the unlink only removes the name.
+        // Open descriptors can still read: the unlink only removes the name.
         self.shared.downloads.drop_blobs(&[node.inode]);
         self.local_changed(node.inode);
         return Ok(());

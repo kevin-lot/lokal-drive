@@ -30,7 +30,10 @@ use std::{
 use lokaldrive_core::upload::Uploader;
 use lokaldrive_exit::OrError as _;
 use lokaldrive_fs::filesystem::Invalidator;
-use lokaldrive_fs::unmount;
+use lokaldrive_fs::unmount::{
+    self,
+    InUseError,
+};
 use lokaldrive_gdrive::files::DriveClient;
 use tokio::sync::Notify;
 use tokio::{
@@ -92,11 +95,8 @@ impl Upgrade {
         });
     }
 
-    /// Returns once the program is replaced and the folder is unmounted: restart then. The
-    /// uploads stay stopped.
-    ///
-    /// The unmount and the end of this future are in one poll. Thus a `select!` that also looks
-    /// at the mount table does not take this unmount for an eject.
+    /// Returns once the program is replaced and the folder is unmounted, in one poll: a `select!`
+    /// that also reads the mount table does not see an eject. The uploads stay stopped.
     pub(crate) async fn unmounted(&self) {
         let first = loop {
             match new_version(&self.program, Path::new(RUNNING)) {
@@ -175,7 +175,7 @@ enum WaitError {
     #[error("the folder or the program changed a short time ago")]
     RecentUse,
     #[error("cannot unmount the folder: {0}")]
-    Unmount(#[source] io::Error),
+    Unmount(#[source] InUseError),
     #[error("an upload runs")]
     Upload,
 }

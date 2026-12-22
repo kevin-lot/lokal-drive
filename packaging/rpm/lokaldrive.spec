@@ -1,10 +1,9 @@
 Name:           lokaldrive
 # Packages only: the tests are a step of their own (`mise run local:check`), and no debug packages.
 %global debug_package %{nil}
-# The version of Cargo.toml, given by `mise run local:package`.
+# The version of the release, or 0.0.0 for a build from source, given by `mise run local:package`.
 Version:        %{lokaldrive_version}
-# 1 for a release; 1.<date>.<time>.git<commit> for a local build (mise run local:package), which
-# sorts after the release it follows, so `dnf install` upgrades to it.
+# 1 for a release; 1.<commits>.g<commit> for a local build (mise run local:package).
 Release:        %{?lokaldrive_release}%{!?lokaldrive_release:1}%{?dist}
 Summary:        On-demand Google Drive client: see everything, keep what you choose
 License:        GPL-3.0-or-later

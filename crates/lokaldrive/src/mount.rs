@@ -103,6 +103,8 @@ use crate::console;
 use crate::dbus::{
     self,
     Api,
+    Login,
+    SyncFailure,
     SyncState,
 };
 use crate::events::Events;
@@ -826,12 +828,8 @@ async fn notify_loop(
             let now = Snapshot {
                 conflicts: uploads.conflicts,
                 deletions_paused: uploads.deletions_paused,
-                login_expired: sync
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .last_error
-                    .as_deref()
-                    .is_some_and(dbus::login_expired),
+                login_expired: sync.lock().unwrap_or_else(PoisonError::into_inner).login()
+                    == Login::Expired,
                 pin_failures: keeper.report().failures.len(),
                 upgrade_waits: upgrade_waits.load(Ordering::Acquire),
                 upload_failures: uploads.failures.len(),
@@ -942,17 +940,20 @@ fn record(result: &Result<ApplyOutcome, PullError>, state: &Mutex<SyncState>) {
 /// Each failure is logged once until it changes: an offline laptop or a revoked login fails at
 /// every poll, and must not flood the log.
 fn record_failure(error: &PullError, state: &mut SyncState) {
-    let message = error.to_string();
-    if state.last_error.as_deref() == Some(message.as_str()) {
+    let failure = SyncFailure {
+        cause: error.remote_cause(),
+        message: error.to_string(),
+    };
+    if state.last_error.as_ref() == Some(&failure) {
         return;
     }
     if error.is_transient() {
-        tracing::warn!("sync failed, will retry: {message}");
+        tracing::warn!("sync failed, will retry: {}", failure.message);
     }
     if !error.is_transient() {
-        tracing::error!("sync failed: {message}");
+        tracing::error!("sync failed: {}", failure.message);
     }
-    state.last_error = Some(message);
+    state.last_error = Some(failure);
 }
 
 /// Runs the daemon on a mounted folder until something stops it, then unmounts the folder.

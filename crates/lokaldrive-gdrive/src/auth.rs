@@ -43,6 +43,13 @@ pub const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// How long a connection to the loopback redirect may take to send its request: a silent one
 /// must not hold the browser's back.
+/// The OAuth codes for a login or a client that Google does not accept any more.
+const LOGIN_REFUSED: &[&str] = &[
+    "deleted_client",
+    "invalid_client",
+    "invalid_grant",
+    "unauthorized_client",
+];
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The user's own OAuth client ("Desktop app" type in Google Cloud Console).
@@ -352,6 +359,14 @@ fn redirect_code(expected_state: &str, url: &Url) -> Result<String> {
         .ok_or_else(|| return DriveError::OAuth("redirect without code".to_owned()));
 }
 
+/// The error for the answer of Google. A new sign-in corrects only the codes of `LOGIN_REFUSED`.
+fn refusal(body: OAuthErrorBody) -> DriveError {
+    if LOGIN_REFUSED.contains(&body.error.as_str()) {
+        return DriveError::LoginRefused(error_text(body));
+    }
+    return DriveError::OAuth(error_text(body));
+}
+
 async fn respond(body: &str, status: &str, stream: &mut TcpStream) {
     let html =
         format!("<!doctype html><meta charset=utf-8><title>Lokal Drive</title><p>{body}</p>");
@@ -390,11 +405,10 @@ async fn token_request(
         return response.json().await.map_err(Into::into);
     }
     let status = response.status();
-    let message = match response.json::<OAuthErrorBody>().await {
-        Err(_) => status.to_string(),
-        Ok(body) => error_text(body),
-    };
-    return Err(DriveError::OAuth(message));
+    match response.json::<OAuthErrorBody>().await {
+        Err(_) => return Err(DriveError::OAuth(status.to_string())),
+        Ok(body) => return Err(refusal(body)),
+    }
 }
 
 #[cfg(test)]
@@ -547,6 +561,22 @@ mod tests {
     }
 
     #[test]
+    fn only_a_refused_login_asks_for_a_new_sign_in() {
+        let answer = |error: &str| {
+            return refusal(OAuthErrorBody {
+                error: error.to_owned(),
+                error_description: None,
+            });
+        };
+        for code in ["deleted_client", "invalid_client", "invalid_grant"] {
+            let error = answer(code);
+            assert!(matches!(error, DriveError::LoginRefused(_)), "{error}");
+        }
+        let error = answer("temporarily_unavailable");
+        assert!(matches!(error, DriveError::OAuth(_)), "{error}");
+    }
+
+    #[test]
     fn pkce_challenge_matches_rfc7636_example() {
         let pkce = Pkce::from_verifier("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk".to_owned());
         assert_eq!(
@@ -587,6 +617,7 @@ mod tests {
         )
         .await
         .unwrap_err();
+        assert!(matches!(err, DriveError::LoginRefused(_)), "{err}");
         assert!(
             err.to_string()
                 .contains("invalid_grant: Token has been expired")

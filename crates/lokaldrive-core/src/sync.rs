@@ -11,6 +11,7 @@ use futures_util::stream::{
 use lokaldrive_exit::OrError as _;
 
 use crate::api::{
+    RemoteCause,
     RemoteChange,
     RemoteDrive,
     RemoteError,
@@ -40,6 +41,14 @@ impl PullError {
     #[must_use]
     pub const fn is_transient(&self) -> bool {
         return matches!(self, Self::Remote(error) if error.transient);
+    }
+
+    #[must_use]
+    pub const fn remote_cause(&self) -> RemoteCause {
+        match self {
+            Self::Remote(error) => return error.cause,
+            Self::Store(_) => return RemoteCause::Other,
+        }
     }
 }
 

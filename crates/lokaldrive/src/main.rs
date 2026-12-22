@@ -605,11 +605,7 @@ fn print_status(status: &dbus::Status) {
     ));
     console::line(&format!("Items        {}", status.items));
     console::line(&format!("Connection   {}", connection(status)));
-    if status
-        .last_error
-        .as_deref()
-        .is_some_and(dbus::login_expired)
-    {
+    if status.login == dbus::Login::Expired {
         console::line("LOGIN        Google login expired: run `lokaldrive login` to reconnect");
     }
     console::line(&format!("Full resync  {}", ago(status.last_full_sync)));

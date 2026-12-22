@@ -315,8 +315,8 @@ impl DriveClient {
         return self.observe(result);
     }
 
-    /// Sends a request, retrying rate limits and server errors, and one token renewal. A request
-    /// without an answer is not tried again: the callers wait for the network (`Connectivity`).
+    /// Sends a request, retrying rate limits and server errors. A 401 at the first try renews the
+    /// token. Without an answer, no new try: the callers wait for the network (`Connectivity`).
     pub(crate) async fn send_with(
         &self,
         attach: impl Fn(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
@@ -391,7 +391,7 @@ impl DriveClient {
         let mut slot = self.credentials.lock().await;
         let current = self.current_credentials(&mut slot).await.or_error()?;
         let fresh = match self.refresh(&current).await {
-            Err(DriveError::OAuth(message)) if message.starts_with("invalid_grant") => self
+            Err(DriveError::LoginRefused(message)) => self
                 .refresh_reloaded(&current, message, &mut slot)
                 .await
                 .or_error()?,
@@ -475,7 +475,7 @@ impl DriveClient {
         let newer = self
             .reloaded(current)
             .await
-            .ok_or(DriveError::OAuth(message))
+            .ok_or(DriveError::LoginRefused(message))
             .or_error()?;
         let fresh = self.refresh(&newer).await.or_error()?;
         tracing::info!("using the new Google login");

@@ -11,6 +11,7 @@ use lokaldrive_core::api::{
     ChangesPage,
     FOLDER_MIME,
     Quota,
+    RemoteCause,
     RemoteChange,
     RemoteDrive,
     RemoteError,
@@ -429,6 +430,7 @@ impl From<DriveError> for RemoteError {
         let transient = match &error {
             DriveError::Ambiguous(_)
             | DriveError::Credentials(_)
+            | DriveError::LoginRefused(_)
             | DriveError::NotFound(_)
             | DriveError::NotLoggedIn
             | DriveError::NotTrashed(_)
@@ -444,6 +446,7 @@ impl From<DriveError> for RemoteError {
             DriveError::Io(_) | DriveError::NotYetAvailable(_) => true,
         };
         return Self {
+            cause: cause(&error),
             message: error.to_string(),
             no_answer: error.reach() == Some(Reach::NoAnswer),
             transient,
@@ -479,6 +482,23 @@ pub(crate) fn is_drive_id(file_id: &str) -> bool {
         && file_id
             .bytes()
             .all(|byte| return byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+}
+
+const fn cause(error: &DriveError) -> RemoteCause {
+    match error {
+        DriveError::Ambiguous(_)
+        | DriveError::Api(_)
+        | DriveError::Credentials(_)
+        | DriveError::Http(_)
+        | DriveError::Io(_)
+        | DriveError::NotFound(_)
+        | DriveError::NotLoggedIn
+        | DriveError::NotTrashed(_)
+        | DriveError::OAuth(_)
+        | DriveError::Url(_) => return RemoteCause::Other,
+        DriveError::LoginRefused(_) => return RemoteCause::LoginRefused,
+        DriveError::NotYetAvailable(_) => return RemoteCause::LoginNotReady,
+    }
 }
 
 fn check_file_id(file_id: &str) -> Result<(), RemoteError> {
