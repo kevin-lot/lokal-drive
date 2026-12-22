@@ -14,8 +14,10 @@ The mise tasks of a project are in `mise-tasks/local/`, so their names start
 with `local:`. For example, `mise-tasks/local/check` is `mise run local:check`.
 Each project has these tasks:
 
-- `local:check`: all the checks and the tests of the project. Hardening checks
-  its rules from its own folder.
+- `local:check`: it builds the project, runs its tests, and looks for bugs with
+  the analyzer of the language: clippy, `flutter analyze`. It does not check
+  the format: Hardening writes and checks the format and its other rules, from
+  its own folder.
 - `generated:hardening:*`: the copies of the tasks of Hardening that the CI
   runs, in `mise-tasks/generated/hardening/`. Only Hardening writes in
   `mise-tasks/generated/`.
