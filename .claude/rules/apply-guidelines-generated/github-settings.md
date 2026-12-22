@@ -16,11 +16,9 @@ The settings of GitHub Actions in the repository are strict:
   full SHA.
 - `default_workflow_permissions` is `read`: the token of a workflow can only
   read, when the workflow does not ask for more.
-- `can_approve_pull_request_reviews` is `false`: a workflow cannot create or
-  approve a pull request. It is `true` only when the project has a gh aw
-  workflow: a `.lock.yml` in `.github/workflows/`, with its `.md` source in
-  git. gh aw opens its pull requests with the token of the workflow, and
-  GitHub has one setting to create and to approve a pull request.
+- `can_approve_pull_request_reviews` is `false`: the token of a workflow
+  cannot create or approve a pull request. A workflow that opens pull
+  requests uses a GitHub App.
 
 ## Reason
 
