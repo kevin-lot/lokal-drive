@@ -463,14 +463,9 @@ impl<R: RemoteDrive> Uploader<R> {
         };
         let node = locked(&self.store, |store| return store.get(file.inode)).or_error()?;
         let copy = node.ok_or(StateError::UnknownNode(file.inode)).or_error()?;
-        let parent_id =
-            locked(&self.store, |store| return store.remote_parent(copy.inode)).or_error()?;
-        let parent = parent_id.ok_or(SendError::ParentPending).or_error()?;
         let written_at =
             locked(&self.store, |store| return store.last_write(copy.inode)).or_error()?;
-        self.upload_new(&copy, &parent, written_at)
-            .await
-            .or_error()?;
+        self.upload_new(&copy, written_at).await.or_error()?;
         return Ok(Sent::Conflict {
             copy: copy.local_name.unwrap_or(conflict_name),
             outcome,
@@ -482,15 +477,10 @@ impl<R: RemoteDrive> Uploader<R> {
     }
 
     async fn upload(&self, file: &Node) -> Result<Sent, SendError> {
-        let parent_id =
-            locked(&self.store, |store| return store.remote_parent(file.inode)).or_error()?;
-        let parent = parent_id.ok_or(SendError::ParentPending).or_error()?;
         let written_at =
             locked(&self.store, |store| return store.last_write(file.inode)).or_error()?;
         if file.edits.local_only {
-            self.upload_new(file, &parent, written_at)
-                .await
-                .or_error()?;
+            self.upload_new(file, written_at).await.or_error()?;
             tracing::info!(file = file.name, "created on Drive");
             return Ok(Sent::Plain);
         }
@@ -500,9 +490,7 @@ impl<R: RemoteDrive> Uploader<R> {
         let remote = match remote {
             None => {
                 // Gone from Drive meanwhile: the local version becomes a new file.
-                self.upload_new(file, &parent, written_at)
-                    .await
-                    .or_error()?;
+                self.upload_new(file, written_at).await.or_error()?;
                 tracing::warn!(file = file.name, "deleted on Drive: uploaded again as new");
                 return Ok(Sent::Plain);
             }
@@ -526,16 +514,14 @@ impl<R: RemoteDrive> Uploader<R> {
     }
 
     /// Creates `file` on Drive with its local content, and records it.
-    async fn upload_new(
-        &self,
-        file: &Node,
-        parent: &str,
-        written_at: Option<i64>,
-    ) -> Result<(), SendError> {
+    async fn upload_new(&self, file: &Node, written_at: Option<i64>) -> Result<(), SendError> {
+        let parent_id =
+            locked(&self.store, |store| return store.remote_parent(file.inode)).or_error()?;
+        let parent = parent_id.ok_or(SendError::ParentPending).or_error()?;
         let source = self.downloads.blob_path(file.inode);
         let item = self
             .remote
-            .upload_new(&file.name, parent, &source)
+            .upload_new(&file.name, &parent, &source)
             .await
             .or_error()?;
         locked(&self.store, |store| {

@@ -53,6 +53,14 @@ pub const LOCAL_ID_PREFIX: &str = "local-";
 
 pub const ROOT_INODE: Inode = 1;
 
+/// SQL query: the nodes, less the root `?1` and the detached ones. The detached nodes are few:
+/// a walk of the whole tree costs 20 times more.
+const ATTACHED_COUNT: &str = "WITH RECURSIVE detached(inode) AS (
+         SELECT inode FROM nodes WHERE parent_inode IS NULL AND inode != ?1
+         UNION
+         SELECT n.inode FROM nodes n JOIN detached ON n.parent_inode = detached.inode
+     )
+     SELECT (SELECT COUNT(*) FROM nodes) - 1 - (SELECT COUNT(*) FROM detached)";
 /// Deepest tree walked: a deeper path is a loop.
 const MAX_DEPTH: usize = 4096;
 const META_CHANGE_TOKEN: &str = "changes_page_token";
@@ -63,6 +71,17 @@ const NODE_COLUMNS: &str = "inode, file_id, parent_inode, name, local_name, kind
      local_only, dirty_content, dirty_meta, base_key, ignored";
 /// SQL condition: the cached copy is missing or stale (mirrors [`Node::is_cached`]).
 const NOT_CURRENT: &str = "(cached_key IS NULL OR cached_key IS NOT COALESCE(md5, 'v' || version))";
+/// SQL query: the first condition is the one of the index `nodes_pending`. A condition on
+/// `parent_inode` for all the rows would make SQLite read the whole table.
+const PENDING_STATS: &str = "SELECT \
+     COALESCE(SUM(CASE WHEN local_only = 1 AND kind = ?1 THEN 1 ELSE 0 END), 0), \
+     COALESCE(SUM(CASE WHEN (local_only = 1 OR dirty_content = 1) AND kind = ?2 \
+                       THEN 1 ELSE 0 END), 0), \
+     COALESCE(SUM(CASE WHEN (local_only = 1 OR dirty_content = 1) AND kind = ?2 \
+                       THEN size ELSE 0 END), 0), \
+     COALESCE(SUM(CASE WHEN dirty_meta = 1 AND local_only = 0 AND parent_inode IS NOT NULL \
+                       THEN 1 ELSE 0 END), 0) \
+     FROM nodes WHERE (local_only = 1 OR dirty_content = 1 OR dirty_meta = 1) AND ignored = 0";
 /// The first schema.
 const SCHEMA_1: &str = "CREATE TABLE nodes (
                     inode           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -436,11 +455,7 @@ impl Store {
     pub fn attached_count(&self) -> Result<u64> {
         return self
             .conn
-            .query_row(
-                &format!("{SUBTREE} SELECT COUNT(*) - 1 FROM sub"),
-                [ROOT_INODE],
-                |row| return row.get(0),
-            )
+            .query_row(ATTACHED_COUNT, [ROOT_INODE], |row| return row.get(0))
             .map_err(Into::into);
     }
 
@@ -611,22 +626,7 @@ impl Store {
     pub fn delete_local(&mut self, inode: Inode) -> Result<Node> {
         let tx = self.conn.transaction().or_error()?;
         let db = Db::new(&tx, &self.journal);
-        let found = node_by_inode(&tx, inode).or_error()?;
-        let node = found
-            .filter(|n| return n.inode != ROOT_INODE)
-            .ok_or(StateError::UnknownNode(inode))
-            .or_error()?;
-        if !node.edits.local_only && !node.ignored {
-            add_tombstone(&tx, &node.file_id, &node.name).or_error()?;
-        }
-        // Children of a deleted folder: none through the filesystem (rmdir needs it empty).
-        db.write_nodes(
-            "UPDATE nodes SET parent_inode = NULL, local_name = NULL WHERE parent_inode = ?1",
-            [inode],
-        )
-        .or_error()?;
-        db.write_nodes("DELETE FROM nodes WHERE inode = ?1", [inode])
-            .or_error()?;
+        let node = delete_node(&db, inode).or_error()?;
         tx.commit().or_error()?;
         return Ok(node);
     }
@@ -955,7 +955,10 @@ impl Store {
     /// # Errors
     /// Fails when the database cannot be read.
     pub fn pending_renames(&self) -> Result<Vec<Node>> {
-        return self.pending("dirty_meta = 1 AND local_only = 0", ());
+        return self.pending(
+            "dirty_meta = 1 AND local_only = 0 AND parent_inode IS NOT NULL",
+            (),
+        );
     }
 
     /// Counts the local work that waits for the uploader.
@@ -966,14 +969,7 @@ impl Store {
         let (folders, uploads, upload_bytes, renames): (u64, u64, u64, u64) = self
             .conn
             .query_row(
-                "SELECT \
-               COALESCE(SUM(CASE WHEN local_only = 1 AND kind = ?1 THEN 1 ELSE 0 END), 0), \
-               COALESCE(SUM(CASE WHEN (local_only = 1 OR dirty_content = 1) AND kind = ?2 \
-                                 THEN 1 ELSE 0 END), 0), \
-               COALESCE(SUM(CASE WHEN (local_only = 1 OR dirty_content = 1) AND kind = ?2 \
-                                 THEN size ELSE 0 END), 0), \
-               COALESCE(SUM(CASE WHEN dirty_meta = 1 AND local_only = 0 THEN 1 ELSE 0 END), 0) \
-             FROM nodes WHERE ignored = 0 AND parent_inode IS NOT NULL",
+                PENDING_STATS,
                 params![NodeKind::Directory.to_db(), NodeKind::File.to_db()],
                 |row| return row.try_into(),
             )
@@ -1079,48 +1075,7 @@ impl Store {
     pub fn rename_local(&mut self, inode: Inode, new_name: &str, new_parent: Inode) -> Result<()> {
         let tx = self.conn.transaction().or_error()?;
         let db = Db::new(&tx, &self.journal);
-        let parent_file_id = visible_directory(&db, new_parent).or_error()?;
-        let visible = is_visible(&db, inode).or_error()?;
-        if !visible || inode == ROOT_INODE {
-            return Err(StateError::UnknownNode(inode));
-        }
-        let taken = name_taken(&db, new_name, new_parent).or_error()?;
-        if taken {
-            return Err(StateError::NameTaken);
-        }
-        let (kind, mime_type, old_parent): (i64, String, Inode) = tx
-            .query_row(
-                "SELECT kind, mime_type, parent_inode FROM nodes WHERE inode = ?1",
-                [inode],
-                |row| return row.try_into(),
-            )
-            .or_error()?;
-        let into_ignored_folder = is_ignored_node(&db, new_parent).or_error()?;
-        let from_ignored_folder = is_ignored_node(&db, old_parent).or_error()?;
-        match (from_ignored_folder, into_ignored_folder) {
-            // Restoring from the desktop trash: the content may only be in the Drive trash.
-            (true, false) => return Err(StateError::InTrash),
-            // Moving to the desktop trash: the item goes to the Drive trash, and stays here.
-            (false, true) => leave_drive(&db, inode).or_error()?,
-            _ => {}
-        }
-        let name = naming::drive_name(new_name);
-        db.write_nodes(
-            "UPDATE nodes SET parent_inode = ?2, parent_file_id = ?3, name = ?4, local_name = ?5, \
-             base_name = ?6, ignored = ?7, dirty_meta = CASE WHEN local_only = 1 THEN 0 ELSE 1 END \
-             WHERE inode = ?1",
-            params![
-                inode,
-                new_parent,
-                parent_file_id,
-                name,
-                new_name,
-                base_name_for(NodeKind::from_db(kind), &mime_type, &name),
-                naming::is_ignored(new_name) || into_ignored_folder,
-            ],
-        )
-        .or_error()?;
-        refresh_pinned(&db, inode).or_error()?;
+        rename_node(&db, inode, new_name, new_parent).or_error()?;
         tx.commit().or_error()?;
         return Ok(());
     }
@@ -1179,6 +1134,26 @@ impl Store {
         )
         .or_error()?;
         refresh_pinned(&db, source).or_error()?;
+        tx.commit().or_error()?;
+        return Ok(());
+    }
+
+    /// Puts `source` in the place of `target` (`rename` over an entry). When the rename is refused,
+    /// `target` stays.
+    ///
+    /// # Errors
+    /// Fails as [`Self::delete_local`] and [`Self::rename_local`].
+    pub fn replace_local(
+        &mut self,
+        new_name: &str,
+        new_parent: Inode,
+        source: Inode,
+        target: Inode,
+    ) -> Result<()> {
+        let tx = self.conn.transaction().or_error()?;
+        let db = Db::new(&tx, &self.journal);
+        delete_node(&db, target).or_error()?;
+        rename_node(&db, source, new_name, new_parent).or_error()?;
         tx.commit().or_error()?;
         return Ok(());
     }
@@ -1319,17 +1294,17 @@ impl Store {
     /// The caller then adds the remote original again with [`Self::apply_remote`].
     ///
     /// # Errors
-    /// Fails when the item is unknown or detached, or when the database gives an error.
+    /// Fails when the item is unknown, or when the database gives an error.
     pub fn split_conflict(&mut self, conflict_name: &str, inode: Inode) -> Result<ApplyOutcome> {
         let tx = self.conn.transaction().or_error()?;
         let db = Db::new(&tx, &self.journal);
         let found = node_by_inode(&tx, inode).or_error()?;
         let node = found.ok_or(StateError::UnknownNode(inode)).or_error()?;
-        let parent = node
-            .parent_inode
-            .ok_or(StateError::UnknownNode(inode))
-            .or_error()?;
         let mut outcome = ApplyOutcome::default();
+        if node.parent_inode.is_none() {
+            attach_to_root(&db, &node, &mut outcome).or_error()?;
+        }
+        let parent = node.parent_inode.unwrap_or(ROOT_INODE);
         match &node.local_name {
             None => {}
             Some(old) => {
@@ -1426,7 +1401,8 @@ impl Store {
         return Ok(Self { conn, journal });
     }
 
-    /// The visible, not ignored nodes that match `condition`, by inode.
+    /// The not ignored nodes that match `condition`, by inode. The detached ones are there too:
+    /// an edited file can move on Drive to a folder that the store does not know.
     fn pending<P>(&self, condition: &str, values: P) -> Result<Vec<Node>>
     where
         P: Params,
@@ -1438,15 +1414,7 @@ impl Store {
             ))
             .or_error()?;
         let rows = stmt.query_map(values, node_from_row).or_error()?;
-        let mut nodes = Vec::new();
-        for node in rows {
-            let node = node.or_error()?;
-            let visible = is_visible(&self.conn, node.inode).or_error()?;
-            if visible {
-                nodes.push(node);
-            }
-        }
-        return Ok(nodes);
+        return rows.collect::<rusqlite::Result<_>>().map_err(Into::into);
     }
 
     /// Comparable metadata of every node, by file ID.
@@ -1702,6 +1670,19 @@ fn assign_name(
     return Ok(());
 }
 
+/// Puts a detached node at the root of My Drive, where the user can see it.
+fn attach_to_root(db: &Db<'_>, node: &Node, outcome: &mut ApplyOutcome) -> Result<()> {
+    db.write_nodes(
+        "UPDATE nodes SET parent_inode = ?2, \
+         parent_file_id = (SELECT file_id FROM nodes WHERE inode = ?2) WHERE inode = ?1",
+        params![node.inode, ROOT_INODE],
+    )
+    .or_error()?;
+    assign_name(&node.base_name(), db, node.inode, outcome, ROOT_INODE).or_error()?;
+    outcome.invalidate(Invalidation::Inode(ROOT_INODE));
+    return refresh_pinned(db, node.inode);
+}
+
 fn base_name_for(kind: NodeKind, mime_type: &str, name: &str) -> String {
     let extension = (kind == NodeKind::GoogleDoc).then(|| return google_doc_extension(mime_type));
     return naming::base_name(name, extension);
@@ -1721,6 +1702,27 @@ fn change_file_id(change: &RemoteChange) -> &str {
         RemoteChange::Changed(item) => return &item.id,
         RemoteChange::Removed { file_id } => return file_id,
     }
+}
+
+/// Removes the row of `inode`, with a tombstone when Drive has the item.
+fn delete_node(db: &Db<'_>, inode: Inode) -> Result<Node> {
+    let found = node_by_inode(db, inode).or_error()?;
+    let node = found
+        .filter(|n| return n.inode != ROOT_INODE)
+        .ok_or(StateError::UnknownNode(inode))
+        .or_error()?;
+    if !node.edits.local_only && !node.ignored {
+        add_tombstone(db, &node.file_id, &node.name).or_error()?;
+    }
+    // Children of a deleted folder: none through the filesystem (rmdir needs it empty).
+    db.write_nodes(
+        "UPDATE nodes SET parent_inode = NULL, local_name = NULL WHERE parent_inode = ?1",
+        [inode],
+    )
+    .or_error()?;
+    db.write_nodes("DELETE FROM nodes WHERE inode = ?1", [inode])
+        .or_error()?;
+    return Ok(node);
 }
 
 /// The version an edit of `node` replaces, for conflict detection: the one its local edits
@@ -2331,6 +2333,10 @@ fn remove(db: &Db<'_>, file_id: &str, outcome: &mut ApplyOutcome) -> Result<()> 
             "removed on Drive with local changes: keeping it"
         );
         make_local_only(db, node.inode).or_error()?;
+        // No folder can receive it on Drive: the user finds it at the root.
+        if node.parent_inode.is_none() {
+            attach_to_root(db, &node, outcome).or_error()?;
+        }
         return Ok(());
     }
     match (node.parent_inode, &node.local_name) {
@@ -2366,6 +2372,53 @@ fn remove(db: &Db<'_>, file_id: &str, outcome: &mut ApplyOutcome) -> Result<()> 
     db.write_nodes("DELETE FROM nodes WHERE inode = ?1", [node.inode])
         .or_error()?;
     outcome.invalidate(Invalidation::Inode(node.inode));
+    return Ok(());
+}
+
+/// Gives a new name and a new parent to `inode`, typed locally (see [`Store::rename_local`]).
+fn rename_node(db: &Db<'_>, inode: Inode, new_name: &str, new_parent: Inode) -> Result<()> {
+    let parent_file_id = visible_directory(db, new_parent).or_error()?;
+    let visible = is_visible(db, inode).or_error()?;
+    if !visible || inode == ROOT_INODE {
+        return Err(StateError::UnknownNode(inode));
+    }
+    let taken = name_taken(db, new_name, new_parent).or_error()?;
+    if taken {
+        return Err(StateError::NameTaken);
+    }
+    let (kind, mime_type, old_parent): (i64, String, Inode) = db
+        .query_row(
+            "SELECT kind, mime_type, parent_inode FROM nodes WHERE inode = ?1",
+            [inode],
+            |row| return row.try_into(),
+        )
+        .or_error()?;
+    let into_ignored_folder = is_ignored_node(db, new_parent).or_error()?;
+    let from_ignored_folder = is_ignored_node(db, old_parent).or_error()?;
+    match (from_ignored_folder, into_ignored_folder) {
+        // Restoring from the desktop trash: the content may only be in the Drive trash.
+        (true, false) => return Err(StateError::InTrash),
+        // Moving to the desktop trash: the item goes to the Drive trash, and stays here.
+        (false, true) => leave_drive(db, inode).or_error()?,
+        _ => {}
+    }
+    let name = naming::drive_name(new_name);
+    db.write_nodes(
+        "UPDATE nodes SET parent_inode = ?2, parent_file_id = ?3, name = ?4, local_name = ?5, \
+         base_name = ?6, ignored = ?7, dirty_meta = CASE WHEN local_only = 1 THEN 0 ELSE 1 END \
+         WHERE inode = ?1",
+        params![
+            inode,
+            new_parent,
+            parent_file_id,
+            name,
+            new_name,
+            base_name_for(NodeKind::from_db(kind), &mime_type, &name),
+            naming::is_ignored(new_name) || into_ignored_folder,
+        ],
+    )
+    .or_error()?;
+    refresh_pinned(db, inode).or_error()?;
     return Ok(());
 }
 

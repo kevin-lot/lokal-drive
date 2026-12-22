@@ -430,6 +430,29 @@ fn a_read_only_mount_shows_new_remote_items() {
 
 #[test]
 #[ignore = "mounts a FUSE filesystem"]
+fn a_refused_rename_keeps_its_target() {
+    let drive = FakeDrive::default();
+    drive.create_google_doc("Plan", ROOT_ID);
+    drive.create_file(b"kept", "b.txt", ROOT_ID);
+    let mounted = Mounted::writable(drive);
+    fs::create_dir_all(mounted.path(".Trash-1000/files")).unwrap();
+    let trashed = mounted.path(".Trash-1000/files/Plan.gdoc");
+    fs::rename(mounted.path("Plan.gdoc"), &trashed).unwrap();
+
+    let refused = fs::rename(&trashed, mounted.path("b.txt"));
+    assert_eq!(refused.unwrap_err().raw_os_error(), Some(libc_exdev()));
+    // The store, not the folder: the kernel can still show a name that is gone.
+    let target = locked(&mounted.store, |store| {
+        return store.lookup("b.txt", ROOT_INODE);
+    });
+    assert!(target.unwrap().is_some());
+    assert_eq!(read(&mounted.path("b.txt")), b"kept");
+    mounted.push();
+    assert!(mounted.remote_child("b.txt", ROOT_ID).is_some());
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
 fn a_remote_atomic_save_keeps_the_new_file_in_the_folder() {
     // An editor on another computer renames a.txt to a.txt~, then writes a new a.txt.
     let drive = FakeDrive::default();

@@ -967,11 +967,13 @@ impl<R: RemoteDrive> LokalFs<R> {
         if dst.kind == NodeKind::Directory {
             self.ensure_empty(dst.inode).or_error()?;
         }
-        return locked(&self.shared.store, |store| {
-            store.delete_local(dst.inode).or_error()?;
-            return store.rename_local(src.inode, newname, newparent.0);
+        locked(&self.shared.store, |store| {
+            return store.replace_local(newname, newparent.0, src.inode, dst.inode);
         })
-        .errno();
+        .errno()
+        .or_error()?;
+        self.shared.downloads.drop_blobs(&[dst.inode]);
+        return Ok(());
     }
 
     /// The `rename` of the replay: the move happened on Drive, thus Drive does not change.
