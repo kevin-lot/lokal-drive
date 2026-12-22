@@ -7,15 +7,35 @@ use std::fs;
 use std::future;
 use std::num::ParseIntError;
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{
+    Arc,
+    Mutex,
+    MutexGuard,
+    PoisonError,
+};
+use std::time::{
+    Duration,
+    SystemTime,
+    UNIX_EPOCH,
+};
 
 use lokaldrive_exit::OrError as _;
-use md5::{Digest as _, Md5};
+use md5::{
+    Digest as _,
+    Md5,
+};
 use tokio::sync::Semaphore;
 
 use crate::api::{
-    self, ChangesPage, FOLDER_MIME, Quota, RemoteChange, RemoteDrive, RemoteError, RemoteItem, Sink,
+    self,
+    ChangesPage,
+    FOLDER_MIME,
+    Quota,
+    RemoteChange,
+    RemoteDrive,
+    RemoteError,
+    RemoteItem,
+    Sink,
 };
 use crate::connectivity::Connectivity;
 

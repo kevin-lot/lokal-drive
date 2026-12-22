@@ -2,17 +2,37 @@
 //! The keeper downloads each missing pinned file: after a pin, after a change, and after the
 //! failures as `Connectivity::wait_for_retry` tells.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{
+    Arc,
+    Mutex,
+    PoisonError,
+};
 use std::time::SystemTime;
 
 use lokaldrive_exit::OrError as _;
-use tokio::sync::{Notify, Semaphore};
+use tokio::sync::{
+    Notify,
+    Semaphore,
+};
 use tokio::task::JoinSet;
 
 use crate::api::RemoteDrive;
-use crate::cache::{ContentError, Downloads};
-use crate::connectivity::{PassFailures, RetryDelay};
-use crate::store::{Inode, Node, Pin, StateError, Store, locked};
+use crate::cache::{
+    ContentError,
+    Downloads,
+};
+use crate::connectivity::{
+    PassFailures,
+    RetryDelay,
+};
+use crate::store::{
+    Inode,
+    Node,
+    Pin,
+    StateError,
+    Store,
+    locked,
+};
 
 /// Failures kept for `status`.
 const MAX_REPORTED_FAILURES: usize = 20;
@@ -228,8 +248,14 @@ mod tests {
     use tokio::runtime::Handle;
 
     use super::*;
-    use crate::sync::{initial_load, poll_changes};
-    use crate::testing::{FakeDrive, ROOT_ID};
+    use crate::sync::{
+        initial_load,
+        poll_changes,
+    };
+    use crate::testing::{
+        FakeDrive,
+        ROOT_ID,
+    };
 
     struct Fixture {
         changed: Arc<Notify>,

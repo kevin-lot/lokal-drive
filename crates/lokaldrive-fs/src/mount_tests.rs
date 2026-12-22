@@ -1,32 +1,101 @@
 //! End-to-end tests: a real FUSE mount on the in-memory Drive.
 //! They need `/dev/fuse` and `fusermount3`: run `cargo test -- --include-ignored`.
 
-use std::fs::{self, DirBuilder};
-use std::io::{self, ErrorKind, Read as _, Write as _};
-use std::os::unix::fs::{FileExt as _, MetadataExt as _, symlink};
-use std::path::{Path, PathBuf};
+use std::fs::{
+    self,
+    DirBuilder,
+};
+use std::io::{
+    self,
+    ErrorKind,
+    Read as _,
+    Write as _,
+};
+use std::os::unix::fs::{
+    FileExt as _,
+    MetadataExt as _,
+    symlink,
+};
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{
+    AtomicU64,
+    AtomicUsize,
+    Ordering,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{
+    Duration,
+    Instant,
+};
 
-use fuser::{BackgroundSession, Config, MountOption, Notifier};
-use lokaldrive_core::api::{Quota, RemoteItem};
+use fuser::{
+    BackgroundSession,
+    Config,
+    MountOption,
+    Notifier,
+};
+use lokaldrive_core::api::{
+    Quota,
+    RemoteItem,
+};
 use lokaldrive_core::cache::Downloads;
 use lokaldrive_core::pins::PinError;
-use lokaldrive_core::store::{Inode, Pin, ROOT_INODE, Store, locked};
-use lokaldrive_core::sync::{initial_load, poll_changes};
-use lokaldrive_core::testing::{FakeDrive, ROOT_ID};
-use lokaldrive_core::upload::{Uploader, UploaderConfig};
-use nix::sys::inotify::{AddWatchFlags, InitFlags, Inotify};
+use lokaldrive_core::store::{
+    Inode,
+    Pin,
+    ROOT_INODE,
+    Store,
+    locked,
+};
+use lokaldrive_core::sync::{
+    initial_load,
+    poll_changes,
+};
+use lokaldrive_core::testing::{
+    FakeDrive,
+    ROOT_ID,
+};
+use lokaldrive_core::upload::{
+    Uploader,
+    UploaderConfig,
+};
+use nix::sys::inotify::{
+    AddWatchFlags,
+    InitFlags,
+    Inotify,
+};
 use tokio::runtime;
 use tokio::runtime::Runtime;
 use tokio::sync::Semaphore;
 
-use crate::filesystem::{FsOptions, Hooks, Invalidator, LokalFs};
-use crate::reveal::{Arrival, Change, Departure, Known, NewItem, Place, Relocation};
-use crate::unmount::{self, Unmounted, unmount};
+use crate::filesystem::{
+    FsOptions,
+    Hooks,
+    Invalidator,
+    LokalFs,
+};
+use crate::reveal::{
+    Arrival,
+    Change,
+    Departure,
+    Known,
+    NewItem,
+    Place,
+    Relocation,
+};
+use crate::unmount::{
+    self,
+    Unmounted,
+    unmount,
+};
 
 struct Mounted {
     dir: tempfile::TempDir,

@@ -2,10 +2,19 @@
 //! The remote sets it after each request. The uploader, the keeper and the poll wait on it.
 
 use std::time::Duration;
-use std::{future, mem};
+use std::{
+    future,
+    mem,
+};
 
-use tokio::sync::{Notify, watch};
-use tokio::time::{self, Instant};
+use tokio::sync::{
+    Notify,
+    watch,
+};
+use tokio::time::{
+    self,
+    Instant,
+};
 
 use crate::api::RemoteError;
 

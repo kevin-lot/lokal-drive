@@ -2,19 +2,38 @@
 //! Rows read their state from extended attributes off the main loop: a busy daemon is slow.
 //! They read it again when the daemon signals a change of their file.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{
+    Cell,
+    RefCell,
+};
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::mem;
-use std::path::{Path, PathBuf};
-use std::rc::{Rc, Weak};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::rc::{
+    Rc,
+    Weak,
+};
 
 use adw::prelude::*;
-use gtk::{gio, glib, pango};
+use gtk::{
+    gio,
+    glib,
+    pango,
+};
 use lokaldrive_exit::OrNone as _;
 
-use crate::availability::{Availability, tr};
-use crate::daemon::{Daemon, Event};
+use crate::availability::{
+    Availability,
+    tr,
+};
+use crate::daemon::{
+    Daemon,
+    Event,
+};
 use crate::toast;
 
 const ATTRIBUTES: &str = "standard::name,standard::display-name,standard::symbolic-icon,\

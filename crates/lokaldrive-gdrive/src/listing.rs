@@ -1,13 +1,26 @@
 //! Parallel listing of a whole Drive: the API pages one after the other, which takes minutes.
 //! Windows of `modifiedTime` with more pages are split in two halves, listed in parallel.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{
+    HashMap,
+    VecDeque,
+};
 use std::future::Future;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{
+    Duration,
+    SystemTime,
+    UNIX_EPOCH,
+};
 
-use futures_util::stream::{FuturesUnordered, StreamExt as _};
+use futures_util::stream::{
+    FuturesUnordered,
+    StreamExt as _,
+};
 use lokaldrive_core::api::RemoteItem;
-use lokaldrive_exit::{OrError as _, OrNone as _};
+use lokaldrive_exit::{
+    OrError as _,
+    OrNone as _,
+};
 
 /// Narrower windows are paginated instead of split (all their items share about the same
 /// timestamp).
@@ -142,8 +155,14 @@ fn split(reached: SystemTime, window: &Window) -> Option<[Window; 2]> {
 #[cfg(test)]
 mod tests {
     use std::iter;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::atomic::{
+        AtomicUsize,
+        Ordering,
+    };
+    use std::sync::{
+        Arc,
+        Mutex,
+    };
 
     use lokaldrive_core::testing::item;
     use tokio::task;

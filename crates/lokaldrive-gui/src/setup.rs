@@ -3,18 +3,27 @@
 
 use std::cell::RefCell;
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::rc::Rc;
 
 use adw::prelude::*;
 use futures_channel::oneshot;
-use gtk::{gio, glib};
+use gtk::{
+    gio,
+    glib,
+};
 use lokaldrive_exit::OrError as _;
 
 use crate::availability::tr;
 use crate::console::log;
 use crate::lokaldrive_program;
-use crate::prefs::{choose_folder, folder_rows};
+use crate::prefs::{
+    choose_folder,
+    folder_rows,
+};
 use crate::toast;
 
 const CLIENT_SUFFIX: &str = ".apps.googleusercontent.com";

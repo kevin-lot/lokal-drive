@@ -3,13 +3,29 @@
 
 use std::ffi::OsString;
 use std::future;
-use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+use std::os::unix::ffi::{
+    OsStrExt as _,
+    OsStringExt as _,
+};
 use std::os::unix::fs::MetadataExt as _;
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
-use std::{env, fs, io};
+use std::sync::atomic::{
+    AtomicBool,
+    Ordering,
+};
+use std::time::{
+    Duration,
+    Instant,
+};
+use std::{
+    env,
+    fs,
+    io,
+};
 
 use lokaldrive_core::upload::Uploader;
 use lokaldrive_exit::OrError as _;
@@ -17,9 +33,16 @@ use lokaldrive_fs::filesystem::Invalidator;
 use lokaldrive_fs::unmount;
 use lokaldrive_gdrive::files::DriveClient;
 use tokio::sync::Notify;
-use tokio::{task, time};
+use tokio::{
+    task,
+    time,
+};
 
-use crate::install::{InstallError, UNIT_NAME, systemctl};
+use crate::install::{
+    InstallError,
+    UNIT_NAME,
+    systemctl,
+};
 
 /// Time between two checks.
 const CHECK: Duration = Duration::from_mins(1);

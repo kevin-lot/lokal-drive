@@ -2,20 +2,53 @@
 //! The uploader sends a state, not a log of operations: ten saves of a file are one upload.
 
 use std::fs;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::sync::atomic::{
+    AtomicUsize,
+    Ordering,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+    MutexGuard,
+    PoisonError,
+};
+use std::time::{
+    Duration,
+    SystemTime,
+};
 
-use futures_util::stream::{self, StreamExt as _};
+use futures_util::stream::{
+    self,
+    StreamExt as _,
+};
 use lokaldrive_exit::OrError as _;
-use tokio::sync::{Notify, Semaphore, SemaphorePermit};
+use tokio::sync::{
+    Notify,
+    Semaphore,
+    SemaphorePermit,
+};
 use tokio::time;
 
-use crate::api::{RemoteChange, RemoteDrive, RemoteError, RemoteItem};
+use crate::api::{
+    RemoteChange,
+    RemoteDrive,
+    RemoteError,
+    RemoteItem,
+};
 use crate::cache::Downloads;
-use crate::connectivity::{PassFailures, Resume, RetryDelay};
+use crate::connectivity::{
+    PassFailures,
+    Resume,
+    RetryDelay,
+};
 use crate::naming;
-use crate::store::{ApplyOutcome, Node, StateError, Store, locked};
+use crate::store::{
+    ApplyOutcome,
+    Node,
+    StateError,
+    Store,
+    locked,
+};
 
 /// Failures and conflicts kept for `status`.
 const MAX_REPORTED: usize = 20;

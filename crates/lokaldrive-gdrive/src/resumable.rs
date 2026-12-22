@@ -2,25 +2,63 @@
 //! sends only the rest. The session addresses stay in memory: an address can write the file.
 
 use std::collections::HashMap;
-use std::io::{ErrorKind, SeekFrom};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant, SystemTime};
-use std::{future, io};
+use std::io::{
+    ErrorKind,
+    SeekFrom,
+};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::sync::atomic::{
+    AtomicU64,
+    Ordering,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+    PoisonError,
+};
+use std::time::{
+    Duration,
+    Instant,
+    SystemTime,
+};
+use std::{
+    future,
+    io,
+};
 
-use futures_util::stream::{self, StreamExt as _};
+use futures_util::stream::{
+    self,
+    StreamExt as _,
+};
 use lokaldrive_core::api::RemoteError;
 use lokaldrive_exit::OrError as _;
-use reqwest::{Method, header};
+use reqwest::{
+    Method,
+    header,
+};
 use serde::de::DeserializeOwned;
-use tokio::fs::{self, File};
-use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
+use tokio::fs::{
+    self,
+    File,
+};
+use tokio::io::{
+    AsyncReadExt as _,
+    AsyncSeekExt as _,
+};
 use tokio_util::io::ReaderStream;
 use url::Url;
 
-use crate::files::{DriveClient, api_failure};
-use crate::{DriveError, LocalRead};
+use crate::files::{
+    DriveClient,
+    api_failure,
+};
+use crate::{
+    DriveError,
+    LocalRead,
+};
 
 /// Drive keeps a session for one week: a session older than this is not tried again.
 const SESSION_LIFETIME: Duration = Duration::from_hours(6 * 24);

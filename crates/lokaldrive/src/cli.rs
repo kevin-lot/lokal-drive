@@ -5,7 +5,12 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use clap::error::ErrorKind;
-use clap::{Arg, ArgAction, ArgMatches, value_parser};
+use clap::{
+    Arg,
+    ArgAction,
+    ArgMatches,
+    value_parser,
+};
 use lokaldrive_exit::OrError as _;
 
 use crate::VERSION;

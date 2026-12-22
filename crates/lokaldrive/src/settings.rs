@@ -2,22 +2,49 @@
 //! Limits and intervals apply at once. The folder and the writing need a restart, for a new mount.
 
 use std::fs;
-use std::io::{self, ErrorKind};
+use std::io::{
+    self,
+    ErrorKind,
+};
 use std::num::TryFromIntError;
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{
+    AtomicU64,
+    Ordering,
+};
 
-use lokaldrive_core::cache::{ContentError, Downloads};
+use lokaldrive_core::cache::{
+    ContentError,
+    Downloads,
+};
 use lokaldrive_core::upload::Uploader;
 use lokaldrive_exit::OrError as _;
 use lokaldrive_gdrive::files::DriveClient;
-use serde::{Deserialize, Serialize};
-use toml_edit::{DocumentMut, Item, TableLike, value};
+use serde::{
+    Deserialize,
+    Serialize,
+};
+use toml_edit::{
+    DocumentMut,
+    Item,
+    TableLike,
+    value,
+};
 
-use crate::config::{self, Config, ConfigError};
+use crate::config::{
+    self,
+    Config,
+    ConfigError,
+};
 use crate::console;
-use crate::install::{self, InstallError};
+use crate::install::{
+    self,
+    InstallError,
+};
 
 /// The running daemon's settings that can change without a restart.
 pub(crate) struct Live {

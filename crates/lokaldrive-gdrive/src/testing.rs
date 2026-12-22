@@ -1,10 +1,20 @@
 //! Test helpers shared by the modules of the crate: a client on a local mock of Google.
 
 use url::Url;
-use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::matchers::{
+    method,
+    path,
+};
+use wiremock::{
+    Mock,
+    MockServer,
+    ResponseTemplate,
+};
 
-use crate::auth::{ClientCredentials, OAuthEndpoints};
+use crate::auth::{
+    ClientCredentials,
+    OAuthEndpoints,
+};
 use crate::credentials::StoredLogin;
 use crate::files::DriveClient;
 

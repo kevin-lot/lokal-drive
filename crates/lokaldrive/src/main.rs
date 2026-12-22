@@ -17,21 +17,52 @@ mod tray;
 mod upgrade;
 
 use std::env;
-use std::io::{self, IsTerminal as _};
-use std::path::{self, Path, PathBuf};
-use std::process::{self, ExitCode, Stdio};
+use std::io::{
+    self,
+    IsTerminal as _,
+};
+use std::path::{
+    self,
+    Path,
+    PathBuf,
+};
+use std::process::{
+    self,
+    ExitCode,
+    Stdio,
+};
 use std::time::SystemTime;
 
 use lokaldrive_exit::OrError as _;
-use lokaldrive_fs::mount_check::{self, CheckError};
+use lokaldrive_fs::mount_check::{
+    self,
+    CheckError,
+};
 use lokaldrive_gdrive::DriveError;
-use lokaldrive_gdrive::auth::{self, ClientCredentials, OAuthEndpoints, Pkce};
-use lokaldrive_gdrive::credentials::{CredentialStore, StoredLogin};
-use lokaldrive_gdrive::files::{DriveClient, DriveFile};
+use lokaldrive_gdrive::auth::{
+    self,
+    ClientCredentials,
+    OAuthEndpoints,
+    Pkce,
+};
+use lokaldrive_gdrive::credentials::{
+    CredentialStore,
+    StoredLogin,
+};
+use lokaldrive_gdrive::files::{
+    DriveClient,
+    DriveFile,
+};
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
-use tokio::task::{self, JoinError};
-use tokio::time::{self, error::Elapsed};
+use tokio::task::{
+    self,
+    JoinError,
+};
+use tokio::time::{
+    self,
+    error::Elapsed,
+};
 
 use crate::cli::Command;
 use crate::config::ConfigError;

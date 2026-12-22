@@ -5,13 +5,19 @@ use std::cell::RefCell;
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::process::Command;
-use std::rc::{Rc, Weak};
+use std::rc::{
+    Rc,
+    Weak,
+};
 
 use adw::prelude::*;
 use gtk::glib;
 
 use crate::availability::tr;
-use crate::daemon::{Daemon, Prefs};
+use crate::daemon::{
+    Daemon,
+    Prefs,
+};
 use crate::spawn_detached;
 use crate::toast;
 

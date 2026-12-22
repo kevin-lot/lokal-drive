@@ -3,17 +3,36 @@
 
 use std::collections::HashMap;
 use std::future;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+    PoisonError,
+};
 use std::time::Duration;
 
-use lokaldrive_core::store::{Inode, Store};
-use tokio::sync::{Notify, watch};
+use lokaldrive_core::store::{
+    Inode,
+    Store,
+};
+use tokio::sync::{
+    Notify,
+    watch,
+};
 use tokio::task;
-use tokio::time::{self, Instant};
+use tokio::time::{
+    self,
+    Instant,
+};
 use zbus::object_server::InterfaceRef;
 
-use crate::dbus::{self, Api};
+use crate::dbus::{
+    self,
+    Api,
+};
 
 /// The changes of this period make one signal: a pin of a large folder writes many rows.
 const BATCH: Duration = Duration::from_millis(500);
@@ -219,7 +238,10 @@ mod tests {
 
     use lokaldrive_core::api::FOLDER_MIME;
     use lokaldrive_core::store::Pin;
-    use lokaldrive_core::testing::{ROOT_ID, item};
+    use lokaldrive_core::testing::{
+        ROOT_ID,
+        item,
+    };
 
     use super::*;
 

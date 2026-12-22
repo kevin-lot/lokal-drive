@@ -5,10 +5,21 @@ use std::cmp::Reverse;
 
 use lokaldrive_exit::OrError as _;
 use reqwest::Method;
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
-use crate::files::{DriveClient, FOLDER_MIME, TextNumber};
-use crate::{DriveError, Result, remote};
+use crate::files::{
+    DriveClient,
+    FOLDER_MIME,
+    TextNumber,
+};
+use crate::{
+    DriveError,
+    Result,
+    remote,
+};
 
 /// An item in the Drive trash.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,8 +185,17 @@ fn check_id(file_id: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use wiremock::matchers::{body_json, method, path, query_param};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
+    use wiremock::matchers::{
+        body_json,
+        method,
+        path,
+        query_param,
+    };
+    use wiremock::{
+        Mock,
+        MockServer,
+        ResponseTemplate,
+    };
 
     use super::*;
     use crate::testing::client;

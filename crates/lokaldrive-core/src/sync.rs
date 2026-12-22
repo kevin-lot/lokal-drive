@@ -3,11 +3,26 @@
 use std::sync::Mutex;
 use std::time::Instant;
 
-use futures_util::stream::{self, StreamExt as _, TryStreamExt as _};
+use futures_util::stream::{
+    self,
+    StreamExt as _,
+    TryStreamExt as _,
+};
 use lokaldrive_exit::OrError as _;
 
-use crate::api::{RemoteChange, RemoteDrive, RemoteError, RemoteItem};
-use crate::store::{ApplyOutcome, ResyncDifferences, StateError, Store, locked};
+use crate::api::{
+    RemoteChange,
+    RemoteDrive,
+    RemoteError,
+    RemoteItem,
+};
+use crate::store::{
+    ApplyOutcome,
+    ResyncDifferences,
+    StateError,
+    Store,
+    locked,
+};
 
 /// Items read at the same time to check the differences of a full resync.
 const PARALLEL: usize = 8;
@@ -191,11 +206,21 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{MutexGuard, PoisonError};
+    use std::sync::{
+        MutexGuard,
+        PoisonError,
+    };
 
     use super::*;
-    use crate::store::{Invalidation, ROOT_INODE};
-    use crate::testing::{self, FakeDrive, ROOT_ID};
+    use crate::store::{
+        Invalidation,
+        ROOT_INODE,
+    };
+    use crate::testing::{
+        self,
+        FakeDrive,
+        ROOT_ID,
+    };
 
     #[tokio::test]
     async fn full_resync_drops_detached_leftovers() {

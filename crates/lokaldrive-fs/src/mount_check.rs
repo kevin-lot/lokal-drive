@@ -3,12 +3,30 @@
 
 use std::ffi::OsStr;
 use std::os::unix::fs::MetadataExt as _;
-use std::time::{Duration, SystemTime};
-use std::{fs, io};
+use std::time::{
+    Duration,
+    SystemTime,
+};
+use std::{
+    fs,
+    io,
+};
 
 use fuser::{
-    Config, Errno, FileAttr, FileHandle, FileType, Filesystem, INodeNo, LockOwner, MountOption,
-    OpenFlags, ReplyAttr, ReplyData, ReplyEntry, Request,
+    Config,
+    Errno,
+    FileAttr,
+    FileHandle,
+    FileType,
+    Filesystem,
+    INodeNo,
+    LockOwner,
+    MountOption,
+    OpenFlags,
+    ReplyAttr,
+    ReplyData,
+    ReplyEntry,
+    Request,
 };
 use lokaldrive_exit::OrError as _;
 

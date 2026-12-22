@@ -5,7 +5,10 @@
 mod version;
 
 use std::env;
-use std::io::{self, Write as _};
+use std::io::{
+    self,
+    Write as _,
+};
 use std::path::Path;
 use std::process::Command;
 

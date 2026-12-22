@@ -3,13 +3,24 @@
 
 use std::collections::HashMap;
 use std::env;
-use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::process::{
+    Child,
+    Command,
+    Stdio,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+    PoisonError,
+};
 
 use futures_util::StreamExt as _;
 use lokaldrive_exit::OrNone as _;
 use tokio::task;
-use zbus::{Proxy, Variant};
+use zbus::{
+    Proxy,
+    Variant,
+};
 
 use crate::upgrade;
 

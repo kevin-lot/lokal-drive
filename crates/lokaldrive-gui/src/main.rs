@@ -15,7 +15,10 @@ mod tree;
 use std::cell::RefCell;
 use std::env;
 use std::future;
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::process::Command;
 use std::rc::Rc;
 use std::thread;
@@ -28,7 +31,13 @@ use lokaldrive_exit::OrNone as _;
 
 use crate::availability::tr;
 use crate::console::log;
-use crate::daemon::{Daemon, Event, Events, Status, StatusError};
+use crate::daemon::{
+    Daemon,
+    Event,
+    Events,
+    Status,
+    StatusError,
+};
 
 const APP_ID: &str = "org.lokaldrive.LokalDrive";
 /// A status slower than this shows "not responding" while the call goes on.

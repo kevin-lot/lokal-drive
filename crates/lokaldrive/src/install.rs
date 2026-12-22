@@ -2,14 +2,29 @@
 //! and the file manager extensions. All goes under the home of the user: no root access is needed.
 
 use std::ffi::OsStr;
-use std::io::{self, ErrorKind};
-use std::path::{Path, PathBuf};
+use std::io::{
+    self,
+    ErrorKind,
+};
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::process::Command;
-use std::{env, fs};
+use std::{
+    env,
+    fs,
+};
 
-use lokaldrive_exit::{OrError as _, OrNone as _};
+use lokaldrive_exit::{
+    OrError as _,
+    OrNone as _,
+};
 
-use crate::config::{self, ConfigError};
+use crate::config::{
+    self,
+    ConfigError,
+};
 
 /// The window, installed next to `lokaldrive`.
 pub(crate) const GUI_PROGRAM: &str = "lokaldrive-gui";

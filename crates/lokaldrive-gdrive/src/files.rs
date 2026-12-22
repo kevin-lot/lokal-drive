@@ -2,21 +2,43 @@
 
 use std::result;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{
+    Duration,
+    Instant,
+};
 
 use lokaldrive_core::connectivity::Connectivity;
-use lokaldrive_exit::{OrError as _, OrNone as _};
+use lokaldrive_exit::{
+    OrError as _,
+    OrNone as _,
+};
 use reqwest::header;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Deserializer, de};
+use serde::{
+    Deserialize,
+    Deserializer,
+    de,
+};
 use tokio::sync::Mutex;
-use tokio::{task, time};
+use tokio::{
+    task,
+    time,
+};
 use url::Url;
 
-use crate::auth::{self, OAuthEndpoints};
+use crate::auth::{
+    self,
+    OAuthEndpoints,
+};
 use crate::credentials::StoredLogin;
 use crate::resumable::Sessions;
-use crate::{ApiFailure, DriveError, Duplicates, Reach, Result};
+use crate::{
+    ApiFailure,
+    DriveError,
+    Duplicates,
+    Reach,
+    Result,
+};
 
 pub const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
 /// Google's Drive API.
@@ -650,15 +672,30 @@ async fn read_source(source: &CredentialSource) -> Result<Option<StoredLogin>> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{
+        AtomicBool,
+        Ordering,
+    };
 
     use wiremock::matchers::{
-        body_string_contains, header, method, path, query_param, query_param_is_missing,
+        body_string_contains,
+        header,
+        method,
+        path,
+        query_param,
+        query_param_is_missing,
     };
-    use wiremock::{Mock, MockServer, ResponseTemplate};
+    use wiremock::{
+        Mock,
+        MockServer,
+        ResponseTemplate,
+    };
 
     use super::*;
-    use crate::testing::{self, credentials};
+    use crate::testing::{
+        self,
+        credentials,
+    };
 
     #[tokio::test]
     async fn a_new_login_is_picked_up_after_google_revokes_the_old_one() {

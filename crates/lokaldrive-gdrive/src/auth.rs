@@ -2,20 +2,38 @@
 //! See <https://developers.google.com/identity/protocols/oauth2/native-app>.
 
 use std::fmt;
-use std::fmt::{Debug, Formatter};
+use std::fmt::{
+    Debug,
+    Formatter,
+};
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use lokaldrive_exit::OrError as _;
-use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::{TcpListener, TcpStream};
+use serde::{
+    Deserialize,
+    Serialize,
+};
+use sha2::{
+    Digest as _,
+    Sha256,
+};
+use tokio::io::{
+    AsyncReadExt as _,
+    AsyncWriteExt as _,
+};
+use tokio::net::{
+    TcpListener,
+    TcpStream,
+};
 use tokio::time;
 use url::Url;
 
-use crate::{DriveError, Result};
+use crate::{
+    DriveError,
+    Result,
+};
 
 /// Full Drive access: required to see files created by other applications.
 pub const DRIVE_SCOPE: &str = "https://www.googleapis.com/auth/drive";
@@ -385,8 +403,16 @@ mod tests {
     use std::net::SocketAddr;
 
     use tokio::net::TcpStream;
-    use wiremock::matchers::{body_string_contains, method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
+    use wiremock::matchers::{
+        body_string_contains,
+        method,
+        path,
+    };
+    use wiremock::{
+        Mock,
+        MockServer,
+        ResponseTemplate,
+    };
 
     use super::*;
     use crate::testing;
