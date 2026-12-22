@@ -1,6 +1,9 @@
 //! The output of the commands for the terminal.
 
-use std::io::{self, Write as _};
+use std::io::{
+    self,
+    Write as _,
+};
 
 use lokaldrive_exit::OrError as _;
 

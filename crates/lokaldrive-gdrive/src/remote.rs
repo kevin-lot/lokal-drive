@@ -2,21 +2,43 @@
 
 use std::io;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{
+    SystemTime,
+    UNIX_EPOCH,
+};
 
 use lokaldrive_core::api::{
-    ChangesPage, FOLDER_MIME, Quota, RemoteChange, RemoteDrive, RemoteError, RemoteItem, Sink,
+    ChangesPage,
+    FOLDER_MIME,
+    Quota,
+    RemoteChange,
+    RemoteDrive,
+    RemoteError,
+    RemoteItem,
+    Sink,
 };
 use lokaldrive_core::connectivity::Connectivity;
 use lokaldrive_exit::OrError as _;
-use reqwest::{Method, header};
+use reqwest::{
+    Method,
+    header,
+};
 use serde::Deserialize;
 use tokio::fs;
 use url::Url;
 
-use crate::files::{DriveClient, TextNumber};
+use crate::files::{
+    DriveClient,
+    TextNumber,
+};
 use crate::listing::Page;
-use crate::{DriveError, Reach, auth, listing, resumable};
+use crate::{
+    DriveError,
+    Reach,
+    auth,
+    listing,
+    resumable,
+};
 
 /// Fields the sync engine needs for every item.
 const ITEM_FIELDS: &str = "id,name,mimeType,parents,size,modifiedTime,createdTime,md5Checksum,\
@@ -554,8 +576,16 @@ async fn upload(
 mod tests {
     use std::fs;
 
-    use wiremock::matchers::{method, path, query_param};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
+    use wiremock::matchers::{
+        method,
+        path,
+        query_param,
+    };
+    use wiremock::{
+        Mock,
+        MockServer,
+        ResponseTemplate,
+    };
 
     use super::*;
     use crate::testing::client;
@@ -896,7 +926,10 @@ mod tests {
 
     #[tokio::test]
     async fn uploads_new_files_through_a_resumable_session() {
-        use wiremock::matchers::{body_bytes, body_json};
+        use wiremock::matchers::{
+            body_bytes,
+            body_json,
+        };
         let server = MockServer::start().await;
         let drive = client(&server).await;
         let session = format!("{}/session/1", server.uri());

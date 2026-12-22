@@ -1,7 +1,16 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{
+    BTreeMap,
+    HashSet,
+};
 use std::sync::mpsc;
 use std::time::Duration;
-use std::{env, fs, iter, result, thread};
+use std::{
+    env,
+    fs,
+    iter,
+    result,
+    thread,
+};
 
 use futures_util::FutureExt as _;
 use lokaldrive_exit::OrNone as _;
@@ -10,7 +19,10 @@ use proptest::prelude::*;
 use super::*;
 use crate::api::FOLDER_MIME;
 use crate::naming::derives_from;
-use crate::testing::{ROOT_ID, item};
+use crate::testing::{
+    ROOT_ID,
+    item,
+};
 
 // Names and folders of the property tests of the naming rules.
 const FOLDERS: usize = 3; // root + 2 fixed folders

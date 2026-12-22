@@ -4,28 +4,66 @@
 #[cfg(debug_assertions)]
 use std::env;
 use std::fmt::Display;
-use std::io::{self, ErrorKind};
-use std::path::{self, Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::io::{
+    self,
+    ErrorKind,
+};
+use std::path::{
+    self,
+    Component,
+    Path,
+    PathBuf,
+};
+use std::sync::atomic::{
+    AtomicBool,
+    Ordering,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+    PoisonError,
+};
+use std::time::{
+    Duration,
+    SystemTime,
+    UNIX_EPOCH,
+};
 
-use lokaldrive_core::api::{Quota, RemoteDrive as _};
+use lokaldrive_core::api::{
+    Quota,
+    RemoteDrive as _,
+};
 use lokaldrive_core::pins::PinKeeper;
 use lokaldrive_core::store::{
-    Inode, PendingStats, Pin, StateError, Store, UnknownPinError, locked,
+    Inode,
+    PendingStats,
+    Pin,
+    StateError,
+    Store,
+    UnknownPinError,
+    locked,
 };
 use lokaldrive_core::upload::Uploader;
 use lokaldrive_exit::OrError as _;
 use lokaldrive_gdrive::files::DriveClient;
 use lokaldrive_gdrive::trash;
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 use tokio::sync::Notify;
 use tokio::task;
 use zbus::object_server::SignalEmitter;
-use zbus::{DBusError as _, fdo, interface};
+use zbus::{
+    DBusError as _,
+    fdo,
+    interface,
+};
 
-use crate::settings::{Live, Prefs};
+use crate::settings::{
+    Live,
+    Prefs,
+};
 
 pub(crate) const BUS_NAME: &str = "org.lokaldrive.Daemon";
 pub(crate) const OBJECT_PATH: &str = "/org/lokaldrive/Daemon";

@@ -1,5 +1,8 @@
 use std::time::SystemTime;
-use std::{fs, thread};
+use std::{
+    fs,
+    thread,
+};
 
 use futures_util::FutureExt as _;
 use tokio::runtime::Handle;
@@ -9,9 +12,23 @@ use tokio::time::Instant;
 use super::*;
 use crate::api::NodeKind;
 use crate::connectivity::after;
-use crate::store::{Inode, Node, PendingStats, ROOT_INODE, StateError};
-use crate::sync::{self, initial_load, poll_changes};
-use crate::testing::{self, FakeDrive, ROOT_ID};
+use crate::store::{
+    Inode,
+    Node,
+    PendingStats,
+    ROOT_INODE,
+    StateError,
+};
+use crate::sync::{
+    self,
+    initial_load,
+    poll_changes,
+};
+use crate::testing::{
+    self,
+    FakeDrive,
+    ROOT_ID,
+};
 
 struct Fixture {
     _dir: tempfile::TempDir,

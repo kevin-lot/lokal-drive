@@ -7,10 +7,19 @@ use std::path::PathBuf;
 use futures_channel::mpsc;
 use futures_util::StreamExt as _;
 use gtk::prelude::*;
-use gtk::{gio, glib};
-use lokaldrive_exit::{OrError as _, OrNone as _};
+use gtk::{
+    gio,
+    glib,
+};
+use lokaldrive_exit::{
+    OrError as _,
+    OrNone as _,
+};
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
 use crate::console::log;
 

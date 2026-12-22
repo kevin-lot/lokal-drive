@@ -2,20 +2,51 @@
 //! A node without a known parent is detached: it has no local name, and it stays hidden.
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{
+    BTreeSet,
+    HashMap,
+    HashSet,
+    VecDeque,
+};
 use std::ops::Deref;
 use std::path::Path;
 use std::str::FromStr;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use std::{mem, result};
+use std::sync::{
+    Arc,
+    Mutex,
+    PoisonError,
+};
+use std::time::{
+    Duration,
+    SystemTime,
+    UNIX_EPOCH,
+};
+use std::{
+    mem,
+    result,
+};
 
 use lokaldrive_exit::OrError as _;
-use rusqlite::{Connection, OptionalExtension as _, Params, Row, params};
+use rusqlite::{
+    Connection,
+    OptionalExtension as _,
+    Params,
+    Row,
+    params,
+};
 use tokio::sync::Notify;
 
-use crate::api::{NodeKind, RemoteChange, RemoteItem, google_doc_content, google_doc_extension};
-use crate::{api, naming};
+use crate::api::{
+    NodeKind,
+    RemoteChange,
+    RemoteItem,
+    google_doc_content,
+    google_doc_extension,
+};
+use crate::{
+    api,
+    naming,
+};
 
 /// Prefix of placeholder IDs for items not on Drive yet.
 pub const LOCAL_ID_PREFIX: &str = "local-";

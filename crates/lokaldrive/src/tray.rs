@@ -3,20 +3,36 @@
 
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::{env, thread};
+use std::sync::{
+    Arc,
+    Mutex,
+    PoisonError,
+};
+use std::{
+    env,
+    thread,
+};
 
 use ksni::TrayMethods as _;
 use lokaldrive_core::api::RemoteDrive as _;
 use lokaldrive_core::pins::PinKeeper;
-use lokaldrive_core::store::{Store, locked};
+use lokaldrive_core::store::{
+    Store,
+    locked,
+};
 use lokaldrive_core::upload::Uploader;
 use lokaldrive_gdrive::files::DriveClient;
 use tokio::sync::watch;
 
-use crate::dbus::{self, SyncState};
+use crate::dbus::{
+    self,
+    SyncState,
+};
 use crate::keyring;
-use crate::notify::{french, pick};
+use crate::notify::{
+    french,
+    pick,
+};
 
 /// What the tray reads, after each change.
 pub(crate) struct Sources {

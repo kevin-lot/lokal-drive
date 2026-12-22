@@ -1,20 +1,48 @@
 //! Stores the OAuth client and the refresh token.
 //! The Secret Service comes first. Without it, a `0600` JSON file in the config directory is used.
 
-use std::fmt::{Debug, Formatter};
-use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Write as _};
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
-use std::path::{Path, PathBuf};
+use std::fmt::{
+    Debug,
+    Formatter,
+};
+use std::fs::{
+    self,
+    OpenOptions,
+};
+use std::io::{
+    ErrorKind,
+    Write as _,
+};
+use std::os::unix::fs::{
+    DirBuilderExt as _,
+    OpenOptionsExt as _,
+    PermissionsExt as _,
+};
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::sync::Arc;
-use std::{fmt, thread};
+use std::{
+    fmt,
+    thread,
+};
 
-use keyring_core::{CredentialStore as KeyringBackend, Entry};
+use keyring_core::{
+    CredentialStore as KeyringBackend,
+    Entry,
+};
 use lokaldrive_exit::OrError as _;
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
 use crate::auth::ClientCredentials;
-use crate::{DriveError, Result};
+use crate::{
+    DriveError,
+    Result,
+};
 
 const KEYRING_SERVICE: &str = "lokaldrive";
 const KEYRING_USER: &str = "google-drive";

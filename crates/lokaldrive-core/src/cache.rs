@@ -1,27 +1,69 @@
 //! Content cache: downloads on demand, readable during the download, with LRU eviction.
 //! A download writes a `.part` file, checks its md5, then renames it: open readers keep the inode.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{
+    HashMap,
+    HashSet,
+};
 use std::fmt::Display;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write as _};
+use std::fs::{
+    self,
+    File,
+    OpenOptions,
+};
+use std::io::{
+    self,
+    Write as _,
+};
 use std::ops::Deref;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::sync::atomic::{
+    AtomicBool,
+    AtomicU64,
+    AtomicUsize,
+    Ordering,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+    MutexGuard,
+    PoisonError,
+    Weak,
+};
 use std::time::Duration;
 
 use lokaldrive_exit::OrError as _;
-use md5::{Digest as _, Md5};
+use md5::{
+    Digest as _,
+    Md5,
+};
 use tokio::runtime::Handle;
 #[cfg(test)]
 use tokio::sync::Semaphore;
-use tokio::sync::{Notify, watch};
+use tokio::sync::{
+    Notify,
+    watch,
+};
 use tokio::time;
 
-use crate::api::{RemoteDrive, RemoteError};
-use crate::connectivity::{Connectivity, after};
-use crate::store::{Inode, Node, StateError, Store, locked};
+use crate::api::{
+    RemoteDrive,
+    RemoteError,
+};
+use crate::connectivity::{
+    Connectivity,
+    after,
+};
+use crate::store::{
+    Inode,
+    Node,
+    StateError,
+    Store,
+    locked,
+};
 
 /// How long a download survives without readers (thumbnailers open and close files quickly).
 pub const DEFAULT_CANCEL_GRACE: Duration = Duration::from_secs(10);
@@ -826,8 +868,14 @@ mod tests {
 
     use super::*;
     use crate::store::ROOT_INODE;
-    use crate::sync::{initial_load, poll_changes};
-    use crate::testing::{FakeDrive, ROOT_ID};
+    use crate::sync::{
+        initial_load,
+        poll_changes,
+    };
+    use crate::testing::{
+        FakeDrive,
+        ROOT_ID,
+    };
     struct Fixture {
         dir: tempfile::TempDir,
         downloads: Arc<Downloads<FakeDrive>>,

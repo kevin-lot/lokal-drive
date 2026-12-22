@@ -1,32 +1,113 @@
 //! The Lokal Drive filesystem. Metadata comes from the store, so browsing never uses the network.
 //! Speed comes from the kernel caches: long TTLs, `READDIRPLUS` and `FOPEN_KEEP_CACHE`.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{
+    BTreeMap,
+    HashMap,
+    HashSet,
+};
 use std::ffi::OsStr;
 use std::fmt::Display;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{
+    self,
+    File,
+    OpenOptions,
+};
 use std::os::unix::fs::FileExt as _;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant, SystemTime};
-use std::{io, str};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::sync::atomic::{
+    AtomicU64,
+    Ordering,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+    MutexGuard,
+    PoisonError,
+};
+use std::time::{
+    Duration,
+    Instant,
+    SystemTime,
+};
+use std::{
+    io,
+    str,
+};
 
 use fuser::{
-    Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, INodeNo, InitFlags,
-    KernelConfig, LockOwner, Notifier, OpenAccMode, OpenFlags, RenameFlags, ReplyAttr, ReplyCreate,
-    ReplyData, ReplyDirectory, ReplyDirectoryPlus, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyStatfs,
-    ReplyWrite, ReplyXattr, Request, TimeOrNow, WriteFlags,
+    Errno,
+    FileAttr,
+    FileHandle,
+    FileType,
+    Filesystem,
+    FopenFlags,
+    INodeNo,
+    InitFlags,
+    KernelConfig,
+    LockOwner,
+    Notifier,
+    OpenAccMode,
+    OpenFlags,
+    RenameFlags,
+    ReplyAttr,
+    ReplyCreate,
+    ReplyData,
+    ReplyDirectory,
+    ReplyDirectoryPlus,
+    ReplyEmpty,
+    ReplyEntry,
+    ReplyOpen,
+    ReplyStatfs,
+    ReplyWrite,
+    ReplyXattr,
+    Request,
+    TimeOrNow,
+    WriteFlags,
 };
-use lokaldrive_core::api::{NodeKind, Quota, RemoteDrive, google_doc_content};
-use lokaldrive_core::cache::{Content, Downloads, Edit, Reader};
+use lokaldrive_core::api::{
+    NodeKind,
+    Quota,
+    RemoteDrive,
+    google_doc_content,
+};
+use lokaldrive_core::cache::{
+    Content,
+    Downloads,
+    Edit,
+    Reader,
+};
 use lokaldrive_core::pins::PinError;
 use lokaldrive_core::store::{
-    ApplyOutcome, Inode, Invalidation, Node, Pin, ROOT_INODE, StateError, Store, locked,
+    ApplyOutcome,
+    Inode,
+    Invalidation,
+    Node,
+    Pin,
+    ROOT_INODE,
+    StateError,
+    Store,
+    locked,
 };
-use lokaldrive_exit::{OrError as _, OrNone as _};
+use lokaldrive_exit::{
+    OrError as _,
+    OrNone as _,
+};
 
-use crate::reveal::{self, Arrival, Change, Departure, Known, NewItem, Place, Relocation, Reveal};
+use crate::reveal::{
+    self,
+    Arrival,
+    Change,
+    Departure,
+    Known,
+    NewItem,
+    Place,
+    Relocation,
+    Reveal,
+};
 
 /// Explicit pin setting: `inherit`, `pinned` or `online-only`.
 pub const XATTR_PIN: &str = "user.lokaldrive.pin";
@@ -1859,11 +1940,17 @@ fn whole_blocks(bytes: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{relative_path, window};
+    use super::{
+        relative_path,
+        window,
+    };
 
     #[test]
     fn background_readers_are_recognised() {
-        use super::{BackgroundReader, classify_program};
+        use super::{
+            BackgroundReader,
+            classify_program,
+        };
         for program in [
             "gdk-pixbuf-thumbnailer",
             "totem-video-thumbnailer",

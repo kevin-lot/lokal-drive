@@ -5,20 +5,58 @@
 #[cfg(test)]
 mod tests {
     use std::fs::Permissions;
-    use std::io::{self, BufRead as _, BufReader, Write as _};
-    use std::os::unix::fs::{PermissionsExt as _, symlink};
-    use std::path::{Path, PathBuf};
-    use std::process::{Child, Command, ExitStatus, Output, Stdio};
+    use std::io::{
+        self,
+        BufRead as _,
+        BufReader,
+        Write as _,
+    };
+    use std::os::unix::fs::{
+        PermissionsExt as _,
+        symlink,
+    };
+    use std::path::{
+        Path,
+        PathBuf,
+    };
+    use std::process::{
+        Child,
+        Command,
+        ExitStatus,
+        Output,
+        Stdio,
+    };
     use std::sync::mpsc;
-    use std::time::{Duration, Instant};
-    use std::{env, fs, thread};
+    use std::time::{
+        Duration,
+        Instant,
+    };
+    use std::{
+        env,
+        fs,
+        thread,
+    };
 
     use futures_util::StreamExt as _;
     use tokio::runtime::Handle;
-    use tokio::{task, time};
-    use wiremock::matchers::{method, path, query_param};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
-    use zbus::message::{Body, Type};
+    use tokio::{
+        task,
+        time,
+    };
+    use wiremock::matchers::{
+        method,
+        path,
+        query_param,
+    };
+    use wiremock::{
+        Mock,
+        MockServer,
+        ResponseTemplate,
+    };
+    use zbus::message::{
+        Body,
+        Type,
+    };
 
     const ROOT: &str = "root-id";
 

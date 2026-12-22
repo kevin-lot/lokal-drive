@@ -14,7 +14,10 @@ pub mod upload;
 
 use std::fs::DirBuilder;
 use std::path::Path;
-use std::{fs, io};
+use std::{
+    fs,
+    io,
+};
 
 use lokaldrive_exit::OrError as _;
 
@@ -24,7 +27,10 @@ use lokaldrive_exit::OrError as _;
 /// # Errors
 /// Fails when the directory cannot be created, or when its permissions cannot be changed.
 pub fn create_private_dir(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+    use std::os::unix::fs::{
+        DirBuilderExt as _,
+        PermissionsExt as _,
+    };
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)

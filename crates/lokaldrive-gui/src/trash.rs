@@ -7,8 +7,14 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::glib;
 
-use crate::availability::{either, tr};
-use crate::daemon::{Daemon, TrashItem};
+use crate::availability::{
+    either,
+    tr,
+};
+use crate::daemon::{
+    Daemon,
+    TrashItem,
+};
 use crate::toast;
 
 pub(crate) struct TrashPage {

@@ -2,8 +2,15 @@
 //! the wrong one. It waits for the service of the session, however long it takes.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{
+    AtomicBool,
+    Ordering,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+    PoisonError,
+};
 
 use futures_util::StreamExt as _;
 use lokaldrive_exit::OrError as _;

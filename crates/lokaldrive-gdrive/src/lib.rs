@@ -14,7 +14,10 @@ mod testing;
 
 use std::error::Error as StdError;
 use std::time::Duration;
-use std::{io, result};
+use std::{
+    io,
+    result,
+};
 
 use reqwest::redirect::Policy;
 
@@ -226,7 +229,11 @@ mod tests {
     use tokio::net::TcpListener;
     use tokio::time;
     use wiremock::matchers::method;
-    use wiremock::{Mock, MockServer, ResponseTemplate};
+    use wiremock::{
+        Mock,
+        MockServer,
+        ResponseTemplate,
+    };
 
     use super::*;
     use crate::auth::TokenResponse;
@@ -339,7 +346,10 @@ mod tests {
 
     /// A local server that sends `chunks` bytes, one every `gap`, after the headers.
     async fn slow_server(chunks: usize, gap: Duration) -> String {
-        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        use tokio::io::{
+            AsyncReadExt as _,
+            AsyncWriteExt as _,
+        };
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move {
