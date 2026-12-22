@@ -19,6 +19,7 @@ use std::path::{
     PathBuf,
 };
 use std::sync::atomic::{
+    AtomicBool,
     AtomicU64,
     Ordering,
 };
@@ -430,6 +431,20 @@ impl<R: RemoteDrive> LokalFs<R> {
         };
     }
 
+    /// `fstat`, or the attributes of a path.
+    fn attributes(&self, ino: INodeNo) -> Result<(Duration, FileAttr), Errno> {
+        match self.detached(ino) {
+            None => {}
+            Some(copy) => {
+                return self
+                    .detached_attr(&copy)
+                    .map(|attr| return (self.options.ttl, attr));
+            }
+        }
+        let node = self.node(ino).or_error()?;
+        return Ok((self.ttl(&node), self.attr(&node)));
+    }
+
     /// The visible child `name` of `parent`.
     fn child(&self, name: &OsStr, parent: INodeNo) -> Result<Node, Errno> {
         let name = name.to_str().ok_or(Errno::ENOENT).or_error()?;
@@ -468,6 +483,42 @@ impl<R: RemoteDrive> LokalFs<R> {
         .errno();
     }
 
+    /// The open copies of `inode` have no name any more. The caller holds the store, so that a
+    /// write sees the deletion and this mark together.
+    fn detach(&self, inode: Inode) {
+        for copy in self
+            .handles()
+            .values()
+            .filter_map(|file| return file.writable())
+        {
+            copy.detach_from(inode);
+        }
+    }
+
+    /// The open copy of a deleted file: only its descriptors still reach it.
+    fn detached(&self, ino: INodeNo) -> Option<Arc<LocalCopy>> {
+        return self.handles().values().find_map(|file| {
+            return file
+                .writable()
+                .filter(|copy| return copy.inode == ino.0 && copy.is_detached())
+                .cloned();
+        });
+    }
+
+    fn detached_attr(&self, copy: &LocalCopy) -> Result<FileAttr, Errno> {
+        let meta = copy.file.metadata().errno().or_error()?;
+        let modified = meta.modified().errno().or_error()?;
+        return Ok(FileAttr {
+            atime: modified,
+            blocks: meta.len().div_ceil(512),
+            ctime: modified,
+            mtime: modified,
+            nlink: 0,
+            size: meta.len(),
+            ..self.attr_of(copy.inode, NodeKind::File)
+        });
+    }
+
     fn do_remove(&self, directory: bool, name: &OsStr, parent: INodeNo) -> Result<(), Errno> {
         self.writable().or_error()?;
         let node = self.child(name, parent).or_error()?;
@@ -480,11 +531,13 @@ impl<R: RemoteDrive> LokalFs<R> {
             self.ensure_empty(node.inode).or_error()?;
         }
         locked(&self.shared.store, |store| {
-            return store.delete_local(node.inode);
+            return store
+                .delete_local(node.inode)
+                .inspect(|_| self.detach(node.inode));
         })
         .errno()
         .or_error()?;
-        // Open descriptors can still read: the unlink only removes the name.
+        // Open descriptors keep working: the unlink only removes the name.
         self.shared.downloads.drop_blobs(&[node.inode]);
         self.local_changed(node.inode);
         return Ok(());
@@ -758,11 +811,12 @@ impl<R: RemoteDrive> LokalFs<R> {
             .or_error()?;
         }
         self.shared.served().remove(&node.inode);
-        return Ok(OpenFile::Writable(LocalCopy {
+        return Ok(OpenFile::Writable(Arc::new(LocalCopy {
             _edit: edit,
+            detached: AtomicBool::new(false),
             file,
             inode: node.inode,
-        }));
+        })));
     }
 
     /// Opens the item for the process `pid`. An indexer does not start a download, and a
@@ -895,6 +949,21 @@ impl<R: RemoteDrive> LokalFs<R> {
         return self.shared.link_target(&node).ok_or(Errno::ENOENT);
     }
 
+    /// Records a write in the store. A deleted file has nothing to send.
+    fn record_write(&self, copy: &LocalCopy) -> Result<(), Errno> {
+        return locked(&self.shared.store, |store| {
+            if copy.is_detached() {
+                return Ok(());
+            }
+            // Under the lock: the kernel sends the parts of an `O_DIRECT` write in parallel, and
+            // the last one to record must see the full size.
+            let size = copy.file.metadata().errno().or_error()?.len();
+            return store
+                .local_write(copy.inode, SystemTime::now(), size)
+                .errno();
+        });
+    }
+
     fn register(&self, file: OpenFile) -> u64 {
         let fh = self.next_fh.fetch_add(1, Ordering::Relaxed);
         self.handles().insert(fh, Arc::new(file));
@@ -940,7 +1009,9 @@ impl<R: RemoteDrive> LokalFs<R> {
                 // Atomic save: the new content becomes a new version of the target.
                 self.prepare_local(false, src).or_error()?;
                 locked(&self.shared.store, |store| {
-                    return store.replace_content(src.inode, dst.inode);
+                    return store
+                        .replace_content(src.inode, dst.inode)
+                        .inspect(|()| self.detach(dst.inode));
                 })
                 .errno()
                 .or_error()?;
@@ -968,7 +1039,9 @@ impl<R: RemoteDrive> LokalFs<R> {
             self.ensure_empty(dst.inode).or_error()?;
         }
         locked(&self.shared.store, |store| {
-            return store.replace_local(newname, newparent.0, src.inode, dst.inode);
+            return store
+                .replace_local(newname, newparent.0, src.inode, dst.inode)
+                .inspect(|()| self.detach(dst.inode));
         })
         .errno()
         .or_error()?;
@@ -1029,7 +1102,14 @@ impl<R: RemoteDrive> LokalFs<R> {
         ino: INodeNo,
         mtime: Option<TimeOrNow>,
         size: Option<u64>,
-    ) -> Result<Node, Errno> {
+    ) -> Result<(Duration, FileAttr), Errno> {
+        match self.detached(ino) {
+            None => {}
+            Some(copy) => {
+                copy.set_attributes(mtime, size).errno().or_error()?;
+                return self.attributes(ino);
+            }
+        }
         let node = self.node(ino).or_error()?;
         match size {
             None => {}
@@ -1042,18 +1122,14 @@ impl<R: RemoteDrive> LokalFs<R> {
             None => {}
             Some(mtime) => {
                 self.writable().or_error()?;
-                let time = match mtime {
-                    TimeOrNow::Now => SystemTime::now(),
-                    TimeOrNow::SpecificTime(moment) => moment,
-                };
                 locked(&self.shared.store, |store| {
-                    return store.set_modified(node.inode, time);
+                    return store.set_modified(node.inode, moment(mtime));
                 })
                 .errno()
                 .or_error()?;
             }
         }
-        return self.node(ino);
+        return self.attributes(ino);
     }
 
     /// Resizes the local copy: through the open handle when there is one.
@@ -1148,11 +1224,12 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
             Err(error) => reply.error(error),
             Ok((node, file)) => {
                 let attr = self.attr(&node);
-                let fh = self.register(OpenFile::Writable(LocalCopy {
+                let fh = self.register(OpenFile::Writable(Arc::new(LocalCopy {
                     _edit: self.shared.downloads.edit(node.inode),
+                    detached: AtomicBool::new(false),
                     file,
                     inode: node.inode,
-                }));
+                })));
                 reply.created(
                     &self.ttl(&node),
                     &attr,
@@ -1194,9 +1271,9 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
     }
 
     fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
-        match self.node(ino) {
+        match self.attributes(ino) {
             Err(error) => reply.error(error),
-            Ok(node) => reply.attr(&self.ttl(&node), &self.attr(&node)),
+            Ok((ttl, attr)) => reply.attr(&ttl, &attr),
         }
     }
 
@@ -1516,7 +1593,7 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         let result = self.set_attributes(fh, ino, changes.mtime, changes.size);
         match result {
             Err(error) => reply.error(error),
-            Ok(node) => reply.attr(&self.ttl(&node), &self.attr(&node)),
+            Ok((ttl, attr)) => reply.attr(&ttl, &attr),
         }
     }
 
@@ -1610,14 +1687,8 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         let result = copy
             .file
             .write_all_at(data, offset)
-            .and_then(|()| return copy.file.metadata())
             .errno()
-            .and_then(|meta| {
-                return locked(&self.shared.store, |store| {
-                    return store.local_write(copy.inode, SystemTime::now(), meta.len());
-                })
-                .errno();
-            });
+            .and_then(|()| return self.record_write(copy));
         match (result, u32::try_from(data.len())) {
             (Ok(()), Ok(written)) => reply.written(written),
             (Ok(()), Err(_)) => reply.error(Errno::EOVERFLOW),
@@ -1648,15 +1719,49 @@ struct Download {
 struct LocalCopy {
     /// Keeps the content from the eviction until the first write makes it local.
     _edit: Edit,
+    /// The file was deleted or replaced here: the writes stay in the open file.
+    detached: AtomicBool,
     file: File,
     inode: Inode,
+}
+
+impl LocalCopy {
+    fn detach_from(&self, inode: Inode) {
+        if self.inode == inode {
+            self.detached.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn is_detached(&self) -> bool {
+        return self.detached.load(Ordering::SeqCst);
+    }
+
+    fn set_attributes(&self, mtime: Option<TimeOrNow>, size: Option<u64>) -> io::Result<()> {
+        match size {
+            None => {}
+            Some(size) => self.file.set_len(size).or_error()?,
+        }
+        match mtime {
+            None => return Ok(()),
+            Some(mtime) => return self.file.set_modified(moment(mtime)),
+        }
+    }
 }
 
 enum OpenFile {
     Downloading(Box<Download>),
     Local(File),
     Memory(Vec<u8>),
-    Writable(LocalCopy),
+    Writable(Arc<LocalCopy>),
+}
+
+impl OpenFile {
+    const fn writable(&self) -> Option<&Arc<LocalCopy>> {
+        match self {
+            Self::Downloading(_) | Self::Local(_) | Self::Memory(_) => return None,
+            Self::Writable(copy) => return Some(copy),
+        }
+    }
 }
 
 /// A store error that FUSE reports as a failure of the filesystem: `EIO`.
@@ -1850,6 +1955,13 @@ fn link_between(shortcut: &Node, store: &Store) -> Option<String> {
     return from
         .zip(to)
         .map(|(from, to)| return relative_path(&from, &to));
+}
+
+fn moment(time: TimeOrNow) -> SystemTime {
+    match time {
+        TimeOrNow::Now => return SystemTime::now(),
+        TimeOrNow::SpecificTime(moment) => return moment,
+    }
 }
 
 /// Reads up to `size` bytes at `offset`, looping over short reads.

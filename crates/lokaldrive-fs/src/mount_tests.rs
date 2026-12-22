@@ -14,6 +14,7 @@ use std::io::{
 use std::os::unix::fs::{
     FileExt as _,
     MetadataExt as _,
+    OpenOptionsExt as _,
     symlink,
 };
 use std::path::{
@@ -34,6 +35,7 @@ use std::thread;
 use std::time::{
     Duration,
     Instant,
+    UNIX_EPOCH,
 };
 
 use fuser::{
@@ -67,6 +69,7 @@ use lokaldrive_core::upload::{
     Uploader,
     UploaderConfig,
 };
+use nix::fcntl::OFlag;
 use nix::sys::inotify::{
     AddWatchFlags,
     InitFlags,
@@ -96,6 +99,8 @@ use crate::unmount::{
     Unmounted,
     unmount,
 };
+
+const DIRECT_ROUNDS: u32 = 20;
 
 struct Mounted {
     dir: tempfile::TempDir,
@@ -276,6 +281,50 @@ impl Hooks for TestHooks {
         return locked(&self.store, |store| return store.set_pin(inode, pin))
             .map_err(PinError::Store);
     }
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_deleted_file_stays_writable_while_it_is_open() {
+    let drive = FakeDrive::default();
+    drive.create_file(b"old", "b.txt", ROOT_ID);
+    let mounted = Mounted::writable(drive);
+    let open = |name: &str| {
+        return fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .truncate(false)
+            .write(true)
+            .open(mounted.path(name))
+            .unwrap();
+    };
+
+    // A temporary file without a name.
+    let temporary = open("a.tmp");
+    fs::remove_file(mounted.path("a.tmp")).unwrap();
+    // A file that an atomic save replaces while a program writes in it.
+    let replaced = open("b.txt");
+    fs::write(mounted.path("new"), b"new").unwrap();
+    fs::rename(mounted.path("new"), mounted.path("b.txt")).unwrap();
+
+    for file in [&temporary, &replaced] {
+        file.write_all_at(b"12345", 0).unwrap();
+        file.set_len(4).unwrap();
+        file.set_modified(UNIX_EPOCH).unwrap();
+        file.sync_all().unwrap();
+        let meta = file.metadata().unwrap();
+        assert_eq!((meta.len(), meta.nlink()), (4, 0));
+        assert_eq!(meta.modified().unwrap(), UNIX_EPOCH);
+        let mut content = [0; 4];
+        file.read_exact_at(&mut content, 0).unwrap();
+        assert_eq!(&content, b"1234");
+    }
+    drop((temporary, replaced));
+
+    assert_eq!(mounted.ls(""), ["b.txt"]);
+    assert_eq!(read(&mounted.path("b.txt")), b"new");
+    mounted.push();
+    assert_eq!(mounted.drive.children(ROOT_ID).len(), 1, "nothing more");
 }
 
 #[test]
@@ -894,6 +943,30 @@ fn browse_and_read_with_duplicates_and_google_docs() {
     let meta = fs::metadata(mounted.path("Plan.gdoc")).unwrap();
     assert_eq!(usize::try_from(meta.len()).unwrap(), doc.len());
     assert!(fs::metadata(mounted.path("Documents")).unwrap().is_dir());
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn direct_writes_keep_the_full_size() {
+    let mounted = Mounted::writable(FakeDrive::default());
+    let data = vec![7; 8 * 1024 * 1024];
+    // The kernel sends the parts of each write in parallel.
+    for round in 0..DIRECT_ROUNDS {
+        let path = mounted.path("disk.img");
+        fs::OpenOptions::new()
+            .create(true)
+            .custom_flags(OFlag::O_DIRECT.bits())
+            .truncate(true)
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .write_all(&data)
+            .unwrap();
+        let node = locked(&mounted.store, |store| {
+            return store.lookup("disk.img", ROOT_INODE);
+        });
+        assert_eq!(node.unwrap().unwrap().size, 8 * 1024 * 1024, "{round}");
+    }
 }
 
 #[test]
