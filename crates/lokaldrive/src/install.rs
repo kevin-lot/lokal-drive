@@ -28,6 +28,9 @@ use crate::config::{
 
 /// The window, installed next to `lokaldrive`.
 pub(crate) const GUI_PROGRAM: &str = "lokaldrive-gui";
+/// The exit code of a failure that only the user can correct (`EX_CONFIG` of `sysexits.h`):
+/// systemd does not start the daemon again.
+pub(crate) const PERMANENT_FAILURE: u8 = 78;
 /// The guide to create a Google OAuth client, in the packages.
 pub(crate) const SETUP_GUIDE: &str = "/usr/share/doc/lokaldrive/doc/google-cloud-setup.md";
 /// Program path in the packages.
@@ -401,13 +404,14 @@ pub(crate) fn uninstall(layout: &Layout, options: &Options) -> Result<Report, In
     return Ok(report);
 }
 
-/// The systemd user unit: one service replaces the mount, bisync and timer units of rclone.
+/// The systemd user unit. Its restarts are in
+/// `design/decision/0009-restarts-after-a-failure.md`.
 #[must_use]
 pub(crate) fn unit_file(bin: &Path) -> String {
     return format!(
         "[Unit]\n\
          Description=Lokal Drive: Google Drive on demand\n\
-         # Restarts after network or keyring hiccups, but not in a tight loop.\n\
+         # Stops a tight loop. The delays between the restarts never reach this limit.\n\
          StartLimitIntervalSec=300\n\
          StartLimitBurst=10\n\
          \n\
@@ -416,14 +420,19 @@ pub(crate) fn unit_file(bin: &Path) -> String {
          NotifyAccess=main\n\
          ExecStart={bin} mount\n\
          Restart=on-failure\n\
-         RestartSec=15\n\
+         RestartMaxDelaySec=60\n\
+         RestartPreventExitStatus={permanent}\n\
+         RestartSec=2\n\
+         RestartSteps=4\n\
+         TimeoutStartSec=90\n\
          TimeoutStopSec=30\n\
          WatchdogSec=60\n\
          Environment=RUST_LOG=lokaldrive=info,lokaldrive_core=info,fuser=error,warn\n\
          \n\
          [Install]\n\
          WantedBy=default.target\n",
-        bin = bin.display()
+        bin = bin.display(),
+        permanent = PERMANENT_FAILURE,
     );
 }
 
@@ -936,6 +945,7 @@ mod tests {
         assert!(unit.contains("Type=notify\n"));
         assert!(unit.contains("ExecStart=/home/u/.local/bin/lokaldrive mount\n"));
         assert!(unit.contains("Restart=on-failure\n"));
+        assert!(unit.contains("RestartPreventExitStatus=78\n"));
         assert!(unit.contains("WatchdogSec=60\n"));
         assert!(unit.contains("WantedBy=default.target\n"));
         assert!(!unit.contains("Documentation"));

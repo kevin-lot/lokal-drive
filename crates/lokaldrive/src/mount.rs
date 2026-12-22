@@ -71,6 +71,7 @@ use lokaldrive_fs::unmount::{
 use lokaldrive_gdrive::files::DriveClient;
 use tokio::runtime::Handle;
 use tokio::signal::unix::{
+    Signal,
     SignalKind,
     signal,
 };
@@ -84,7 +85,6 @@ use tokio::task::{
     JoinHandle,
 };
 use tokio::{
-    signal,
     task,
     time,
 };
@@ -190,6 +190,16 @@ pub(crate) enum MountError {
     Unmount { path: PathBuf, source: io::Error },
 }
 
+impl MountError {
+    /// Whether only the user can correct the failure: a new start gives the same one.
+    pub(crate) const fn is_permanent(&self) -> bool {
+        return matches!(
+            self,
+            Self::Config(_) | Self::NotDirectory(_) | Self::NotEmpty(_)
+        );
+    }
+}
+
 /// The daemon side of the filesystem's requests.
 struct DaemonHooks {
     keeper: Arc<PinKeeper<DriveClient>>,
@@ -234,6 +244,7 @@ struct Mounted {
     parts: Parts,
     poll_interval_secs: Arc<AtomicU64>,
     session: fuser::BackgroundSession,
+    stop: StopSignals,
 }
 
 /// What runs inside the daemon, shared by the filesystem, the D-Bus interface, the tray icon
@@ -436,6 +447,34 @@ impl Parts {
     }
 }
 
+/// Ctrl+C and the stop of systemd. The signals are kept from `new`, also before `wait`.
+struct StopSignals {
+    interrupt: Signal,
+    terminate: Signal,
+}
+
+impl StopSignals {
+    fn new() -> Result<Self, MountError> {
+        let interrupt = signal(SignalKind::interrupt())
+            .map_err(MountError::Signal)
+            .or_error()?;
+        let terminate = signal(SignalKind::terminate())
+            .map_err(MountError::Signal)
+            .or_error()?;
+        return Ok(Self {
+            interrupt,
+            terminate,
+        });
+    }
+
+    async fn wait(&mut self) {
+        tokio::select! {
+            _ = self.interrupt.recv() => {}
+            _ = self.terminate.recv() => {}
+        }
+    }
+}
+
 struct SyncLoop {
     changed: Arc<Notify>,
     full_resync_interval: Duration,
@@ -482,10 +521,17 @@ pub(crate) async fn run(
         .filesystem(&mount_point, thumbnail_max_bytes, writable)
         .or_error()?;
     let invalidator = fs.invalidator();
+    // Before the mount: a signal that kills the process would leave a dead mount.
+    let mut stop = StopSignals::new().or_error()?;
     let session = mount(fs, &mount_point, writable).or_error()?;
-    announce_mount(&api, &invalidator, &mount_point)
-        .await
-        .or_error()?;
+    let announced = tokio::select! {
+        result = announce_mount(&api, &invalidator, &mount_point) => Some(result),
+        () = stop.wait() => None,
+    };
+    match announced {
+        None => return unmount(&mount_point, session).await,
+        Some(result) => result.or_error()?,
+    }
     return serve_until_end(Mounted {
         api,
         bus,
@@ -495,6 +541,7 @@ pub(crate) async fn run(
         parts,
         poll_interval_secs,
         session,
+        stop,
     })
     .await;
 }
@@ -840,7 +887,7 @@ fn prepare_mount_point(path: &Path) -> Result<(), MountError> {
         clear_stale_mount(path).or_error()?;
     }
     match fs::metadata(path) {
-        // Another FUSE filesystem that died there (an old rclone mount, say).
+        // Another FUSE filesystem that died there.
         Err(error) if error.raw_os_error() == Some(ENOTCONN) => {
             clear_stale_mount(path).or_error()?;
         }
@@ -919,6 +966,7 @@ async fn serve_until_end(mounted: Mounted) -> Result<(), MountError> {
         parts,
         poll_interval_secs,
         session,
+        mut stop,
     } = mounted;
     let notifier = session.notifier();
     let notifier_for_eject = Notifier::new(&bus).await;
@@ -948,9 +996,7 @@ async fn serve_until_end(mounted: Mounted) -> Result<(), MountError> {
         state: parts.sync,
         store: parts.store,
     }));
-    let end = wait_for_end(&mount_point, sync_task, &upgrade)
-        .await
-        .or_error()?;
+    let end = wait_for_end(&mount_point, &mut stop, sync_task, &upgrade).await;
 
     systemd(&[sd_notify::NotifyState::Stopping]);
     for task in &tasks {
@@ -1118,19 +1164,16 @@ async fn unmount(mount_point: &Path, session: fuser::BackgroundSession) -> Resul
 /// Waits for the reason to stop the daemon.
 async fn wait_for_end(
     mount_point: &Path,
+    stop: &mut StopSignals,
     sync_task: JoinHandle<Result<(), MountError>>,
     upgrade: &Upgrade,
-) -> Result<End, MountError> {
-    let mut terminate = signal(SignalKind::terminate())
-        .map_err(MountError::Signal)
-        .or_error()?;
-    return Ok(tokio::select! {
-        _ = signal::ctrl_c() => End::Signal,
-        _ = terminate.recv() => End::Signal,
+) -> End {
+    return tokio::select! {
+        () = stop.wait() => End::Signal,
         () = wait_for_unmount(mount_point) => End::Ejected,
         result = sync_task => End::SyncLoop(result),
         () = upgrade.unmounted() => End::Upgraded,
-    });
+    };
 }
 
 /// Waits for the interval of the preferences while Drive answers. Offline: `OFFLINE_PROBE`.
