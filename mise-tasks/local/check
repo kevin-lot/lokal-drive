@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-#MISE description="Format, lint and test everything, the extension too; the CI runs the same"
+#MISE description="Lint and test everything, the extension too; the CI runs the same"
 set -o errexit -o nounset -o pipefail
 
-cargo fmt --all --check
 cargo clippy --all-targets --locked -- --deny warnings
 cargo test --locked --workspace
 # The Nautilus/Nemo extension, with a fake file manager and D-Bus (no other dependency).

@@ -13,7 +13,7 @@ same tasks.
 mise install                       # Rust and cargo-audit
 mise run generated:hardening:audit # the OSV advisories of the crates in Cargo.lock
 mise run local:audit               # their RustSec advisories
-mise run local:check               # format, clippy, tests
+mise run local:check               # clippy, tests
 mise run local:install             # install the last packages, and restart the service if it runs (sudo)
 mise run local:package rpm         # or deb: the packages, built in a container (dist)
 mise run local:test-fuse           # real FUSE mounts and the full daemon (needs fuse3, dbus)
