@@ -120,7 +120,7 @@ impl Connectivity {
             }
         };
         return tokio::select! {
-            () = back_online(changes) => Resume::Network,
+            () = back_online(changes, online) => Resume::Network,
             () = timer => Resume::Delay,
             () = wake.notified() => Resume::WakeUp,
         };
@@ -212,10 +212,11 @@ pub(crate) fn after(wait: Duration) -> Instant {
     return now.checked_add(wait).unwrap_or(now);
 }
 
-/// Waits until Drive is out of reach, then back. Out of reach now: only the return.
-async fn back_online(mut changes: watch::Receiver<bool>) {
+/// Waits until Drive is out of reach, then back. `was_online`: the state that the caller read. Out
+/// of reach then: only the return, also when it came before this call.
+async fn back_online(mut changes: watch::Receiver<bool>, was_online: bool) {
     // `Err`: the sender is gone, so the state does not change any more.
-    let lost = changes.wait_for(|online| return !*online).await.is_ok();
+    let lost = !was_online || changes.wait_for(|online| return !*online).await.is_ok();
     if lost && changes.wait_for(|online| return *online).await.is_ok() {
         return;
     }
@@ -326,6 +327,18 @@ mod tests {
         assert_eq!(waiting.await.unwrap(), Resume::Network);
         // The paused clock moves only when every task waits for a timer: the delay did not end.
         assert_eq!(returned.elapsed(), Duration::ZERO);
+    }
+
+    #[tokio::test]
+    async fn a_return_of_the_network_before_the_wait_is_not_lost() {
+        let connectivity = Connectivity::default();
+        connectivity.set_offline();
+        let changes = connectivity.subscribe();
+        let online = connectivity.is_online();
+        connectivity.set_online();
+        time::timeout(Duration::from_secs(5), back_online(changes, online))
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
