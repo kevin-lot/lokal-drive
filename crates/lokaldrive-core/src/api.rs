@@ -11,6 +11,7 @@ use crate::values::{
     FileId,
     InvalidValue,
     Md5Sum,
+    PageToken,
 };
 
 /// Receives downloaded bytes in order.
@@ -29,12 +30,12 @@ pub trait RemoteDrive: Send + Sync + 'static {
     fn list_all(&self) -> impl Future<Output = Result<Vec<RemoteItem>, RemoteError>> + Send;
 
     /// Token marking "now" in the change log.
-    fn start_page_token(&self) -> impl Future<Output = Result<String, RemoteError>> + Send;
+    fn start_page_token(&self) -> impl Future<Output = Result<PageToken, RemoteError>> + Send;
 
     /// One page of changes since `page_token`, restricted to My Drive.
     fn changes(
         &self,
-        page_token: &str,
+        page_token: &PageToken,
     ) -> impl Future<Output = Result<ChangesPage, RemoteError>> + Send;
 
     /// Whether Drive can be reached, as the last requests found.
@@ -171,9 +172,9 @@ pub enum RemoteChange {
 pub struct ChangesPage {
     pub changes: Vec<RemoteChange>,
     /// Present on the last page: where to resume next time.
-    pub new_start_page_token: Option<String>,
+    pub new_start_page_token: Option<PageToken>,
     /// More changes are available with this token.
-    pub next_page_token: Option<String>,
+    pub next_page_token: Option<PageToken>,
 }
 
 /// The move of an item to another Drive folder: the IDs of the two folders.

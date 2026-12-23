@@ -6,6 +6,7 @@ use std::cmp::Reverse;
 use lokaldrive_core::values::{
     FileId,
     InvalidValue,
+    PageToken,
 };
 use lokaldrive_exit::OrError as _;
 use reqwest::Method;
@@ -22,6 +23,7 @@ use crate::files::{
 };
 use crate::{
     DriveError,
+    next_page,
     or_left_out,
     param,
 };
@@ -131,7 +133,7 @@ pub async fn list(client: &DriveClient) -> Result<Vec<TrashedItem>, DriveError> 
     let fields = "nextPageToken,files(id,name,mimeType,size,modifiedTime,trashedTime,\
                       ownedByMe,explicitlyTrashed)";
     let mut items = Vec::new();
-    let mut page_token: Option<String> = None;
+    let mut page_token: Option<PageToken> = None;
     loop {
         let mut query = vec![
             param("q", "trashed = true"),
@@ -139,10 +141,10 @@ pub async fn list(client: &DriveClient) -> Result<Vec<TrashedItem>, DriveError> 
             param("pageSize", "1000"),
             param("spaces", "drive"),
         ];
-        match page_token.as_deref() {
+        match &page_token {
             None => {}
             Some(token) => {
-                query.push(param("pageToken", token));
+                query.push(param("pageToken", token.as_str()));
             }
         }
         let page: Page = client.get_json("files", &query).await.or_error()?;
@@ -152,7 +154,7 @@ pub async fn list(client: &DriveClient) -> Result<Vec<TrashedItem>, DriveError> 
                 .filter(|file| return file.explicitly_trashed)
                 .filter_map(|file| return or_left_out(file.try_into())),
         );
-        page_token = page.next_page_token;
+        page_token = next_page(page.next_page_token.as_deref()).or_error()?;
         if page_token.is_none() {
             break;
         }

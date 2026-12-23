@@ -10,6 +10,7 @@ use lokaldrive_core::connectivity::Connectivity;
 use lokaldrive_core::values::{
     FileId,
     InvalidValue,
+    PageToken,
 };
 use lokaldrive_exit::{
     OrError as _,
@@ -41,6 +42,7 @@ use crate::{
     Duplicates,
     Param,
     Reach,
+    next_page,
     or_left_out,
     param,
 };
@@ -180,7 +182,7 @@ impl DriveClient {
         );
         let fields = format!("nextPageToken,files({FILE_FIELDS})");
         let mut files = Vec::new();
-        let mut page_token: Option<String> = None;
+        let mut page_token: Option<PageToken> = None;
         loop {
             let mut query = vec![
                 param("q", filter.as_str()),
@@ -189,10 +191,10 @@ impl DriveClient {
                 param("orderBy", "folder,name"),
                 param("spaces", "drive"),
             ];
-            match page_token.as_deref() {
+            match &page_token {
                 None => {}
                 Some(token) => {
-                    query.push(param("pageToken", token));
+                    query.push(param("pageToken", token.as_str()));
                 }
             }
             let page: FileList = self.get_json("files", &query).await.or_error()?;
@@ -201,7 +203,7 @@ impl DriveClient {
                     .into_iter()
                     .filter_map(|file| return or_left_out(file.try_into())),
             );
-            page_token = page.next_page_token;
+            page_token = next_page(page.next_page_token.as_deref()).or_error()?;
             if page_token.is_none() {
                 return Ok(files);
             }

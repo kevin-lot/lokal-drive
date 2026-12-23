@@ -56,6 +56,7 @@ use crate::values::{
     ContentKey,
     FileId,
     Md5Sum,
+    PageToken,
 };
 use crate::{
     api,
@@ -446,7 +447,7 @@ impl Store {
     pub fn apply_changes(
         &mut self,
         changes: &[RemoteChange],
-        new_change_token: &str,
+        new_change_token: &PageToken,
     ) -> Result<ApplyOutcome, StateError> {
         let tx = self.conn.transaction().or_error()?;
         let db = Db::new(&tx, &self.journal);
@@ -475,7 +476,7 @@ impl Store {
             tx.execute_batch("RELEASE change").or_error()?;
             outcome.merge(applied);
         }
-        set_meta(&db, META_CHANGE_TOKEN, new_change_token).or_error()?;
+        set_meta(&db, META_CHANGE_TOKEN, new_change_token.as_str()).or_error()?;
         tx.commit().or_error()?;
         return Ok(outcome);
     }
@@ -568,7 +569,7 @@ impl Store {
     ///
     /// # Errors
     /// Fails when the database cannot be read.
-    pub fn change_token(&self) -> Result<Option<String>, StateError> {
+    pub fn change_token(&self) -> Result<Option<PageToken>, StateError> {
         return get_meta(&self.conn, META_CHANGE_TOKEN);
     }
 
@@ -719,7 +720,7 @@ impl Store {
     /// Fails when the changes cannot be applied, or when the database cannot be written.
     pub fn finish_resync(
         &mut self,
-        change_token: &str,
+        change_token: &PageToken,
         changes: &[RemoteChange],
     ) -> Result<ApplyOutcome, StateError> {
         if !changes.is_empty() {
@@ -852,7 +853,7 @@ impl Store {
     /// # Errors
     /// Fails when the database cannot be read.
     pub fn last_full_sync(&self) -> Result<Option<SystemTime>, StateError> {
-        let stored = get_meta(&self.conn, META_LAST_FULL_SYNC).or_error()?;
+        let stored: Option<String> = get_meta(&self.conn, META_LAST_FULL_SYNC).or_error()?;
         return Ok(stored
             .and_then(|text| return text.parse::<i64>().ok())
             .map(|secs| return from_ns(secs.saturating_mul(1_000_000_000))));
@@ -898,7 +899,7 @@ impl Store {
     /// Fails when the store belongs to another account, or when the database gives an error.
     pub fn load_initial(
         &mut self,
-        change_token: &str,
+        change_token: &PageToken,
         items: Vec<RemoteItem>,
         root_id: &FileId,
     ) -> Result<(), StateError> {
@@ -910,7 +911,7 @@ impl Store {
             upsert(&db, &item, &mut outcome).or_error()?;
         }
         set_meta(&db, META_LAST_FULL_SYNC, &now_secs().to_string()).or_error()?;
-        set_meta(&db, META_CHANGE_TOKEN, change_token).or_error()?;
+        set_meta(&db, META_CHANGE_TOKEN, change_token.as_str()).or_error()?;
         tx.commit().or_error()?;
         return Ok(());
     }
@@ -2160,7 +2161,10 @@ fn from_ns(ns: i64) -> SystemTime {
     return UNIX_EPOCH.checked_add(magnitude).unwrap_or(UNIX_EPOCH);
 }
 
-fn get_meta(conn: &Connection, key: &str) -> Result<Option<String>, StateError> {
+fn get_meta<T>(conn: &Connection, key: &str) -> Result<Option<T>, StateError>
+where
+    T: FromSql,
+{
     return conn
         .query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
             return row.get(0);
@@ -2487,7 +2491,7 @@ fn name_taken(conn: &Connection, local_name: &str, parent: Inode) -> Result<bool
 
 /// A fresh placeholder ID for an item not on Drive yet (`local-<n>`, never a Drive ID).
 fn new_local_id(conn: &Connection) -> Result<FileId, StateError> {
-    let stored = get_meta(conn, META_LOCAL_SEQ).or_error()?;
+    let stored: Option<String> = get_meta(conn, META_LOCAL_SEQ).or_error()?;
     let next = stored
         .and_then(|text| return text.parse::<i64>().ok())
         .unwrap_or(0)

@@ -239,6 +239,7 @@ mod tests {
         ROOT_ID,
         file_id,
     };
+    use crate::values::PageToken;
 
     #[tokio::test]
     async fn full_resync_drops_detached_leftovers() {
@@ -248,7 +249,7 @@ mod tests {
         // An orphan whose parent never showed up (e.g. shared with me, outside My Drive).
         let orphan = testing::item("orphan", "text/plain", "o", "elsewhere", 1);
         lock(&store)
-            .apply_changes(&[RemoteChange::Changed(orphan)], "0")
+            .apply_changes(&[RemoteChange::Changed(orphan)], &PageToken::at(0_u8))
             .unwrap();
         assert!(
             lock(&store)

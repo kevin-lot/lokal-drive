@@ -19,6 +19,7 @@ use std::time::Duration;
 use lokaldrive_core::values::{
     FileId,
     InvalidValue,
+    PageToken,
 };
 use reqwest::redirect::Policy;
 use serde::{
@@ -38,6 +39,8 @@ pub enum DriveError {
     /// Without the query of its URL (`From<reqwest::Error>`).
     #[error("HTTP request failed: {}", http_text(.0))]
     Http(reqwest::Error),
+    #[error("Drive answered an {0}")]
+    InvalidValue(#[from] InvalidValue),
     #[error("I/O error: {0}")]
     Io(#[from] io::Error),
     /// Google refuses the login or its OAuth client: the user must sign in again.
@@ -66,6 +69,7 @@ impl DriveError {
             | Self::Api(_)
             | Self::Credentials(_)
             | Self::Io(_)
+            | Self::InvalidValue(_)
             | Self::LoginRefused(_)
             | Self::NotFound(_)
             | Self::NotLoggedIn
@@ -106,6 +110,7 @@ impl DriveError {
             | Self::Credentials(_)
             | Self::Http(_)
             | Self::Io(_)
+            | Self::InvalidValue(_)
             | Self::LoginRefused(_)
             | Self::NotFound(_)
             | Self::NotLoggedIn
@@ -185,6 +190,11 @@ impl Serialize for Param<'_> {
 /// Fails when the HTTP client cannot start, for example without TLS.
 pub fn http_client(version: &str) -> Result<reqwest::Client, DriveError> {
     return client_with(Duration::from_secs(60), version);
+}
+
+/// The token of the next page in an answer. `None` on the last page.
+pub(crate) fn next_page(token: Option<&str>) -> Result<Option<PageToken>, DriveError> {
+    return token.map(PageToken::new).transpose().map_err(Into::into);
 }
 
 /// `item`, or `None`, with a warning, when Drive gave a value that is not correct: one item must not

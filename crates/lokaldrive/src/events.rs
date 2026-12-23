@@ -244,6 +244,7 @@ mod tests {
         file_id,
         item,
     };
+    use lokaldrive_core::values::PageToken;
 
     use super::*;
 
@@ -251,7 +252,9 @@ mod tests {
     fn a_full_map_of_shown_files_starts_again() {
         let mut store = Store::open_in_memory().unwrap();
         let items = vec![item("f", "text/plain", "a.txt", ROOT, 1)];
-        store.load_initial("t0", items, &ROOT_ID).unwrap();
+        store
+            .load_initial(&PageToken::at(0_u8), items, &ROOT_ID)
+            .unwrap();
         let file = store.get_by_file_id(&file_id("f")).unwrap().unwrap().inode;
         let mut shown = Shown(
             (1_000_000..)
@@ -274,7 +277,9 @@ mod tests {
             return item(&id, "text/plain", &format!("{id}.txt"), "d", 2);
         }));
         let mut store = Store::open_in_memory().unwrap();
-        store.load_initial("t0", items, &ROOT_ID).unwrap();
+        store
+            .load_initial(&PageToken::at(0_u8), items, &ROOT_ID)
+            .unwrap();
         let folder = store.get_by_file_id(&file_id("d")).unwrap().unwrap().inode;
         store.take_changed();
         store.set_pin(folder, Pin::Pinned).unwrap();
@@ -316,7 +321,9 @@ mod tests {
             item("d", FOLDER_MIME, "Docs", ROOT, 1),
             item("f", "text/plain", "a.txt", "d", 2),
         ];
-        store.load_initial("t0", items, &ROOT_ID).unwrap();
+        store
+            .load_initial(&PageToken::at(0_u8), items, &ROOT_ID)
+            .unwrap();
         let inode = |id: &str| return store.get_by_file_id(&file_id(id)).unwrap().unwrap().inode;
         let (folder, file) = (inode("d"), inode("f"));
         store.take_changed();

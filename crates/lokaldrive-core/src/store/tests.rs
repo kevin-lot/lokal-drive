@@ -95,12 +95,12 @@ fn a_bad_item_does_not_stop_the_other_changes() {
                 RemoteChange::Changed(bad),
                 RemoteChange::Changed(file("good", "good.pdf", ROOT, 2)),
             ],
-            "t1",
+            &PageToken::at(1_u8),
         )
         .unwrap();
     assert!(store.get_by_file_id(&file_id("good")).unwrap().is_some());
     assert!(store.get_by_file_id(&file_id("bad")).unwrap().is_none());
-    assert_eq!(store.change_token().unwrap().as_deref(), Some("t1"));
+    assert_eq!(store.change_token().unwrap(), Some(PageToken::at(1_u8)));
 }
 
 #[test]
@@ -142,7 +142,7 @@ fn a_folder_moved_into_its_own_subfolder_makes_no_loop() {
                     RemoteChange::Changed(folder("a", "A", "b", 3)),
                     RemoteChange::Changed(folder("b", "B2", ROOT, 4)),
                 ],
-                "t1",
+                &PageToken::at(1_u8),
             )
             .unwrap();
         let node_a = store.get_by_file_id(&file_id("a")).unwrap().unwrap();
@@ -358,7 +358,9 @@ fn cache_accounting() {
 }
 
 fn change(change: RemoteChange, store: &mut Store) -> ApplyOutcome {
-    return store.apply_changes(&[change], "t").unwrap();
+    return store
+        .apply_changes(&[change], &PageToken::at(1_u8))
+        .unwrap();
 }
 
 fn check_invariants(
@@ -632,7 +634,10 @@ fn each_write_to_the_nodes_is_in_the_journal() {
     assert_eq!(store.take_changed(), [new]);
 
     store
-        .apply_changes(&[RemoteChange::Changed(file("r", "r.pdf", ROOT, 6))], "t1")
+        .apply_changes(
+            &[RemoteChange::Changed(file("r", "r.pdf", ROOT, 6))],
+            &PageToken::at(1_u8),
+        )
         .unwrap();
     let file_r = inode("r", &store);
     assert_eq!(store.take_changed(), [file_r]);
@@ -642,7 +647,7 @@ fn each_write_to_the_nodes_is_in_the_journal() {
         }])
         .unwrap();
     assert_eq!(store.take_changed(), [file_r]);
-    store.finish_resync("t2", &[]).unwrap();
+    store.finish_resync(&PageToken::at(2_u8), &[]).unwrap();
     assert_eq!(
         store.take_changed(),
         Vec::<Inode>::new(),
@@ -709,7 +714,7 @@ proptest! {
             match change {
                 None => {}
                 Some(change) => {
-                    store.apply_changes(&[change], &seq.to_string()).unwrap();
+                    store.apply_changes(&[change], &PageToken::at(seq)).unwrap();
                 }
             }
             let ids: Vec<String> = (1..=seq).map(|i| format!("n{i}")).collect();
@@ -816,7 +821,9 @@ fn listing(parent: Inode, store: &Store) -> Vec<String> {
 
 fn loaded(items: Vec<RemoteItem>) -> Store {
     let mut store = Store::open_in_memory().unwrap();
-    store.load_initial("t0", items, &ROOT_ID).unwrap();
+    store
+        .load_initial(&PageToken::at(0_u8), items, &ROOT_ID)
+        .unwrap();
     return store;
 }
 
@@ -857,7 +864,7 @@ proptest! {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
         let mut store = Store::open(&path).unwrap();
-        store.load_initial("0", vec![folder("folder1", "f1", ROOT, 0), folder("folder2", "f2", ROOT, 0)], &ROOT_ID).unwrap();
+        store.load_initial(&PageToken::at(0_u8), vec![folder("folder1", "f1", ROOT, 0), folder("folder2", "f2", ROOT, 0)], &ROOT_ID).unwrap();
 
         let mut model: Vec<ModelItem> = Vec::new();
         for (seq, op) in (1_u64..).zip(ops) {
@@ -888,7 +895,7 @@ proptest! {
                     (RemoteChange::Removed { file_id: file_id(&model_item.id) }, None)
                 }
             };
-            store.apply_changes(&[change], &seq.to_string()).unwrap();
+            store.apply_changes(&[change], &PageToken::at(seq)).unwrap();
             check_invariants(&before, &model, &store, touched.as_deref()).or_error()?;
         }
 
@@ -1249,7 +1256,7 @@ fn state_survives_reopening_and_rejects_another_account() {
         let mut store = Store::open(&path).unwrap();
         store
             .load_initial(
-                "tok",
+                &PageToken::at(7_u8),
                 vec![file("a", "r.pdf", ROOT, 1), file("b", "r.pdf", ROOT, 2)],
                 &ROOT_ID,
             )
@@ -1257,10 +1264,10 @@ fn state_survives_reopening_and_rejects_another_account() {
     }
     let mut store = Store::open(&path).unwrap();
     assert!(store.is_initialised().unwrap());
-    assert_eq!(store.change_token().unwrap().as_deref(), Some("tok"));
+    assert_eq!(store.change_token().unwrap(), Some(PageToken::at(7_u8)));
     assert_eq!(local_name("b", &store).unwrap(), "r (2).pdf");
     assert!(matches!(
-        store.load_initial("x", vec![], &file_id("other-root")),
+        store.load_initial(&PageToken::at(8_u8), vec![], &file_id("other-root")),
         Err(StateError::RootMismatch(roots)) if roots.actual == file_id("other-root") && roots.stored == *ROOT_ID
     ));
 }
@@ -1383,7 +1390,11 @@ fn trashed_and_restored_folders_recover_their_pin() {
 fn write_version_3(path: &Path) {
     let mut store = Store::open(path).unwrap();
     store
-        .load_initial("t0", vec![file("apk", "app.apk", ROOT, 1)], &ROOT_ID)
+        .load_initial(
+            &PageToken::at(0_u8),
+            vec![file("apk", "app.apk", ROOT, 1)],
+            &ROOT_ID,
+        )
         .unwrap();
     let trash = store
         .create_local(NodeKind::Directory, ".Trash-1000", ROOT_INODE)

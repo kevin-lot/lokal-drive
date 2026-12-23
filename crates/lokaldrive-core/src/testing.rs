@@ -44,6 +44,7 @@ use crate::connectivity::Connectivity;
 use crate::values::{
     FileId,
     Md5Sum,
+    PageToken,
 };
 
 /// The text of [`ROOT_ID`].
@@ -280,8 +281,9 @@ impl FakeDrive {
         return self.written(file_id);
     }
 
-    fn changes_since(&self, page_token: &str) -> Result<ChangesPage, RemoteError> {
+    fn changes_since(&self, page_token: &PageToken) -> Result<ChangesPage, RemoteError> {
         let start: usize = page_token
+            .as_str()
             .parse()
             .map_err(|error: ParseIntError| {
                 return RemoteError::permanent(format!("bad page token: {error}"));
@@ -300,12 +302,12 @@ impl FakeDrive {
             return Ok(ChangesPage {
                 changes,
                 new_start_page_token: None,
-                next_page_token: Some(end.to_string()),
+                next_page_token: Some(PageToken::at(end)),
             });
         }
         return Ok(ChangesPage {
             changes,
-            new_start_page_token: Some(end.to_string()),
+            new_start_page_token: Some(PageToken::at(end)),
             next_page_token: None,
         });
     }
@@ -470,7 +472,7 @@ impl Default for FakeDrive {
 impl RemoteDrive for FakeDrive {
     fn changes(
         &self,
-        page_token: &str,
+        page_token: &PageToken,
     ) -> impl Future<Output = Result<ChangesPage, RemoteError>> + Send {
         return future::ready(self.changes_since(page_token));
     }
@@ -552,8 +554,8 @@ impl RemoteDrive for FakeDrive {
         return future::ready(Ok(ROOT_ID.clone()));
     }
 
-    fn start_page_token(&self) -> impl Future<Output = Result<String, RemoteError>> + Send {
-        return future::ready(Ok(self.state().log.len().to_string()));
+    fn start_page_token(&self) -> impl Future<Output = Result<PageToken, RemoteError>> + Send {
+        return future::ready(Ok(PageToken::at(self.state().log.len())));
     }
 
     fn trash(&self, file_id: &FileId) -> impl Future<Output = Result<(), RemoteError>> + Send {

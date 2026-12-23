@@ -172,6 +172,47 @@ impl ToSql for Md5Sum {
     }
 }
 
+/// A position in a list of Drive: its next page, or the end of the change log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageToken(String);
+
+impl PageToken {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        return &self.0;
+    }
+
+    /// The token of the test Drive for a position.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn at<T>(position: T) -> Self
+    where
+        T: Display,
+    {
+        return Self(position.to_string());
+    }
+
+    /// Checks a token.
+    ///
+    /// # Errors
+    /// Fails when the text is empty.
+    pub fn new(text: &str) -> Result<Self, InvalidValue> {
+        if text.is_empty() {
+            return Err(InvalidValue {
+                kind: "page token",
+                text: String::new(),
+            });
+        }
+        return Ok(Self(text.to_owned()));
+    }
+}
+
+impl FromSql for PageToken {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        let text = value.as_str().or_error()?;
+        return Self::new(text).map_err(FromSqlError::other);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use md5::{

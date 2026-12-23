@@ -1323,10 +1323,13 @@ mod tests {
             file_id,
             item,
         };
+        use lokaldrive_core::values::PageToken;
 
         let mut store = Store::open_in_memory().unwrap();
         let items = vec![item("d", FOLDER_MIME, "Docs", ROOT, 1)];
-        store.load_initial("t0", items, &ROOT_ID).unwrap();
+        store
+            .load_initial(&PageToken::at(0_u8), items, &ROOT_ID)
+            .unwrap();
         let store = Mutex::new(store);
         let changed = Arc::new(Notify::new());
         follow_changes(&changed, &store);

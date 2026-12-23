@@ -24,6 +24,7 @@ use lokaldrive_core::values::{
     FileId,
     InvalidValue,
     Md5Sum,
+    PageToken,
 };
 use lokaldrive_exit::OrError as _;
 use reqwest::{
@@ -47,6 +48,7 @@ use crate::{
     Reach,
     auth,
     listing,
+    next_page,
     or_left_out,
     param,
     resumable,
@@ -126,7 +128,7 @@ struct ShortcutDetails {
 }
 
 impl RemoteDrive for DriveClient {
-    async fn changes(&self, page_token: &str) -> Result<ChangesPage, RemoteError> {
+    async fn changes(&self, page_token: &PageToken) -> Result<ChangesPage, RemoteError> {
         let fields = format!(
             "nextPageToken,newStartPageToken,changes(changeType,removed,fileId,file({ITEM_FIELDS}))"
         );
@@ -134,7 +136,7 @@ impl RemoteDrive for DriveClient {
             .get_json(
                 "changes",
                 &[
-                    param("pageToken", page_token),
+                    param("pageToken", page_token.as_str()),
                     param("pageSize", "1000"),
                     param("includeRemoved", "true"),
                     param("restrictToMyDrive", "true"),
@@ -159,8 +161,8 @@ impl RemoteDrive for DriveClient {
             .collect();
         return Ok(ChangesPage {
             changes,
-            new_start_page_token: list.new_start_page_token,
-            next_page_token: list.next_page_token,
+            new_start_page_token: next_page(list.new_start_page_token.as_deref()).or_error()?,
+            next_page_token: next_page(list.next_page_token.as_deref()).or_error()?,
         });
     }
 
@@ -236,10 +238,10 @@ impl RemoteDrive for DriveClient {
                         param("spaces", "drive"),
                         param("corpora", "user"),
                     ];
-                    match window.page_token.as_deref() {
+                    match &window.page_token {
                         None => {}
                         Some(token) => {
-                            query.push(param("pageToken", token));
+                            query.push(param("pageToken", token.as_str()));
                         }
                     }
                     let page: ItemList = self.get_json("files", &query).await.or_error()?;
@@ -249,7 +251,7 @@ impl RemoteDrive for DriveClient {
                             .into_iter()
                             .filter_map(|file| return or_left_out(file.try_into()))
                             .collect(),
-                        next_page_token: page.next_page_token,
+                        next_page_token: next_page(page.next_page_token.as_deref()).or_error()?,
                     });
                 };
             },
@@ -383,7 +385,7 @@ impl RemoteDrive for DriveClient {
         return FileId::new(&root.id).map_err(Into::into);
     }
 
-    async fn start_page_token(&self) -> Result<String, RemoteError> {
+    async fn start_page_token(&self) -> Result<PageToken, RemoteError> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Start {
@@ -393,7 +395,7 @@ impl RemoteDrive for DriveClient {
             .get_json("changes/startPageToken", &[])
             .await
             .or_error()?;
-        return Ok(start.start_page_token);
+        return PageToken::new(&start.start_page_token).map_err(Into::into);
     }
 
     async fn trash(&self, file_id: &FileId) -> Result<(), RemoteError> {
@@ -474,6 +476,7 @@ impl From<DriveError> for RemoteError {
         let transient = match &error {
             DriveError::Ambiguous(_)
             | DriveError::Credentials(_)
+            | DriveError::InvalidValue(_)
             | DriveError::LoginRefused(_)
             | DriveError::NotFound(_)
             | DriveError::NotLoggedIn
@@ -541,6 +544,7 @@ const fn cause(error: &DriveError) -> RemoteCause {
         | DriveError::Api(_)
         | DriveError::Credentials(_)
         | DriveError::Http(_)
+        | DriveError::InvalidValue(_)
         | DriveError::Io(_)
         | DriveError::NotFound(_)
         | DriveError::NotLoggedIn
@@ -706,10 +710,10 @@ mod tests {
             .mount(&server)
             .await;
         // The poll would get the same page again: the other changes of the page must come.
-        let page = drive.changes("42").await.unwrap();
+        let page = drive.changes(&PageToken::at(42_u8)).await.unwrap();
         assert_eq!(page.changes.len(), 1);
         assert!(matches!(&page.changes[0], RemoteChange::Changed(i) if i.id.as_str() == "good"));
-        assert_eq!(page.new_start_page_token.as_deref(), Some("43"));
+        assert_eq!(page.new_start_page_token, Some(PageToken::at(43_u8)));
     }
 
     #[tokio::test]
@@ -798,7 +802,10 @@ mod tests {
         let removed = RemoteChange::Removed {
             file_id: file_id("good"),
         };
-        assert_eq!(drive.changes("42").await.unwrap().changes, [removed]);
+        assert_eq!(
+            drive.changes(&PageToken::at(42_u8)).await.unwrap().changes,
+            [removed]
+        );
     }
 
     #[tokio::test]
@@ -969,8 +976,8 @@ mod tests {
             })))
             .mount(&server)
             .await;
-        let page = drive.changes("42").await.unwrap();
-        assert_eq!(page.new_start_page_token.as_deref(), Some("43"));
+        let page = drive.changes(&PageToken::at(42_u8)).await.unwrap();
+        assert_eq!(page.new_start_page_token, Some(PageToken::at(43_u8)));
         assert_eq!(page.changes.len(), 2);
         assert!(matches!(&page.changes[0], RemoteChange::Changed(i) if i.trashed));
         assert!(

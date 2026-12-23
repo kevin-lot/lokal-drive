@@ -17,7 +17,10 @@ use futures_util::stream::{
     StreamExt as _,
 };
 use lokaldrive_core::api::RemoteItem;
-use lokaldrive_core::values::FileId;
+use lokaldrive_core::values::{
+    FileId,
+    PageToken,
+};
 use lokaldrive_exit::{
     OrError as _,
     OrNone as _,
@@ -30,7 +33,7 @@ const MIN_SPLIT: Duration = Duration::from_secs(2);
 /// One page of a window, items in increasing `modified` order.
 pub struct Page {
     pub items: Vec<RemoteItem>,
-    pub next_page_token: Option<String>,
+    pub next_page_token: Option<PageToken>,
 }
 
 /// A window `[from, to)` of modification times, possibly continued by a page token.
@@ -38,7 +41,7 @@ pub struct Page {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Window {
     pub from: Option<SystemTime>,
-    pub page_token: Option<String>,
+    pub page_token: Option<PageToken>,
     pub to: Option<SystemTime>,
 }
 
@@ -310,13 +313,13 @@ mod tests {
         });
         let start: usize = window
             .page_token
-            .as_deref()
-            .map_or(0, |token| return token.parse().unwrap());
+            .as_ref()
+            .map_or(0, |token| return token.as_str().parse().unwrap());
         let end = start.saturating_add(page_size).min(matching.len());
         stats.in_flight.fetch_sub(1, Ordering::SeqCst);
         return Ok(Page {
             items: matching[start..end].to_vec(),
-            next_page_token: (end < matching.len()).then(|| return end.to_string()),
+            next_page_token: (end < matching.len()).then(|| return PageToken::at(end)),
         });
     }
 }
