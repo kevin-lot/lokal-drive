@@ -1,5 +1,5 @@
 //! Stores the OAuth client and the refresh token.
-//! The Secret Service comes first. Without it, a `0600` JSON file in the config directory is used.
+//! A `0600` JSON file in the config directory comes first, when it exists. Then the Secret Service.
 
 use std::fmt::{
     Debug,
@@ -44,7 +44,8 @@ use crate::{
     Result,
 };
 
-const KEYRING_SERVICE: &str = "lokaldrive";
+/// The `service` attribute of the login in the Secret Service.
+pub const KEYRING_SERVICE: &str = "lokaldrive";
 const KEYRING_USER: &str = "google-drive";
 
 /// Where credentials are kept.
@@ -74,19 +75,46 @@ impl CredentialStore {
         }
     }
 
-    /// Uses the Secret Service when it is available, else the given file.
-    /// It blocks on D-Bus calls: call it from a blocking context.
-    #[must_use]
-    pub fn detect(fallback_file: PathBuf) -> Self {
+    /// The given file when it exists, or when the computer has no Secret Service. Else the Secret
+    /// Service. It blocks on D-Bus calls: call it from a blocking context.
+    ///
+    /// # Errors
+    /// Fails when the keyring is locked: a login in the file would hide the one of the keyring.
+    pub fn detect(file: PathBuf) -> Result<Self> {
+        if file.exists() {
+            return Ok(Self::File(file));
+        }
         match Self::keyring() {
+            Err(locked @ DriveError::NotYetAvailable(_)) => return Err(locked),
             Err(error) => {
                 tracing::warn!(
                     "Secret Service unavailable ({error}); storing credentials in {}",
-                    fallback_file.display()
+                    file.display()
                 );
-                return Self::File(fallback_file);
+                return Ok(Self::File(file));
             }
-            Ok(store) => return store,
+            Ok(store) => return Ok(store),
+        }
+    }
+
+    /// The Secret Service. It asks the user to unlock the keyring when it is locked.
+    ///
+    /// # Errors
+    /// Fails with [`DriveError::NotYetAvailable`] when the keyring stays locked, and with another
+    /// error when there is no Secret Service.
+    pub fn keyring() -> Result<Self> {
+        let backend: Arc<KeyringBackend> = zbus_secret_service_keyring_store::Store::new()
+            .map_err(|error| return keyring_error(&error))
+            .or_error()?;
+        let entry = Entry::new_in_store(&backend, KEYRING_SERVICE, KEYRING_USER)
+            .map_err(|error| return keyring_error(&error))
+            .or_error()?;
+        // Probe access now, so an unreachable service selects the file.
+        match entry.get_password() {
+            Ok(_) | Err(keyring_core::Error::NoEntry) => {
+                return Ok(Self::Keyring(KeyringEntry(Some(entry))));
+            }
+            Err(error) => return Err(keyring_error(&error)),
         }
     }
 
@@ -122,24 +150,8 @@ impl CredentialStore {
                 let found = entry.get().or_error()?;
                 return found
                     .set_password(&json)
-                    .map_err(|error| return DriveError::Credentials(error.to_string()));
+                    .map_err(|error| return keyring_error(&error));
             }
-        }
-    }
-
-    fn keyring() -> Result<Self> {
-        let backend: Arc<KeyringBackend> = zbus_secret_service_keyring_store::Store::new()
-            .map_err(|error| return DriveError::Credentials(error.to_string()))
-            .or_error()?;
-        let entry = Entry::new_in_store(&backend, KEYRING_SERVICE, KEYRING_USER)
-            .map_err(|error| return DriveError::Credentials(error.to_string()))
-            .or_error()?;
-        // Probe access now, so an unreachable or locked-out service selects the fallback.
-        match entry.get_password() {
-            Ok(_) | Err(keyring_core::Error::NoEntry) => {
-                return Ok(Self::Keyring(KeyringEntry(Some(entry))));
-            }
-            Err(error) => return Err(DriveError::Credentials(error.to_string())),
         }
     }
 }
@@ -163,7 +175,7 @@ impl KeyringEntry {
         let entry = self.get().or_error()?;
         match entry.delete_credential() {
             Ok(()) | Err(keyring_core::Error::NoEntry) => return Ok(()),
-            Err(error) => return Err(DriveError::Credentials(error.to_string())),
+            Err(error) => return Err(keyring_error(&error)),
         }
     }
 
@@ -180,7 +192,7 @@ impl KeyringEntry {
         let entry = self.get().or_error()?;
         match entry.get_password() {
             Err(keyring_core::Error::NoEntry) => return Ok(None),
-            Err(error) => return Err(DriveError::Credentials(error.to_string())),
+            Err(error) => return Err(keyring_error(&error)),
             Ok(json) => return Ok(Some(json)),
         }
     }
@@ -223,6 +235,14 @@ fn delete_file(path: &Path) -> Result<()> {
         Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
         _ => return Ok(()),
     }
+}
+
+/// A locked keyring is only a wait: the user can unlock it later.
+fn keyring_error(error: &keyring_core::Error) -> DriveError {
+    if matches!(error, keyring_core::Error::NoStorageAccess(_)) {
+        return DriveError::NotYetAvailable(format!("the keyring is locked: {error}"));
+    }
+    return DriveError::Credentials(error.to_string());
 }
 
 /// The text of the file of the login, or `None` before the first login.
@@ -302,6 +322,17 @@ mod tests {
     }
 
     #[test]
+    fn a_locked_keyring_is_a_wait_and_not_a_failure() {
+        let locked = keyring_core::Error::NoStorageAccess("locked".into());
+        assert!(matches!(
+            keyring_error(&locked),
+            DriveError::NotYetAvailable(_)
+        ));
+        let broken = keyring_core::Error::PlatformFailure("no service".into());
+        assert!(matches!(keyring_error(&broken), DriveError::Credentials(_)));
+    }
+
+    #[test]
     fn corrupted_file_is_reported() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("credentials.json");
@@ -347,6 +378,15 @@ mod tests {
         };
     }
 
+    #[test]
+    fn the_file_comes_before_the_keyring() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("credentials.json");
+        CredentialStore::File(path.clone()).save(&sample()).unwrap();
+        let store = CredentialStore::detect(path).unwrap();
+        assert!(matches!(store, CredentialStore::File(_)), "{store:?}");
+    }
+
     /// `lokaldrive account` and `ls` panicked when releasing the store in async code.
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs the session's keyring"]
@@ -355,6 +395,7 @@ mod tests {
         let fallback = dir.path().join("credentials.json");
         let store = task::spawn_blocking(move || return CredentialStore::detect(fallback))
             .await
+            .unwrap()
             .unwrap();
         assert!(matches!(store, CredentialStore::Keyring(_)), "{store:?}");
         drop(store);

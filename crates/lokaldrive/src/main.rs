@@ -74,6 +74,8 @@ use crate::settings::SettingsError;
 /// Where `login` reads the OAuth client secret when it cannot ask for it.
 const CLIENT_SECRET_VARIABLE: &str = "LOKALDRIVE_CLIENT_SECRET";
 
+/// The file and the keyring.
+const LOGIN_STORES: usize = 2;
 /// `0.1.0-1` in the release 0.1.0, `0.0.0-1.42.gabc1234` out of a release (`LOKALDRIVE_BUILD`,
 /// from `mise run local:package` or `build.rs`); `0.0.0` without git.
 const VERSION: &str = match option_env!("LOKALDRIVE_BUILD") {
@@ -240,10 +242,12 @@ fn connection(status: &dbus::Status) -> String {
 
 async fn credential_store() -> Result<CredentialStore, CommandError> {
     let dir = config::config_dir().or_error()?;
-    let fallback = dir.join("credentials.json");
-    return task::spawn_blocking(move || return CredentialStore::detect(fallback))
+    let file = dir.join("credentials.json");
+    let detected = task::spawn_blocking(move || return CredentialStore::detect(file))
         .await
-        .map_err(CommandError::Task);
+        .map_err(CommandError::Task)
+        .or_error()?;
+    return detected.map_err(CommandError::Drive);
 }
 
 /// The daemon's client: it mounts at once, and reads the login when the session's keyring is
@@ -341,6 +345,26 @@ fn fake_google() -> Result<Option<(url::Url, OAuthEndpoints)>, CommandError> {
         token,
     };
     return Ok(Some((api_base, endpoints)));
+}
+
+/// Forgets one login: at Google, then in `store`.
+async fn forget(login: &StoredLogin, store: CredentialStore) -> Result<(), CommandError> {
+    let http = lokaldrive_gdrive::http_client(VERSION).or_error()?;
+    let endpoints = OAuthEndpoints::google().or_error()?;
+    match auth::revoke(&endpoints, &http, &login.refresh_token).await {
+        Err(error) => {
+            console::error(&format!(
+                "warning: could not revoke the token at Google ({error}); \
+             forgetting it locally anyway"
+            ));
+        }
+        Ok(()) => {}
+    }
+    let deleted = task::spawn_blocking(move || return store.delete())
+        .await
+        .map_err(CommandError::Task)
+        .or_error()?;
+    return deleted.map_err(CommandError::Drive);
 }
 
 fn format_entry(entry: &DriveFile, long: bool) -> String {
@@ -485,31 +509,21 @@ async fn login(
     return Ok(());
 }
 
+/// Forgets the login of the file, then the one of the keyring.
 async fn logout() -> Result<(), CommandError> {
-    let (store, creds) = stored_login().await.or_error()?;
-    let creds = match creds {
-        None => {
-            console::line("Not logged in.");
-            return Ok(());
+    let mut forgotten = false;
+    for _ in 0..LOGIN_STORES {
+        let (store, login) = stored_login().await.or_error()?;
+        match login {
+            None => break,
+            Some(login) => forget(&login, store).await.or_error()?,
         }
-        Some(creds) => creds,
-    };
-    let http = lokaldrive_gdrive::http_client(VERSION).or_error()?;
-    let endpoints = OAuthEndpoints::google().or_error()?;
-    match auth::revoke(&endpoints, &http, &creds.refresh_token).await {
-        Err(error) => {
-            console::error(&format!(
-                "warning: could not revoke the token at Google ({error}); \
-             forgetting it locally anyway"
-            ));
-        }
-        Ok(()) => {}
+        forgotten = true;
     }
-    let deleted = task::spawn_blocking(move || return store.delete())
-        .await
-        .map_err(CommandError::Task)
-        .or_error()?;
-    deleted.or_error()?;
+    if !forgotten {
+        console::line("Not logged in.");
+        return Ok(());
+    }
     console::line("Logged out.");
     return Ok(());
 }
