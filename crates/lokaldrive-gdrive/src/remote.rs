@@ -52,6 +52,9 @@ const LISTING_PARALLEL: usize = 8;
 /// session that streams them from disk.
 const MULTIPART_MAX: u64 = 5 << 20;
 
+/// The IDs asked at once for the items to create.
+const NEW_IDS: &str = "100";
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ApiChange {
@@ -90,6 +93,11 @@ struct ChangeList {
     changes: Vec<serde_json::Value>,
     new_start_page_token: Option<String>,
     next_page_token: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct IdList {
+    ids: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -155,9 +163,14 @@ impl RemoteDrive for DriveClient {
         return self.network();
     }
 
-    async fn create_folder(&self, name: &str, parent_id: &str) -> Result<RemoteItem, RemoteError> {
+    async fn create_folder(
+        &self,
+        file_id: &str,
+        name: &str,
+        parent_id: &str,
+    ) -> Result<RemoteItem, RemoteError> {
         let metadata = serde_json::json!({
-            "name": name, "mimeType": FOLDER_MIME, "parents": [parent_id]
+            "id": file_id, "name": name, "mimeType": FOLDER_MIME, "parents": [parent_id]
         });
         let url = self.api_url("files").or_error()?;
         let response = self
@@ -243,6 +256,26 @@ impl RemoteDrive for DriveClient {
         .or_error()?;
         tracing::info!(count = listed.len(), "My Drive listed");
         return Ok(listed);
+    }
+
+    async fn new_id(&self) -> Result<String, RemoteError> {
+        // Locked during the request: the uploads that start together share one batch.
+        let mut ids = self.new_ids().lock().await;
+        if ids.is_empty() {
+            let query = [("count", NEW_IDS), ("space", "drive"), ("type", "files")];
+            let list: IdList = self
+                .get_json("files/generateIds", &query)
+                .await
+                .or_error()?;
+            *ids = list.ids;
+        }
+        let id = ids
+            .pop()
+            .ok_or_else(|| return RemoteError::transient("Drive gave no ID for a new item"))
+            .or_error()?;
+        drop(ids);
+        check_file_id(&id).or_error()?;
+        return Ok(id);
     }
 
     async fn quota(&self) -> Result<Quota, RemoteError> {
@@ -414,11 +447,14 @@ impl RemoteDrive for DriveClient {
 
     async fn upload_new(
         &self,
+        file_id: &str,
         name: &str,
         parent_id: &str,
         source: &Path,
     ) -> Result<RemoteItem, RemoteError> {
-        let metadata = serde_json::json!({ "name": name, "parents": [parent_id] });
+        let metadata = serde_json::json!({
+            "id": file_id, "name": name, "parents": [parent_id]
+        });
         let base = self.upload_base().or_error()?;
         let url = base.join("files").map_err(DriveError::from).or_error()?;
         return upload(self, &metadata, Method::POST, source, url).await;
@@ -486,6 +522,7 @@ pub(crate) fn is_drive_id(file_id: &str) -> bool {
 
 const fn cause(error: &DriveError) -> RemoteCause {
     match error {
+        DriveError::Api(failure) if failure.status == 409 => return RemoteCause::AlreadyExists,
         DriveError::Ambiguous(_)
         | DriveError::Api(_)
         | DriveError::Credentials(_)
@@ -653,6 +690,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_second_creation_with_the_same_id_tells_that_the_item_exists() {
+        let server = MockServer::start().await;
+        let drive = client(&server).await;
+        let conflict = ResponseTemplate::new(409).set_body_json(serde_json::json!({
+            "error": {"code": 409_i32, "message": "A file already exists with the provided ID."}
+        }));
+        for address in ["/drive/v3/files", "/upload/drive/v3/files"] {
+            Mock::given(method("POST"))
+                .and(path(address))
+                .respond_with(conflict.clone())
+                .expect(1..)
+                .mount(&server)
+                .await;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let small = dir.path().join("small");
+        fs::write(&small, b"x").unwrap();
+        let big = dir.path().join("big");
+        let len = usize::try_from(MULTIPART_MAX).unwrap() + 1;
+        fs::write(&big, vec![b'x'; len]).unwrap();
+        let folder = drive.create_folder("i", "n", "p").await.unwrap_err();
+        assert_eq!(folder.cause, RemoteCause::AlreadyExists, "{folder}");
+        for source in [&small, &big] {
+            let file = drive.upload_new("i", "n", "p", source).await.unwrap_err();
+            assert_eq!(file.cause, RemoteCause::AlreadyExists, "{file}");
+        }
+    }
+
+    #[tokio::test]
     async fn an_upload_session_on_another_server_gets_no_token() {
         let server = MockServer::start().await;
         let elsewhere = MockServer::start().await;
@@ -676,7 +742,10 @@ mod tests {
         )
         .unwrap();
         // The client adds the token itself to the request to the session: only to Google.
-        drive.upload_new("a.txt", "p", &source).await.unwrap_err();
+        drive
+            .upload_new("new", "a.txt", "p", &source)
+            .await
+            .unwrap_err();
     }
 
     #[tokio::test]
@@ -816,6 +885,23 @@ mod tests {
         assert!(matches!(&page.changes[1], RemoteChange::Removed { file_id } if file_id == "2"));
     }
 
+    #[tokio::test]
+    async fn one_request_gives_the_ids_of_many_new_items() {
+        let server = MockServer::start().await;
+        let drive = client(&server).await;
+        Mock::given(path("/drive/v3/files/generateIds"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "ids": ["one", "two"], "kind": "drive#generatedIds", "space": "drive"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let (first, second) = futures_util::join!(drive.new_id(), drive.new_id());
+        let mut ids = [first.unwrap(), second.unwrap()];
+        ids.sort();
+        assert_eq!(ids, ["one", "two"]);
+    }
+
     #[test]
     fn parses_drive_timestamps() {
         let parsed = parse_time(Some("2026-11-30T14:05:09.123Z"));
@@ -872,7 +958,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("s.txt");
         fs::write(&source, b"tiny content").unwrap();
-        let item = drive.upload_new("s.txt", "p", &source).await.unwrap();
+        let item = drive
+            .upload_new("small", "s.txt", "p", &source)
+            .await
+            .unwrap();
         assert_eq!(item.id, "small");
         let requests = server.received_requests().await.unwrap();
         let upload = requests
@@ -881,7 +970,7 @@ mod tests {
             .unwrap();
         let body = String::from_utf8_lossy(&upload.body);
         assert!(
-            body.contains(r#"{"name":"s.txt","parents":["p"]}"#),
+            body.contains(r#"{"id":"small","name":"s.txt","parents":["p"]}"#),
             "{body}"
         );
         assert!(body.contains("tiny content"));
@@ -957,7 +1046,7 @@ mod tests {
             .and(path("/upload/drive/v3/files"))
             .and(query_param("uploadType", "resumable"))
             .and(body_json(
-                serde_json::json!({ "name": "a.txt", "parents": ["p"] }),
+                serde_json::json!({ "id": "new", "name": "a.txt", "parents": ["p"] }),
             ))
             .respond_with(ResponseTemplate::new(200).insert_header("Location", session.as_str()))
             .mount(&server)
@@ -978,7 +1067,10 @@ mod tests {
         let source = dir.path().join("a.txt");
         let big = vec![b'x'; usize::try_from(MULTIPART_MAX).unwrap() + 1];
         fs::write(&source, &big).unwrap();
-        let item = drive.upload_new("a.txt", "p", &source).await.unwrap();
+        let item = drive
+            .upload_new("new", "a.txt", "p", &source)
+            .await
+            .unwrap();
         assert_eq!(item.id, "new");
         assert_eq!(item.size, Some(5));
     }

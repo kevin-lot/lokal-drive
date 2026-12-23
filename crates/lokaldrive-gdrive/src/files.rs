@@ -66,6 +66,8 @@ pub struct DriveClient {
     endpoints: OAuthEndpoints,
     http: reqwest::Client,
     initial_backoff: Duration,
+    /// Drive IDs asked in advance, for the items to create.
+    new_ids: Mutex<Vec<String>>,
     reload: Option<CredentialSource>,
     token: Mutex<Option<AccessToken>>,
     /// The resumable uploads that a failure left open, for the next try.
@@ -198,6 +200,11 @@ impl DriveClient {
         let base = Url::parse(DRIVE_API).or_error()?;
         let endpoints = OAuthEndpoints::google().or_error()?;
         return Ok(Self::with_endpoints(base, credentials, endpoints, http));
+    }
+
+    /// The Drive IDs asked in advance.
+    pub(crate) const fn new_ids(&self) -> &Mutex<Vec<String>> {
+        return &self.new_ids;
     }
 
     /// Sets the connectivity from the result of a request, and returns the result. An answer
@@ -427,6 +434,7 @@ impl DriveClient {
             endpoints,
             http,
             initial_backoff: Duration::from_millis(500),
+            new_ids: Mutex::default(),
             reload,
             token: Mutex::new(None),
             upload_sessions: Sessions::default(),

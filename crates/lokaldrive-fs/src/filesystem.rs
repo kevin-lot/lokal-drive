@@ -2067,7 +2067,7 @@ fn store_errno(error: &StateError) -> Errno {
         | StateError::NotInitialised
         | StateError::RootMismatch(_)
         | StateError::Sqlite(_) => return internal(error),
-        StateError::UnknownNode(_) => return Errno::ENOENT,
+        StateError::UnknownItem | StateError::UnknownNode(_) => return Errno::ENOENT,
     }
 }
 
