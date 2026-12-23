@@ -21,6 +21,7 @@ use crate::availability::tr;
 use crate::console::log;
 use crate::lokaldrive_program;
 use crate::prefs::{
+    FolderRows,
     choose_folder,
     folder_rows,
 };
@@ -30,6 +31,17 @@ const CLIENT_SUFFIX: &str = ".apps.googleusercontent.com";
 const CONSOLE_URL: &str = "https://console.cloud.google.com/apis/credentials";
 // The same path as `install::SETUP_GUIDE` of `lokaldrive` (a test there makes sure).
 const GUIDE: &str = "/usr/share/doc/lokaldrive/doc/google-cloud-setup.md";
+
+struct EnvVar<'text> {
+    name: &'static str,
+    value: &'text str,
+}
+
+/// The Google client that the user pasted.
+struct NewClient {
+    id: String,
+    secret: String,
+}
 
 /// Why `lokaldrive` did not do a step: the assistant shows the message.
 #[derive(Debug, thiserror::Error)]
@@ -67,12 +79,12 @@ pub(crate) async fn run(
     toolbar: &adw::ToolbarView,
     window: &adw::ApplicationWindow,
 ) {
-    let (mut client_id, mut client_secret) = client_page(toolbar).await;
+    let mut client = client_page(toolbar).await;
     loop {
-        match sign_in(&client_id, &client_secret, toolbar).await {
+        match sign_in(&client.id, &client.secret, toolbar).await {
             Err(error) => {
                 if !failed_sign_in(&error, toolbar).await {
-                    (client_id, client_secret) = client_page(toolbar).await;
+                    client = client_page(toolbar).await;
                 }
             }
             Ok(email) => {
@@ -122,7 +134,7 @@ fn client_ok(id: &str, secret: &str) -> bool {
 }
 
 /// Step 1: what the Google client is, where to create it, and its two values.
-async fn client_page(toolbar: &adw::ToolbarView) -> (String, String) {
+async fn client_page(toolbar: &adw::ToolbarView) -> NewClient {
     let id = adw::EntryRow::builder()
         .title(tr("Client ID", "Identifiant du client"))
         .build();
@@ -181,7 +193,10 @@ async fn client_page(toolbar: &adw::ToolbarView) -> (String, String) {
         tr("Connect your Google Drive", "Connectez votre Google Drive"),
     )));
     clicked(&next).await;
-    return (id.text().trim().to_owned(), secret.text().trim().to_owned());
+    return NewClient {
+        id: id.text().trim().to_owned(),
+        secret: secret.text().trim().to_owned(),
+    };
 }
 
 fn column(children: &[&gtk::Widget]) -> gtk::Box {
@@ -250,7 +265,11 @@ async fn folder_page(
     window: &adw::ApplicationWindow,
 ) {
     let folder = Rc::new(RefCell::new(default_folder()));
-    let (row, change, writing) = folder_rows();
+    let FolderRows {
+        choose: change,
+        folder: row,
+        writing,
+    } = folder_rows();
     row.set_subtitle(&glib::markup_escape_text(
         &folder.borrow().display().to_string(),
     ));
@@ -327,11 +346,11 @@ fn last_error_line(err: &str) -> String {
 }
 
 /// Runs `lokaldrive` with `args` and extra environment; its output.
-async fn lokaldrive(args: &[&str], env: &[(&str, &str)]) -> Result<String, SetupError> {
+async fn lokaldrive(args: &[&str], env: &[EnvVar<'_>]) -> Result<String, SetupError> {
     let launcher = gio::SubprocessLauncher::new(
         gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_PIPE,
     );
-    for (name, value) in env {
+    for EnvVar { name, value } in env {
         launcher.setenv(name, value, true);
     }
     let program = lokaldrive_program();
@@ -408,8 +427,14 @@ async fn sign_in(
     let out = lokaldrive(
         &["login"],
         &[
-            ("LOKALDRIVE_CLIENT_ID", client_id),
-            ("LOKALDRIVE_CLIENT_SECRET", client_secret),
+            EnvVar {
+                name: "LOKALDRIVE_CLIENT_ID",
+                value: client_id,
+            },
+            EnvVar {
+                name: "LOKALDRIVE_CLIENT_SECRET",
+                value: client_secret,
+            },
         ],
     )
     .await

@@ -68,9 +68,6 @@ const KNOWN_NAMES_MAX: usize = 200_000;
 /// rustix 1.1 has no name for this flag.
 const STATX_MNT_ID_UNIQUE: u32 = 0x4000;
 
-/// See [`Change::rank`].
-type Rank = (u8, usize);
-
 /// A new item: `mkdir`, `mknod` or `symlink`. Its name is hidden until then.
 pub(crate) struct Arrival {
     pub item: Box<NewItem>,
@@ -112,14 +109,12 @@ impl Change {
             .map(|place| return place.path.as_path());
     }
 
-    /// The order when no dependency gives one: a folder before its content, and the removals
-    /// last, the deepest first.
     fn rank(&self) -> Rank {
         match self {
-            Self::Create(arrival) => return (0, depth(&arrival.to.path)),
-            Self::Move(relocation) => return (0, depth(&relocation.to.path)),
+            Self::Create(arrival) => return Rank::Arrives(depth(&arrival.to.path)),
+            Self::Move(relocation) => return Rank::Arrives(depth(&relocation.to.path)),
             Self::Remove(departure) => {
-                return (1, usize::MAX.saturating_sub(depth(&departure.from.path)));
+                return Rank::Leaves(Reverse(depth(&departure.from.path)));
             }
         }
     }
@@ -179,6 +174,15 @@ pub(crate) struct Place {
     pub name: String,
     pub parent: Inode,
     pub path: PathBuf,
+}
+
+impl Place {
+    const fn key(&self) -> NameKey<'_> {
+        return NameKey {
+            name: self.name.as_str(),
+            parent: self.parent,
+        };
+    }
 }
 
 /// An item with a new name or folder: `rename`. The old name is a ghost until then.
@@ -303,8 +307,8 @@ impl Reveal {
     pub(crate) fn mounted(&self, mount_point: &Path) {
         match fuse_root(mount_point) {
             Err(error) => tracing::warn!("no replay through the mount: {error}"),
-            Ok((_, mount)) => {
-                self.mount.get_or_init(|| return mount);
+            Ok(root) => {
+                self.mount.get_or_init(|| return root.mount);
             }
         }
     }
@@ -395,10 +399,44 @@ impl Reveal {
     }
 }
 
+/// The root of the mount, and the unique ID of the mount.
+struct FuseRoot {
+    folder: OwnedFd,
+    mount: u64,
+}
+
+/// Two changes whose order matters, by their index.
+struct Link {
+    first: usize,
+    then: usize,
+}
+
 /// The names of a folder that the kernel listed, and when.
 struct Listing {
     names: HashMap<String, Known>,
     tick: u64,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct NameKey<'name> {
+    name: &'name str,
+    parent: Inode,
+}
+
+/// The order when no dependency gives one: a folder before its content, and the removals last,
+/// the deepest first. The values are depths of paths.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Rank {
+    Arrives(usize),
+    Leaves(Reverse<usize>),
+}
+
+/// A step that can go next. The order of the fields is the order of the replay: the rank, then
+/// the index of the change.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct ReadyStep {
+    rank: Rank,
+    index: usize,
 }
 
 #[derive(Default)]
@@ -475,7 +513,7 @@ pub(crate) fn order(changes: Vec<Change>) -> Vec<Change> {
             };
         })
         .collect();
-    for (first, then) in links {
+    for Link { first, then } in links {
         match steps.get_mut(first) {
             None => {}
             Some(step) => {
@@ -489,11 +527,16 @@ pub(crate) fn order(changes: Vec<Change>) -> Vec<Change> {
             }
         }
     }
-    let mut ready: BinaryHeap<Reverse<(Rank, usize)>> = steps
+    let mut ready: BinaryHeap<Reverse<ReadyStep>> = steps
         .iter()
         .enumerate()
         .filter(|(_, step)| return step.waits == 0)
-        .map(|(index, step)| return Reverse((step.rank, index)))
+        .map(|(index, step)| {
+            return Reverse(ReadyStep {
+                rank: step.rank,
+                index,
+            });
+        })
         .collect();
     loop {
         let next = match next_step(&mut ready, &steps) {
@@ -514,7 +557,10 @@ pub(crate) fn order(changes: Vec<Change>) -> Vec<Change> {
                 Some(step) => {
                     step.waits = step.waits.saturating_sub(1);
                     if step.waits == 0 && step.change.is_some() {
-                        ready.push(Reverse((step.rank, then)));
+                        ready.push(Reverse(ReadyStep {
+                            rank: step.rank,
+                            index: then,
+                        }));
                     }
                 }
             }
@@ -543,10 +589,9 @@ fn create(arrival: &Arrival, root: &OwnedFd) -> nix::Result<()> {
     }
 }
 
-/// The pairs of changes `(first, then)` whose order matters.
-fn dependencies(changes: &[Change]) -> Vec<(usize, usize)> {
+fn dependencies(changes: &[Change]) -> Vec<Link> {
     let mut emptied: HashMap<&Path, usize> = HashMap::new();
-    let mut frees: HashMap<(Inode, &str), usize> = HashMap::new();
+    let mut frees: HashMap<NameKey<'_>, usize> = HashMap::new();
     let mut makes: HashMap<&Path, usize> = HashMap::new();
     for (index, change) in changes.iter().enumerate() {
         match change.removes_folder() {
@@ -558,7 +603,7 @@ fn dependencies(changes: &[Change]) -> Vec<(usize, usize)> {
         match change.from() {
             None => {}
             Some(from) => {
-                frees.insert((from.parent, from.name.as_str()), index);
+                frees.insert(from.key(), index);
             }
         }
         match change.makes() {
@@ -577,17 +622,21 @@ fn dependencies(changes: &[Change]) -> Vec<(usize, usize)> {
             match makes.get(folder) {
                 None => {}
                 Some(first) => {
-                    links.push((*first, index));
+                    links.push(Link {
+                        first: *first,
+                        then: index,
+                    });
                 }
             }
         }
-        let previous = change
-            .to()
-            .and_then(|to| return frees.get(&(to.parent, to.name.as_str())));
+        let previous = change.to().and_then(|to| return frees.get(&to.key()));
         match previous {
             None => {}
             Some(first) => {
-                links.push((*first, index));
+                links.push(Link {
+                    first: *first,
+                    then: index,
+                });
             }
         }
         let folders = change
@@ -597,12 +646,15 @@ fn dependencies(changes: &[Change]) -> Vec<(usize, usize)> {
             match emptied.get(folder) {
                 None => {}
                 Some(then) => {
-                    links.push((index, *then));
+                    links.push(Link {
+                        first: index,
+                        then: *then,
+                    });
                 }
             }
         }
     }
-    links.retain(|(first, then)| return first != then);
+    links.retain(|link| return link.first != link.then);
     return links;
 }
 
@@ -610,9 +662,9 @@ fn depth(path: &Path) -> usize {
     return path.components().count();
 }
 
-/// The root at `mount_point` and the unique ID of its mount, if it is the root of a FUSE
-/// filesystem. A kernel before Linux 6.8 gives no unique ID: then there is no replay.
-fn fuse_root(mount_point: &Path) -> nix::Result<(OwnedFd, u64)> {
+/// The root at `mount_point`, if it is the root of a FUSE filesystem. A kernel before Linux 6.8
+/// gives no unique ID: then there is no replay.
+fn fuse_root(mount_point: &Path) -> nix::Result<FuseRoot> {
     let flags = OFlag::O_CLOEXEC | OFlag::O_DIRECTORY | OFlag::O_PATH;
     let root = open(mount_point, flags, Mode::empty()).or_error()?;
     let stats = fstatfs(&root).or_error()?;
@@ -627,11 +679,14 @@ fn fuse_root(mount_point: &Path) -> nix::Result<(OwnedFd, u64)> {
     {
         return Err(nix::Error::ENOTCONN);
     }
-    return Ok((root, stat.stx_mnt_id));
+    return Ok(FuseRoot {
+        folder: root,
+        mount: stat.stx_mnt_id,
+    });
 }
 
 /// The step that goes next, or `None` when each step has its place.
-fn next_step(ready: &mut BinaryHeap<Reverse<(Rank, usize)>>, steps: &[Step]) -> Option<usize> {
+fn next_step(ready: &mut BinaryHeap<Reverse<ReadyStep>>, steps: &[Step]) -> Option<usize> {
     match ready.pop() {
         // A cycle: the change with the smallest rank goes first.
         None => {
@@ -642,18 +697,18 @@ fn next_step(ready: &mut BinaryHeap<Reverse<(Rank, usize)>>, steps: &[Step]) -> 
                 .min_by_key(|(index, step)| return (step.rank, *index))
                 .map(|(index, _)| return index);
         }
-        Some(Reverse((_, index))) => return Some(index),
+        Some(Reverse(step)) => return Some(step.index),
     }
 }
 
 /// The root of the mount, only while it is this FUSE filesystem. After an unmount, the path
 /// leads to the disk under it, or to another FUSE filesystem: the replay must not write there.
 fn open_mount(mount: Option<u64>, mount_point: &Path) -> nix::Result<OwnedFd> {
-    let (root, found) = fuse_root(mount_point).or_error()?;
-    if mount != Some(found) {
+    let root = fuse_root(mount_point).or_error()?;
+    if mount != Some(root.mount) {
         return Err(nix::Error::ENOTCONN);
     }
-    return Ok(root);
+    return Ok(root.folder);
 }
 
 /// The system call that the kernel reports to inotify for `change`. The paths start at `root`.

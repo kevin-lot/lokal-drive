@@ -46,6 +46,7 @@ use tokio::{
 };
 
 use crate::api::{
+    FolderMove,
     RemoteCause,
     RemoteChange,
     RemoteDrive,
@@ -54,6 +55,7 @@ use crate::api::{
 };
 use crate::cache::Downloads;
 use crate::connectivity::{
+    ItemFailure,
     PassFailures,
     Resume,
     RetryDelay,
@@ -86,8 +88,8 @@ pub struct PassReport {
     pub deletions_paused: Option<usize>,
     /// The kind of the failures of the last pass: it sets the wait before the next pass.
     pub failed: PassFailures,
-    /// `(name, error)` of items the last pass could not send.
-    pub failures: Vec<(String, String)>,
+    /// The items that the last pass could not send.
+    pub failures: Vec<ItemFailure>,
     pub last_pass: Option<SystemTime>,
     /// Items created, uploaded, renamed or trashed by the last pass.
     pub sent: usize,
@@ -157,9 +159,7 @@ impl<R: RemoteDrive> Uploader<R> {
             Err(error) => {
                 tracing::error!("upload pass failed: {error}");
                 report.failed.add(false);
-                report
-                    .failures
-                    .push(("(local state)".to_owned(), error.to_string()));
+                report.failures.push(ItemFailure::of_local_state(&error));
             }
             Ok(()) => {}
         }
@@ -384,7 +384,10 @@ impl<R: RemoteDrive> Uploader<R> {
             Some(remote) => remote,
         };
         let old_parent = remote.parents.first().cloned().unwrap_or_default();
-        let moving = (old_parent != parent).then_some((old_parent.as_str(), parent.as_str()));
+        let moving = (old_parent != parent).then_some(FolderMove {
+            from: &old_parent,
+            to: &parent,
+        });
         let item = self
             .remote
             .update_metadata(&node.file_id, moving, &node.name)
@@ -438,7 +441,10 @@ impl<R: RemoteDrive> Uploader<R> {
             match result {
                 Err(error) => {
                     report.failed.add(error.no_answer);
-                    report.failures.push((tombstone.name, error.to_string()));
+                    report.failures.push(ItemFailure {
+                        name: tombstone.name,
+                        message: error.to_string(),
+                    });
                     continue;
                 }
                 Ok(()) => {}
@@ -769,7 +775,10 @@ fn record(error: &SendError, node: &Node, report: &mut PassReport) {
     report
         .failed
         .add(matches!(error, SendError::Remote(error) if error.no_answer));
-    report.failures.push((name, error.to_string()));
+    report.failures.push(ItemFailure {
+        name,
+        message: error.to_string(),
+    });
 }
 
 #[cfg(test)]

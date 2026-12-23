@@ -34,7 +34,9 @@ use url::Url;
 use crate::{
     ApiFailure,
     DriveError,
+    Param,
     Result,
+    param,
 };
 
 /// Full Drive access: required to see files created by other applications.
@@ -189,12 +191,12 @@ pub async fn exchange_code(
     return token_request(
         endpoints,
         &[
-            ("grant_type", "authorization_code"),
-            ("code", code),
-            ("redirect_uri", redirect_uri),
-            ("code_verifier", &pkce.verifier),
-            ("client_id", &client.client_id),
-            ("client_secret", &client.client_secret),
+            param("grant_type", "authorization_code"),
+            param("code", code),
+            param("redirect_uri", redirect_uri),
+            param("code_verifier", &pkce.verifier),
+            param("client_id", &client.client_id),
+            param("client_secret", &client.client_secret),
         ],
         http,
     )
@@ -235,10 +237,10 @@ pub async fn refresh_access_token(
     return token_request(
         endpoints,
         &[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", refresh_token),
-            ("client_id", &client.client_id),
-            ("client_secret", &client.client_secret),
+            param("grant_type", "refresh_token"),
+            param("refresh_token", refresh_token),
+            param("client_id", &client.client_id),
+            param("client_secret", &client.client_secret),
         ],
         http,
     )
@@ -252,7 +254,7 @@ pub async fn refresh_access_token(
 pub async fn revoke(endpoints: &OAuthEndpoints, http: &reqwest::Client, token: &str) -> Result<()> {
     let response = http
         .post(endpoints.revoke.clone())
-        .form(&[("token", token)])
+        .form(&[param("token", token)])
         .send()
         .await
         .or_error()?;
@@ -394,7 +396,7 @@ async fn respond(body: &str, status: &str, stream: &mut TcpStream) {
 
 async fn token_request(
     endpoints: &OAuthEndpoints,
-    form: &[(&str, &str)],
+    form: &[Param<'_>],
     http: &reqwest::Client,
 ) -> Result<TokenResponse> {
     let response = http

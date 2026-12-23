@@ -22,6 +22,7 @@ use crate::cache::{
     Downloads,
 };
 use crate::connectivity::{
+    ItemFailure,
     PassFailures,
     RetryDelay,
 };
@@ -43,8 +44,8 @@ pub struct KeeperReport {
     pub downloaded: usize,
     /// The kind of the failures of the last pass: it sets the wait before the next pass.
     pub failed: PassFailures,
-    /// `(name, error)` of files the last pass could not download.
-    pub failures: Vec<(String, String)>,
+    /// The files that the last pass could not download.
+    pub failures: Vec<ItemFailure>,
     pub last_pass: Option<SystemTime>,
 }
 
@@ -94,9 +95,7 @@ impl<R: RemoteDrive> PinKeeper<R> {
                 tracing::error!("cannot list pinned files: {error}");
                 // A failure: the next pass comes after the retry delay, not only on a wake-up.
                 report.failed.add(false);
-                report
-                    .failures
-                    .push(("(local state)".to_owned(), error.to_string()));
+                report.failures.push(ItemFailure::of_local_state(&error));
                 return self.publish(report);
             }
             Ok(missing) => missing,
@@ -123,7 +122,10 @@ impl<R: RemoteDrive> PinKeeper<R> {
                         .failed
                         .add(matches!(&error, ContentError::Download(error) if error.no_answer));
                     if report.failures.len() < MAX_REPORTED_FAILURES {
-                        report.failures.push((name, error.to_string()));
+                        report.failures.push(ItemFailure {
+                            name,
+                            message: error.to_string(),
+                        });
                     }
                 }
                 Err(error) => {
@@ -295,7 +297,7 @@ mod tests {
         fixture.store.lock().unwrap().break_for_tests();
         let report = fixture.keeper.pass().await;
         assert_eq!(report.failed, PassFailures::Answered);
-        assert_eq!(report.failures[0].0, "(local state)");
+        assert_eq!(report.failures[0].name, "(local state)");
         assert_eq!(fixture.keeper.report(), report);
     }
 

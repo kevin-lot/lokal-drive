@@ -10,6 +10,7 @@ use std::time::{
 use lokaldrive_core::api::{
     ChangesPage,
     FOLDER_MIME,
+    FolderMove,
     Quota,
     RemoteCause,
     RemoteChange,
@@ -41,6 +42,7 @@ use crate::{
     Reach,
     auth,
     listing,
+    param,
     resumable,
 };
 
@@ -126,12 +128,12 @@ impl RemoteDrive for DriveClient {
             .get_json(
                 "changes",
                 &[
-                    ("pageToken", page_token),
-                    ("pageSize", "1000"),
-                    ("includeRemoved", "true"),
-                    ("restrictToMyDrive", "true"),
-                    ("spaces", "drive"),
-                    ("fields", fields.as_str()),
+                    param("pageToken", page_token),
+                    param("pageSize", "1000"),
+                    param("includeRemoved", "true"),
+                    param("restrictToMyDrive", "true"),
+                    param("spaces", "drive"),
+                    param("fields", fields.as_str()),
                 ],
             )
             .await
@@ -180,7 +182,7 @@ impl RemoteDrive for DriveClient {
             .send(
                 Some(&metadata),
                 Method::POST,
-                &[("fields", ITEM_FIELDS)],
+                &[param("fields", ITEM_FIELDS)],
                 url,
             )
             .await
@@ -191,7 +193,7 @@ impl RemoteDrive for DriveClient {
     async fn download(&self, file_id: &str, sink: Sink<'_>) -> Result<(), RemoteError> {
         check_file_id(file_id).or_error()?;
         let mut response = self
-            .get(&format!("files/{file_id}"), &[("alt", "media")])
+            .get(&format!("files/{file_id}"), &[param("alt", "media")])
             .await
             .or_error()?;
         loop {
@@ -211,7 +213,7 @@ impl RemoteDrive for DriveClient {
     async fn get_item(&self, file_id: &str) -> Result<Option<RemoteItem>, RemoteError> {
         check_file_id(file_id).or_error()?;
         match self
-            .get_json::<ApiItem>(&format!("files/{file_id}"), &[("fields", ITEM_FIELDS)])
+            .get_json::<ApiItem>(&format!("files/{file_id}"), &[param("fields", ITEM_FIELDS)])
             .await
         {
             Err(DriveError::Api(failure)) if failure.status == 404 => return Ok(None),
@@ -228,17 +230,17 @@ impl RemoteDrive for DriveClient {
                 return async move {
                     let filter = window_filter(&window);
                     let mut query = vec![
-                        ("q", filter.as_str()),
-                        ("fields", fields.as_str()),
-                        ("pageSize", "1000"),
-                        ("orderBy", "modifiedTime"),
-                        ("spaces", "drive"),
-                        ("corpora", "user"),
+                        param("q", filter.as_str()),
+                        param("fields", fields.as_str()),
+                        param("pageSize", "1000"),
+                        param("orderBy", "modifiedTime"),
+                        param("spaces", "drive"),
+                        param("corpora", "user"),
                     ];
                     match window.page_token.as_deref() {
                         None => {}
                         Some(token) => {
-                            query.push(("pageToken", token));
+                            query.push(param("pageToken", token));
                         }
                     }
                     let page: ItemList = self.get_json("files", &query).await.or_error()?;
@@ -261,7 +263,11 @@ impl RemoteDrive for DriveClient {
         // Locked during the request: the uploads that start together share one batch.
         let mut ids = self.new_ids().lock().await;
         if ids.is_empty() {
-            let query = [("count", NEW_IDS), ("space", "drive"), ("type", "files")];
+            let query = [
+                param("count", NEW_IDS),
+                param("space", "drive"),
+                param("type", "files"),
+            ];
             let list: IdList = self
                 .get_json("files/generateIds", &query)
                 .await
@@ -290,7 +296,7 @@ impl RemoteDrive for DriveClient {
             usage: Option<TextNumber>,
         }
         let about: About = self
-            .get_json("about", &[("fields", "storageQuota(limit,usage)")])
+            .get_json("about", &[param("fields", "storageQuota(limit,usage)")])
             .await
             .or_error()?;
         return Ok(Quota {
@@ -320,7 +326,7 @@ impl RemoteDrive for DriveClient {
             .send_with(
                 |request| return request.header(header::RANGE, range.as_str()),
                 Method::GET,
-                &[("alt", "media")],
+                &[param("alt", "media")],
                 url,
             )
             .await;
@@ -365,7 +371,7 @@ impl RemoteDrive for DriveClient {
             id: String,
         }
         let root: Root = self
-            .get_json("files/root", &[("fields", "id")])
+            .get_json("files/root", &[param("fields", "id")])
             .await
             .or_error()?;
         return Ok(root.id);
@@ -391,7 +397,7 @@ impl RemoteDrive for DriveClient {
             .send(
                 Some(&serde_json::json!({ "trashed": true })),
                 Method::PATCH,
-                &[("fields", "id")],
+                &[param("fields", "id")],
                 url,
             )
             .await
@@ -405,16 +411,16 @@ impl RemoteDrive for DriveClient {
     async fn update_metadata(
         &self,
         file_id: &str,
-        move_from_to: Option<(&str, &str)>,
+        moving: Option<FolderMove<'_>>,
         name: &str,
     ) -> Result<RemoteItem, RemoteError> {
         check_file_id(file_id).or_error()?;
-        let mut query = vec![("fields", ITEM_FIELDS)];
-        match move_from_to {
+        let mut query = vec![param("fields", ITEM_FIELDS)];
+        match moving {
             None => {}
-            Some((from, to)) => {
-                query.push(("removeParents", from));
-                query.push(("addParents", to));
+            Some(FolderMove { from, to }) => {
+                query.push(param("removeParents", from));
+                query.push(param("addParents", to));
             }
         }
         let url = self.api_url(&format!("files/{file_id}")).or_error()?;
@@ -620,7 +626,10 @@ async fn upload(
             &body,
             &format!("multipart/related; boundary={boundary}"),
             method,
-            &[("uploadType", "multipart"), ("fields", ITEM_FIELDS)],
+            &[
+                param("uploadType", "multipart"),
+                param("fields", ITEM_FIELDS),
+            ],
             url,
         )
         .await
@@ -1052,7 +1061,14 @@ mod tests {
         .unwrap();
         assert_eq!(drive.upload_content("f", &source).await.unwrap().id, "f");
         let moved = drive
-            .update_metadata("f", Some(("old-parent", "new-parent")), "b.txt")
+            .update_metadata(
+                "f",
+                Some(FolderMove {
+                    from: "old-parent",
+                    to: "new-parent",
+                }),
+                "b.txt",
+            )
             .await
             .unwrap();
         assert_eq!(moved.name, "b.txt");

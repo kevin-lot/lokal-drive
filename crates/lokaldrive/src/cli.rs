@@ -15,65 +15,82 @@ use lokaldrive_exit::OrError as _;
 
 use crate::VERSION;
 
-/// The name and the help of each command.
-const COMMANDS: [(&str, &str); 17] = [
-    (
-        "account",
-        "Tell whether a Google client and login are stored (never shows them)",
-    ),
-    (
-        "doctor",
-        "Check that this system supports what Lokal Drive needs",
-    ),
-    (
-        "free",
-        "Free up space: delete the local copies now and keep these items online only",
-    ),
-    (
-        "install",
-        "Install the systemd user service and the desktop integrations, then start the service",
-    ),
-    ("login", "Connect a Google account (opens the browser)"),
-    ("logout", "Revoke access and forget the stored credentials"),
-    ("ls", "List a Drive folder"),
-    (
-        "mount",
-        "Mount My Drive and keep it in sync until interrupted",
-    ),
-    (
-        "open",
-        "Open a Google Docs link file (`.gdoc`…) in the browser",
-    ),
-    (
-        "pin",
-        "Always keep these files or folders on this device (and their future content)",
-    ),
-    (
-        "resume",
-        "Send the local deletions held back by the safety limit (`[safety] max_delete`)",
-    ),
-    (
-        "setup",
-        "Choose the folder and whether local changes are sent, before the first start",
-    ),
-    (
-        "start",
-        "Start the service (after an eject, for instance) and wait until the folder is mounted",
-    ),
-    ("status", "Show what the daemon is doing"),
-    (
-        "stop",
-        "Stop the service: the folder is unmounted, pending changes are kept for the next start",
-    ),
-    (
-        "uninstall",
-        "Stop the service and remove what `install` added (settings and data are kept)",
-    ),
-    (
-        "unpin",
-        "Stop forcing these items to stay on this device (they stay cached until evicted)",
-    ),
+const COMMANDS: [CommandHelp; 17] = [
+    CommandHelp {
+        about: "Tell whether a Google client and login are stored (never shows them)",
+        name: "account",
+    },
+    CommandHelp {
+        about: "Check that this system supports what Lokal Drive needs",
+        name: "doctor",
+    },
+    CommandHelp {
+        about: "Free up space: delete the local copies now and keep these items online only",
+        name: "free",
+    },
+    CommandHelp {
+        about: "Install the systemd user service and the desktop integrations, then start the service",
+        name: "install",
+    },
+    CommandHelp {
+        about: "Connect a Google account (opens the browser)",
+        name: "login",
+    },
+    CommandHelp {
+        about: "Revoke access and forget the stored credentials",
+        name: "logout",
+    },
+    CommandHelp {
+        about: "List a Drive folder",
+        name: "ls",
+    },
+    CommandHelp {
+        about: "Mount My Drive and keep it in sync until interrupted",
+        name: "mount",
+    },
+    CommandHelp {
+        about: "Open a Google Docs link file (`.gdoc`…) in the browser",
+        name: "open",
+    },
+    CommandHelp {
+        about: "Always keep these files or folders on this device (and their future content)",
+        name: "pin",
+    },
+    CommandHelp {
+        about: "Send the local deletions held back by the safety limit (`[safety] max_delete`)",
+        name: "resume",
+    },
+    CommandHelp {
+        about: "Choose the folder and whether local changes are sent, before the first start",
+        name: "setup",
+    },
+    CommandHelp {
+        about: "Start the service (after an eject, for instance) and wait until the folder is mounted",
+        name: "start",
+    },
+    CommandHelp {
+        about: "Show what the daemon is doing",
+        name: "status",
+    },
+    CommandHelp {
+        about: "Stop the service: the folder is unmounted, pending changes are kept for the next start",
+        name: "stop",
+    },
+    CommandHelp {
+        about: "Stop the service and remove what `install` added (settings and data are kept)",
+        name: "uninstall",
+    },
+    CommandHelp {
+        about: "Stop forcing these items to stay on this device (they stay cached until evicted)",
+        name: "unpin",
+    },
 ];
+
+/// A command, and its line in the help.
+struct CommandHelp {
+    about: &'static str,
+    name: &'static str,
+}
 
 /// What the user asks for.
 #[derive(Debug)]
@@ -298,7 +315,7 @@ fn arguments(name: &str) -> Vec<Arg> {
 }
 
 fn definition() -> clap::Command {
-    let commands = COMMANDS.map(|(name, about)| {
+    let commands = COMMANDS.map(|CommandHelp { about, name }| {
         return clap::Command::new(name).about(about).args(arguments(name));
     });
     return clap::Command::new("lokaldrive")

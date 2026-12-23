@@ -7,8 +7,8 @@ use adw::prelude::*;
 
 pub(crate) struct Sidebar {
     list: gtk::ListBox,
-    /// Page name, its row's badge, and its title, in display order.
-    pages: RefCell<Vec<(String, gtk::Label, String)>>,
+    /// In display order.
+    pages: RefCell<Vec<Page>>,
 }
 
 impl Sidebar {
@@ -31,9 +31,11 @@ impl Sidebar {
         let row = gtk::ListBoxRow::builder().child(&content).build();
         self.list.append(&row);
         let first = self.pages.borrow().is_empty();
-        self.pages
-            .borrow_mut()
-            .push((name.to_owned(), badge, title.to_owned()));
+        self.pages.borrow_mut().push(Page {
+            badge,
+            name: name.to_owned(),
+            title: title.to_owned(),
+        });
         if first {
             self.list.select_row(Some(&row));
         }
@@ -60,9 +62,9 @@ impl Sidebar {
             let index = usize::try_from(row.index()).unwrap_or(0);
             match sidebar.pages.borrow().get(index) {
                 None => {}
-                Some((name, _, page_title)) => {
-                    stack.set_visible_child_name(name);
-                    title.set_title(page_title);
+                Some(page) => {
+                    stack.set_visible_child_name(&page.name);
+                    title.set_title(&page.title);
                 }
             }
         });
@@ -71,11 +73,16 @@ impl Sidebar {
 
     /// Shows `count` next to the page `name`, or nothing for zero.
     pub(crate) fn set_badge(&self, count: usize, name: &str) {
-        match self.pages.borrow().iter().find(|(n, ..)| return n == name) {
+        match self
+            .pages
+            .borrow()
+            .iter()
+            .find(|page| return page.name == name)
+        {
             None => {}
-            Some((_, badge, _)) => {
-                badge.set_label(&count.to_string());
-                badge.set_visible(count > 0);
+            Some(page) => {
+                page.badge.set_label(&count.to_string());
+                page.badge.set_visible(count > 0);
             }
         }
     }
@@ -83,4 +90,11 @@ impl Sidebar {
     pub(crate) const fn widget(&self) -> &gtk::ListBox {
         return &self.list;
     }
+}
+
+/// A page of the window, and the badge of its row.
+struct Page {
+    badge: gtk::Label,
+    name: String,
+    title: String,
 }

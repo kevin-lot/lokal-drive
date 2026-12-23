@@ -172,6 +172,27 @@ impl PassFailures {
     }
 }
 
+/// An item that a pass could not send or download. The order of the fields sorts the reports: by
+/// name, then by message.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ItemFailure {
+    pub name: String,
+    pub message: String,
+}
+
+impl ItemFailure {
+    /// The failure of a pass that cannot read or write the local state: it has no item.
+    pub(crate) fn of_local_state<E>(error: &E) -> Self
+    where
+        E: ToString,
+    {
+        return Self {
+            name: "(local state)".to_owned(),
+            message: error.to_string(),
+        };
+    }
+}
+
 /// What ended a wait of [`Connectivity::wait_for_retry`].
 #[derive(Debug, PartialEq, Eq)]
 pub enum Resume {

@@ -20,6 +20,10 @@ use std::{
 };
 
 use reqwest::redirect::Policy;
+use serde::{
+    Serialize,
+    Serializer,
+};
 
 pub type Result<T> = result::Result<T, DriveError>;
 
@@ -30,6 +34,23 @@ pub struct ApiFailure {
     /// Drive asks for a new try later: a rate limit or a server error.
     pub retryable: bool,
     pub status: u16,
+}
+
+/// A parameter of a request, in its URL or in its form.
+#[derive(Clone, Copy)]
+pub(crate) struct Param<'text> {
+    pub name: &'static str,
+    pub value: &'text str,
+}
+
+impl Serialize for Param<'_> {
+    /// A pair: `serde_urlencoded` takes no other form.
+    fn serialize<S>(&self, serializer: S) -> result::Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        return [self.name, self.value].serialize(serializer);
+    }
 }
 
 /// Errors raised while talking to Google.
@@ -225,6 +246,10 @@ fn redirect_refusal(next: &url::Url, previous: &[url::Url]) -> Option<&'static s
         return Some("redirect from https to http refused");
     }
     return None;
+}
+
+pub(crate) const fn param<'text>(name: &'static str, value: &'text str) -> Param<'text> {
+    return Param { name, value };
 }
 
 #[cfg(test)]

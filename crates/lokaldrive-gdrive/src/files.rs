@@ -36,8 +36,10 @@ use crate::{
     ApiFailure,
     DriveError,
     Duplicates,
+    Param,
     Reach,
     Result,
+    param,
 };
 
 pub const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
@@ -92,7 +94,7 @@ impl DriveClient {
             email_address: String,
         }
         let about: About = self
-            .get_json("about", &[("fields", "user(emailAddress)")])
+            .get_json("about", &[param("fields", "user(emailAddress)")])
             .await
             .or_error()?;
         return Ok(about.user.email_address);
@@ -131,14 +133,14 @@ impl DriveClient {
     pub(crate) async fn get(
         &self,
         endpoint: &str,
-        query: &[(&str, &str)],
+        query: &[Param<'_>],
     ) -> Result<reqwest::Response> {
         let url = self.api_url(endpoint).or_error()?;
         return self.send(None, reqwest::Method::GET, query, url).await;
     }
 
     /// GET a Drive endpoint and parse its JSON response.
-    pub(crate) async fn get_json<T>(&self, endpoint: &str, query: &[(&str, &str)]) -> Result<T>
+    pub(crate) async fn get_json<T>(&self, endpoint: &str, query: &[Param<'_>]) -> Result<T>
     where
         T: DeserializeOwned,
     {
@@ -166,16 +168,16 @@ impl DriveClient {
         let mut page_token: Option<String> = None;
         loop {
             let mut query = vec![
-                ("q", filter.as_str()),
-                ("fields", fields.as_str()),
-                ("pageSize", "1000"),
-                ("orderBy", "folder,name"),
-                ("spaces", "drive"),
+                param("q", filter.as_str()),
+                param("fields", fields.as_str()),
+                param("pageSize", "1000"),
+                param("orderBy", "folder,name"),
+                param("spaces", "drive"),
             ];
             match page_token.as_deref() {
                 None => {}
                 Some(token) => {
-                    query.push(("pageToken", token));
+                    query.push(param("pageToken", token));
                 }
             }
             let page: FileList = self.get_json("files", &query).await.or_error()?;
@@ -271,7 +273,7 @@ impl DriveClient {
         &self,
         json: Option<&serde_json::Value>,
         method: reqwest::Method,
-        query: &[(&str, &str)],
+        query: &[Param<'_>],
         url: Url,
     ) -> Result<reqwest::Response> {
         return self
@@ -293,7 +295,7 @@ impl DriveClient {
         body: &[u8],
         content_type: &str,
         method: reqwest::Method,
-        query: &[(&str, &str)],
+        query: &[Param<'_>],
         url: Url,
     ) -> Result<reqwest::Response> {
         return self
@@ -328,7 +330,7 @@ impl DriveClient {
         &self,
         attach: impl Fn(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
         method: reqwest::Method,
-        query: &[(&str, &str)],
+        query: &[Param<'_>],
         url: Url,
     ) -> Result<reqwest::Response> {
         let mut backoff = self.initial_backoff;

@@ -60,6 +60,11 @@ mod tests {
 
     const ROOT: &str = "root-id";
 
+    struct DaemonSignal {
+        body: Body,
+        member: String,
+    }
+
     /// A process stopped with the test, whatever happens to it.
     struct Process(Child);
 
@@ -78,6 +83,12 @@ mod tests {
                 Ok(_) => {}
             }
         }
+    }
+
+    /// The process stops with the test.
+    struct SessionBus {
+        _process: Process,
+        address: String,
     }
 
     /// Detaches the mount when the test ends, even failed: a killed daemon leaves it dead.
@@ -110,7 +121,7 @@ mod tests {
         sign_in(&home);
         fs::create_dir_all(&mount_point).unwrap();
         fs::write(mount_point.join("mine.txt"), "mine").unwrap();
-        let (_bus, address) = session_bus(dir.path());
+        let SessionBus { _process, address } = session_bus(dir.path());
 
         let refused = task::block_in_place(|| {
             return run(
@@ -134,7 +145,7 @@ mod tests {
         let home = real_dir.join("home");
         let mount_point = real_dir.join("Drive");
         sign_in(&home);
-        let (_bus, address) = session_bus(dir.path());
+        let SessionBus { _process, address } = session_bus(dir.path());
 
         // The program, as a package installs it, and a `systemctl` that writes its arguments.
         let bin = real_dir.join("bin");
@@ -287,17 +298,16 @@ mod tests {
         });
     }
 
-    /// The member and the body of the next signal of the daemon.
-    async fn next_signal(signals: &mut zbus::MessageStream) -> (String, Body) {
+    async fn next_signal(signals: &mut zbus::MessageStream) -> DaemonSignal {
         let message = time::timeout(Duration::from_secs(20), signals.next())
             .await
             .expect("no signal of the daemon")
             .unwrap()
             .unwrap();
-        return (
-            message.header().member().unwrap().to_string(),
-            message.body(),
-        );
+        return DaemonSignal {
+            body: message.body(),
+            member: message.header().member().unwrap().to_string(),
+        };
     }
 
     /// Tells a failure of the cleanup. A panic there would stop the whole test program.
@@ -330,7 +340,7 @@ mod tests {
     }
 
     /// A private session bus (`dbus-daemon`), so the test never meets a running Lokal Drive.
-    fn session_bus(dir: &Path) -> (Process, String) {
+    fn session_bus(dir: &Path) -> SessionBus {
         let mut bus = Command::new("dbus-daemon")
             .args(["--session", "--nofork", "--print-address=1"])
             .arg(format!("--address=unix:path={}", dir.join("bus").display()))
@@ -341,7 +351,10 @@ mod tests {
         BufReader::new(bus.stdout.take().unwrap())
             .read_line(&mut address)
             .unwrap();
-        return (Process(bus), address.trim().to_owned());
+        return SessionBus {
+            _process: Process(bus),
+            address: address.trim().to_owned(),
+        };
     }
 
     /// No keyring on the private bus: the login is read from the file.
@@ -385,7 +398,7 @@ mod tests {
         let link = real_dir.join("link");
         symlink(&real_dir, &link).unwrap();
         let typed_mount_point = link.join("Drive");
-        let (_bus, address) = session_bus(dir.path());
+        let SessionBus { _process, address } = session_bus(dir.path());
         let google_url = google.uri();
 
         let _unmount = Unmount(mount_point.clone());
@@ -402,9 +415,9 @@ mod tests {
         task::block_in_place(|| {
             wait_for(&mut daemon, || return mounted(&mount_point), "the mount");
             let runtime = Handle::current();
-            let (member, _) = runtime.block_on(next_signal(&mut signals));
+            let first = runtime.block_on(next_signal(&mut signals));
             assert_eq!(
-                member, "StatusChanged",
+                first.member, "StatusChanged",
                 "the first signal says that the folder is ready"
             );
 
@@ -494,7 +507,7 @@ mod tests {
     async fn wait_for_pin_signals(hello: &str, signals: &mut zbus::MessageStream) {
         let (mut path_sent, mut status_sent) = (false, false);
         while !(path_sent && status_sent) {
-            let (member, body) = next_signal(signals).await;
+            let DaemonSignal { body, member } = next_signal(signals).await;
             match member.as_str() {
                 "StatesChanged" => {
                     let paths = body.deserialize::<Vec<String>>().unwrap();

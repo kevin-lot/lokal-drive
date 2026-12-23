@@ -63,6 +63,13 @@ impl NodeKind {
     }
 }
 
+/// The move of an item from a Drive folder to another one: the IDs of the two folders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FolderMove<'id> {
+    pub from: &'id str,
+    pub to: &'id str,
+}
+
 /// Storage space of the account.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Quota {
@@ -164,11 +171,11 @@ pub trait RemoteDrive: Send + Sync + 'static {
         source: &Path,
     ) -> impl Future<Output = Result<RemoteItem, RemoteError>> + Send;
 
-    /// Renames an item and, with `move_from_to = Some((old_parent, new_parent))`, moves it.
+    /// Renames an item and, with `moving`, moves it.
     fn update_metadata(
         &self,
         file_id: &str,
-        move_from_to: Option<(&str, &str)>,
+        moving: Option<FolderMove<'_>>,
         name: &str,
     ) -> impl Future<Output = Result<RemoteItem, RemoteError>> + Send;
 

@@ -22,6 +22,7 @@ use crate::availability::{
 use crate::daemon::{
     Attention,
     Daemon,
+    FailedItem,
     Login,
     Status,
 };
@@ -211,10 +212,10 @@ impl StatusPage {
             ),
         ];
         for (label, failures) in problems {
-            for (name, error) in failures {
+            for FailedItem { message, name } in failures {
                 group.add(&problem_row(
                     "network-error-symbolic",
-                    &format!("{label} {error}"),
+                    &format!("{label} {message}"),
                     name,
                 ));
             }
@@ -341,7 +342,10 @@ mod tests {
         let status = Status {
             conflicts: vec!["a (conflict).txt".into()],
             deletions_paused: Some(60),
-            upload_failures: vec![("b".into(), "quota".into())],
+            upload_failures: vec![FailedItem {
+                message: "quota".into(),
+                name: "b".into(),
+            }],
             ..Status::default()
         };
         assert_eq!(status.attention().count(), 3);

@@ -56,9 +56,6 @@ const QUIET: Duration = Duration::from_mins(5);
 /// The program that runs, also when its file is replaced.
 const RUNNING: &str = "/proc/self/exe";
 
-/// The device and the inode of a program: another file is another version.
-type Version = (u64, u64);
-
 /// Waits for an upgrade, then for a folder that nothing uses.
 pub(crate) struct Upgrade {
     /// Wakes the notifications.
@@ -169,6 +166,13 @@ struct Timing {
     quiet: Duration,
 }
 
+/// The file of a program: another file is another version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Version {
+    device: u64,
+    inode: u64,
+}
+
 /// Why the restart waits.
 #[derive(Debug, thiserror::Error)]
 enum WaitError {
@@ -263,7 +267,12 @@ const fn timing() -> Timing {
 }
 
 fn version(program: &Path) -> io::Result<Version> {
-    return fs::metadata(program).map(|file| return (file.dev(), file.ino()));
+    return fs::metadata(program).map(|file| {
+        return Version {
+            device: file.dev(),
+            inode: file.ino(),
+        };
+    });
 }
 
 #[cfg(test)]
@@ -296,14 +305,22 @@ mod tests {
     fn another_upgrade_starts_the_wait_again() {
         let start = Instant::now();
         let later = start + QUIET;
+        let first = Version {
+            device: 1,
+            inode: 1,
+        };
+        let second = Version {
+            device: 1,
+            inode: 2,
+        };
         let mut found = Found {
             at: start,
-            version: (1, 1),
+            version: first,
         };
-        found.see(later, (1, 1));
+        found.see(later, first);
         assert_eq!(found.at, start, "the same version");
-        found.see(later, (1, 2));
-        assert_eq!((found.at, found.version), (later, (1, 2)));
+        found.see(later, second);
+        assert_eq!((found.at, found.version), (later, second));
     }
 
     #[test]

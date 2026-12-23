@@ -393,7 +393,7 @@ impl<R: RemoteDrive> LokalFs<R> {
     }
 
     const fn attr(&self, node: &Node) -> FileAttr {
-        let (modified, created) = self.times(node);
+        let Times { created, modified } = self.times(node);
         return FileAttr {
             atime: modified,
             blocks: node.size.div_ceil(512),
@@ -433,17 +433,23 @@ impl<R: RemoteDrive> LokalFs<R> {
     }
 
     /// `fstat`, or the attributes of a path.
-    fn attributes(&self, ino: INodeNo) -> Result<(Duration, FileAttr), Errno> {
+    fn attributes(&self, ino: INodeNo) -> Result<Attributes, Errno> {
         match self.detached(ino) {
             None => {}
             Some(copy) => {
-                return self
-                    .detached_attr(&copy)
-                    .map(|attr| return (self.options.ttl, attr));
+                return self.detached_attr(&copy).map(|attr| {
+                    return Attributes {
+                        attr,
+                        ttl: self.options.ttl,
+                    };
+                });
             }
         }
         let node = self.node(ino).or_error()?;
-        return Ok((self.ttl(&node), self.attr(&node)));
+        return Ok(Attributes {
+            attr: self.attr(&node),
+            ttl: self.ttl(&node),
+        });
     }
 
     /// The visible child `name` of `parent`.
@@ -456,7 +462,7 @@ impl<R: RemoteDrive> LokalFs<R> {
     }
 
     /// Makes an empty file, in the store and on the disk.
-    fn create_file(&self, name: &OsStr, parent: INodeNo) -> Result<(Node, File), Errno> {
+    fn create_file(&self, name: &OsStr, parent: INodeNo) -> Result<CreatedFile, Errno> {
         self.writable().or_error()?;
         let name = name.to_str().ok_or(Errno::EINVAL).or_error()?;
         let node = locked(&self.shared.store, |store| {
@@ -472,7 +478,7 @@ impl<R: RemoteDrive> LokalFs<R> {
             .open(self.shared.downloads.blob_path(node.inode))
             .errno()
             .or_error()?;
-        return Ok((node, file));
+        return Ok(CreatedFile { file, node });
     }
 
     fn create_folder(&self, name: &OsStr, parent: INodeNo) -> Result<Node, Errno> {
@@ -630,7 +636,7 @@ impl<R: RemoteDrive> LokalFs<R> {
 
     /// Visible children with their directory offsets. An offset comes from the inode of the child.
     /// So a listing that continues after changes does not repeat or skip the unchanged entries.
-    fn entries(&self, dir: INodeNo) -> Result<Vec<(u64, Node)>, Errno> {
+    fn entries(&self, dir: INodeNo) -> Result<Vec<DirEntry>, Errno> {
         let node = self.node(dir).or_error()?;
         if node.kind != NodeKind::Directory {
             return Err(Errno::ENOTDIR);
@@ -642,7 +648,13 @@ impl<R: RemoteDrive> LokalFs<R> {
         let children = locked(&self.shared.store, |store| return store.children(dir.0))
             .eio()
             .or_error()?;
-        let mut entries = vec![(1, node), (2, parent)];
+        let mut entries = vec![
+            DirEntry { node, offset: 1 },
+            DirEntry {
+                node: parent,
+                offset: 2,
+            },
+        ];
         for child in children
             .into_iter()
             .filter(|child| return !self.hidden(child))
@@ -650,18 +662,13 @@ impl<R: RemoteDrive> LokalFs<R> {
         {
             match child.inode.checked_add(2) {
                 None => return Err(Errno::EOVERFLOW),
-                Some(offset) => entries.push((offset, child)),
+                Some(offset) => entries.push(DirEntry {
+                    node: child,
+                    offset,
+                }),
             }
         }
         return Ok(entries);
-    }
-
-    fn entry_name(node: &Node, offset: u64) -> &str {
-        match offset {
-            1 => return ".",
-            2 => return "..",
-            _ => return node.local_name.as_deref().unwrap_or_default(),
-        }
     }
 
     /// The visible node `name` in `parent`. The callers apply the reveal rules, each with its
@@ -716,27 +723,30 @@ impl<R: RemoteDrive> LokalFs<R> {
     }
 
     /// The kernel listed `dir`: the new items of `dir` can be revealed from now on.
-    fn listed(&self, dir: INodeNo, entries: &[(u64, Node)]) {
+    fn listed(&self, dir: INodeNo, entries: &[DirEntry]) {
         if !self.options.writable {
             return;
         }
         let names = entries
             .iter()
-            .filter(|(off, _)| return *off > 2)
-            .map(|(_, node)| return (node.local_name.clone().unwrap_or_default(), Known::of(node)))
+            .filter(|entry| return entry.offset > 2)
+            .map(|entry| {
+                let name = entry.node.local_name.clone().unwrap_or_default();
+                return (name, Known::of(&entry.node));
+            })
             .collect();
         self.shared.reveal.listed(names, dir.0);
     }
 
     /// The entries of `dir` after `offset`. A listing from the start makes the new items
     /// revealable.
-    fn listing(&self, dir: INodeNo, offset: u64) -> Result<Vec<(u64, Node)>, Errno> {
+    fn listing(&self, dir: INodeNo, offset: u64) -> Result<Vec<DirEntry>, Errno> {
         self.shared.used();
         let mut entries = self.entries(dir).or_error()?;
         if offset == 0 {
             self.listed(dir, &entries);
         }
-        entries.retain(|(off, _)| return *off > offset);
+        entries.retain(|entry| return entry.offset > offset);
         return Ok(entries);
     }
 
@@ -760,15 +770,15 @@ impl<R: RemoteDrive> LokalFs<R> {
             .ok_or(Errno::ENOENT);
     }
 
-    fn open_content(&self, node: &Node) -> Result<(OpenFile, FopenFlags), Errno> {
+    fn open_content(&self, node: &Node) -> Result<Opened, Errno> {
         match node.kind {
             NodeKind::Directory => return Err(Errno::EISDIR),
             NodeKind::File => return self.open_file(node),
             NodeKind::GoogleDoc => {
-                return Ok((
-                    OpenFile::Memory(google_doc_content(&node.file_id)),
-                    FopenFlags::FOPEN_KEEP_CACHE,
-                ));
+                return Ok(Opened {
+                    file: OpenFile::Memory(google_doc_content(&node.file_id)),
+                    flags: FopenFlags::FOPEN_KEEP_CACHE,
+                });
             }
             // The kernel resolves symlinks itself and never opens them.
             NodeKind::Shortcut => return Err(Errno::ELOOP),
@@ -776,24 +786,27 @@ impl<R: RemoteDrive> LokalFs<R> {
     }
 
     /// The content of a file: the local copy, or the download that starts now.
-    fn open_file(&self, node: &Node) -> Result<(OpenFile, FopenFlags), Errno> {
+    fn open_file(&self, node: &Node) -> Result<Opened, Errno> {
         let key = node.content_key().unwrap_or_default();
         match self.shared.downloads.open(node) {
             Ok(Content::Local(file)) => {
                 let unchanged = self.shared.served().insert(node.inode, key.clone()) == Some(key);
-                return Ok((OpenFile::Local(file), cache_flags(unchanged)));
+                return Ok(Opened {
+                    file: OpenFile::Local(file),
+                    flags: cache_flags(unchanged),
+                });
             }
             Ok(Content::Downloading { file, transfer }) => {
                 self.shared.served().remove(&node.inode);
-                return Ok((
-                    OpenFile::Downloading(Box::new(Download {
+                return Ok(Opened {
+                    file: OpenFile::Downloading(Box::new(Download {
                         ahead: Mutex::default(),
                         file,
                         node: node.clone(),
                         transfer,
                     })),
-                    FopenFlags::empty(),
-                ));
+                    flags: FopenFlags::empty(),
+                });
             }
             Err(error) => {
                 tracing::warn!(file = node.name, "cannot open: {error}");
@@ -832,7 +845,7 @@ impl<R: RemoteDrive> LokalFs<R> {
 
     /// Opens the item for the process `pid`. An indexer does not start a download, and a
     /// thumbnailer starts one only for a small file.
-    fn open_to_read(&self, ino: INodeNo, pid: u32) -> Result<(OpenFile, FopenFlags), Errno> {
+    fn open_to_read(&self, ino: INodeNo, pid: u32) -> Result<Opened, Errno> {
         let node = self.node(ino).or_error()?;
         let remote_only =
             node.kind == NodeKind::File && !node.is_cached() && !node.has_local_content();
@@ -892,7 +905,7 @@ impl<R: RemoteDrive> LokalFs<R> {
     /// The kernel reads a seek position in successive requests: the next reads use the same block.
     fn read_ahead(
         &self,
-        ahead: &Mutex<Option<(u64, Vec<u8>)>>,
+        ahead: &Mutex<Option<Block>>,
         node: &Node,
         offset: u64,
         size: u32,
@@ -900,7 +913,7 @@ impl<R: RemoteDrive> LokalFs<R> {
         // Locked during the download: a second read of the same place then finds the block.
         let mut block = ahead.lock().unwrap_or_else(PoisonError::into_inner);
         let kept = match block.take() {
-            Some(kept) if covers(&kept, offset, size, node.size) => kept,
+            Some(kept) if kept.covers(offset, size, node.size) => kept,
             _ => {
                 let len = AHEAD_BLOCK
                     .max(u64::from(size))
@@ -910,14 +923,17 @@ impl<R: RemoteDrive> LokalFs<R> {
                     .downloads
                     .read_range_blocking(len, node, offset)
                     .or_error()?;
-                (offset, data)
+                Block {
+                    data,
+                    start: offset,
+                }
             }
         };
-        let position = match offset.checked_sub(kept.0) {
+        let position = match offset.checked_sub(kept.start) {
             None => return Err(io::ErrorKind::InvalidInput.into()),
             Some(position) => position,
         };
-        let bytes = window(&kept.1, position, size).to_vec();
+        let bytes = window(&kept.data, position, size).to_vec();
         *block = Some(kept);
         drop(block);
         return Ok(bytes);
@@ -1113,7 +1129,7 @@ impl<R: RemoteDrive> LokalFs<R> {
         ino: INodeNo,
         mtime: Option<TimeOrNow>,
         size: Option<u64>,
-    ) -> Result<(Duration, FileAttr), Errno> {
+    ) -> Result<Attributes, Errno> {
         match self.detached(ino) {
             None => {}
             Some(copy) => {
@@ -1196,11 +1212,17 @@ impl<R: RemoteDrive> LokalFs<R> {
     }
 
     /// Modification and creation times; the root's are the mount time.
-    const fn times(&self, node: &Node) -> (SystemTime, SystemTime) {
+    const fn times(&self, node: &Node) -> Times {
         if node.inode == ROOT_INODE {
-            return (self.mounted_at, self.mounted_at);
+            return Times {
+                created: self.mounted_at,
+                modified: self.mounted_at,
+            };
         }
-        return (node.modified, node.created);
+        return Times {
+            created: node.created,
+            modified: node.modified,
+        };
     }
 
     /// Shortcuts follow their target around: keep them only briefly in the kernel cache.
@@ -1242,7 +1264,7 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         let created = self.create_file(name, parent);
         match created {
             Err(error) => reply.error(error),
-            Ok((node, file)) => {
+            Ok(CreatedFile { file, node }) => {
                 let attr = self.attr(&node);
                 let fh = self.register(OpenFile::Writable(Arc::new(LocalCopy {
                     _edit: self.shared.downloads.edit(node.inode),
@@ -1308,7 +1330,7 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
     fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
         match self.attributes(ino) {
             Err(error) => reply.error(error),
-            Ok((ttl, attr)) => reply.attr(&ttl, &attr),
+            Ok(Attributes { attr, ttl }) => reply.attr(&ttl, &attr),
         }
     }
 
@@ -1467,7 +1489,9 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         let opened = self.open_to_read(ino, req.pid());
         match opened {
             Err(error) => reply.error(error),
-            Ok((file, cache)) => reply.opened(FileHandle(self.register(file)), cache),
+            Ok(Opened { file, flags: cache }) => {
+                reply.opened(FileHandle(self.register(file)), cache);
+            }
         }
     }
 
@@ -1513,14 +1537,10 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
             Err(error) => return reply.error(error),
             Ok(entries) => entries,
         };
-        for (off, node) in &entries {
+        for entry in &entries {
+            let DirEntry { node, offset: next } = entry;
             let kind = self.attr(node).kind;
-            if reply.add(
-                INodeNo(node.inode),
-                *off,
-                kind,
-                Self::entry_name(node, *off),
-            ) {
+            if reply.add(INodeNo(node.inode), *next, kind, entry.name()) {
                 break;
             }
         }
@@ -1539,10 +1559,16 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
             Err(error) => return reply.error(error),
             Ok(entries) => entries,
         };
-        for (off, node) in &entries {
+        for entry in &entries {
+            let DirEntry { node, offset: next } = entry;
             let attr = self.attr(node);
-            let name = Self::entry_name(node, *off);
-            if reply.add(*off, name, &self.ttl(node), &attr, fuser::Generation(0)) {
+            if reply.add(
+                *next,
+                entry.name(),
+                &self.ttl(node),
+                &attr,
+                fuser::Generation(0),
+            ) {
                 break;
             }
         }
@@ -1628,7 +1654,7 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         let result = self.set_attributes(fh, ino, changes.mtime, changes.size);
         match result {
             Err(error) => reply.error(error),
-            Ok((ttl, attr)) => reply.attr(&ttl, &attr),
+            Ok(Attributes { attr, ttl }) => reply.attr(&ttl, &attr),
         }
     }
 
@@ -1732,6 +1758,12 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
     }
 }
 
+/// The attributes of an item, and how long the kernel can keep them.
+struct Attributes {
+    attr: FileAttr,
+    ttl: Duration,
+}
+
 /// Programs that read files on their own, without the user asking for a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BackgroundReader {
@@ -1741,10 +1773,54 @@ enum BackgroundReader {
     Thumbnailer,
 }
 
+/// A block of a file, fetched directly from Drive.
+struct Block {
+    data: Vec<u8>,
+    start: u64,
+}
+
+impl Block {
+    /// Whether the block holds the read of `size` bytes at `offset`, in a file of `total` bytes.
+    fn covers(&self, offset: u64, size: u32, total: u64) -> bool {
+        let block_end = match u64::try_from(self.data.len())
+            .ok()
+            .and_then(|len| return self.start.checked_add(len))
+        {
+            None => return false,
+            Some(block_end) => block_end,
+        };
+        let read_end = offset.checked_add(u64::from(size));
+        return offset >= self.start
+            && (block_end >= total || read_end.is_some_and(|end| return end <= block_end));
+    }
+}
+
+/// A new empty file, open for writing.
+struct CreatedFile {
+    file: File,
+    node: Node,
+}
+
+/// An entry of a directory listing. The next listing continues after `offset`.
+struct DirEntry {
+    node: Node,
+    offset: u64,
+}
+
+impl DirEntry {
+    fn name(&self) -> &str {
+        match self.offset {
+            1 => return ".",
+            2 => return "..",
+            _ => return self.node.local_name.as_deref().unwrap_or_default(),
+        }
+    }
+}
+
 /// A file open for reading while its download runs.
 struct Download {
     /// Last block fetched directly from Drive, for reads far ahead of the download.
-    ahead: Mutex<Option<(u64, Vec<u8>)>>,
+    ahead: Mutex<Option<Block>>,
     file: File,
     node: Node,
     transfer: Reader,
@@ -1804,6 +1880,12 @@ trait OrEio<T> {
     fn eio(self) -> Result<T, Errno>;
 }
 
+/// An open file, and what the kernel does with its cache.
+struct Opened {
+    file: OpenFile,
+    flags: FopenFlags,
+}
+
 /// State shared between the filesystem and the change poller.
 struct Shared<R> {
     downloads: Arc<Downloads<R>>,
@@ -1855,6 +1937,11 @@ impl<R> Shared<R> {
         }
         return Some(node);
     }
+}
+
+struct Times {
+    created: SystemTime,
+    modified: SystemTime,
 }
 
 /// An error as FUSE gives it to the program: `ENOENT`, `EEXIST`, `EXDEV`… or `EIO`.
@@ -1924,21 +2011,6 @@ fn classify_program(program: &str) -> Option<BackgroundReader> {
         .iter()
         .any(|prefix| return program.starts_with(prefix));
     return indexer.then_some(BackgroundReader::Indexer);
-}
-
-/// Whether the kept block `(start, data)` holds the read of `size` bytes at `offset`, in a file of
-/// `total` bytes.
-fn covers((start, data): &(u64, Vec<u8>), offset: u64, size: u32, total: u64) -> bool {
-    let block_end = match u64::try_from(data.len())
-        .ok()
-        .and_then(|len| return start.checked_add(len))
-    {
-        None => return false,
-        Some(block_end) => block_end,
-    };
-    let read_end = offset.checked_add(u64::from(size));
-    return offset >= *start
-        && (block_end >= total || read_end.is_some_and(|end| return end <= block_end));
 }
 
 /// Only a regular file takes a write or a truncation.

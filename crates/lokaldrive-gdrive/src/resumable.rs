@@ -58,6 +58,7 @@ use crate::files::{
 use crate::{
     DriveError,
     LocalRead,
+    param,
 };
 
 /// Drive keeps a session for one week: a session older than this is not tried again.
@@ -250,7 +251,7 @@ async fn open_session(
         .send(
             Some(metadata),
             method,
-            &[("uploadType", "resumable"), ("fields", fields)],
+            &[param("uploadType", "resumable"), param("fields", fields)],
             url,
         )
         .await
