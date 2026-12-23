@@ -935,6 +935,32 @@ fn atomic_saves_keep_the_drive_identity() {
 
 #[test]
 #[ignore = "mounts a FUSE filesystem"]
+fn backup_saves_keep_the_drive_identity() {
+    let drive = FakeDrive::default();
+    let id = drive.create_file(b"v0", "a.txt", ROOT_ID);
+    let mounted = Mounted::writable(drive);
+    let (file, copy) = (mounted.path("a.txt"), mounted.path("a.txt~"));
+    // The first save downloads the old content. The second one replaces the copy of the first.
+    for (old, new) in [("v0", "v1"), ("v1", "v2")] {
+        fs::rename(&file, &copy).unwrap();
+        fs::write(&file, new).unwrap();
+        mounted.push();
+        assert_eq!(mounted.ls(""), ["a.txt", "a.txt~"]);
+        assert_eq!(read(&copy), old.as_bytes());
+        assert_eq!(read(&file), new.as_bytes());
+        assert_eq!(mounted.drive.content(&id).unwrap(), new.as_bytes());
+    }
+    fs::remove_file(&copy).unwrap();
+    mounted.push();
+    let on_drive = mounted.drive.children(ROOT_ID);
+    assert_eq!(on_drive.len(), 1, "one file, not in the trash");
+    assert_eq!(on_drive[0].id, id);
+    let update = format!("update:{id}");
+    assert_eq!(mounted.drive.writes(), [update.clone(), update]);
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
 fn browse_and_read_with_duplicates_and_google_docs() {
     let drive = FakeDrive::default();
     let docs = drive.add_folder("Documents", ROOT_ID);

@@ -616,6 +616,7 @@ impl Store {
         )
         .or_error()?;
         let inode: Inode = tx.last_insert_rowid().cast_unsigned();
+        replace_backup(&db, inode).or_error()?;
         refresh_pinned(&db, inode).or_error()?;
         tx.commit().or_error()?;
         let found = self.get(inode).or_error()?;
@@ -700,19 +701,20 @@ impl Store {
         let db = Db::new(&tx, &self.journal);
         let found = tx
             .query_row(
-                "SELECT inode, last_write, name, parent_file_id, kind FROM nodes \
+                "SELECT inode, last_write, name, parent_file_id, kind, ignored FROM nodes \
                  WHERE file_id = ?1",
                 [&item.id],
                 |row| return row.try_into(),
             )
             .optional()
             .or_error()?;
-        let (inode, last_write, name, parent_file_id, kind): (
+        let (inode, last_write, name, parent_file_id, kind, ignored): (
             Inode,
             Option<i64>,
             String,
             Option<String>,
             i64,
+            bool,
         ) = match found {
             // Deleted while the request was in flight: its tombstone waits.
             None => return Ok(()),
@@ -720,7 +722,8 @@ impl Store {
         };
         let is_file = NodeKind::from_db(kind) == NodeKind::File;
         let key = item.content_key();
-        let still_dirty = is_file && (inode != sent_inode || last_write != written_at);
+        // A backup copy keeps its content here.
+        let still_dirty = is_file && (ignored || inode != sent_inode || last_write != written_at);
         // Renamed or moved locally while the request was in flight.
         let meta_changed = name != item.name || parent_file_id.as_ref() != item.parents.first();
         db.write_nodes(
@@ -1117,7 +1120,7 @@ impl Store {
             .parent_inode
             .ok_or(StateError::UnknownNode(target))
             .or_error()?;
-        if has_drive_id(&src.file_id) && !src.ignored {
+        if has_drive_id(&src.file_id) {
             add_tombstone(&tx, &src.file_id, &src.name).or_error()?;
         }
         let base = edit_base(&dst);
@@ -1751,6 +1754,30 @@ fn attach_to_root(db: &Db<'_>, node: &Node, outcome: &mut ApplyOutcome) -> Resul
     return refresh_pinned(db, node.inode);
 }
 
+/// The backup copy that keeps the Drive file with the name and the folder of `inode`.
+fn backup_of(conn: &Connection, inode: Inode) -> Result<Option<Node>> {
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT b.inode FROM nodes n JOIN nodes b USING (parent_file_id, name) \
+             WHERE n.inode = ?1 AND b.inode != ?1 AND b.ignored = 1 AND b.kind = ?2",
+        )
+        .or_error()?;
+    let rows = stmt
+        .query_map(params![inode, NodeKind::File.to_db()], |row| {
+            return row.get(0);
+        })
+        .or_error()?;
+    let inodes: Vec<Inode> = rows.collect::<rusqlite::Result<_>>().or_error()?;
+    for copy in inodes {
+        let found = node_by_inode(conn, copy).or_error()?;
+        let backup = found.filter(|node| return has_drive_id(&node.file_id));
+        if backup.is_some() {
+            return Ok(backup);
+        }
+    }
+    return Ok(None);
+}
+
 fn base_name_for(kind: NodeKind, mime_type: &str, name: &str) -> String {
     let extension = (kind == NodeKind::GoogleDoc).then(|| return google_doc_extension(mime_type));
     return naming::base_name(name, extension);
@@ -1790,7 +1817,7 @@ fn delete_node(db: &Db<'_>, inode: Inode) -> Result<Node> {
         .filter(|n| return n.inode != ROOT_INODE)
         .ok_or(StateError::UnknownNode(inode))
         .or_error()?;
-    if has_drive_id(&node.file_id) && !node.ignored {
+    if has_drive_id(&node.file_id) {
         add_tombstone(db, &node.file_id, &node.name).or_error()?;
     }
     // Children of a deleted folder: none through the filesystem (rmdir needs it empty).
@@ -2121,6 +2148,19 @@ fn is_visible(conn: &Connection, inode: Inode) -> Result<bool> {
     return Ok(false);
 }
 
+/// An editor renames `a.txt` to `a.txt~` before it writes a new `a.txt`. The copy is not sent, and
+/// it keeps the Drive ID, name and folder of `a.txt` for the new file ([`replace_backup`]).
+fn keep_as_backup(db: &Db<'_>, new_name: &str, new_parent: Inode, node: &Node) -> Result<()> {
+    // As dirty, the content is never evicted, and a change on Drive does not replace it.
+    db.write_nodes(
+        "UPDATE nodes SET parent_inode = ?2, local_name = ?3, base_name = ?3, ignored = 1, \
+         base_key = ?4, dirty_content = 1 WHERE inode = ?1",
+        params![node.inode, new_parent, new_name, edit_base(node)],
+    )
+    .or_error()?;
+    return refresh_pinned(db, node.inode);
+}
+
 /// The Drive ID and the metadata of a row of [`Store::snapshot`].
 fn known_item_from_row(row: &Row<'_>) -> rusqlite::Result<(String, KnownItem)> {
     let file_id = row.get(0).or_error()?;
@@ -2142,7 +2182,7 @@ fn known_item_from_row(row: &Row<'_>) -> rusqlite::Result<(String, KnownItem)> {
 /// Takes `top` and its subtree out of Drive: the uploader moves them to the Drive trash.
 /// The subtree becomes local and ignored. Its cached content stays readable.
 fn leave_drive(db: &Db<'_>, top: Inode) -> Result<()> {
-    let subtree: Vec<(Inode, Option<Inode>, String, String, bool)> = {
+    let subtree: Vec<(Inode, Option<Inode>, String, String)> = {
         let mut stmt = db
             .prepare_cached(
                 "WITH RECURSIVE sub(inode, depth) AS (
@@ -2150,7 +2190,7 @@ fn leave_drive(db: &Db<'_>, top: Inode) -> Result<()> {
                  UNION ALL
                  SELECT n.inode, sub.depth + 1 FROM nodes n JOIN sub ON n.parent_inode = sub.inode
              )
-             SELECT n.inode, n.parent_inode, n.file_id, n.name, n.ignored
+             SELECT n.inode, n.parent_inode, n.file_id, n.name
              FROM nodes n JOIN sub USING (inode) ORDER BY sub.depth, n.inode",
             )
             .or_error()?;
@@ -2161,8 +2201,8 @@ fn leave_drive(db: &Db<'_>, top: Inode) -> Result<()> {
     };
     // Trashing a folder on Drive trashes its content: only the topmost Drive items count.
     let mut on_drive = HashSet::new();
-    for (inode, parent, file_id, name, ignored) in &subtree {
-        if !has_drive_id(file_id) || *ignored {
+    for (inode, parent, file_id, name) in &subtree {
+        if !has_drive_id(file_id) {
             continue;
         }
         on_drive.insert(*inode);
@@ -2469,13 +2509,9 @@ fn rename_node(db: &Db<'_>, inode: Inode, new_name: &str, new_parent: Inode) -> 
     if taken {
         return Err(StateError::NameTaken);
     }
-    let (kind, mime_type, old_parent): (i64, String, Inode) = db
-        .query_row(
-            "SELECT kind, mime_type, parent_inode FROM nodes WHERE inode = ?1",
-            [inode],
-            |row| return row.try_into(),
-        )
-        .or_error()?;
+    let found = node_by_inode(db, inode).or_error()?;
+    let node = found.ok_or(StateError::UnknownNode(inode)).or_error()?;
+    let old_parent = node.parent_inode.unwrap_or(ROOT_INODE);
     let into_ignored_folder = is_ignored_node(db, new_parent).or_error()?;
     let from_ignored_folder = is_ignored_node(db, old_parent).or_error()?;
     match (from_ignored_folder, into_ignored_folder) {
@@ -2484,6 +2520,13 @@ fn rename_node(db: &Db<'_>, inode: Inode, new_name: &str, new_parent: Inode) -> 
         // Moving to the desktop trash: the item goes to the Drive trash, and stays here.
         (false, true) => leave_drive(db, inode).or_error()?,
         _ => {}
+    }
+    let is_backup = node.kind == NodeKind::File
+        && naming::is_ignored(new_name)
+        && !into_ignored_folder
+        && has_drive_id(&node.file_id);
+    if is_backup {
+        return keep_as_backup(db, new_name, new_parent, &node);
     }
     let name = naming::drive_name(new_name);
     db.write_nodes(
@@ -2496,12 +2539,53 @@ fn rename_node(db: &Db<'_>, inode: Inode, new_name: &str, new_parent: Inode) -> 
             parent_file_id,
             name,
             new_name,
-            base_name_for(NodeKind::from_db(kind), &mime_type, &name),
+            base_name_for(node.kind, &node.mime_type, &name),
             naming::is_ignored(new_name) || into_ignored_folder,
         ],
     )
     .or_error()?;
+    replace_backup(db, inode).or_error()?;
     refresh_pinned(db, inode).or_error()?;
+    return Ok(());
+}
+
+/// Gives the Drive file of a backup copy (`a.txt~`) to `inode`, the new `a.txt`: its content
+/// becomes a new version. A file that is on Drive with no local change stays itself there.
+fn replace_backup(db: &Db<'_>, inode: Inode) -> Result<()> {
+    let found = node_by_inode(db, inode).or_error()?;
+    let node = found.ok_or(StateError::UnknownNode(inode)).or_error()?;
+    if node.kind != NodeKind::File || node.ignored {
+        return Ok(());
+    }
+    let backup = match backup_of(db, inode).or_error()? {
+        None => return Ok(()),
+        Some(backup) => backup,
+    };
+    make_local_only(db, backup.inode).or_error()?;
+    if !node.has_local_content() {
+        return add_tombstone(db, &backup.file_id, &node.name);
+    }
+    if has_drive_id(&node.file_id) {
+        add_tombstone(db, &node.file_id, &node.name).or_error()?;
+    }
+    db.write_nodes(
+        "UPDATE nodes SET file_id = ?2, mime_type = ?3, md5 = ?4, version = ?5, created_ns = ?6, \
+         pin = ?7, local_only = ?8, dirty_meta = ?9, base_key = ?10, dirty_content = 1 \
+         WHERE inode = ?1",
+        params![
+            inode,
+            backup.file_id,
+            backup.mime_type,
+            backup.md5,
+            backup.version,
+            to_ns(backup.created),
+            backup.pin.to_db(),
+            backup.edits.local_only,
+            backup.edits.dirty_meta,
+            edit_base(&backup),
+        ],
+    )
+    .or_error()?;
     return Ok(());
 }
 
@@ -2650,7 +2734,8 @@ fn update_known(
 ) -> Result<Inode> {
     let item = incoming.item;
     // Pending local renames and moves win over remote ones.
-    let keep_local_meta = old.edits.dirty_meta;
+    // A backup copy keeps its local name too.
+    let keep_local_meta = old.edits.dirty_meta || old.ignored;
     // Pending local content wins: keep its size and time, only track the remote state.
     let keep_local_content = old.has_local_content();
     let relocated = !keep_local_meta

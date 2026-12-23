@@ -130,6 +130,9 @@ deletions.
 - `fsync` puts the content of the file and its row in the store on the disk. On a folder, it does
   the same for the renames. The other writes of the store wait for the next checkpoint of SQLite: a
   power cut can lose them.
+- Some editors rename `a.txt` to `a.txt~`, then write a new `a.txt`. The copy is not sent. The new
+  file takes the Drive file of the copy, so its shares and its versions stay. When the copy is
+  deleted and no new file came, the Drive file goes to the trash.
 - A deletion goes to the Drive trash. Above the limit of the preferences, the deletions wait for
   the user.
 - The uploader notes the Drive ID of a new item (`files.generateIds`) in the store before it sends
