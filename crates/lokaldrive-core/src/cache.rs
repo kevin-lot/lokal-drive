@@ -65,6 +65,10 @@ use crate::store::{
     Store,
     locked,
 };
+use crate::values::{
+    ContentKey,
+    Md5Sum,
+};
 
 /// How long a download survives without readers (thumbnailers open and close files quickly).
 pub const DEFAULT_CANCEL_GRACE: Duration = Duration::from_secs(10);
@@ -508,8 +512,8 @@ impl<R: RemoteDrive> Downloads<R> {
         match &node.md5 {
             None => {}
             Some(expected) => {
-                let actual = crate::hex(&hasher.finalize());
-                if &actual != expected {
+                let actual = Md5Sum::from_bytes(hasher.finalize().into());
+                if actual != *expected {
                     return Err(RemoteError::permanent(format!(
                         "checksum mismatch (expected {expected}, got {actual})"
                     )));
@@ -593,7 +597,7 @@ impl<R: RemoteDrive> Downloads<R> {
         self: &Arc<Self>,
         inflight: &mut Inflight,
         join: Join,
-        key: String,
+        key: ContentKey,
         node: &Node,
     ) -> io::Result<Arc<Transfer>> {
         match inflight.get(node.inode) {
@@ -695,7 +699,7 @@ impl Drop for Reader {
 pub struct Transfer {
     cancel: Notify,
     cancel_grace: Duration,
-    content_key: String,
+    content_key: ContentKey,
     handle: Handle,
     inflight: Weak<Mutex<Inflight>>,
     inode: Inode,
@@ -905,6 +909,7 @@ mod tests {
     use crate::testing::{
         FakeDrive,
         ROOT_ID,
+        md5_sum,
     };
     struct Fixture {
         dir: tempfile::TempDir,
@@ -1163,7 +1168,7 @@ mod tests {
     fn corrupted_content_is_rejected() {
         let fixture = fixture(FakeDrive::default(), &[file("a", b"data")], 1 << 20);
         let mut node = fixture.node("a");
-        node.md5 = Some("00000000000000000000000000000000".into());
+        node.md5 = Some(md5_sum(b"other"));
         let transfer = downloading(fixture.downloads.open(&node).unwrap()).transfer;
         let err = transfer.wait_until(u64::MAX).unwrap_err();
         assert!(err.to_string().contains("checksum mismatch"));
@@ -1341,20 +1346,6 @@ mod tests {
                 .join("blobs")
                 .join(fixture.node("a").inode.to_string())
                 .exists()
-        );
-    }
-
-    /// The checksum that Drive announces: an update of the md5 crate must give the same.
-    #[test]
-    fn md5_matches_the_reference_values() {
-        // RFC 1321, appendix A.5.
-        assert_eq!(
-            crate::hex(&Md5::digest(b"")),
-            "d41d8cd98f00b204e9800998ecf8427e"
-        );
-        assert_eq!(
-            crate::hex(&Md5::digest(b"abc")),
-            "900150983cd24fb0d6963f7d28e17f72"
         );
     }
 

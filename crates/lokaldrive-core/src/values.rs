@@ -20,6 +20,38 @@ use rusqlite::types::{
 /// The start of the ID of an item that Drive does not have yet.
 const LOCAL_ID_PREFIX: &str = "local-";
 
+/// Identifies a version of a content: its md5 when Drive gives one, else its version (`v12`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContentKey(String);
+
+impl ContentKey {
+    #[must_use]
+    pub fn of(md5: Option<Md5Sum>, version: Option<i64>) -> Option<Self> {
+        return md5
+            .map(|sum| return Self(sum.to_string()))
+            .or_else(|| return version.map(|number| return Self(format!("v{number}"))));
+    }
+}
+
+impl FromSql for ContentKey {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        let text = value.as_str().or_error()?;
+        if text.is_empty() {
+            return Err(FromSqlError::other(InvalidValue {
+                kind: "content key",
+                text: String::new(),
+            }));
+        }
+        return Ok(Self(text.to_owned()));
+    }
+}
+
+impl ToSql for ContentKey {
+    fn to_sql(&self, a: Assign) -> rusqlite::Result<()> {
+        return self.0.to_sql(a);
+    }
+}
+
 /// The ID of an item: the one of Drive, or a local one until the creation on Drive starts.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FileId(String);
@@ -87,9 +119,76 @@ pub struct InvalidValue {
     pub text: String,
 }
 
+/// The md5 of a content. Its text is the one of Drive: 32 lowercase hexadecimal digits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Md5Sum(u128);
+
+impl Md5Sum {
+    #[must_use]
+    pub fn from_bytes(digest: [u8; 16]) -> Self {
+        return Self(
+            digest
+                .into_iter()
+                .fold(0, |sum, byte| return (sum << 8_u32) | u128::from(byte)),
+        );
+    }
+
+    /// Reads the text of a sum.
+    ///
+    /// # Errors
+    /// Fails when the text is not 32 hexadecimal digits.
+    pub fn new(text: &str) -> Result<Self, InvalidValue> {
+        // `from_str_radix` accepts a sign and a short text.
+        let is_valid = text.len() == 32 && !text.starts_with('+');
+        return u128::from_str_radix(text, 16)
+            .ok()
+            .filter(|_| return is_valid)
+            .map(Self)
+            .ok_or_else(|| {
+                return InvalidValue {
+                    kind: "md5",
+                    text: text.to_owned(),
+                };
+            });
+    }
+}
+
+impl Display for Md5Sum {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        return write!(f, "{:032x}", self.0);
+    }
+}
+
+impl FromSql for Md5Sum {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        let text = value.as_str().or_error()?;
+        return Self::new(text).map_err(FromSqlError::other);
+    }
+}
+
+impl ToSql for Md5Sum {
+    fn to_sql(&self, a: Assign) -> rusqlite::Result<()> {
+        return self.to_string().to_sql(a);
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use md5::{
+        Digest as _,
+        Md5,
+    };
+
     use super::*;
+
+    #[test]
+    fn a_content_key_prefers_the_md5() {
+        let sum = Md5Sum::from_bytes(Md5::digest("abc").into());
+        let key = |text: String| return Some(ContentKey(text));
+        assert_eq!(ContentKey::of(Some(sum), Some(7)), key(sum.to_string()));
+        assert_eq!(ContentKey::of(None, Some(7)), key("v7".to_owned()));
+        assert_eq!(ContentKey::of(None, None), None);
+    }
 
     #[test]
     fn a_file_id_is_safe_in_a_url() {
@@ -105,5 +204,28 @@ mod tests {
     fn a_local_id_is_not_on_drive() {
         assert!(!FileId::local(3).is_on_drive());
         assert!(FileId::new("1aB").unwrap().is_on_drive());
+    }
+
+    /// The sums that Drive gives: an update of the md5 crate must give the same.
+    #[test]
+    fn a_sum_has_the_text_of_drive() {
+        for (content, text) in [
+            ("", "d41d8cd98f00b204e9800998ecf8427e"),
+            ("abc", "900150983cd24fb0d6963f7d28e17f72"),
+            // Its first digit is zero.
+            ("363", "00411460f7c92d2124a67ea0f4cb5f85"),
+        ] {
+            let sum = Md5Sum::from_bytes(Md5::digest(content).into());
+            assert_eq!(sum.to_string(), text);
+            assert_eq!(Md5Sum::new(text), Ok(sum));
+        }
+        for text in [
+            "",
+            "abc",
+            "+0411460f7c92d2124a67ea0f4cb5f85",
+            "é0150983cd24fb0d6963f7d28e17f72",
+        ] {
+            Md5Sum::new(text).unwrap_err();
+        }
     }
 }

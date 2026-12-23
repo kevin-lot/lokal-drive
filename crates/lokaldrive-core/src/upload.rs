@@ -69,7 +69,10 @@ use crate::store::{
     Store,
     locked,
 };
-use crate::values::FileId;
+use crate::values::{
+    FileId,
+    Md5Sum,
+};
 
 /// Failures and conflicts kept for `status`.
 const MAX_REPORTED: usize = 20;
@@ -307,7 +310,7 @@ impl<R: RemoteDrive> Uploader<R> {
     }
 
     /// The md5 of the local content of `file`, last written at `written_at`.
-    async fn local_md5(&self, file: &Node, written_at: Option<i64>) -> Result<String, SendError> {
+    async fn local_md5(&self, file: &Node, written_at: Option<i64>) -> Result<Md5Sum, SendError> {
         let known = self.sending().get(&file.inode).cloned();
         match known.filter(|sum| return sum.written_at == written_at) {
             None => {}
@@ -320,10 +323,7 @@ impl<R: RemoteDrive> Uploader<R> {
             .or_error()?
             .map_err(SendError::ReadContent)
             .or_error()?;
-        let sum = LocalSum {
-            md5: md5.clone(),
-            written_at,
-        };
+        let sum = LocalSum { md5, written_at };
         self.sending().insert(file.inode, sum);
         return Ok(md5);
     }
@@ -340,7 +340,7 @@ impl<R: RemoteDrive> Uploader<R> {
         let local_md5 = self.local_md5(file, written_at).await.or_error()?;
         let base_key = replaced.and_then(RemoteItem::content_key);
         locked(&self.store, |store| {
-            return store.note_upload(base_key.as_deref(), file_id, &local_md5);
+            return store.note_upload(base_key.as_ref(), file_id, local_md5);
         })
         .or_error()?;
         return Ok(());
@@ -741,7 +741,7 @@ enum Sent {
 /// The md5 of a local content, last written at `written_at`.
 #[derive(Clone)]
 struct LocalSum {
-    md5: String,
+    md5: Md5Sum,
     written_at: Option<i64>,
 }
 
@@ -755,15 +755,14 @@ pub fn device_name() -> String {
         .unwrap_or_else(|| return "this device".to_owned());
 }
 
-/// The md5 of a local content, as Drive writes it.
-fn md5_of(source: &Path) -> io::Result<String> {
+fn md5_of(source: &Path) -> io::Result<Md5Sum> {
     let mut file = File::open(source).or_error()?;
     let mut hasher = Md5::new();
     let mut buffer = vec![0; READ_SIZE];
     loop {
         let read = file.read(&mut buffer).or_error()?;
         if read == 0 {
-            return Ok(crate::hex(&hasher.finalize()));
+            return Ok(Md5Sum::from_bytes(hasher.finalize().into()));
         }
         hasher.update(buffer.get(..read).unwrap_or_default());
     }

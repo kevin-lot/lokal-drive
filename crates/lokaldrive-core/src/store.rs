@@ -52,7 +52,11 @@ use crate::api::{
     google_doc_content,
     google_doc_extension,
 };
-use crate::values::FileId;
+use crate::values::{
+    ContentKey,
+    FileId,
+    Md5Sum,
+};
 use crate::{
     api,
     naming,
@@ -314,9 +318,9 @@ pub struct LocalEdits {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Node {
     /// Content key of the remote version the local edits started from (conflict detection).
-    pub base_key: Option<String>,
+    pub base_key: Option<ContentKey>,
     /// Content key of the locally cached copy, if any (may be stale).
-    pub cached_key: Option<String>,
+    pub cached_key: Option<ContentKey>,
     pub created: SystemTime,
     /// The local work not on Drive yet.
     pub edits: LocalEdits,
@@ -327,7 +331,7 @@ pub struct Node {
     pub kind: NodeKind,
     /// Name exposed in the filesystem; `None` for the root and detached nodes.
     pub local_name: Option<String>,
-    pub md5: Option<String>,
+    pub md5: Option<Md5Sum>,
     pub mime_type: String,
     pub modified: SystemTime,
     /// Name on Drive (source of truth, never altered locally).
@@ -338,7 +342,7 @@ pub struct Node {
     /// Effective setting: kept on this device because of itself or an ancestor.
     pub pinned: bool,
     /// md5 of the content of the last upload, until Drive answers it.
-    pub sent_md5: Option<String>,
+    pub sent_md5: Option<Md5Sum>,
     pub shortcut_target: Option<FileId>,
     pub size: u64,
     pub version: Option<i64>,
@@ -370,8 +374,8 @@ impl Node {
 
     /// Identifies a content version: the md5 when Drive provides one, else the version.
     #[must_use]
-    pub fn content_key(&self) -> Option<String> {
-        return api::content_key(self.md5.as_deref(), self.version);
+    pub fn content_key(&self) -> Option<ContentKey> {
+        return ContentKey::of(self.md5, self.version);
     }
 
     /// The authoritative content is the local copy (new or modified locally).
@@ -969,9 +973,9 @@ impl Store {
     /// Fails when the database gives an error.
     pub fn note_upload(
         &self,
-        base_key: Option<&str>,
+        base_key: Option<&ContentKey>,
         file_id: &FileId,
-        sent_md5: &str,
+        sent_md5: Md5Sum,
     ) -> Result<(), StateError> {
         self.db()
             .write_nodes(
@@ -1362,7 +1366,7 @@ impl Store {
     ///
     /// # Errors
     /// Fails when the database cannot be written.
-    pub fn set_cached(&self, inode: Inode, key: &str, size: u64) -> Result<(), StateError> {
+    pub fn set_cached(&self, inode: Inode, key: &ContentKey, size: u64) -> Result<(), StateError> {
         self.db()
             .write_nodes(
                 "UPDATE nodes SET cached_key = ?2, cached_size = ?3, last_access = ?4 \
@@ -1703,7 +1707,7 @@ struct Journal {
 struct KnownItem {
     attached: bool,
     local_only: bool,
-    md5: Option<String>,
+    md5: Option<Md5Sum>,
     mime_type: String,
     modified_ns: i64,
     name: String,
@@ -2007,7 +2011,7 @@ fn delete_node(db: &Db<'_>, inode: Inode) -> Result<Node, StateError> {
 
 /// The version an edit of `node` replaces, for conflict detection: the one its local edits
 /// started from, or else the cached one.
-fn edit_base(node: &Node) -> Option<String> {
+fn edit_base(node: &Node) -> Option<ContentKey> {
     if node.edits.local_only || node.edits.dirty_content {
         return node.base_key.clone();
     }

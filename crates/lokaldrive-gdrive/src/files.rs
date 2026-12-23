@@ -55,7 +55,7 @@ pub const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
 const DRIVE_API: &str = "https://www.googleapis.com/drive/v3/";
 /// Renew access tokens slightly before Google expires them.
 const EXPIRY_MARGIN: Duration = Duration::from_secs(60);
-const FILE_FIELDS: &str = "id,name,mimeType,size,modifiedTime,md5Checksum";
+const FILE_FIELDS: &str = "id,name,mimeType,size,modifiedTime";
 const GOOGLE_APPS_PREFIX: &str = "application/vnd.google-apps.";
 const MAX_ATTEMPTS: u32 = 6;
 /// Google's access tokens last one hour: a longer lifetime is capped, so that the expiry time
@@ -552,7 +552,6 @@ impl DriveClient {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DriveFile {
     pub id: FileId,
-    pub md5_checksum: Option<String>,
     pub mime_type: String,
     pub modified_time: Option<String>,
     pub name: String,
@@ -579,7 +578,6 @@ impl TryFrom<ListedFile> for DriveFile {
     fn try_from(file: ListedFile) -> Result<Self, InvalidValue> {
         return Ok(Self {
             id: FileId::new(&file.id).or_error()?,
-            md5_checksum: file.md5_checksum,
             mime_type: file.mime_type,
             modified_time: file.modified_time,
             name: file.name,
@@ -637,7 +635,6 @@ struct FileList {
 #[serde(rename_all = "camelCase")]
 struct ListedFile {
     id: String,
-    md5_checksum: Option<String>,
     mime_type: String,
     modified_time: Option<String>,
     name: String,

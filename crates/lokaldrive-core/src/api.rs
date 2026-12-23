@@ -7,8 +7,10 @@ use std::time::SystemTime;
 
 use crate::connectivity::Connectivity;
 use crate::values::{
+    ContentKey,
     FileId,
     InvalidValue,
+    Md5Sum,
 };
 
 /// Receives downloaded bytes in order.
@@ -251,7 +253,7 @@ impl From<InvalidValue> for RemoteError {
 pub struct RemoteItem {
     pub created: SystemTime,
     pub id: FileId,
-    pub md5: Option<String>,
+    pub md5: Option<Md5Sum>,
     pub mime_type: String,
     pub modified: SystemTime,
     pub name: String,
@@ -265,21 +267,14 @@ pub struct RemoteItem {
 
 impl RemoteItem {
     /// Identifies a content version, as [`crate::store::Node::content_key`] does.
-    pub(crate) fn content_key(&self) -> Option<String> {
-        return content_key(self.md5.as_deref(), self.version);
+    pub(crate) fn content_key(&self) -> Option<ContentKey> {
+        return ContentKey::of(self.md5, self.version);
     }
 
     #[must_use]
     pub fn kind(&self) -> NodeKind {
         return NodeKind::from_mime(&self.mime_type);
     }
-}
-
-/// Identifies a content version: the md5 when Drive provides one, else the version.
-pub(crate) fn content_key(md5: Option<&str>, version: Option<i64>) -> Option<String> {
-    return md5
-        .map(str::to_owned)
-        .or_else(|| return version.map(|number| format!("v{number}")));
 }
 
 /// Content of the link file exposing a Google Docs item.
@@ -304,17 +299,5 @@ pub fn google_doc_extension(mime_type: &str) -> &'static str {
         Some("map") => return ".gmap",
         Some("site") => return ".gsite",
         _ => return ".glink",
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::content_key;
-
-    #[test]
-    fn content_key_prefers_the_md5() {
-        assert_eq!(content_key(Some("abc"), Some(7)).as_deref(), Some("abc"));
-        assert_eq!(content_key(None, Some(7)).as_deref(), Some("v7"));
-        assert_eq!(content_key(None, None), None);
     }
 }

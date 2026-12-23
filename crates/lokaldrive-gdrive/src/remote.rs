@@ -23,6 +23,7 @@ use lokaldrive_core::connectivity::Connectivity;
 use lokaldrive_core::values::{
     FileId,
     InvalidValue,
+    Md5Sum,
 };
 use lokaldrive_exit::OrError as _;
 use reqwest::{
@@ -504,7 +505,11 @@ impl TryFrom<ApiItem> for RemoteItem {
         return Ok(Self {
             created: parse_time(api.created_time.as_deref()),
             id: FileId::new(&api.id).or_error()?,
-            md5: api.md5_checksum,
+            md5: api
+                .md5_checksum
+                .map(|sum| return Md5Sum::new(&sum))
+                .transpose()
+                .or_error()?,
             mime_type: api.mime_type,
             modified: parse_time(api.modified_time.as_deref()),
             name: api.name,
@@ -665,7 +670,10 @@ fn window_filter(window: &Window) -> String {
 mod tests {
     use std::fs;
 
-    use lokaldrive_core::testing::file_id;
+    use lokaldrive_core::testing::{
+        file_id,
+        md5_sum,
+    };
     use wiremock::matchers::{
         method,
         path,
@@ -845,13 +853,14 @@ mod tests {
     fn converts_items() {
         let api: ApiItem = serde_json::from_value(serde_json::json!({
             "id": "1", "name": "a.pdf", "mimeType": "application/pdf", "parents": ["p"],
-            "size": "42", "version": "17", "md5Checksum": "abc",
+            "size": "42", "version": "17", "md5Checksum": "900150983cd24fb0d6963f7d28e17f72",
             "createdTime": "2026-01-01T00:00:00Z", "modifiedTime": "2026-01-02T00:00:00Z"
         }))
         .unwrap();
         let item = RemoteItem::try_from(api).unwrap();
         assert_eq!(item.size, Some(42));
         assert_eq!(item.version, Some(17));
+        assert_eq!(item.md5, Some(md5_sum(b"abc")));
         assert_eq!(item.parents, [file_id("p")]);
         assert!(item.modified > item.created);
         assert!(!item.trashed);

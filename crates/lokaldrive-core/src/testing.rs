@@ -41,7 +41,10 @@ use crate::api::{
     Sink,
 };
 use crate::connectivity::Connectivity;
-use crate::values::FileId;
+use crate::values::{
+    FileId,
+    Md5Sum,
+};
 
 /// The text of [`ROOT_ID`].
 pub const ROOT: &str = "root-id";
@@ -176,7 +179,7 @@ impl FakeDrive {
         self.modify(
             |i| {
                 i.size = byte_count(content);
-                i.md5 = Some(md5_hex(content));
+                i.md5 = Some(md5_sum(content));
             },
             id,
         );
@@ -348,7 +351,7 @@ impl FakeDrive {
             None => {}
             Some(data) => {
                 new.size = byte_count(data);
-                new.md5 = Some(md5_hex(data));
+                new.md5 = Some(md5_sum(data));
                 state.contents.insert(id.to_owned(), data.to_vec());
             }
         }
@@ -642,8 +645,8 @@ pub fn item(id: &str, mime_type: &str, name: &str, parent: &str, seq: u64) -> Re
 }
 
 #[must_use]
-pub fn md5_hex(data: &[u8]) -> String {
-    return crate::hex(&Md5::digest(data));
+pub fn md5_sum(data: &[u8]) -> Md5Sum {
+    return Md5Sum::from_bytes(Md5::digest(data).into());
 }
 
 fn byte_count(data: &[u8]) -> Option<u64> {

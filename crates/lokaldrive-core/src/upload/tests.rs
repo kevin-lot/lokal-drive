@@ -287,12 +287,12 @@ async fn a_failed_upload_reads_the_file_again_only_after_a_change() {
     fixture.write(b"v2", file_a.inode);
     let blob = fixture.downloads.blob_path(file_a.inode);
     let first = fixture.uploader.local_md5(&file_a, Some(1)).await.unwrap();
-    assert_eq!(first, testing::md5_hex(b"v2"));
+    assert_eq!(first, testing::md5_sum(b"v2"));
     fs::write(&blob, b"v3").unwrap();
     let same = fixture.uploader.local_md5(&file_a, Some(1)).await.unwrap();
     assert_eq!(same, first, "not read again");
     let changed = fixture.uploader.local_md5(&file_a, Some(2)).await.unwrap();
-    assert_eq!(changed, testing::md5_hex(b"v3"));
+    assert_eq!(changed, testing::md5_sum(b"v3"));
 
     fixture.uploader.pass().await;
     assert!(fixture.uploader.sending().is_empty(), "forgotten once sent");

@@ -959,7 +959,6 @@ mod tests {
     fn entry(mime: &str, name: &str, size: Option<u64>) -> DriveFile {
         return DriveFile {
             id: file_id("x"),
-            md5_checksum: None,
             mime_type: mime.to_owned(),
             modified_time: Some("2026-11-30T14:05:09.123Z".to_owned()),
             name: name.to_owned(),

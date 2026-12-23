@@ -94,6 +94,7 @@ use lokaldrive_core::store::{
     Store,
     locked,
 };
+use lokaldrive_core::values::ContentKey;
 use lokaldrive_exit::{
     OrError as _,
     OrNone as _,
@@ -793,7 +794,7 @@ impl<R: RemoteDrive> LokalFs<R> {
 
     /// The content of a file: the local copy, or the download that starts now.
     fn open_file(&self, node: &Node) -> Result<Opened, Errno> {
-        let key = node.content_key().unwrap_or_default();
+        let key = node.content_key();
         match self.shared.downloads.open(node) {
             Ok(Content::Local(file)) => {
                 let unchanged = self.shared.served().insert(node.inode, key.clone()) == Some(key);
@@ -1908,7 +1909,7 @@ struct Shared<R> {
     reveal: Reveal,
     /// Content key last served for each inode: reopening identical content keeps the kernel
     /// page cache.
-    served: Mutex<HashMap<Inode, String>>,
+    served: Mutex<HashMap<Inode, Option<ContentKey>>>,
     store: Arc<Mutex<Store>>,
 }
 
@@ -1931,7 +1932,7 @@ impl<R> Shared<R> {
         return Some(NewItem { link, node });
     }
 
-    fn served(&self) -> MutexGuard<'_, HashMap<Inode, String>> {
+    fn served(&self) -> MutexGuard<'_, HashMap<Inode, Option<ContentKey>>> {
         return self.served.lock().unwrap_or_else(PoisonError::into_inner);
     }
 

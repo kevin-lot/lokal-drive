@@ -23,6 +23,7 @@ use crate::testing::{
     ROOT_ID,
     file_id,
     item,
+    md5_sum,
 };
 
 // Names and folders of the property tests of the naming rules.
@@ -324,12 +325,13 @@ fn cache_accounting() {
         file("b", "b.pdf", ROOT, 2),
     ]);
     let mut a_item = file("a", "a.pdf", ROOT, 1);
-    a_item.md5 = Some("m1".into());
+    a_item.md5 = Some(md5_sum(b"m1"));
     change(RemoteChange::Changed(a_item.clone()), &mut store);
     let node_a = store.get_by_file_id(&file_id("a")).unwrap().unwrap();
     let node_b = store.get_by_file_id(&file_id("b")).unwrap().unwrap();
 
-    store.set_cached(node_a.inode, "m1", 100).unwrap();
+    let key = ContentKey::of(a_item.md5, None).unwrap();
+    store.set_cached(node_a.inode, &key, 100).unwrap();
     store
         .set_cached(node_b.inode, &node_b.content_key().unwrap(), 50)
         .unwrap();
@@ -337,7 +339,7 @@ fn cache_accounting() {
     assert_eq!(store.cache_usage().unwrap(), 150);
     assert_eq!(store.cached_lru().unwrap().len(), 2);
 
-    a_item.md5 = Some("m2".into());
+    a_item.md5 = Some(md5_sum(b"m2"));
     change(RemoteChange::Changed(a_item), &mut store);
     assert!(
         !store.get(node_a.inode).unwrap().unwrap().is_cached(),
@@ -587,7 +589,8 @@ fn each_write_to_the_nodes_is_in_the_journal() {
         changed.notified().now_or_never().is_some(),
         "a write wakes the reader"
     );
-    store.set_cached(file_f, "v2", 10).unwrap();
+    let key = ContentKey::of(None, Some(2)).unwrap();
+    store.set_cached(file_f, &key, 10).unwrap();
     assert_eq!(store.take_changed(), [file_f]);
     store.touch(file_f).unwrap();
     assert_eq!(
@@ -827,7 +830,7 @@ fn metadata_updates_keep_the_inode_and_the_name() {
     let mut store = loaded(vec![file("a", "a.pdf", ROOT, 1)]);
     let before = store.get_by_file_id(&file_id("a")).unwrap().unwrap();
     let mut updated = file("a", "a.pdf", ROOT, 1);
-    updated.md5 = Some("new".into());
+    updated.md5 = Some(md5_sum(b"new"));
     let outcome = change(RemoteChange::Changed(updated), &mut store);
     let after = store.get_by_file_id(&file_id("a")).unwrap().unwrap();
     assert_eq!(after.inode, before.inode);
@@ -1083,7 +1086,7 @@ fn pinned_content_tracking_and_eviction_exclusion() {
     assert_eq!(lru, ["outside"]);
 
     let mut edited = file("deep", "deep.pdf", "sub", 3);
-    edited.md5 = Some("changed".into());
+    edited.md5 = Some(md5_sum(b"changed"));
     change(RemoteChange::Changed(edited), &mut store);
     let mut edited_missing: Vec<_> = store
         .pinned_missing()
