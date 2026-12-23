@@ -41,6 +41,18 @@ struct Fixture {
 }
 
 impl Fixture {
+    /// The first step of a save with a backup copy: `a.txt` becomes `a.txt~`. Gives `a.txt`.
+    async fn back_up(&self) -> Node {
+        self.cache(&["Documents", "a.txt"]).await;
+        let file = self.node(&["Documents", "a.txt"]);
+        let docs = self.inode(&["Documents"]);
+        locked(&self.store, |store| {
+            return store.rename_local(file.inode, "a.txt~", docs);
+        })
+        .unwrap();
+        return file;
+    }
+
     /// Opening a file for writing downloads it first: that sets the base version.
     async fn cache(&self, path: &[&str]) {
         let node = self.node(path);
@@ -120,6 +132,56 @@ impl Fixture {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_backup_copy_deleted_without_a_new_file_goes_to_the_trash() {
+    let fixture = fixture().await;
+    let file_a = fixture.back_up().await;
+    fixture.uploader.pass().await;
+    assert_eq!(fixture.drive.writes(), Vec::<String>::new());
+    fixture.poll().await;
+    locked(&fixture.store, |store| {
+        return store.delete_local(file_a.inode);
+    })
+    .unwrap();
+
+    fixture.uploader.pass().await;
+    assert!(fixture.drive.item(&file_a.file_id).unwrap().trashed);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_copy_renamed_back_is_the_same_drive_file() {
+    let fixture = fixture().await;
+    let file_a = fixture.back_up().await;
+    let docs = fixture.inode(&["Documents"]);
+    locked(&fixture.store, |store| {
+        store.rename_local(file_a.inode, "old~", docs).unwrap();
+        store.rename_local(file_a.inode, "a.txt", docs).unwrap();
+    });
+
+    fixture.uploader.pass().await;
+    assert_eq!(fixture.pending(), PendingStats::default());
+    let back = fixture.node(&["Documents", "a.txt"]);
+    assert_eq!((&back.file_id, back.ignored), (&file_a.file_id, false));
+    assert_eq!(fixture.remote_names(&fixture.docs_id), ["a.txt"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_on_drive_leaves_the_backup_copy_as_it_is() {
+    let fixture = fixture().await;
+    let file_a = fixture.back_up().await;
+    fixture.drive.update_content(b"remote", &file_a.file_id);
+    fixture.poll().await;
+    assert_eq!(fixture.find(&["Documents", "a.txt"]), None);
+    assert_eq!(fixture.node(&["Documents", "a.txt~"]).size, 2);
+
+    let docs = fixture.inode(&["Documents"]);
+    let new = fixture.create(NodeKind::File, "a.txt", docs);
+    fixture.write(b"local", new);
+    fixture.uploader.pass().await;
+    assert_eq!(fixture.uploader.report().conflicts.len(), 1, "both changed");
+    assert_eq!(fixture.drive.content(&file_a.file_id).unwrap(), b"remote");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_confirmation_covers_only_the_deletions_it_counted() {
     let fixture = fixture().await;
     let docs = fixture.inode(&["Documents"]);
@@ -193,6 +255,26 @@ async fn a_deleted_item_is_not_resurrected_before_the_trash_is_sent() {
             .unwrap()
             .is_none()
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drive_file_moved_to_the_name_of_a_backup_copy_stays_itself() {
+    let fixture = fixture().await;
+    let id_b = fixture.drive.create_file(b"b", "b.txt", &fixture.docs_id);
+    fixture.poll().await;
+    let file_a = fixture.back_up().await;
+    let docs = fixture.inode(&["Documents"]);
+    let file_b = fixture.inode(&["Documents", "b.txt"]);
+    locked(&fixture.store, |store| {
+        return store.rename_local(file_b, "a.txt", docs);
+    })
+    .unwrap();
+
+    fixture.uploader.pass().await;
+    assert_eq!(fixture.node(&["Documents", "a.txt"]).file_id, id_b);
+    assert_eq!(fixture.remote_names(&fixture.docs_id), ["a.txt"]);
+    assert!(fixture.drive.item(&file_a.file_id).unwrap().trashed);
+    assert!(fixture.find(&["Documents", "a.txt~"]).is_some());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -356,6 +438,33 @@ async fn a_save_during_an_upload_makes_no_conflict() {
     assert_eq!(fixture.uploader.report().conflicts, Vec::<String>::new());
     assert_eq!(fixture.remote_names(&fixture.docs_id), ["a.txt"]);
     assert_eq!(fixture.drive.content(&file_a.file_id).unwrap(), b"v3");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_with_a_backup_copy_during_an_upload_makes_no_conflict() {
+    let fixture = fixture().await;
+    let docs = fixture.inode(&["Documents"]);
+    let first = fixture.create(NodeKind::File, "n.txt", docs);
+    fixture.write(b"v1", first);
+    fixture.drive.lose_answers(true);
+    fixture.uploader.pass().await;
+    fixture.drive.lose_answers(false);
+    let id = fixture.node(&["Documents", "n.txt"]).file_id;
+    let sent = fixture.drive.item(&id).unwrap();
+    locked(&fixture.store, |store| {
+        let written_at = store.last_write(first).unwrap();
+        store.rename_local(first, "n.txt~", docs).unwrap();
+        // The answer comes between the two steps of the save.
+        store.finish_upload(first, &sent, written_at).unwrap();
+    });
+    let second = fixture.create(NodeKind::File, "n.txt", docs);
+    fixture.write(b"v2", second);
+
+    fixture.uploader.pass().await;
+    assert_eq!(fixture.uploader.report().conflicts, Vec::<String>::new());
+    assert_eq!(fixture.remote_names(&fixture.docs_id), ["a.txt", "n.txt"]);
+    assert_eq!(fixture.drive.content(&id).unwrap(), b"v2");
+    assert!(fixture.find(&["Documents", "n.txt~"]).is_some());
 }
 
 #[tokio::test(flavor = "multi_thread")]

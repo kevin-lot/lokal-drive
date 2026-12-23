@@ -81,6 +81,7 @@ use lokaldrive_core::cache::{
     Edit,
     Reader,
 };
+use lokaldrive_core::naming;
 use lokaldrive_core::pins::PinError;
 use lokaldrive_core::store::{
     ApplyOutcome,
@@ -570,6 +571,11 @@ impl<R: RemoteDrive> LokalFs<R> {
             }
         }
         self.settle_before_trash(newparent, &src).or_error()?;
+        let to_backup = src.kind == NodeKind::File && naming::is_ignored(newname);
+        if to_backup {
+            // The copy stays here when a new file takes its place on Drive.
+            self.prepare_local(false, &src).or_error()?;
+        }
         let dst = match self.child(OsStr::new(newname), newparent) {
             Err(Errno::ENOENT) => None,
             Err(error) => return Err(error),
@@ -585,6 +591,11 @@ impl<R: RemoteDrive> LokalFs<R> {
             }
             Some(dst) if dst.inode == src.inode => return Ok(()),
             Some(_) if flags.contains(RenameFlags::RENAME_NOREPLACE) => return Err(Errno::EEXIST),
+            // The old backup copy goes away. Its Drive file is not that of `src`.
+            Some(dst) if to_backup && dst.kind == NodeKind::File => {
+                self.replace_entry(&dst, newname, newparent, &src)
+                    .or_error()?;
+            }
             Some(dst) => self.replace(&dst, newname, newparent, &src).or_error()?,
         }
         self.local_changed(src.inode);
