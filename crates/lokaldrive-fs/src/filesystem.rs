@@ -128,6 +128,17 @@ const SHORTCUT_TTL: Duration = Duration::from_secs(1);
 /// Reported capacity when the account has no quota.
 const UNLIMITED_BYTES: u64 = 1 << 50;
 
+/// What the filesystem asks of the daemon.
+pub trait Hooks: Send + Sync + 'static {
+    /// Something changed locally: the uploader should run soon.
+    fn local_change(&self);
+    /// `setfattr -n user.lokaldrive.pin`: same as `lokaldrive pin|unpin|free`.
+    ///
+    /// # Errors
+    /// Fails when the local state or the cache cannot change.
+    fn set_pin(&self, inode: Inode, pin: Pin) -> Result<(), PinError>;
+}
+
 #[derive(Debug, Clone)]
 pub struct FsOptions {
     pub gid: u32,
@@ -143,17 +154,6 @@ pub struct FsOptions {
     pub uid: u32,
     /// Local changes allowed (and sent to Drive); otherwise every write fails with `EROFS`.
     pub writable: bool,
-}
-
-/// What the filesystem asks of the daemon.
-pub trait Hooks: Send + Sync + 'static {
-    /// Something changed locally: the uploader should run soon.
-    fn local_change(&self);
-    /// `setfattr -n user.lokaldrive.pin`: same as `lokaldrive pin|unpin|free`.
-    ///
-    /// # Errors
-    /// Fails when the local state or the cache cannot change.
-    fn set_pin(&self, inode: Inode, pin: Pin) -> Result<(), PinError>;
 }
 
 /// Lets the change poller invalidate kernel caches after the filesystem is mounted.
@@ -1766,10 +1766,14 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
     }
 }
 
-/// The attributes of an item, and how long the kernel can keep them.
-struct Attributes {
-    attr: FileAttr,
-    ttl: Duration,
+/// A store error that FUSE reports as a failure of the filesystem: `EIO`.
+trait OrEio<T> {
+    fn eio(self) -> Result<T, Errno>;
+}
+
+/// An error as FUSE gives it to the program: `ENOENT`, `EEXIST`, `EXDEV`… or `EIO`.
+trait ToErrno<T> {
+    fn errno(self) -> Result<T, Errno>;
 }
 
 /// Programs that read files on their own, without the user asking for a file.
@@ -1779,6 +1783,28 @@ enum BackgroundReader {
     Indexer,
     /// Thumbnail generators: allowed to download small files only.
     Thumbnailer,
+}
+
+enum OpenFile {
+    Downloading(Box<Download>),
+    Local(File),
+    Memory(Vec<u8>),
+    Writable(Arc<LocalCopy>),
+}
+
+impl OpenFile {
+    const fn writable(&self) -> Option<&Arc<LocalCopy>> {
+        match self {
+            Self::Downloading(_) | Self::Local(_) | Self::Memory(_) => return None,
+            Self::Writable(copy) => return Some(copy),
+        }
+    }
+}
+
+/// The attributes of an item, and how long the kernel can keep them.
+struct Attributes {
+    attr: FileAttr,
+    ttl: Duration,
 }
 
 /// A block of a file, fetched directly from Drive.
@@ -1867,27 +1893,6 @@ impl LocalCopy {
     }
 }
 
-enum OpenFile {
-    Downloading(Box<Download>),
-    Local(File),
-    Memory(Vec<u8>),
-    Writable(Arc<LocalCopy>),
-}
-
-impl OpenFile {
-    const fn writable(&self) -> Option<&Arc<LocalCopy>> {
-        match self {
-            Self::Downloading(_) | Self::Local(_) | Self::Memory(_) => return None,
-            Self::Writable(copy) => return Some(copy),
-        }
-    }
-}
-
-/// A store error that FUSE reports as a failure of the filesystem: `EIO`.
-trait OrEio<T> {
-    fn eio(self) -> Result<T, Errno>;
-}
-
 /// An open file, and what the kernel does with its cache.
 struct Opened {
     file: OpenFile,
@@ -1950,11 +1955,6 @@ impl<R> Shared<R> {
 struct Times {
     created: SystemTime,
     modified: SystemTime,
-}
-
-/// An error as FUSE gives it to the program: `ENOENT`, `EEXIST`, `EXDEV`… or `EIO`.
-trait ToErrno<T> {
-    fn errno(self) -> Result<T, Errno>;
 }
 
 impl<T> OrEio<T> for Result<T, StateError> {

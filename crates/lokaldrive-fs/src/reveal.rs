@@ -68,12 +68,6 @@ const KNOWN_NAMES_MAX: usize = 200_000;
 /// rustix 1.1 has no name for this flag.
 const STATX_MNT_ID_UNIQUE: u32 = 0x4000;
 
-/// A new item: `mkdir`, `mknod` or `symlink`. Its name is hidden until then.
-pub(crate) struct Arrival {
-    pub item: Box<NewItem>,
-    pub to: Place,
-}
-
 /// A change of a name, and the system call that the kernel reports to inotify.
 pub(crate) enum Change {
     Create(Arrival),
@@ -138,6 +132,12 @@ impl Change {
             Self::Remove(_) => return None,
         }
     }
+}
+
+/// A new item: `mkdir`, `mknod` or `symlink`. Its name is hidden until then.
+pub(crate) struct Arrival {
+    pub item: Box<NewItem>,
+    pub to: Place,
 }
 
 /// An item that went away: `unlink` or `rmdir`. Its name is a ghost until then.
@@ -399,6 +399,14 @@ impl Reveal {
     }
 }
 
+/// The order when no dependency gives one: a folder before its content, and the removals last,
+/// the deepest first. The values are depths of paths.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Rank {
+    Arrives(usize),
+    Leaves(Reverse<usize>),
+}
+
 /// The root of the mount, and the unique ID of the mount.
 struct FuseRoot {
     folder: OwnedFd,
@@ -421,14 +429,6 @@ struct Listing {
 struct NameKey<'name> {
     name: &'name str,
     parent: Inode,
-}
-
-/// The order when no dependency gives one: a folder before its content, and the removals last,
-/// the deepest first. The values are depths of paths.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Rank {
-    Arrives(usize),
-    Leaves(Reverse<usize>),
 }
 
 /// A step that can go next. The order of the fields is the order of the replay: the rank, then

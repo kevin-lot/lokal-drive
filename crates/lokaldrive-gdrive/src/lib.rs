@@ -22,32 +22,6 @@ use serde::{
     Serializer,
 };
 
-/// An error answer of Drive.
-#[derive(Debug)]
-pub struct ApiFailure {
-    pub message: String,
-    /// Drive asks for a new try later: a rate limit or a server error.
-    pub retryable: bool,
-    pub status: u16,
-}
-
-/// A parameter of a request, in its URL or in its form.
-#[derive(Clone, Copy)]
-pub(crate) struct Param<'text> {
-    pub name: &'static str,
-    pub value: &'text str,
-}
-
-impl Serialize for Param<'_> {
-    /// A pair: `serde_urlencoded` takes no other form.
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        return [self.name, self.value].serialize(serializer);
-    }
-}
-
 /// Errors raised while talking to Google.
 #[derive(Debug, thiserror::Error)]
 pub enum DriveError {
@@ -153,6 +127,24 @@ impl From<reqwest::Error> for DriveError {
     }
 }
 
+/// What a failed request says about the network.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// Google answered: Drive can be reached.
+    Answer,
+    /// Google did not answer: Drive cannot be reached.
+    NoAnswer,
+}
+
+/// An error answer of Drive.
+#[derive(Debug)]
+pub struct ApiFailure {
+    pub message: String,
+    /// Drive asks for a new try later: a rate limit or a server error.
+    pub retryable: bool,
+    pub status: u16,
+}
+
 /// Items with the same name in one folder: a path to them is not clear.
 #[derive(Debug)]
 pub struct Duplicates {
@@ -165,13 +157,21 @@ pub struct Duplicates {
 #[error("{0}")]
 pub(crate) struct LocalRead(pub io::Error);
 
-/// What a failed request says about the network.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Reach {
-    /// Google answered: Drive can be reached.
-    Answer,
-    /// Google did not answer: Drive cannot be reached.
-    NoAnswer,
+/// A parameter of a request, in its URL or in its form.
+#[derive(Clone, Copy)]
+pub(crate) struct Param<'text> {
+    pub name: &'static str,
+    pub value: &'text str,
+}
+
+impl Serialize for Param<'_> {
+    /// A pair: `serde_urlencoded` takes no other form.
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        return [self.name, self.value].serialize(serializer);
+    }
 }
 
 /// HTTP client shared by OAuth and Drive calls. The user agent carries no personal data.
@@ -181,6 +181,10 @@ pub(crate) enum Reach {
 /// Fails when the HTTP client cannot start, for example without TLS.
 pub fn http_client(version: &str) -> Result<reqwest::Client, DriveError> {
     return client_with(Duration::from_secs(60), version);
+}
+
+pub(crate) const fn param<'text>(name: &'static str, value: &'text str) -> Param<'text> {
+    return Param { name, value };
 }
 
 /// The text of one cause of a failed request. `serde_json` quotes the value that it refuses, and an
@@ -241,10 +245,6 @@ fn redirect_refusal(next: &url::Url, previous: &[url::Url]) -> Option<&'static s
         return Some("redirect from https to http refused");
     }
     return None;
-}
-
-pub(crate) const fn param<'text>(name: &'static str, value: &'text str) -> Param<'text> {
-    return Param { name, value };
 }
 
 #[cfg(test)]

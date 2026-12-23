@@ -32,17 +32,6 @@ const CONSOLE_URL: &str = "https://console.cloud.google.com/apis/credentials";
 // The same path as `install::SETUP_GUIDE` of `lokaldrive` (a test there makes sure).
 const GUIDE: &str = "/usr/share/doc/lokaldrive/doc/google-cloud-setup.md";
 
-struct EnvVar<'text> {
-    name: &'static str,
-    value: &'text str,
-}
-
-/// The Google client that the user pasted.
-struct NewClient {
-    id: String,
-    secret: String,
-}
-
 /// Why `lokaldrive` did not do a step: the assistant shows the message.
 #[derive(Debug, thiserror::Error)]
 enum SetupError {
@@ -53,6 +42,17 @@ enum SetupError {
     Program(String),
     #[error("{0}")]
     Start(#[source] glib::Error),
+}
+
+struct EnvVar<'text> {
+    name: &'static str,
+    value: &'text str,
+}
+
+/// The Google client that the user pasted.
+struct NewClient {
+    id: String,
+    secret: String,
 }
 
 /// Whether a Google login is stored (`lokaldrive account --json`). When it cannot tell, it

@@ -66,6 +66,65 @@ const SYSTEMD: &str = "org.freedesktop.systemd1";
 /// The object of `lokaldrive.service` in the user's systemd.
 const UNIT_PATH: &str = "/org/freedesktop/systemd1/unit/lokaldrive_2eservice";
 
+/// Why a call to the daemon fails: the window shows the message.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CallError {
+    #[error("{0}")]
+    Decode(#[source] serde_json::Error),
+    #[error("{0}")]
+    Encode(#[source] serde_json::Error),
+    /// The daemon or the bus refused the call, or no answer came.
+    #[error("{}", readable(.0.message()))]
+    Refused(#[source] glib::Error),
+    #[error("unexpected reply from the daemon")]
+    ReplyType,
+}
+
+/// A change that the window follows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Event {
+    /// systemd gave up on the service, or waits to restart it after a failure.
+    Failed,
+    /// The daemon came on the bus (`true`) or left it (`false`).
+    Running(bool),
+    /// The files whose state changed.
+    States(Vec<PathBuf>),
+    /// The new status of the daemon.
+    Status(Box<Status>),
+}
+
+/// The state of the Google login, as the daemon's `Status` gives it.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Login {
+    /// Google refuses it (7 days in Testing mode, or removed): the user must sign in again.
+    Expired,
+    #[default]
+    Ready,
+    /// The daemon waits for the session's keyring to read it.
+    Waiting,
+}
+
+/// Why the daemon's status is missing.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum StatusError {
+    /// Running but silent: suspended, or too busy to answer.
+    #[error("the daemon does not answer")]
+    NotResponding,
+    /// Not on the bus, or the reply made no sense.
+    #[error(transparent)]
+    Stopped(#[from] CallError),
+}
+
+impl StatusError {
+    fn from_call(error: glib::Error) -> Self {
+        if error.matches(gio::IOErrorEnum::TimedOut) {
+            return Self::NotResponding;
+        }
+        return Self::Stopped(CallError::Refused(error));
+    }
+}
+
 /// What needs the user: shown on top of the status page, and counted on its tab.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct Attention {
@@ -86,20 +145,6 @@ impl Attention {
             .saturating_add(self.pin_failures.len())
             .saturating_add(self.upload_failures.len());
     }
-}
-
-/// Why a call to the daemon fails: the window shows the message.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum CallError {
-    #[error("{0}")]
-    Decode(#[source] serde_json::Error),
-    #[error("{0}")]
-    Encode(#[source] serde_json::Error),
-    /// The daemon or the bus refused the call, or no answer came.
-    #[error("{}", readable(.0.message()))]
-    Refused(#[source] glib::Error),
-    #[error("unexpected reply from the daemon")]
-    ReplyType,
 }
 
 #[derive(Clone)]
@@ -314,19 +359,6 @@ impl Daemon {
     }
 }
 
-/// A change that the window follows.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Event {
-    /// systemd gave up on the service, or waits to restart it after a failure.
-    Failed,
-    /// The daemon came on the bus (`true`) or left it (`false`).
-    Running(bool),
-    /// The files whose state changed.
-    States(Vec<PathBuf>),
-    /// The new status of the daemon.
-    Status(Box<Status>),
-}
-
 /// The changes, in the order of the bus. The subscriptions stop when this is dropped.
 pub(crate) struct Events {
     _subscriptions: Vec<gio::SignalSubscription>,
@@ -358,18 +390,6 @@ impl From<[String; 2]> for FailedItem {
     fn from([name, message]: [String; 2]) -> Self {
         return Self { message, name };
     }
-}
-
-/// The state of the Google login, as the daemon's `Status` gives it.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Login {
-    /// Google refuses it (7 days in Testing mode, or removed): the user must sign in again.
-    Expired,
-    #[default]
-    Ready,
-    /// The daemon waits for the session's keyring to read it.
-    Waiting,
 }
 
 /// The preferences, as the daemon's `Settings` gives them. Sizes in bytes (decimal units in
@@ -440,26 +460,6 @@ impl Status {
             .saturating_add(self.pending_renames)
             .saturating_add(self.pending_deletions)
             .saturating_add(self.pending_folders);
-    }
-}
-
-/// Why the daemon's status is missing.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum StatusError {
-    /// Running but silent: suspended, or too busy to answer.
-    #[error("the daemon does not answer")]
-    NotResponding,
-    /// Not on the bus, or the reply made no sense.
-    #[error(transparent)]
-    Stopped(#[from] CallError),
-}
-
-impl StatusError {
-    fn from_call(error: glib::Error) -> Self {
-        if error.matches(gio::IOErrorEnum::TimedOut) {
-            return Self::NotResponding;
-        }
-        return Self::Stopped(CallError::Refused(error));
     }
 }
 

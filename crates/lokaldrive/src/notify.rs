@@ -234,6 +234,13 @@ pub(crate) struct Snapshot {
     pub upload_failures: usize,
 }
 
+/// A click on the button of a notification. The order of the fields is the one of D-Bus.
+#[derive(Deserialize, Type)]
+struct InvokedAction {
+    id: u32,
+    key: String,
+}
+
 /// Notifications warranted by the change from `before` to `now`.
 #[must_use]
 pub(crate) fn events(before: &Snapshot, fr: bool, now: &Snapshot) -> Vec<Event> {
@@ -331,13 +338,6 @@ pub(crate) fn pick<T>(en: T, fr: bool, fr_value: T) -> T {
         return fr_value;
     }
     return en;
-}
-
-/// A click on the button of a notification. The order of the fields is the one of D-Bus.
-#[derive(Deserialize, Type)]
-struct InvokedAction {
-    id: u32,
-    key: String,
 }
 
 /// The body as the server reads it. With `body-markup`, the `&`, `<` and `>` of a file name

@@ -38,6 +38,14 @@ use crate::store::{
 /// Failures kept for `status`.
 const MAX_REPORTED_FAILURES: usize = 20;
 
+#[derive(Debug, thiserror::Error)]
+pub enum PinError {
+    #[error(transparent)]
+    Cache(#[from] ContentError),
+    #[error(transparent)]
+    Store(#[from] StateError),
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KeeperReport {
     /// Files downloaded by the last pass.
@@ -47,14 +55,6 @@ pub struct KeeperReport {
     /// The files that the last pass could not download.
     pub failures: Vec<ItemFailure>,
     pub last_pass: Option<SystemTime>,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum PinError {
-    #[error(transparent)]
-    Cache(#[from] ContentError),
-    #[error(transparent)]
-    Store(#[from] StateError),
 }
 
 pub struct PinKeeper<R> {

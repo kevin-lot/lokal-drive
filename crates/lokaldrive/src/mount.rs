@@ -202,6 +202,18 @@ impl MountError {
     }
 }
 
+/// Why the daemon stops.
+enum End {
+    /// Something else unmounted the folder.
+    Ejected,
+    /// Ctrl+C, or the stop of systemd.
+    Signal,
+    /// The loop only ends on an internal failure.
+    SyncLoop(Result<Result<(), MountError>, JoinError>),
+    /// A new version is installed, and the folder is unmounted for its start.
+    Upgraded,
+}
+
 /// Writing or not: the mount option, and the word for the user.
 struct Access {
     option: fuser::MountOption,
@@ -233,18 +245,6 @@ impl Hooks for DaemonHooks {
 struct DecodedByte<'field> {
     byte: u8,
     rest: &'field [u8],
-}
-
-/// Why the daemon stops.
-enum End {
-    /// Something else unmounted the folder.
-    Ejected,
-    /// Ctrl+C, or the stop of systemd.
-    Signal,
-    /// The loop only ends on an internal failure.
-    SyncLoop(Result<Result<(), MountError>, JoinError>),
-    /// A new version is installed, and the folder is unmounted for its start.
-    Upgraded,
 }
 
 /// A mounted folder, and what its daemon needs to run.

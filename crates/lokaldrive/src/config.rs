@@ -22,6 +22,34 @@ use lokaldrive_exit::{
 use serde::Deserialize;
 use toml::de::Error as TomlError;
 
+/// Why the configuration cannot be used.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ConfigError {
+    /// Another error of this type, in the text of a file.
+    #[error("invalid {}: {source}", .path.display())]
+    File { path: PathBuf, source: Box<Self> },
+    #[error("full_resync_interval must be at least 1h")]
+    FullResyncTooShort,
+    #[error("HOME is not set")]
+    HomeNotSet,
+    #[error("invalid {key} {text:?}: {source}")]
+    Interval {
+        key: &'static str,
+        source: jiff::Error,
+        text: String,
+    },
+    #[error("poll_interval must be at least 5s")]
+    PollTooShort,
+    #[error("cannot read {}: {source}", .path.display())]
+    Read { path: PathBuf, source: io::Error },
+    #[error("invalid size {0:?}")]
+    Size(String),
+    #[error("invalid size {0:?} (expected e.g. 500M or 10G)")]
+    SizeUnit(String),
+    #[error("{0}")]
+    Syntax(#[source] TomlError),
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct CacheConfig {
@@ -150,34 +178,6 @@ impl Default for Config {
             safety: SafetyConfig::default(),
         };
     }
-}
-
-/// Why the configuration cannot be used.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum ConfigError {
-    /// Another error of this type, in the text of a file.
-    #[error("invalid {}: {source}", .path.display())]
-    File { path: PathBuf, source: Box<Self> },
-    #[error("full_resync_interval must be at least 1h")]
-    FullResyncTooShort,
-    #[error("HOME is not set")]
-    HomeNotSet,
-    #[error("invalid {key} {text:?}: {source}")]
-    Interval {
-        key: &'static str,
-        source: jiff::Error,
-        text: String,
-    },
-    #[error("poll_interval must be at least 5s")]
-    PollTooShort,
-    #[error("cannot read {}: {source}", .path.display())]
-    Read { path: PathBuf, source: io::Error },
-    #[error("invalid size {0:?}")]
-    Size(String),
-    #[error("invalid size {0:?} (expected e.g. 500M or 10G)")]
-    SizeUnit(String),
-    #[error("{0}")]
-    Syntax(#[source] TomlError),
 }
 
 #[derive(Debug, Deserialize)]

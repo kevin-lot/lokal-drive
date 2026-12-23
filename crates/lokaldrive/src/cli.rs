@@ -86,12 +86,6 @@ const COMMANDS: [CommandHelp; 17] = [
     },
 ];
 
-/// A command, and its line in the help.
-struct CommandHelp {
-    about: &'static str,
-    name: &'static str,
-}
-
 /// What the user asks for.
 #[derive(Debug)]
 pub(crate) enum Command {
@@ -136,6 +130,12 @@ pub(crate) enum Command {
     Unpin {
         paths: Vec<PathBuf>,
     },
+}
+
+/// A command, and its line in the help.
+struct CommandHelp {
+    about: &'static str,
+    name: &'static str,
 }
 
 /// Reads the command line of this process. Help, the version and an error stop the process.

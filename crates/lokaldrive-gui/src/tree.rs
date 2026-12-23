@@ -78,6 +78,43 @@ impl Follower {
     }
 }
 
+/// The tree, and what reads its rows again after the events of the daemon.
+pub(crate) struct TreeView {
+    pub follower: Follower,
+    pub widget: gtk::Widget,
+}
+
+/// The rows to read.
+#[derive(Debug, PartialEq, Eq)]
+enum Wanted {
+    /// After a start or a stop of the daemon: each state can be different.
+    All,
+    Paths(HashSet<PathBuf>),
+}
+
+impl Wanted {
+    fn add(&mut self, other: Self) {
+        match (self, other) {
+            (Self::All, _) => {}
+            (wanted, Self::All) => *wanted = Self::All,
+            (Self::Paths(paths), Self::Paths(more)) => paths.extend(more),
+        }
+    }
+
+    fn contains(&self, path: &Path) -> bool {
+        match self {
+            Self::All => return true,
+            Self::Paths(paths) => return paths.contains(path),
+        }
+    }
+}
+
+impl Default for Wanted {
+    fn default() -> Self {
+        return Self::Paths(HashSet::new());
+    }
+}
+
 /// One batch at a time: requests during a batch ask for one more batch, however many came.
 /// So a slow daemon does not get a pile of reads.
 #[derive(Default)]
@@ -105,6 +142,13 @@ impl Batches {
         self.running.set(true);
         return true;
     }
+}
+
+/// An entry of a folder.
+#[derive(Debug, PartialEq, Eq)]
+struct Entry<'name> {
+    is_folder: bool,
+    name: &'name str,
 }
 
 /// Reads the state of the rows on screen in batches, on a worker thread.
@@ -447,44 +491,6 @@ impl Row {
     }
 }
 
-/// An entry of a folder.
-#[derive(Debug, PartialEq, Eq)]
-struct Entry<'name> {
-    is_folder: bool,
-    name: &'name str,
-}
-
-/// The rows to read.
-#[derive(Debug, PartialEq, Eq)]
-enum Wanted {
-    /// After a start or a stop of the daemon: each state can be different.
-    All,
-    Paths(HashSet<PathBuf>),
-}
-
-impl Wanted {
-    fn add(&mut self, other: Self) {
-        match (self, other) {
-            (Self::All, _) => {}
-            (wanted, Self::All) => *wanted = Self::All,
-            (Self::Paths(paths), Self::Paths(more)) => paths.extend(more),
-        }
-    }
-
-    fn contains(&self, path: &Path) -> bool {
-        match self {
-            Self::All => return true,
-            Self::Paths(paths) => return paths.contains(path),
-        }
-    }
-}
-
-impl Default for Wanted {
-    fn default() -> Self {
-        return Self::Paths(HashSet::new());
-    }
-}
-
 /// A row to read, and the path of its item.
 struct WantedRow {
     path: PathBuf,
@@ -496,12 +502,6 @@ struct Watch {
     expanded: glib::SignalHandlerId,
     loading: Option<glib::Binding>,
     tree_row: gtk::TreeListRow,
-}
-
-/// The tree, and what reads its rows again after the events of the daemon.
-pub(crate) struct TreeView {
-    pub follower: Follower,
-    pub widget: gtk::Widget,
 }
 
 /// The tree of the folder mounted at `mount`.

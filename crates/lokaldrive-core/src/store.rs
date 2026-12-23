@@ -154,6 +154,88 @@ const SCHEMA_VERSION: i64 = 6;
 const SUBTREE: &str = "WITH RECURSIVE sub(inode) AS (SELECT ?1 UNION ALL \
      SELECT n.inode FROM nodes n JOIN sub ON n.parent_inode = sub.inode)";
 
+/// What the kernel must forget after a change.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Invalidation {
+    /// The name no longer designates the same inode.
+    Entry { name: String, parent: Inode },
+    /// Attributes or content of this inode changed (directories: their listing changed).
+    Inode(Inode),
+}
+
+/// Whether an item's content is kept on this device. Folders pass their
+/// setting down to everything inside, unless a descendant has its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Pin {
+    /// Follow the parent folder.
+    Inherit,
+    /// Never keep, even inside a pinned folder.
+    OnlineOnly,
+    /// Always keep on this device.
+    Pinned,
+}
+
+impl Pin {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Inherit => return "inherit",
+            Self::OnlineOnly => return "online-only",
+            Self::Pinned => return "pinned",
+        }
+    }
+
+    const fn from_db(value: i64) -> Self {
+        match value {
+            1 => return Self::Pinned,
+            2 => return Self::OnlineOnly,
+            _ => return Self::Inherit,
+        }
+    }
+
+    const fn to_db(self) -> i64 {
+        match self {
+            Self::Inherit => return 0,
+            Self::OnlineOnly => return 2,
+            Self::Pinned => return 1,
+        }
+    }
+}
+
+impl FromStr for Pin {
+    type Err = UnknownPinError;
+
+    fn from_str(s: &str) -> Result<Self, UnknownPinError> {
+        match s {
+            "inherit" => return Ok(Self::Inherit),
+            "online-only" => return Ok(Self::OnlineOnly),
+            "pinned" => return Ok(Self::Pinned),
+            other => return Err(UnknownPinError(other.to_owned())),
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum StateError {
+    /// Items of the desktop trash are in the Drive trash: they are restored from Drive.
+    #[error("items in the trash folder cannot be moved out: restore them from Drive")]
+    InTrash,
+    #[error("an item with this name already exists")]
+    NameTaken,
+    #[error("the local state was created by a newer version of Lokal Drive (schema {0})")]
+    NewerSchema(i64),
+    #[error("the local state is not initialised")]
+    NotInitialised,
+    #[error("the local state belongs to another Google account (root {}, now {})", .0.stored, .0.actual)]
+    RootMismatch(Roots),
+    #[error("database error: {}", sqlite_text(.0))]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("the item is no longer in the folder")]
+    UnknownItem,
+    #[error("no such item (inode {0})")]
+    UnknownNode(Inode),
+}
+
 /// Effects of applying remote changes.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ApplyOutcome {
@@ -183,15 +265,6 @@ pub struct CachedEntry {
     pub file_id: String,
     pub inode: Inode,
     pub size: u64,
-}
-
-/// What the kernel must forget after a change.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum Invalidation {
-    /// The name no longer designates the same inode.
-    Entry { name: String, parent: Inode },
-    /// Attributes or content of this inode changed (directories: their listing changed).
-    Inode(Inode),
 }
 
 /// The number of a node. It names the node in the mount and in the cache.
@@ -326,58 +399,6 @@ pub struct PendingStats {
     pub uploads: u64,
 }
 
-/// Whether an item's content is kept on this device. Folders pass their
-/// setting down to everything inside, unless a descendant has its own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Pin {
-    /// Follow the parent folder.
-    Inherit,
-    /// Never keep, even inside a pinned folder.
-    OnlineOnly,
-    /// Always keep on this device.
-    Pinned,
-}
-
-impl Pin {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Inherit => return "inherit",
-            Self::OnlineOnly => return "online-only",
-            Self::Pinned => return "pinned",
-        }
-    }
-
-    const fn from_db(value: i64) -> Self {
-        match value {
-            1 => return Self::Pinned,
-            2 => return Self::OnlineOnly,
-            _ => return Self::Inherit,
-        }
-    }
-
-    const fn to_db(self) -> i64 {
-        match self {
-            Self::Inherit => return 0,
-            Self::OnlineOnly => return 2,
-            Self::Pinned => return 1,
-        }
-    }
-}
-
-impl FromStr for Pin {
-    type Err = UnknownPinError;
-
-    fn from_str(s: &str) -> Result<Self, UnknownPinError> {
-        match s {
-            "inherit" => return Ok(Self::Inherit),
-            "online-only" => return Ok(Self::OnlineOnly),
-            "pinned" => return Ok(Self::Pinned),
-            other => return Err(UnknownPinError(other.to_owned())),
-        }
-    }
-}
-
 /// Totals over effectively pinned files.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PinStats {
@@ -407,27 +428,6 @@ pub struct Roots {
     pub actual: String,
     /// The root of the account in the local state.
     pub stored: String,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum StateError {
-    /// Items of the desktop trash are in the Drive trash: they are restored from Drive.
-    #[error("items in the trash folder cannot be moved out: restore them from Drive")]
-    InTrash,
-    #[error("an item with this name already exists")]
-    NameTaken,
-    #[error("the local state was created by a newer version of Lokal Drive (schema {0})")]
-    NewerSchema(i64),
-    #[error("the local state is not initialised")]
-    NotInitialised,
-    #[error("the local state belongs to another Google account (root {}, now {})", .0.stored, .0.actual)]
-    RootMismatch(Roots),
-    #[error("database error: {}", sqlite_text(.0))]
-    Sqlite(#[from] rusqlite::Error),
-    #[error("the item is no longer in the folder")]
-    UnknownItem,
-    #[error("no such item (inode {0})")]
-    UnknownNode(Inode),
 }
 
 pub struct Store {

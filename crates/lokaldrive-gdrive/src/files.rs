@@ -40,6 +40,11 @@ use crate::{
     param,
 };
 
+/// Reads the stored credentials again (blocking), so a new `lokaldrive login` is picked up
+/// without restarting the daemon.
+pub type CredentialSource =
+    Arc<dyn Fn() -> Result<Option<StoredLogin>, DriveError> + Send + Sync + 'static>;
+
 pub const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
 /// Google's Drive API.
 const DRIVE_API: &str = "https://www.googleapis.com/drive/v3/";
@@ -51,11 +56,6 @@ const MAX_ATTEMPTS: u32 = 6;
 /// Google's access tokens last one hour: a longer lifetime is capped, so that the expiry time
 /// never overflows.
 const MAX_TOKEN_LIFETIME: Duration = Duration::from_secs(3600);
-
-/// Reads the stored credentials again (blocking), so a new `lokaldrive login` is picked up
-/// without restarting the daemon.
-pub type CredentialSource =
-    Arc<dyn Fn() -> Result<Option<StoredLogin>, DriveError> + Send + Sync + 'static>;
 
 /// Authenticated Drive client. Cheap to share behind an `Arc`.
 pub struct DriveClient {

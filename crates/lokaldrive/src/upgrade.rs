@@ -144,6 +144,17 @@ impl Upgrade {
     }
 }
 
+/// Why the restart waits.
+#[derive(Debug, thiserror::Error)]
+enum WaitError {
+    #[error("the folder or the program changed a short time ago")]
+    RecentUse,
+    #[error("cannot unmount the folder: {0}")]
+    Unmount(#[source] InUseError),
+    #[error("an upload runs")]
+    Upload,
+}
+
 /// The installed version, and when the daemon found it.
 struct Found {
     at: Instant,
@@ -171,17 +182,6 @@ struct Timing {
 struct Version {
     device: u64,
     inode: u64,
-}
-
-/// Why the restart waits.
-#[derive(Debug, thiserror::Error)]
-enum WaitError {
-    #[error("the folder or the program changed a short time ago")]
-    RecentUse,
-    #[error("cannot unmount the folder: {0}")]
-    Unmount(#[source] InUseError),
-    #[error("an upload runs")]
-    Upload,
 }
 
 /// Asks systemd for a restart of the service, with the new unit file. It does not wait: systemd

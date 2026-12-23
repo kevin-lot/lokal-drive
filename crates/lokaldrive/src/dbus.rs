@@ -75,6 +75,73 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// The interface of `Api`.
 const INTERFACE: &str = "org.lokaldrive.Daemon1";
 
+/// Why a command cannot use the daemon.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum DaemonError {
+    #[error("{0}")]
+    Call(#[source] zbus::Error),
+    #[error("cannot reach the D-Bus session bus: {0}")]
+    NoSessionBus(#[source] zbus::Error),
+    /// The seconds of the wait.
+    #[error(
+        "Lokal Drive is not responding (no answer within {0} s): it may be busy or stuck; \
+         see `journalctl --user -u lokaldrive`"
+    )]
+    NotResponding(u64),
+    #[error("the Lokal Drive daemon is not running: start it with `lokaldrive mount`")]
+    NotRunning,
+    #[error("{}: not valid UTF-8", .0.display())]
+    NotUtf8(PathBuf),
+    #[error("cannot find the absolute path of {}: {source}", .path.display())]
+    Path { path: PathBuf, source: io::Error },
+    /// The message of the daemon.
+    #[error("{0}")]
+    Refused(String),
+    #[error("unexpected status from the daemon: {0}")]
+    Status(#[source] serde_json::Error),
+}
+
+impl DaemonError {
+    /// The error of a call to the daemon: its message, without the name of the D-Bus error.
+    pub(crate) fn from_call(error: zbus::Error) -> Self {
+        let message = match &error {
+            zbus::Error::FDO(cause)
+                if matches!(**cause, fdo::Error::Failed(_) | fdo::Error::InvalidArgs(_)) =>
+            {
+                cause.description().map(ToOwned::to_owned)
+            }
+            zbus::Error::MethodError(_, detail, _) => detail.clone(),
+            // The other errors of zbus.
+            zbus::Error::FDO(_) | _ => None,
+        };
+        match message {
+            None => return unless_silent(error, Self::Call),
+            Some(message) => return Self::Refused(message),
+        }
+    }
+}
+
+/// The state of the Google login.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Login {
+    /// Google refuses it (7 days in Testing mode, or removed): the user must sign in again.
+    Expired,
+    #[default]
+    Ready,
+    /// It cannot be read yet: the session's keyring is starting.
+    Waiting,
+}
+
+/// Why the daemon cannot give its status.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SnapshotError {
+    #[error("{0}")]
+    Json(#[source] serde_json::Error),
+    #[error(transparent)]
+    Store(#[from] StateError),
+}
+
 pub(crate) struct Api {
     /// Wakes the events task: the preferences change the status.
     pub changed: Arc<Notify>,
@@ -236,52 +303,6 @@ impl Daemon {
     }
 }
 
-/// Why a command cannot use the daemon.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum DaemonError {
-    #[error("{0}")]
-    Call(#[source] zbus::Error),
-    #[error("cannot reach the D-Bus session bus: {0}")]
-    NoSessionBus(#[source] zbus::Error),
-    /// The seconds of the wait.
-    #[error(
-        "Lokal Drive is not responding (no answer within {0} s): it may be busy or stuck; \
-         see `journalctl --user -u lokaldrive`"
-    )]
-    NotResponding(u64),
-    #[error("the Lokal Drive daemon is not running: start it with `lokaldrive mount`")]
-    NotRunning,
-    #[error("{}: not valid UTF-8", .0.display())]
-    NotUtf8(PathBuf),
-    #[error("cannot find the absolute path of {}: {source}", .path.display())]
-    Path { path: PathBuf, source: io::Error },
-    /// The message of the daemon.
-    #[error("{0}")]
-    Refused(String),
-    #[error("unexpected status from the daemon: {0}")]
-    Status(#[source] serde_json::Error),
-}
-
-impl DaemonError {
-    /// The error of a call to the daemon: its message, without the name of the D-Bus error.
-    pub(crate) fn from_call(error: zbus::Error) -> Self {
-        let message = match &error {
-            zbus::Error::FDO(cause)
-                if matches!(**cause, fdo::Error::Failed(_) | fdo::Error::InvalidArgs(_)) =>
-            {
-                cause.description().map(ToOwned::to_owned)
-            }
-            zbus::Error::MethodError(_, detail, _) => detail.clone(),
-            // The other errors of zbus.
-            zbus::Error::FDO(_) | _ => None,
-        };
-        match message {
-            None => return unless_silent(error, Self::Call),
-            Some(message) => return Self::Refused(message),
-        }
-    }
-}
-
 /// An item that could not be sent or downloaded. In JSON it is `[name, message]`: after an
 /// upgrade, a window and a daemon of two versions can talk to each other.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -289,12 +310,6 @@ impl DaemonError {
 pub(crate) struct FailedItem {
     pub message: String,
     pub name: String,
-}
-
-impl From<FailedItem> for [String; 2] {
-    fn from(item: FailedItem) -> Self {
-        return [item.name, item.message];
-    }
 }
 
 impl From<ItemFailure> for FailedItem {
@@ -310,27 +325,6 @@ impl From<[String; 2]> for FailedItem {
     fn from([name, message]: [String; 2]) -> Self {
         return Self { message, name };
     }
-}
-
-/// The state of the Google login.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Login {
-    /// Google refuses it (7 days in Testing mode, or removed): the user must sign in again.
-    Expired,
-    #[default]
-    Ready,
-    /// It cannot be read yet: the session's keyring is starting.
-    Waiting,
-}
-
-/// Why the daemon cannot give its status.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum SnapshotError {
-    #[error("{0}")]
-    Json(#[source] serde_json::Error),
-    #[error(transparent)]
-    Store(#[from] StateError),
 }
 
 /// Snapshot returned by `Status`, serialised as JSON so the interface can evolve freely.
@@ -395,6 +389,12 @@ impl SyncState {
             Some(RemoteCause::LoginNotReady) => return Login::Waiting,
             Some(RemoteCause::LoginRefused) => return Login::Expired,
         }
+    }
+}
+
+impl From<FailedItem> for [String; 2] {
+    fn from(item: FailedItem) -> Self {
+        return [item.name, item.message];
     }
 }
 

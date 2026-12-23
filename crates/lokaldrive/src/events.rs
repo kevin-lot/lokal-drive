@@ -121,6 +121,13 @@ impl Events {
     }
 }
 
+/// What woke the events task.
+#[derive(PartialEq, Eq)]
+enum Wake {
+    Changed,
+    StatusDue,
+}
+
 /// The last availability sent for each file, up to `SHOWN_MAX`. A file not in the map is sent
 /// once: a signal too many costs one read of an attribute.
 #[derive(Default)]
@@ -202,13 +209,6 @@ impl StatusClock {
         self.due = None;
         self.last = now;
     }
-}
-
-/// What woke the events task.
-#[derive(PartialEq, Eq)]
-enum Wake {
-    Changed,
-    StatusDue,
 }
 
 /// The paths of the files of the journal whose state changed. The store is locked for one

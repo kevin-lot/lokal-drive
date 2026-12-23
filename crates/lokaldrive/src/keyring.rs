@@ -184,17 +184,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_search_gives_the_locked_logins() {
-        let path = |name: &str| return OwnedObjectPath::try_from(format!("/{name}")).unwrap();
-        // The two lists of the secret service: unlocked, then locked.
-        let reply = zbus::Message::signal("/a", "a.b", "C")
-            .build(&(vec![path("open")], vec![path("closed")]))
-            .unwrap();
-        let found: FoundLogins = reply.body().deserialize().unwrap();
-        assert_eq!(found.locked, [path("closed")]);
-    }
-
-    #[test]
     fn a_locked_keyring_asks_the_user_one_time() {
         let refuse = || return Err(DriveError::NotYetAvailable("locked".to_owned()));
         let never = || -> Result<CredentialStore, DriveError> { panic!("asks again") };
@@ -208,6 +197,17 @@ mod tests {
         let login = keyring.read(|| return false, || return Ok(empty));
         assert_eq!(login.unwrap(), None);
         assert_eq!(keyring.read(|| return false, never).unwrap(), None, "kept");
+    }
+
+    #[test]
+    fn a_search_gives_the_locked_logins() {
+        let path = |name: &str| return OwnedObjectPath::try_from(format!("/{name}")).unwrap();
+        // The two lists of the secret service: unlocked, then locked.
+        let reply = zbus::Message::signal("/a", "a.b", "C")
+            .build(&(vec![path("open")], vec![path("closed")]))
+            .unwrap();
+        let found: FoundLogins = reply.body().deserialize().unwrap();
+        assert_eq!(found.locked, [path("closed")]);
     }
 
     #[test]

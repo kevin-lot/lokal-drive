@@ -94,6 +94,15 @@ pub enum ContentError {
     Store(#[from] StateError),
 }
 
+/// State of a running download.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Progress {
+    Done,
+    Failed(RemoteError),
+    /// Bytes written to the part file so far.
+    Running(u64),
+}
+
 /// Downloads and caches file contents.
 pub struct Downloads<R> {
     cancel_grace: Duration,
@@ -637,15 +646,6 @@ impl Drop for Edit {
     fn drop(&mut self) {
         self.editors.closed(self.inode);
     }
-}
-
-/// State of a running download.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Progress {
-    Done,
-    Failed(RemoteError),
-    /// Bytes written to the part file so far.
-    Running(u64),
 }
 
 /// A reader's hold on a transfer.

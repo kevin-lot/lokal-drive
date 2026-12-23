@@ -38,13 +38,6 @@ const NAMES: &[&str] = &[
 
 const PDF: &str = "application/pdf";
 
-struct ModelItem {
-    created: u64,
-    id: String,
-    name: usize,
-    parent: usize,
-}
-
 #[derive(Debug, Clone)]
 enum Op {
     Create { name: usize, parent: usize },
@@ -65,6 +58,13 @@ enum PinOp {
 struct DesktopTrash {
     files: Inode,
     info: Inode,
+}
+
+struct ModelItem {
+    created: u64,
+    id: String,
+    name: usize,
+    parent: usize,
 }
 
 /// The names and the folder of an attached node.
