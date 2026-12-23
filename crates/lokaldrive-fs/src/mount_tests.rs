@@ -757,6 +757,24 @@ fn a_swap_of_two_remote_names_keeps_both_items() {
 
 #[test]
 #[ignore = "mounts a FUSE filesystem"]
+fn a_sync_of_a_file_or_a_folder_saves_the_store() {
+    let mounted = Mounted::writable(FakeDrive::default());
+    let syncs = || return mounted.store.lock().unwrap().sync_count().unwrap();
+    fs::write(mounted.path("a.txt"), b"content").unwrap();
+    assert_eq!(syncs(), None, "a write alone waits");
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .open(mounted.path("a.txt"))
+        .unwrap();
+    file.sync_all().unwrap();
+    assert_eq!(syncs().as_deref(), Some("1"));
+    let folder = fs::File::open(mounted.path("")).unwrap();
+    folder.sync_all().unwrap();
+    assert_eq!(syncs().as_deref(), Some("2"), "for the renames");
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
 fn a_truncation_by_path_wins_over_a_running_download() {
     // truncate(2) by path, without a file handle, while a reader holds the download at one chunk.
     // O_TRUNC and ftruncate(2) open the file first, and the open waits for the download.

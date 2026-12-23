@@ -1175,6 +1175,15 @@ impl<R: RemoteDrive> LokalFs<R> {
         return Ok(());
     }
 
+    /// Puts the content on the disk, then the row that tells the uploader to send it.
+    fn sync(&self, copy: &LocalCopy) -> Result<(), Errno> {
+        copy.file.sync_data().errno().or_error()?;
+        if copy.is_detached() {
+            return Ok(());
+        }
+        return locked(&self.shared.store, |store| return store.sync()).errno();
+    }
+
     /// Modification and creation times; the root's are the mount time.
     const fn times(&self, node: &Node) -> (SystemTime, SystemTime) {
         if node.inode == ROOT_INODE {
@@ -1263,11 +1272,26 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         reply: ReplyEmpty,
     ) {
         let handle = self.handle(fh);
-        let synced = match handle.as_deref() {
-            Some(OpenFile::Writable(copy)) => copy.file.sync_data().errno(),
-            _ => Ok(()),
+        let synced = match handle.as_deref().and_then(OpenFile::writable) {
+            None => Ok(()),
+            Some(copy) => self.sync(copy),
         };
         reply_empty(reply, synced);
+    }
+
+    /// A program that saves with a rename syncs the folder after it.
+    fn fsyncdir(
+        &self,
+        _req: &Request,
+        _ino: INodeNo,
+        _fh: FileHandle,
+        _datasync: bool,
+        reply: ReplyEmpty,
+    ) {
+        reply_empty(
+            reply,
+            locked(&self.shared.store, |store| return store.sync()).errno(),
+        );
     }
 
     fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
