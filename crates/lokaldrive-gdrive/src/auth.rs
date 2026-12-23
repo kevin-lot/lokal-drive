@@ -34,7 +34,8 @@ use url::Url;
 use crate::{
     ApiFailure,
     DriveError,
-    Result,
+    Param,
+    param,
 };
 
 /// Full Drive access: required to see files created by other applications.
@@ -84,7 +85,7 @@ impl OAuthEndpoints {
     ///
     /// # Errors
     /// Fails when a URL of Google is not correct.
-    pub fn google() -> Result<Self> {
+    pub fn google() -> Result<Self, DriveError> {
         let authorize = Url::parse("https://accounts.google.com/o/oauth2/v2/auth").or_error()?;
         let revoke = Url::parse("https://oauth2.googleapis.com/revoke").or_error()?;
         let token = Url::parse("https://oauth2.googleapis.com/token").or_error()?;
@@ -117,7 +118,7 @@ impl Pkce {
     ///
     /// # Errors
     /// Fails when the system gives no random bytes.
-    pub fn generate() -> Result<Self> {
+    pub fn generate() -> Result<Self, DriveError> {
         let verifier = random_token().or_error()?;
         return Ok(Self::from_verifier(verifier));
     }
@@ -185,16 +186,16 @@ pub async fn exchange_code(
     http: &reqwest::Client,
     pkce: &Pkce,
     redirect_uri: &str,
-) -> Result<TokenResponse> {
+) -> Result<TokenResponse, DriveError> {
     return token_request(
         endpoints,
         &[
-            ("grant_type", "authorization_code"),
-            ("code", code),
-            ("redirect_uri", redirect_uri),
-            ("code_verifier", &pkce.verifier),
-            ("client_id", &client.client_id),
-            ("client_secret", &client.client_secret),
+            param("grant_type", "authorization_code"),
+            param("code", code),
+            param("redirect_uri", redirect_uri),
+            param("code_verifier", &pkce.verifier),
+            param("client_id", &client.client_id),
+            param("client_secret", &client.client_secret),
         ],
         http,
     )
@@ -205,7 +206,7 @@ pub async fn exchange_code(
 ///
 /// # Errors
 /// Fails when the system gives no random bytes.
-pub fn random_token() -> Result<String> {
+pub fn random_token() -> Result<String, DriveError> {
     let mut bytes = [0_u8; 32];
     getrandom::fill(&mut bytes)
         .map_err(|error| return DriveError::OAuth(format!("no randomness: {error}")))
@@ -218,7 +219,10 @@ pub fn random_token() -> Result<String> {
 ///
 /// # Errors
 /// Fails when the port gives no connection or when Google refuses the login.
-pub async fn receive_code(expected_state: &str, listener: &TcpListener) -> Result<String> {
+pub async fn receive_code(
+    expected_state: &str,
+    listener: &TcpListener,
+) -> Result<String, DriveError> {
     return receive_code_within(expected_state, listener, REQUEST_TIMEOUT).await;
 }
 
@@ -231,14 +235,14 @@ pub async fn refresh_access_token(
     endpoints: &OAuthEndpoints,
     http: &reqwest::Client,
     refresh_token: &str,
-) -> Result<TokenResponse> {
+) -> Result<TokenResponse, DriveError> {
     return token_request(
         endpoints,
         &[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", refresh_token),
-            ("client_id", &client.client_id),
-            ("client_secret", &client.client_secret),
+            param("grant_type", "refresh_token"),
+            param("refresh_token", refresh_token),
+            param("client_id", &client.client_id),
+            param("client_secret", &client.client_secret),
         ],
         http,
     )
@@ -249,10 +253,14 @@ pub async fn refresh_access_token(
 ///
 /// # Errors
 /// Fails when the request fails or when Google refuses it.
-pub async fn revoke(endpoints: &OAuthEndpoints, http: &reqwest::Client, token: &str) -> Result<()> {
+pub async fn revoke(
+    endpoints: &OAuthEndpoints,
+    http: &reqwest::Client,
+    token: &str,
+) -> Result<(), DriveError> {
     let response = http
         .post(endpoints.revoke.clone())
-        .form(&[("token", token)])
+        .form(&[param("token", token)])
         .send()
         .await
         .or_error()?;
@@ -274,7 +282,7 @@ fn error_text(body: OAuthErrorBody) -> String {
 }
 
 /// Reads an HTTP/1.x request head and returns its request target, if it is a GET.
-async fn read_request_target(stream: &mut TcpStream) -> Result<Option<String>> {
+async fn read_request_target(stream: &mut TcpStream) -> Result<Option<String>, DriveError> {
     const MAX_HEAD: usize = 16 * 1024;
     let mut head = Vec::with_capacity(1024);
     let mut chunk = [0_u8; 1024];
@@ -298,7 +306,7 @@ async fn receive_code_within(
     expected_state: &str,
     listener: &TcpListener,
     request_timeout: Duration,
-) -> Result<String> {
+) -> Result<String, DriveError> {
     loop {
         let (mut stream, _) = listener.accept().await.or_error()?;
         let request = time::timeout(request_timeout, read_request_target(&mut stream));
@@ -341,7 +349,7 @@ async fn receive_code_within(
 }
 
 /// The authorization code in Google's redirect, once its state matches the one sent.
-fn redirect_code(expected_state: &str, url: &Url) -> Result<String> {
+fn redirect_code(expected_state: &str, url: &Url) -> Result<String, DriveError> {
     let param = |key: &str| {
         return url
             .query_pairs()
@@ -394,9 +402,9 @@ async fn respond(body: &str, status: &str, stream: &mut TcpStream) {
 
 async fn token_request(
     endpoints: &OAuthEndpoints,
-    form: &[(&str, &str)],
+    form: &[Param<'_>],
     http: &reqwest::Client,
-) -> Result<TokenResponse> {
+) -> Result<TokenResponse, DriveError> {
     let response = http
         .post(endpoints.token.clone())
         .form(form)

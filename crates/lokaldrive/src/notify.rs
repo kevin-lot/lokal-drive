@@ -16,9 +16,11 @@ use std::sync::{
 
 use futures_util::StreamExt as _;
 use lokaldrive_exit::OrNone as _;
+use serde::Deserialize;
 use tokio::task;
 use zbus::{
     Proxy,
+    Type,
     Variant,
 };
 
@@ -120,7 +122,7 @@ impl Notifier {
         };
         let mut login: Option<Child> = None;
         while let Some(signal) = clicks.next().await {
-            let (id, key): (u32, String) = match signal.body().deserialize() {
+            let InvokedAction { id, key } = match signal.body().deserialize() {
                 Err(error) => {
                     tracing::debug!("cannot read a notification action: {error}");
                     continue;
@@ -230,6 +232,13 @@ pub(crate) struct Snapshot {
     /// A new version is installed, and its start waits for the end of the use of the folder.
     pub upgrade_waits: bool,
     pub upload_failures: usize,
+}
+
+/// A click on the button of a notification. The order of the fields is the one of D-Bus.
+#[derive(Deserialize, Type)]
+struct InvokedAction {
+    id: u32,
+    key: String,
 }
 
 /// Notifications warranted by the change from `before` to `now`.
@@ -379,6 +388,16 @@ fn start_login(running: &mut Option<Child>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_click_gives_the_notification_and_the_button() {
+        let signal = zbus::Message::signal(NOTIFICATIONS_PATH, NOTIFICATIONS, "ActionInvoked")
+            .build(&(7_u32, "login"))
+            .unwrap();
+        let click: InvokedAction = signal.body().deserialize().unwrap();
+        assert_eq!(click.id, 7);
+        assert_eq!(click.key, "login");
+    }
 
     #[test]
     fn a_click_on_a_notification_never_restarts_the_service() {

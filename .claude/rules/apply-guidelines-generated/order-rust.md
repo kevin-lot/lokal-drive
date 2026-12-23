@@ -13,9 +13,46 @@ Level HARD_STYLE: obey this rule. Only the native configuration of the project c
 The items of a Rust file have one strict order. The general rule is in
 [order.md](order.md).
 
+## File
+
+| Place | Items | Order in the place |
+|---|---|---|
+| 1 | `mod` | Public before private, then the name. |
+| 2 | `use` | Public before private, then the order of rustfmt. |
+| 3 | `type` | Public before private, then the name. |
+| 4 | `const` and `static` | Public before private, then the name. |
+| 5 | Types, each one followed by its `impl` blocks | See [Types](#types). |
+| 6 | `impl` blocks of the types that the file does not declare | The name of the type, then the trait. |
+| 7 | Functions | Public before private, then the name. |
+| 8 | The `tests` module | |
+
+## Types
+
+The public types come first, then the private types. In each group, the kinds
+come in this order:
+
+1. `trait`
+2. `enum`
+3. `struct`
+4. `union`
+
+In each kind, the order is the name. The `impl` block without a trait comes
+just after its type, then the others by the name of the trait.
+
+## Body of an impl
+
+| Place | Items |
+|---|---|
+| 1 | `type` |
+| 2 | `const` |
+| 3 | Functions |
+
+In each place, the public items come first, then the order is the name.
+
+## Fields, arms and arguments
+
 | Item | Order |
 |---|---|
-| Items of a file | `mod` and `use`, constants and statics, type aliases, types, functions, then the `tests` module. Each type is followed by its `impl` blocks: the inherent `impl` first. In each group, the public items come first. |
 | Fields of a struct or of a variant | Alphabetical order, except for the types of [Exceptions](#exceptions). |
 | Variants of an enum | Alphabetical order, except for the types of [Exceptions](#exceptions) and an enum with a value `A = 1`. |
 | Fields of a struct literal | Alphabetical order, only when no value runs code: a literal, a name, a closure or a reference. Rust runs the values in the order of the text. |

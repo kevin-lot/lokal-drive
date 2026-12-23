@@ -29,6 +29,38 @@ const MAX_RETRY: Duration = Duration::from_mins(15);
 /// a probe of the network.
 const PROBE_STEP: Duration = Duration::from_secs(2);
 
+/// The failures of a pass, for [`Connectivity::wait_for_retry`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PassFailures {
+    /// Each failure had an answer from Drive, or came from this device.
+    Answered,
+    #[default]
+    Clean,
+    /// At least one request got no answer from Drive.
+    NoAnswer,
+}
+
+impl PassFailures {
+    /// Adds a failure. `no_answer`: Drive did not answer its request.
+    pub fn add(&mut self, no_answer: bool) {
+        if no_answer {
+            *self = Self::NoAnswer;
+            return;
+        }
+        if *self == Self::Clean {
+            *self = Self::Answered;
+        }
+    }
+}
+
+/// What ended a wait of [`Connectivity::wait_for_retry`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum Resume {
+    Delay,
+    Network,
+    WakeUp,
+}
+
 /// Online or offline. A request with an answer from Drive sets online. A request without an
 /// answer (no network, no DNS, a cut connection) sets offline.
 #[derive(Debug)]
@@ -148,36 +180,25 @@ impl Default for Connectivity {
     }
 }
 
-/// The failures of a pass, for [`Connectivity::wait_for_retry`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum PassFailures {
-    /// Each failure had an answer from Drive, or came from this device.
-    Answered,
-    #[default]
-    Clean,
-    /// At least one request got no answer from Drive.
-    NoAnswer,
+/// An item that a pass could not send or download. The order of the fields sorts the reports: by
+/// name, then by message.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ItemFailure {
+    pub name: String,
+    pub message: String,
 }
 
-impl PassFailures {
-    /// Adds a failure. `no_answer`: Drive did not answer its request.
-    pub fn add(&mut self, no_answer: bool) {
-        if no_answer {
-            *self = Self::NoAnswer;
-            return;
-        }
-        if *self == Self::Clean {
-            *self = Self::Answered;
-        }
+impl ItemFailure {
+    /// The failure of a pass that cannot read or write the local state: it has no item.
+    pub(crate) fn of_local_state<E>(error: &E) -> Self
+    where
+        E: ToString,
+    {
+        return Self {
+            name: "(local state)".to_owned(),
+            message: error.to_string(),
+        };
     }
-}
-
-/// What ended a wait of [`Connectivity::wait_for_retry`].
-#[derive(Debug, PartialEq, Eq)]
-pub enum Resume {
-    Delay,
-    Network,
-    WakeUp,
 }
 
 /// The wait after a pass with failures while Drive can be reached. It doubles after each pass

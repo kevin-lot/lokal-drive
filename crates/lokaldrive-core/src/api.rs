@@ -7,93 +7,12 @@ use std::time::SystemTime;
 
 use crate::connectivity::Connectivity;
 
-pub const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
-pub const SHORTCUT_MIME: &str = "application/vnd.google-apps.shortcut";
-const GOOGLE_APPS_PREFIX: &str = "application/vnd.google-apps.";
-
 /// Receives downloaded bytes in order.
 pub type Sink<'sink> = &'sink mut (dyn FnMut(&[u8]) -> io::Result<()> + Send);
 
-#[derive(Debug, Clone, Default)]
-pub struct ChangesPage {
-    pub changes: Vec<RemoteChange>,
-    /// Present on the last page: where to resume next time.
-    pub new_start_page_token: Option<String>,
-    /// More changes are available with this token.
-    pub next_page_token: Option<String>,
-}
-
-/// How an item is exposed in the filesystem.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum NodeKind {
-    Directory,
-    File,
-    /// Google Docs, Sheets, Slides…: no binary content, exposed as a small link file.
-    GoogleDoc,
-    Shortcut,
-}
-
-impl NodeKind {
-    pub(crate) const fn from_db(value: i64) -> Self {
-        match value {
-            0 => return Self::Directory,
-            2 => return Self::GoogleDoc,
-            3 => return Self::Shortcut,
-            _ => return Self::File,
-        }
-    }
-
-    #[must_use]
-    pub fn from_mime(mime_type: &str) -> Self {
-        match mime_type {
-            FOLDER_MIME => return Self::Directory,
-            SHORTCUT_MIME => return Self::Shortcut,
-            mime if mime.starts_with(GOOGLE_APPS_PREFIX) => return Self::GoogleDoc,
-            _ => return Self::File,
-        }
-    }
-
-    pub(crate) const fn to_db(self) -> i64 {
-        match self {
-            Self::Directory => return 0,
-            Self::File => return 1,
-            Self::GoogleDoc => return 2,
-            Self::Shortcut => return 3,
-        }
-    }
-}
-
-/// Storage space of the account.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Quota {
-    /// `None` for unlimited plans.
-    pub limit: Option<u64>,
-    pub used: u64,
-}
-
-/// The failures that a caller handles apart. The text of an error is only for the user.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum RemoteCause {
-    /// Drive already has an item with the ID of the item to create.
-    AlreadyExists,
-    /// Nobody reads the download any more.
-    Cancelled,
-    /// The login cannot be read yet: the session's keyring is starting.
-    LoginNotReady,
-    /// Google refuses the login: the user must sign in again.
-    LoginRefused,
-    #[default]
-    Other,
-}
-
-/// One entry of the Drive change log.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RemoteChange {
-    /// Created or modified (a trashed item is reported here with `trashed = true`).
-    Changed(RemoteItem),
-    /// Deleted, or no longer visible to the user.
-    Removed { file_id: String },
-}
+pub const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
+pub const SHORTCUT_MIME: &str = "application/vnd.google-apps.shortcut";
+const GOOGLE_APPS_PREFIX: &str = "application/vnd.google-apps.";
 
 /// The subset of the Drive API the sync engine uses.
 pub trait RemoteDrive: Send + Sync + 'static {
@@ -164,11 +83,11 @@ pub trait RemoteDrive: Send + Sync + 'static {
         source: &Path,
     ) -> impl Future<Output = Result<RemoteItem, RemoteError>> + Send;
 
-    /// Renames an item and, with `move_from_to = Some((old_parent, new_parent))`, moves it.
+    /// Renames an item and, with `moving`, moves it.
     fn update_metadata(
         &self,
         file_id: &str,
-        move_from_to: Option<(&str, &str)>,
+        moving: Option<FolderMove<'_>>,
         name: &str,
     ) -> impl Future<Output = Result<RemoteItem, RemoteError>> + Send;
 
@@ -176,6 +95,94 @@ pub trait RemoteDrive: Send + Sync + 'static {
     fn trash(&self, file_id: &str) -> impl Future<Output = Result<(), RemoteError>> + Send;
 
     fn quota(&self) -> impl Future<Output = Result<Quota, RemoteError>> + Send;
+}
+
+/// How an item is exposed in the filesystem.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NodeKind {
+    Directory,
+    File,
+    /// Google Docs, Sheets, Slides…: no binary content, exposed as a small link file.
+    GoogleDoc,
+    Shortcut,
+}
+
+impl NodeKind {
+    pub(crate) const fn from_db(value: i64) -> Self {
+        match value {
+            0 => return Self::Directory,
+            2 => return Self::GoogleDoc,
+            3 => return Self::Shortcut,
+            _ => return Self::File,
+        }
+    }
+
+    #[must_use]
+    pub fn from_mime(mime_type: &str) -> Self {
+        match mime_type {
+            FOLDER_MIME => return Self::Directory,
+            SHORTCUT_MIME => return Self::Shortcut,
+            mime if mime.starts_with(GOOGLE_APPS_PREFIX) => return Self::GoogleDoc,
+            _ => return Self::File,
+        }
+    }
+
+    pub(crate) const fn to_db(self) -> i64 {
+        match self {
+            Self::Directory => return 0,
+            Self::File => return 1,
+            Self::GoogleDoc => return 2,
+            Self::Shortcut => return 3,
+        }
+    }
+}
+
+/// The failures that a caller handles apart. The text of an error is only for the user.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RemoteCause {
+    /// Drive already has an item with the ID of the item to create.
+    AlreadyExists,
+    /// Nobody reads the download any more.
+    Cancelled,
+    /// The login cannot be read yet: the session's keyring is starting.
+    LoginNotReady,
+    /// Google refuses the login: the user must sign in again.
+    LoginRefused,
+    #[default]
+    Other,
+}
+
+/// One entry of the Drive change log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteChange {
+    /// Created or modified (a trashed item is reported here with `trashed = true`).
+    Changed(RemoteItem),
+    /// Deleted, or no longer visible to the user.
+    Removed { file_id: String },
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ChangesPage {
+    pub changes: Vec<RemoteChange>,
+    /// Present on the last page: where to resume next time.
+    pub new_start_page_token: Option<String>,
+    /// More changes are available with this token.
+    pub next_page_token: Option<String>,
+}
+
+/// The move of an item from a Drive folder to another one: the IDs of the two folders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FolderMove<'id> {
+    pub from: &'id str,
+    pub to: &'id str,
+}
+
+/// Storage space of the account.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Quota {
+    /// `None` for unlimited plans.
+    pub limit: Option<u64>,
+    pub used: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

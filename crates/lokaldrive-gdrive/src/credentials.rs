@@ -38,11 +38,8 @@ use serde::{
     Serialize,
 };
 
+use crate::DriveError;
 use crate::auth::ClientCredentials;
-use crate::{
-    DriveError,
-    Result,
-};
 
 /// The `service` attribute of the login in the Secret Service.
 pub const KEYRING_SERVICE: &str = "lokaldrive";
@@ -59,7 +56,7 @@ impl CredentialStore {
     ///
     /// # Errors
     /// Fails when the file or the keyring refuses the deletion.
-    pub fn delete(&self) -> Result<()> {
+    pub fn delete(&self) -> Result<(), DriveError> {
         match self {
             Self::File(path) => return delete_file(path),
             Self::Keyring(entry) => return entry.delete(),
@@ -80,7 +77,7 @@ impl CredentialStore {
     ///
     /// # Errors
     /// Fails when the keyring is locked: a login in the file would hide the one of the keyring.
-    pub fn detect(file: PathBuf) -> Result<Self> {
+    pub fn detect(file: PathBuf) -> Result<Self, DriveError> {
         if file.exists() {
             return Ok(Self::File(file));
         }
@@ -102,7 +99,7 @@ impl CredentialStore {
     /// # Errors
     /// Fails with [`DriveError::NotYetAvailable`] when the keyring stays locked, and with another
     /// error when there is no Secret Service.
-    pub fn keyring() -> Result<Self> {
+    pub fn keyring() -> Result<Self, DriveError> {
         let backend: Arc<KeyringBackend> = zbus_secret_service_keyring_store::Store::new()
             .map_err(|error| return keyring_error(&error))
             .or_error()?;
@@ -122,7 +119,7 @@ impl CredentialStore {
     ///
     /// # Errors
     /// Fails when the file or the keyring cannot be read, or when its content is not correct.
-    pub fn load(&self) -> Result<Option<StoredLogin>> {
+    pub fn load(&self) -> Result<Option<StoredLogin>, DriveError> {
         let stored = match self {
             Self::File(path) => read_file(path).or_error()?,
             Self::Keyring(entry) => entry.password().or_error()?,
@@ -140,7 +137,7 @@ impl CredentialStore {
     ///
     /// # Errors
     /// Fails when the file or the keyring refuses the new login.
-    pub fn save(&self, credentials: &StoredLogin) -> Result<()> {
+    pub fn save(&self, credentials: &StoredLogin) -> Result<(), DriveError> {
         let json = serde_json::to_string(credentials)
             .map_err(|error| return DriveError::Credentials(error.to_string()))
             .or_error()?;
@@ -171,7 +168,7 @@ pub struct KeyringEntry(Option<Entry>);
 
 impl KeyringEntry {
     /// Forgets the login. No stored login is not an error.
-    fn delete(&self) -> Result<()> {
+    fn delete(&self) -> Result<(), DriveError> {
         let entry = self.get().or_error()?;
         match entry.delete_credential() {
             Ok(()) | Err(keyring_core::Error::NoEntry) => return Ok(()),
@@ -180,7 +177,7 @@ impl KeyringEntry {
     }
 
     /// The entry: only gone once dropped.
-    fn get(&self) -> Result<&Entry> {
+    fn get(&self) -> Result<&Entry, DriveError> {
         return self
             .0
             .as_ref()
@@ -188,7 +185,7 @@ impl KeyringEntry {
     }
 
     /// The stored text, or `None` before the first login.
-    fn password(&self) -> Result<Option<String>> {
+    fn password(&self) -> Result<Option<String>, DriveError> {
         let entry = self.get().or_error()?;
         match entry.get_password() {
             Err(keyring_core::Error::NoEntry) => return Ok(None),
@@ -230,7 +227,7 @@ impl Debug for StoredLogin {
 }
 
 /// Deletes the file of the login. A missing file is not an error.
-fn delete_file(path: &Path) -> Result<()> {
+fn delete_file(path: &Path) -> Result<(), DriveError> {
     match fs::remove_file(path) {
         Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
         _ => return Ok(()),
@@ -246,7 +243,7 @@ fn keyring_error(error: &keyring_core::Error) -> DriveError {
 }
 
 /// The text of the file of the login, or `None` before the first login.
-fn read_file(path: &Path) -> Result<Option<String>> {
+fn read_file(path: &Path) -> Result<Option<String>, DriveError> {
     match fs::read_to_string(path) {
         Ok(json) => {
             warn_if_readable_by_others(path);
@@ -271,7 +268,7 @@ fn warn_if_readable_by_others(path: &Path) {
 
 /// Writes `data` atomically to a file that only the owner can read.
 /// A folder that this creates is open to the owner only.
-fn write_private(data: &[u8], path: &Path) -> Result<()> {
+fn write_private(data: &[u8], path: &Path) -> Result<(), DriveError> {
     let dir = path.parent().unwrap_or_else(|| return Path::new("."));
     fs::DirBuilder::new()
         .recursive(true)

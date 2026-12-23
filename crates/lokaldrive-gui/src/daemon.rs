@@ -66,13 +66,72 @@ const SYSTEMD: &str = "org.freedesktop.systemd1";
 /// The object of `lokaldrive.service` in the user's systemd.
 const UNIT_PATH: &str = "/org/freedesktop/systemd1/unit/lokaldrive_2eservice";
 
+/// Why a call to the daemon fails: the window shows the message.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CallError {
+    #[error("{0}")]
+    Decode(#[source] serde_json::Error),
+    #[error("{0}")]
+    Encode(#[source] serde_json::Error),
+    /// The daemon or the bus refused the call, or no answer came.
+    #[error("{}", readable(.0.message()))]
+    Refused(#[source] glib::Error),
+    #[error("unexpected reply from the daemon")]
+    ReplyType,
+}
+
+/// A change that the window follows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Event {
+    /// systemd gave up on the service, or waits to restart it after a failure.
+    Failed,
+    /// The daemon came on the bus (`true`) or left it (`false`).
+    Running(bool),
+    /// The files whose state changed.
+    States(Vec<PathBuf>),
+    /// The new status of the daemon.
+    Status(Box<Status>),
+}
+
+/// The state of the Google login, as the daemon's `Status` gives it.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Login {
+    /// Google refuses it (7 days in Testing mode, or removed): the user must sign in again.
+    Expired,
+    #[default]
+    Ready,
+    /// The daemon waits for the session's keyring to read it.
+    Waiting,
+}
+
+/// Why the daemon's status is missing.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum StatusError {
+    /// Running but silent: suspended, or too busy to answer.
+    #[error("the daemon does not answer")]
+    NotResponding,
+    /// Not on the bus, or the reply made no sense.
+    #[error(transparent)]
+    Stopped(#[from] CallError),
+}
+
+impl StatusError {
+    fn from_call(error: glib::Error) -> Self {
+        if error.matches(gio::IOErrorEnum::TimedOut) {
+            return Self::NotResponding;
+        }
+        return Self::Stopped(CallError::Refused(error));
+    }
+}
+
 /// What needs the user: shown on top of the status page, and counted on its tab.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct Attention {
     pub conflicts: Vec<String>,
     pub deletions_paused: Option<usize>,
-    pub pin_failures: Vec<(String, String)>,
-    pub upload_failures: Vec<(String, String)>,
+    pub pin_failures: Vec<FailedItem>,
+    pub upload_failures: Vec<FailedItem>,
 }
 
 impl Attention {
@@ -86,20 +145,6 @@ impl Attention {
             .saturating_add(self.pin_failures.len())
             .saturating_add(self.upload_failures.len());
     }
-}
-
-/// Why a call to the daemon fails: the window shows the message.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum CallError {
-    #[error("{0}")]
-    Decode(#[source] serde_json::Error),
-    #[error("{0}")]
-    Encode(#[source] serde_json::Error),
-    /// The daemon or the bus refused the call, or no answer came.
-    #[error("{}", readable(.0.message()))]
-    Refused(#[source] glib::Error),
-    #[error("unexpected reply from the daemon")]
-    ReplyType,
 }
 
 #[derive(Clone)]
@@ -227,14 +272,14 @@ impl Daemon {
             .call(
                 "SetSettings",
                 Some(&(json,).to_variant()),
-                Some(&<(bool,)>::static_variant_type()),
+                Some(&SavedReply::static_variant_type()),
                 60_000,
             )
             .await
             .or_error()?;
         return reply
-            .get::<(bool,)>()
-            .map(|(restart,)| return restart)
+            .get::<SavedReply>()
+            .map(|saved| return saved.restart_needed)
             .ok_or(CallError::ReplyType);
     }
 
@@ -248,7 +293,7 @@ impl Daemon {
             .call_raw(
                 "Status",
                 None,
-                Some(&<(String,)>::static_variant_type()),
+                Some(&JsonReply::static_variant_type()),
                 10_000,
             )
             .await
@@ -283,7 +328,7 @@ impl Daemon {
             .call(
                 method,
                 None,
-                Some(&<(String,)>::static_variant_type()),
+                Some(&JsonReply::static_variant_type()),
                 timeout_ms,
             )
             .await
@@ -314,19 +359,6 @@ impl Daemon {
     }
 }
 
-/// A change that the window follows.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Event {
-    /// systemd gave up on the service, or waits to restart it after a failure.
-    Failed,
-    /// The daemon came on the bus (`true`) or left it (`false`).
-    Running(bool),
-    /// The files whose state changed.
-    States(Vec<PathBuf>),
-    /// The new status of the daemon.
-    Status(Box<Status>),
-}
-
 /// The changes, in the order of the bus. The subscriptions stop when this is dropped.
 pub(crate) struct Events {
     _subscriptions: Vec<gio::SignalSubscription>,
@@ -345,16 +377,19 @@ impl Events {
     }
 }
 
-/// The state of the Google login, as the daemon's `Status` gives it.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Login {
-    /// Google refuses it (7 days in Testing mode, or removed): the user must sign in again.
-    Expired,
-    #[default]
-    Ready,
-    /// The daemon waits for the session's keyring to read it.
-    Waiting,
+/// An item that could not be sent or downloaded. In the JSON of the daemon it is
+/// `[name, message]`.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(from = "[String; 2]")]
+pub(crate) struct FailedItem {
+    pub message: String,
+    pub name: String,
+}
+
+impl From<[String; 2]> for FailedItem {
+    fn from([name, message]: [String; 2]) -> Self {
+        return Self { message, name };
+    }
 }
 
 /// The preferences, as the daemon's `Settings` gives them. Sizes in bytes (decimal units in
@@ -394,8 +429,8 @@ pub(crate) struct Status {
     pub pending_renames: u64,
     pub pending_upload_bytes: u64,
     pub pending_uploads: u64,
-    /// `(name, error)` of kept files that could not be downloaded.
-    pub pin_failures: Vec<(String, String)>,
+    /// The kept files that could not be downloaded.
+    pub pin_failures: Vec<FailedItem>,
     pub pinned_bytes: u64,
     pub pinned_files: u64,
     pub pinned_missing_bytes: u64,
@@ -403,8 +438,8 @@ pub(crate) struct Status {
     pub quota_limit: Option<u64>,
     pub quota_used: Option<u64>,
     pub read_only: bool,
-    /// `(name, error)` of local changes that could not be sent.
-    pub upload_failures: Vec<(String, String)>,
+    /// The local changes that could not be sent.
+    pub upload_failures: Vec<FailedItem>,
 }
 
 impl Status {
@@ -428,26 +463,6 @@ impl Status {
     }
 }
 
-/// Why the daemon's status is missing.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum StatusError {
-    /// Running but silent: suspended, or too busy to answer.
-    #[error("the daemon does not answer")]
-    NotResponding,
-    /// Not on the bus, or the reply made no sense.
-    #[error(transparent)]
-    Stopped(#[from] CallError),
-}
-
-impl StatusError {
-    fn from_call(error: glib::Error) -> Self {
-        if error.matches(gio::IOErrorEnum::TimedOut) {
-            return Self::NotResponding;
-        }
-        return Self::Stopped(CallError::Refused(error));
-    }
-}
-
 /// An item of the Drive trash, as the daemon's `Trash` gives it.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub(crate) struct TrashItem {
@@ -464,6 +479,36 @@ pub(crate) struct TrashItem {
     pub trashed_time: Option<String>,
 }
 
+/// The reply of a method, or the content of a signal, that is one JSON string.
+#[derive(glib::Variant)]
+struct JsonReply {
+    json: String,
+}
+
+/// `NameOwnerChanged`. The order of the fields is the one of D-Bus.
+// order-check: keep
+#[derive(glib::Variant)]
+struct OwnerChange {
+    name: String,
+    old_owner: String,
+    new_owner: String,
+}
+
+/// `PropertiesChanged`. The order of the fields is the one of D-Bus.
+// order-check: keep
+#[derive(glib::Variant)]
+struct PropertiesChange {
+    interface: String,
+    changed: HashMap<String, glib::Variant>,
+    invalidated: Vec<String>,
+}
+
+/// The reply of `SetSettings`.
+#[derive(glib::Variant)]
+struct SavedReply {
+    restart_needed: bool,
+}
+
 /// A signal on the bus, and how to read it.
 struct Signal {
     arg0: Option<&'static str>,
@@ -474,22 +519,27 @@ struct Signal {
     sender: &'static str,
 }
 
-/// The value of a reply or of a signal that holds one JSON string.
+/// `StatesChanged`.
+#[derive(glib::Variant)]
+struct StatesChange {
+    paths: Vec<String>,
+}
+
 fn from_json<T>(parameters: &glib::Variant) -> Result<T, CallError>
 where
     T: DeserializeOwned,
 {
-    let (json,) = match parameters.get::<(String,)>() {
+    let reply = match parameters.get::<JsonReply>() {
         None => return Err(CallError::ReplyType),
-        Some(value) => value,
+        Some(reply) => reply,
     };
-    return serde_json::from_str(&json).map_err(CallError::Decode);
+    return serde_json::from_str(&reply.json).map_err(CallError::Decode);
 }
 
-/// `NameOwnerChanged(name, old owner, new owner)`: an empty owner means that the daemon left.
+/// `NameOwnerChanged`: an empty owner means that the daemon left.
 fn owner_changed(parameters: &glib::Variant) -> Option<Event> {
-    let (_, _, owner) = parameters.get::<(String, String, String)>().or_none()?;
-    return Some(Event::Running(!owner.is_empty()));
+    let change = parameters.get::<OwnerChange>().or_none()?;
+    return Some(Event::Running(!change.new_owner.is_empty()));
 }
 
 /// Drops the `GDBus.Error:org.freedesktop.DBus.Error.Failed: ` prefix of remote errors.
@@ -500,15 +550,15 @@ fn readable(message: &str) -> &str {
         .map_or(message, |(_, text)| return text);
 }
 
-/// `StatesChanged(paths)`.
+/// `StatesChanged`.
 fn states_changed(parameters: &glib::Variant) -> Option<Event> {
-    let (paths,) = parameters.get::<(Vec<String>,)>().or_none()?;
+    let change = parameters.get::<StatesChange>().or_none()?;
     return Some(Event::States(
-        paths.into_iter().map(PathBuf::from).collect(),
+        change.paths.into_iter().map(PathBuf::from).collect(),
     ));
 }
 
-/// `StatusChanged(status)`, as JSON.
+/// `StatusChanged`.
 fn status_changed(parameters: &glib::Variant) -> Option<Event> {
     return from_json(parameters)
         .ok()
@@ -525,10 +575,13 @@ const fn subscription_method(follow: bool) -> &'static str {
 
 /// `PropertiesChanged` of the unit: only a failure is an event.
 fn unit_changed(parameters: &glib::Variant) -> Option<Event> {
-    let (_, changed, _) = parameters
-        .get::<(String, HashMap<String, glib::Variant>, Vec<String>)>()
-        .or_none()?;
-    let text = |name: &str| changed.get(name).and_then(glib::Variant::get::<String>);
+    let change = parameters.get::<PropertiesChange>().or_none()?;
+    let text = |name: &str| {
+        return change
+            .changed
+            .get(name)
+            .and_then(glib::Variant::get::<String>);
+    };
     return unit_failed(text("ActiveState").as_deref(), text("SubState").as_deref())
         .then_some(Event::Failed);
 }
@@ -628,11 +681,16 @@ mod tests {
         let status: Status = serde_json::from_str(
             r#"{"mount_point": "/home/u/GoogleDrive", "online": true, "pinned_bytes": 5,
                 "pending_uploads": 2, "pending_deletions": 1, "login": "waiting",
-                "future_field": [1, 2]}"#,
+                "pin_failures": [["a.txt", "quota exceeded"]], "future_field": [1, 2]}"#,
         )
         .unwrap();
         assert_eq!(status.mount_point, "/home/u/GoogleDrive");
         assert_eq!(status.pending(), 3);
         assert_eq!(status.login, Login::Waiting);
+        let failed = FailedItem {
+            message: "quota exceeded".to_owned(),
+            name: "a.txt".to_owned(),
+        };
+        assert_eq!(status.pin_failures, [failed]);
     }
 }

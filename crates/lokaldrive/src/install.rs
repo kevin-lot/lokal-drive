@@ -38,23 +38,23 @@ pub(crate) const SYSTEM_BIN: &str = "/usr/bin/lokaldrive";
 pub(crate) const UNIT_NAME: &str = "lokaldrive.service";
 const DESKTOP_FILE: &str = "lokaldrive-open.desktop";
 /// The extension's emblems, installed in the hicolor theme so every icon theme finds them.
-const EMBLEMS: [(&str, &str); 4] = [
-    (
-        "emblem-lokaldrive-cached.svg",
-        include_str!("../integrations/emblems/emblem-lokaldrive-cached.svg"),
-    ),
-    (
-        "emblem-lokaldrive-downloading.svg",
-        include_str!("../integrations/emblems/emblem-lokaldrive-downloading.svg"),
-    ),
-    (
-        "emblem-lokaldrive-kept.svg",
-        include_str!("../integrations/emblems/emblem-lokaldrive-kept.svg"),
-    ),
-    (
-        "emblem-lokaldrive-online.svg",
-        include_str!("../integrations/emblems/emblem-lokaldrive-online.svg"),
-    ),
+const EMBLEMS: [Emblem; 4] = [
+    Emblem {
+        file: "emblem-lokaldrive-cached.svg",
+        svg: include_str!("../integrations/emblems/emblem-lokaldrive-cached.svg"),
+    },
+    Emblem {
+        file: "emblem-lokaldrive-downloading.svg",
+        svg: include_str!("../integrations/emblems/emblem-lokaldrive-downloading.svg"),
+    },
+    Emblem {
+        file: "emblem-lokaldrive-kept.svg",
+        svg: include_str!("../integrations/emblems/emblem-lokaldrive-kept.svg"),
+    },
+    Emblem {
+        file: "emblem-lokaldrive-online.svg",
+        svg: include_str!("../integrations/emblems/emblem-lokaldrive-online.svg"),
+    },
 ];
 const FILE_MANAGERS: &[FileManager] = &[
     FileManager {
@@ -203,6 +203,12 @@ impl Options {
 pub(crate) struct Report {
     pub done: Vec<String>,
     pub hints: Vec<String>,
+}
+
+/// An emblem of the file manager: its file name, and its content.
+struct Emblem {
+    file: &'static str,
+    svg: &'static str,
 }
 
 /// File managers with an integration: program, Python bindings package hints, and where the
@@ -374,7 +380,9 @@ pub(crate) fn uninstall(layout: &Layout, options: &Options) -> Result<Report, In
         systemctl(&["disable", "--now", UNIT_NAME]).or_error()?;
         report.done.push("service stopped and disabled".to_owned());
     }
-    let emblems = EMBLEMS.iter().map(|(file, _)| return layout.emblem(file));
+    let emblems = EMBLEMS
+        .iter()
+        .map(|emblem| return layout.emblem(emblem.file));
     for path in [
         layout.unit.clone(),
         layout.applications.join(DESKTOP_FILE),
@@ -548,7 +556,7 @@ fn install_entries(layout: &Layout, report: &mut Report) -> Result<(), InstallEr
 
 /// The emblems, and the extension of each file manager of this computer.
 fn install_extensions(layout: &Layout, report: &mut Report) -> Result<(), InstallError> {
-    for (file, svg) in EMBLEMS {
+    for Emblem { file, svg } in EMBLEMS {
         write_atomic(svg.as_bytes(), 0o644, &layout.emblem(file)).or_error()?;
     }
     for manager in FILE_MANAGERS {

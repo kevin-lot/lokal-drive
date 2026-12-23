@@ -52,6 +52,12 @@ impl PullError {
     }
 }
 
+/// An item as Drive has it now. `None`: it is gone.
+struct FoundItem {
+    file_id: String,
+    now: Option<RemoteItem>,
+}
+
 /// Compares a full listing with the store, and applies the differences that the change log missed.
 /// The listing runs without the store lock, so `confirm` checks each difference with Drive first.
 ///
@@ -154,7 +160,7 @@ where
         .or_error()?;
     let mut changes: Vec<RemoteChange> = found
         .into_iter()
-        .map(|(file_id, now)| match now {
+        .map(|FoundItem { file_id, now }| match now {
             None => return RemoteChange::Removed { file_id },
             Some(item) => return RemoteChange::Changed(item),
         })
@@ -165,7 +171,7 @@ where
     // A folder made during the listing comes before its contents: repeat while one is found.
     loop {
         let before = pending.len();
-        pending.retain(|(file_id, now)| {
+        pending.retain(|FoundItem { file_id, now }| {
             let in_my_drive = now.as_ref().is_some_and(|item| {
                 return !item.trashed
                     && item
@@ -184,19 +190,16 @@ where
             break;
         }
     }
-    changes.extend(
-        pending
-            .into_iter()
-            .map(|(file_id, _)| return RemoteChange::Removed { file_id }),
-    );
+    changes.extend(pending.into_iter().map(|item| {
+        return RemoteChange::Removed {
+            file_id: item.file_id,
+        };
+    }));
     return Ok(changes);
 }
 
-/// The items `ids` as Drive has them now, in the same order (`None`: gone).
-async fn read_all<I, R>(
-    ids: I,
-    remote: &R,
-) -> Result<Vec<(String, Option<RemoteItem>)>, RemoteError>
+/// The items `ids` as Drive has them now, in the same order.
+async fn read_all<I, R>(ids: I, remote: &R) -> Result<Vec<FoundItem>, RemoteError>
 where
     I: Iterator<Item = String>,
     R: RemoteDrive,
@@ -205,7 +208,10 @@ where
         .map(|id| {
             return async move {
                 let item = remote.get_item(&id).await.or_error()?;
-                return Ok((id, item));
+                return Ok(FoundItem {
+                    file_id: id,
+                    now: item,
+                });
             };
         })
         .buffered(PARALLEL)
@@ -222,6 +228,7 @@ mod tests {
 
     use super::*;
     use crate::store::{
+        Inode,
         Invalidation,
         ROOT_INODE,
     };
@@ -360,7 +367,7 @@ mod tests {
         return store.lock().unwrap_or_else(PoisonError::into_inner);
     }
 
-    fn names(parent: u64, store: &Mutex<Store>) -> Vec<String> {
+    fn names(parent: Inode, store: &Mutex<Store>) -> Vec<String> {
         let mut names: Vec<_> = lock(store)
             .children(parent)
             .unwrap()

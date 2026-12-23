@@ -8,7 +8,6 @@ use std::{
     env,
     fs,
     iter,
-    result,
     thread,
 };
 
@@ -39,13 +38,6 @@ const NAMES: &[&str] = &[
 
 const PDF: &str = "application/pdf";
 
-struct ModelItem {
-    created: u64,
-    id: String,
-    name: usize,
-    parent: usize,
-}
-
 #[derive(Debug, Clone)]
 enum Op {
     Create { name: usize, parent: usize },
@@ -60,6 +52,27 @@ enum PinOp {
     Delete { target: usize },
     Move { parent: usize, target: usize },
     Pin { pin: u8, target: usize },
+}
+
+/// The folders of the desktop trash.
+struct DesktopTrash {
+    files: Inode,
+    info: Inode,
+}
+
+struct ModelItem {
+    created: u64,
+    id: String,
+    name: usize,
+    parent: usize,
+}
+
+/// The names and the folder of an attached node.
+#[derive(Clone, Debug, PartialEq)]
+struct Placed {
+    base: String,
+    local: String,
+    parent: Inode,
 }
 
 /// A whole folder in the desktop trash: restored on Drive, it comes back with what it held,
@@ -155,7 +168,7 @@ fn a_folder_restored_on_drive_comes_back_with_its_content() {
         folder("sub", "Sub", "projet", 2),
         file("x", "x.pdf", "sub", 3),
     ]);
-    let (files, _) = desktop_trash(&mut store);
+    let files = desktop_trash(&mut store).files;
     let projet = node("projet", &store).inode;
     store.rename_local(projet, "Projet", files).unwrap();
     let sub = store
@@ -261,7 +274,7 @@ fn an_item_restored_on_drive_leaves_the_desktop_trash() {
         file("apk", "app.apk", "docs", 2),
         file("other", "other.pdf", "docs", 3),
     ]);
-    let (files, info) = desktop_trash(&mut store);
+    let DesktopTrash { files, info } = desktop_trash(&mut store);
     let docs = node("docs", &store).inode;
     let apk = node("apk", &store).inode;
     for (id, name) in [("apk", "app.apk"), ("other", "other.pdf")] {
@@ -341,11 +354,11 @@ fn change(change: RemoteChange, store: &mut Store) -> ApplyOutcome {
 }
 
 fn check_invariants(
-    before: &BTreeMap<Inode, (Inode, String, String)>,
+    before: &BTreeMap<Inode, Placed>,
     model: &[ModelItem],
     store: &Store,
     touched: Option<&str>,
-) -> result::Result<(), TestCaseError> {
+) -> Result<(), TestCaseError> {
     let after = snapshot(store);
     let touched_inode = touched
         .and_then(|id| return known(id, store))
@@ -353,8 +366,12 @@ fn check_invariants(
 
     // Unique names per directory.
     let mut seen = HashSet::new();
-    for (parent, local, _) in after.values() {
-        prop_assert!(seen.insert((*parent, local.clone())), "duplicate {local:?}");
+    for node in after.values() {
+        prop_assert!(
+            seen.insert((node.parent, node.local.clone())),
+            "duplicate {:?}",
+            node.local
+        );
     }
 
     // The visible tree is exactly the model, with Drive names untouched.
@@ -371,7 +388,12 @@ fn check_invariants(
         prop_assert_eq!(item.parent_inode, Some(parent.inode));
     }
 
-    for (inode, (parent, local, base)) in &after {
+    for (inode, placed) in &after {
+        let Placed {
+            base,
+            local,
+            parent,
+        } = placed;
         // A local name is the item's own base name or one of its suffixed variants.
         prop_assert!(
             derives_from(base, local),
@@ -379,8 +401,8 @@ fn check_invariants(
         );
         // A disambiguated name is never the genuine name of a sibling.
         if local != base {
-            let clash = after.iter().any(|(i, (sibling_parent, _, base_name))| {
-                return i != inode && sibling_parent == parent && base_name == local;
+            let clash = after.iter().any(|(i, sibling)| {
+                return i != inode && sibling.parent == *parent && sibling.base == *local;
             });
             prop_assert!(!clash, "{local:?} is a sibling's genuine name");
         }
@@ -389,43 +411,52 @@ fn check_invariants(
     // A created, renamed or moved item gets its genuine name unless a true duplicate already
     // holds it. (Re-applying the same name and parent is a no-op that keeps the name stable.)
     match touched_inode.and_then(|inode| return after.get_key_value(&inode)) {
-        Some((inode, (parent, local, base)))
-            if local != base
-                && before.get(inode).is_none_or(|(old_parent, _, old_base)| {
-                    return old_parent != parent || old_base != base;
-                }) =>
+        Some((
+            inode,
+            Placed {
+                base,
+                local,
+                parent,
+            },
+        )) if local != base
+            && before.get(inode).is_none_or(|old| {
+                return old.parent != *parent || old.base != *base;
+            }) =>
         {
             let holder = after
-                .iter()
-                .find(|(_, (holder_parent, holder_name, _))| {
-                    return holder_parent == parent && holder_name == base;
+                .values()
+                .find(|other| {
+                    return other.parent == *parent && other.local == *base;
                 })
-                .map(|(_, (_, _, holder_base))| return holder_base.clone());
-            prop_assert_eq!(holder.as_deref(), Some(base.as_str()));
+                .map(|other| return other.base.clone());
+            prop_assert_eq!(holder.as_ref(), Some(base));
         }
         None | Some(_) => {}
     }
 
     // Stability: untouched nodes keep their name, unless displaced by the genuine owner.
-    for (inode, (parent, old_local, _)) in before {
+    for (inode, old) in before {
         if Some(*inode) == touched_inode {
             continue;
         }
-        let (new_parent, new_local) = match after.get(inode) {
-            Some((new_parent, new_local, _)) => (new_parent, new_local),
-            _ => {
-                continue; // deleted
-            }
+        let new = match after.get(inode) {
+            // Deleted.
+            None => continue,
+            Some(new) => new,
         };
-        prop_assert_eq!(parent, new_parent);
-        if old_local != new_local {
+        prop_assert_eq!(old.parent, new.parent);
+        if old.local != new.local {
             let owner = touched_inode.and_then(|mover| return after.get(&mover));
+            let genuine_owner = Placed {
+                base: old.local.clone(),
+                local: old.local.clone(),
+                parent: old.parent,
+            };
             prop_assert!(
-                owner.is_some_and(|(owner_parent, owner_name, owner_base)| return owner_parent
-                    == parent
-                    && owner_name == old_local
-                    && owner_base == old_local),
-                "{old_local:?} renamed to {new_local:?} without being displaced"
+                owner == Some(&genuine_owner),
+                "{:?} renamed to {:?} without being displaced",
+                old.local,
+                new.local
             );
         }
     }
@@ -434,7 +465,7 @@ fn check_invariants(
 
 /// Every visible node's effective pin must equal the one recomputed from its ancestors, and
 /// nothing invisible may be pinned.
-fn check_pins(ids: &[String], store: &Store) -> result::Result<(), TestCaseError> {
+fn check_pins(ids: &[String], store: &Store) -> Result<(), TestCaseError> {
     let root = node(ROOT_ID, store);
     let mut queue = vec![(root.inode, root.pin == Pin::Pinned)];
     prop_assert_eq!(root.pinned, root.pin == Pin::Pinned);
@@ -506,7 +537,7 @@ fn deleting_the_original_keeps_duplicate_names_stable() {
 }
 
 /// The desktop trash of the mount: `.Trash-1000/files` and `.Trash-1000/info`.
-fn desktop_trash(store: &mut Store) -> (Inode, Inode) {
+fn desktop_trash(store: &mut Store) -> DesktopTrash {
     let trash = store
         .create_local(NodeKind::Directory, ".Trash-1000", ROOT_INODE)
         .unwrap();
@@ -516,7 +547,10 @@ fn desktop_trash(store: &mut Store) -> (Inode, Inode) {
     let info = store
         .create_local(NodeKind::Directory, "info", trash.inode)
         .unwrap();
-    return (files.inode, info.inode);
+    return DesktopTrash {
+        files: files.inode,
+        info: info.inode,
+    };
 }
 
 /// The signals of the daemon come from the journal: each write to the nodes must be in it.
@@ -1160,9 +1194,10 @@ fn resolve_and_unknown_nodes() {
         "deep"
     );
     assert!(store.resolve(&["Documents", "nope"]).unwrap().is_none());
+    let unknown = Inode::new(9999);
     assert!(matches!(
-        store.set_pin(9999, Pin::Pinned),
-        Err(StateError::UnknownNode(9999))
+        store.set_pin(unknown, Pin::Pinned),
+        Err(StateError::UnknownNode(inode)) if inode == unknown
     ));
     store.set_pin(ROOT_INODE, Pin::Pinned).unwrap();
     assert!(
@@ -1176,8 +1211,8 @@ fn slot(len: usize, seed: usize) -> usize {
     return seed.checked_rem(len).unwrap();
 }
 
-/// inode → (parent inode, local name, base name), for every attached node.
-fn snapshot(store: &Store) -> BTreeMap<Inode, (Inode, String, String)> {
+/// Each attached node, by inode.
+fn snapshot(store: &Store) -> BTreeMap<Inode, Placed> {
     let mut out = BTreeMap::new();
     let mut queue = vec![ROOT_INODE];
     while let Some(dir) = queue.pop() {
@@ -1186,7 +1221,14 @@ fn snapshot(store: &Store) -> BTreeMap<Inode, (Inode, String, String)> {
                 queue.push(node.inode);
             }
             let base = node.base_name();
-            out.insert(node.inode, (dir, node.local_name.unwrap(), base));
+            out.insert(
+                node.inode,
+                Placed {
+                    base,
+                    local: node.local_name.unwrap(),
+                    parent: dir,
+                },
+            );
         }
     }
     return out;

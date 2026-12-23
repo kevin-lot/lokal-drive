@@ -202,6 +202,24 @@ impl MountError {
     }
 }
 
+/// Why the daemon stops.
+enum End {
+    /// Something else unmounted the folder.
+    Ejected,
+    /// Ctrl+C, or the stop of systemd.
+    Signal,
+    /// The loop only ends on an internal failure.
+    SyncLoop(Result<Result<(), MountError>, JoinError>),
+    /// A new version is installed, and the folder is unmounted for its start.
+    Upgraded,
+}
+
+/// Writing or not: the mount option, and the word for the user.
+struct Access {
+    option: fuser::MountOption,
+    word: &'static str,
+}
+
 /// The daemon side of the filesystem's requests.
 struct DaemonHooks {
     keeper: Arc<PinKeeper<DriveClient>>,
@@ -223,16 +241,10 @@ impl Hooks for DaemonHooks {
     }
 }
 
-/// Why the daemon stops.
-enum End {
-    /// Something else unmounted the folder.
-    Ejected,
-    /// Ctrl+C, or the stop of systemd.
-    Signal,
-    /// The loop only ends on an internal failure.
-    SyncLoop(Result<Result<(), MountError>, JoinError>),
-    /// A new version is installed, and the folder is unmounted for its start.
-    Upgraded,
+/// The first byte of a field, and what follows it.
+struct DecodedByte<'field> {
+    byte: u8,
+    rest: &'field [u8],
 }
 
 /// A mounted folder, and what its daemon needs to run.
@@ -319,7 +331,7 @@ impl Parts {
         .or_error()?;
         let downloads = Arc::new(cache);
         // The budget may have shrunk since the last run.
-        match downloads.evict(0) {
+        match downloads.evict(None) {
             Err(error) => {
                 tracing::warn!("cannot trim the cache: {error}");
             }
@@ -548,12 +560,17 @@ pub(crate) async fn run(
     .await;
 }
 
-/// The mount option and the word for writing or not.
-const fn access(writable: bool) -> (fuser::MountOption, &'static str) {
+const fn access(writable: bool) -> Access {
     if writable {
-        return (fuser::MountOption::RW, "read-write");
+        return Access {
+            option: fuser::MountOption::RW,
+            word: "read-write",
+        };
     }
-    return (fuser::MountOption::RO, "read-only");
+    return Access {
+        option: fuser::MountOption::RO,
+        word: "read-only",
+    };
 }
 
 /// Lets the clients in: the files are there, so a client that reads the status sees them.
@@ -764,7 +781,10 @@ fn mount(
     mount_point: &Path,
     writable: bool,
 ) -> Result<fuser::BackgroundSession, MountError> {
-    let (access_option, access_word) = access(writable);
+    let Access {
+        option: access_option,
+        word: access_word,
+    } = access(writable);
     let mut fuse_config = fuser::Config::default();
     fuse_config.mount_options.extend([
         fuser::MountOption::FSName("lokaldrive".to_owned()),
@@ -841,8 +861,8 @@ async fn notify_loop(
     tokio::join!(notifier.handle_actions(), watch);
 }
 
-/// The byte of the `\ooo` escape at the start of `field`, and what follows it.
-fn octal_escape(field: &[u8]) -> Option<(u8, &[u8])> {
+/// The `\ooo` escape at the start of `field`.
+fn octal_escape(field: &[u8]) -> Option<DecodedByte<'_>> {
     let (digits, rest) = field
         .strip_prefix(b"\\")
         .and_then(|escape| return escape.split_at_checked(3))
@@ -850,7 +870,7 @@ fn octal_escape(field: &[u8]) -> Option<(u8, &[u8])> {
     return str::from_utf8(digits)
         .ok()
         .and_then(|text| return u8::from_str_radix(text, 8).ok())
-        .map(|byte| return (byte, rest));
+        .map(|byte| return DecodedByte { byte, rest });
 }
 
 /// The local state of the Drive, listed in full at the first start.
@@ -1131,9 +1151,9 @@ fn unescape_mountinfo(field: &str) -> String {
     let mut out = Vec::with_capacity(field.len());
     let mut rest = field.as_bytes();
     while let Some((&byte, tail)) = rest.split_first() {
-        let (decoded, after) = octal_escape(rest).unwrap_or((byte, tail));
-        out.push(decoded);
-        rest = after;
+        let decoded = octal_escape(rest).unwrap_or(DecodedByte { byte, rest: tail });
+        out.push(decoded.byte);
+        rest = decoded.rest;
     }
     return String::from_utf8_lossy(&out).into_owned();
 }
@@ -1309,7 +1329,7 @@ mod tests {
         let changed = Arc::new(Notify::new());
         follow_changes(&changed, &store);
         let mut store = store.into_inner().unwrap();
-        assert_eq!(store.take_changed(), [0_u64; 0], "before the mount");
+        assert!(store.take_changed().is_empty(), "before the mount");
 
         let folder = store.get_by_file_id("d").unwrap().unwrap().inode;
         store.set_pin(folder, Pin::Pinned).unwrap();

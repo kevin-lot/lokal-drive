@@ -30,6 +30,7 @@ use crate::api::{
     self,
     ChangesPage,
     FOLDER_MIME,
+    FolderMove,
     Quota,
     RemoteCause,
     RemoteChange,
@@ -215,7 +216,7 @@ impl FakeDrive {
     fn answer_update_metadata(
         &self,
         file_id: &str,
-        move_from_to: Option<(&str, &str)>,
+        moving: Option<FolderMove<'_>>,
         name: &str,
     ) -> Result<RemoteItem, RemoteError> {
         self.check_writable(format!("meta:{file_id}:{name}"))
@@ -226,10 +227,10 @@ impl FakeDrive {
         self.modify(
             |i| {
                 name.clone_into(&mut i.name);
-                match move_from_to {
+                match moving {
                     None => {}
-                    Some((_, to)) => {
-                        i.parents = vec![to.to_owned()];
+                    Some(folders) => {
+                        i.parents = vec![folders.to.to_owned()];
                     }
                 }
             },
@@ -548,10 +549,10 @@ impl RemoteDrive for FakeDrive {
     fn update_metadata(
         &self,
         file_id: &str,
-        move_from_to: Option<(&str, &str)>,
+        moving: Option<FolderMove<'_>>,
         name: &str,
     ) -> impl Future<Output = Result<RemoteItem, RemoteError>> + Send {
-        return future::ready(self.answer_update_metadata(file_id, move_from_to, name));
+        return future::ready(self.answer_update_metadata(file_id, moving, name));
     }
 
     fn upload_content(

@@ -66,7 +66,10 @@ use tokio::time::{
 
 use crate::cli::Command;
 use crate::config::ConfigError;
-use crate::dbus::DaemonError;
+use crate::dbus::{
+    DaemonError,
+    FailedItem,
+};
 use crate::install::InstallError;
 use crate::mount::MountError;
 use crate::settings::SettingsError;
@@ -130,11 +133,24 @@ enum CommandError {
     Task(#[source] JoinError),
 }
 
+/// The servers of the fake Google.
+#[cfg(debug_assertions)]
+struct FakeGoogle {
+    api_base: url::Url,
+    endpoints: OAuthEndpoints,
+}
+
 /// The answer of Google in the browser, and what proves that this program asked for it.
 struct Grant {
     code: String,
     pkce: Pkce,
     redirect_uri: String,
+}
+
+/// Where the login is kept, and the login if there is one.
+struct LoginPlace {
+    login: Option<StoredLogin>,
+    store: CredentialStore,
 }
 
 const fn access(read_only: bool) -> &'static str {
@@ -146,9 +162,9 @@ const fn access(read_only: bool) -> &'static str {
 
 /// Whether a login is stored, and where; never the secrets themselves.
 async fn account(json: bool) -> Result<(), CommandError> {
-    let (store, credentials) = stored_login().await.or_error()?;
+    let LoginPlace { login, store } = stored_login().await.or_error()?;
     let location = store.describe();
-    let logged_in = credentials.is_some();
+    let logged_in = login.is_some();
     if json {
         let answer = serde_json::json!({ "logged_in": logged_in, "store": location });
         console::line(&answer.to_string());
@@ -180,8 +196,8 @@ fn ago(unix_secs: Option<u64>) -> String {
 }
 
 async fn authenticated_client() -> Result<DriveClient, CommandError> {
-    let (_, creds) = stored_login().await.or_error()?;
-    let creds = creds.ok_or(DriveError::NotLoggedIn).or_error()?;
+    let place = stored_login().await.or_error()?;
+    let creds = place.login.ok_or(DriveError::NotLoggedIn).or_error()?;
     let http = lokaldrive_gdrive::http_client(VERSION).or_error()?;
     return DriveClient::new(creds, http).map_err(CommandError::Drive);
 }
@@ -262,7 +278,10 @@ async fn daemon_client() -> Result<DriveClient, CommandError> {
     match fake_google() {
         Err(error) => return Err(error),
         Ok(None) => {}
-        Ok(Some((api_base, endpoints))) => {
+        Ok(Some(FakeGoogle {
+            api_base,
+            endpoints,
+        })) => {
             return Ok(DriveClient::from_source_with_endpoints(
                 api_base, endpoints, http, source,
             ));
@@ -325,7 +344,7 @@ fn exit_code(error: &CommandError) -> ExitCode {
 /// A fake Google for the tests of the daemon (`tests/daemon.rs`), at `LOKALDRIVE_TEST_GOOGLE`.
 /// Debug builds only: in a release, it would send the login to another server.
 #[cfg(debug_assertions)]
-fn fake_google() -> Result<Option<(url::Url, OAuthEndpoints)>, CommandError> {
+fn fake_google() -> Result<Option<FakeGoogle>, CommandError> {
     let address = match env::var_os("LOKALDRIVE_TEST_GOOGLE") {
         None => return Ok(None),
         Some(address) => address,
@@ -344,7 +363,10 @@ fn fake_google() -> Result<Option<(url::Url, OAuthEndpoints)>, CommandError> {
         revoke,
         token,
     };
-    return Ok(Some((api_base, endpoints)));
+    return Ok(Some(FakeGoogle {
+        api_base,
+        endpoints,
+    }));
 }
 
 /// Forgets one login: at Google, then in `store`.
@@ -425,12 +447,10 @@ fn install_desktop(systemctl: bool) -> Result<(), CommandError> {
     return Ok(());
 }
 
-async fn load_credentials(
-    store: CredentialStore,
-) -> Result<(CredentialStore, Option<StoredLogin>), CommandError> {
+async fn load_credentials(store: CredentialStore) -> Result<LoginPlace, CommandError> {
     let outcome = task::spawn_blocking(move || {
         let creds = store.load();
-        return creds.map(|login| return (store, login));
+        return creds.map(|login| return LoginPlace { login, store });
     })
     .await
     .map_err(CommandError::Task)
@@ -464,7 +484,10 @@ async fn login(
     client_id: Option<String>,
     client_secret: Option<String>,
 ) -> Result<(), CommandError> {
-    let (store, existing) = stored_login().await.or_error()?;
+    let LoginPlace {
+        login: existing,
+        store,
+    } = stored_login().await.or_error()?;
     let client = match (client_id, client_secret, existing) {
         (Some(client_id), Some(client_secret), _) => ClientCredentials {
             client_id,
@@ -513,7 +536,7 @@ async fn login(
 async fn logout() -> Result<(), CommandError> {
     let mut forgotten = false;
     for _ in 0..LOGIN_STORES {
-        let (store, login) = stored_login().await.or_error()?;
+        let LoginPlace { login, store } = stored_login().await.or_error()?;
         match login {
             None => break,
             Some(login) => forget(&login, store).await.or_error()?,
@@ -587,17 +610,17 @@ fn print_problems(status: &dbus::Status) {
             console::line(&format!("  {}", printable(name)));
         }
     }
-    for (name, error) in &status.upload_failures {
+    for FailedItem { message, name } in &status.upload_failures {
         console::line(&format!(
             "  not sent: {}: {}",
             printable(name),
-            printable(error)
+            printable(message)
         ));
     }
     if !status.pin_failures.is_empty() {
         console::line("Problems:");
-        for (name, error) in &status.pin_failures {
-            console::line(&format!("  {}: {}", printable(name), printable(error)));
+        for FailedItem { message, name } in &status.pin_failures {
+            console::line(&format!("  {}: {}", printable(name), printable(message)));
         }
     }
 }
@@ -839,8 +862,7 @@ async fn status() -> Result<(), CommandError> {
     return Ok(());
 }
 
-/// The place of the login, and the login if there is one.
-async fn stored_login() -> Result<(CredentialStore, Option<StoredLogin>), CommandError> {
+async fn stored_login() -> Result<LoginPlace, CommandError> {
     let store = credential_store().await.or_error()?;
     return load_credentials(store).await;
 }

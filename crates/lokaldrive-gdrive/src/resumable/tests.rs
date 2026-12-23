@@ -27,10 +27,26 @@ use crate::testing::client;
 
 const LEN: usize = 1000;
 
+struct DroppingServer {
+    base: Url,
+    requests: Arc<Mutex<Vec<ReceivedRequest>>>,
+}
+
+struct ReceivedRequest {
+    body: Vec<u8>,
+    head: String,
+}
+
+/// A file to upload. Its folder goes away with it.
+struct SourceFile {
+    _dir: tempfile::TempDir,
+    path: PathBuf,
+}
+
 #[tokio::test]
 async fn a_changed_file_starts_a_new_session() {
     let server = MockServer::start().await;
-    let (_dir, source) = source_file();
+    let SourceFile { _dir, path: source } = source_file();
     let drive = client(&server).await;
     mount_session(2, &server).await;
     Mock::given(method("PUT"))
@@ -65,9 +81,9 @@ async fn a_changed_file_starts_a_new_session() {
 #[tokio::test]
 async fn a_dropped_connection_is_resumed_by_the_next_try() {
     let server = MockServer::start().await;
-    let (_dir, source) = source_file();
+    let SourceFile { _dir, path: source } = source_file();
     let drive = client(&server).await;
-    let (base, requests) = dropping_server().await;
+    let DroppingServer { base, requests } = dropping_server().await;
     let url = base.join("upload/drive/v3/files").unwrap();
     let first: Result<serde_json::Value, RemoteError> = send(
         &drive,
@@ -88,19 +104,19 @@ async fn a_dropped_connection_is_resumed_by_the_next_try() {
     let requests = requests.lock().unwrap();
     let ranges: Vec<&str> = requests
         .iter()
-        .map(|(head, _)| return content_range(head))
+        .map(|request| return content_range(&request.head))
         .collect();
     assert_eq!(
         ranges,
         ["", "bytes 0-999/1000", "bytes */1000", "bytes 400-999/1000"]
     );
-    assert_eq!(requests[3].1, content()[400..]);
+    assert_eq!(requests[3].body, content()[400..]);
 }
 
 #[tokio::test]
 async fn a_failure_leaves_the_session_for_the_next_try() {
     let server = MockServer::start().await;
-    let (_dir, source) = source_file();
+    let SourceFile { _dir, path: source } = source_file();
     let drive = client(&server).await;
     mount_session(1, &server).await;
     Mock::given(method("PUT"))
@@ -136,7 +152,7 @@ async fn a_failure_leaves_the_session_for_the_next_try() {
 #[tokio::test]
 async fn a_rate_limit_keeps_the_session() {
     let server = MockServer::start().await;
-    let (_dir, source) = source_file();
+    let SourceFile { _dir, path: source } = source_file();
     let drive = client(&server).await;
     mount_session(1, &server).await;
     Mock::given(method("PUT"))
@@ -162,7 +178,7 @@ async fn a_rate_limit_keeps_the_session() {
 #[tokio::test]
 async fn a_refused_token_keeps_the_session() {
     let server = MockServer::start().await;
-    let (_dir, source) = source_file();
+    let SourceFile { _dir, path: source } = source_file();
     let drive = client(&server).await;
     mount_session(1, &server).await;
     Mock::given(method("PUT"))
@@ -203,7 +219,7 @@ async fn a_refused_token_keeps_the_session() {
 #[tokio::test]
 async fn a_removed_file_forgets_its_session() {
     let server = MockServer::start().await;
-    let (_dir, source) = source_file();
+    let SourceFile { _dir, path: source } = source_file();
     let drive = client(&server).await;
     mount_session(1, &server).await;
     Mock::given(method("PUT"))
@@ -228,7 +244,7 @@ async fn a_removed_file_forgets_its_session() {
 #[tokio::test]
 async fn a_server_error_keeps_the_session() {
     let server = MockServer::start().await;
-    let (_dir, source) = source_file();
+    let SourceFile { _dir, path: source } = source_file();
     let drive = client(&server).await;
     mount_session(1, &server).await;
     // Not in the usual list of server errors: a proxy can send it.
@@ -246,7 +262,7 @@ async fn a_server_error_keeps_the_session() {
 #[tokio::test]
 async fn a_shorter_file_is_not_a_loss_of_the_network() {
     let server = MockServer::start().await;
-    let (_dir, source) = source_file();
+    let SourceFile { _dir, path: source } = source_file();
     let drive = client(&server).await;
     // Reads the request until the client stops: wiremock fails on an incomplete body.
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -273,7 +289,7 @@ async fn a_shorter_file_is_not_a_loss_of_the_network() {
 #[tokio::test]
 async fn an_expired_session_starts_a_new_session() {
     let server = MockServer::start().await;
-    let (_dir, source) = source_file();
+    let SourceFile { _dir, path: source } = source_file();
     let drive = client(&server).await;
     mount_session(2, &server).await;
     Mock::given(method("PUT"))
@@ -329,7 +345,7 @@ fn content_range(head: &str) -> &str {
 
 /// A Drive server on one port. It opens a session, drops the connection after 100 bytes of
 /// content, answers that it has 400 bytes, and takes the rest. It keeps each request it reads.
-async fn dropping_server() -> (Url, Arc<Mutex<Vec<(String, Vec<u8>)>>>) {
+async fn dropping_server() -> DroppingServer {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
     let session = base.join("session").unwrap();
@@ -367,7 +383,7 @@ async fn dropping_server() -> (Url, Arc<Mutex<Vec<(String, Vec<u8>)>>>) {
             }
         }
     });
-    return (base, requests);
+    return DroppingServer { base, requests };
 }
 
 fn metadata() -> serde_json::Value {
@@ -390,7 +406,7 @@ fn open_sessions(drive: &DriveClient) -> usize {
 }
 
 /// Reads a request head, then its body, or only `limit` bytes of the body.
-async fn read_request(limit: Option<usize>, stream: &mut TcpStream) -> (String, Vec<u8>) {
+async fn read_request(limit: Option<usize>, stream: &mut TcpStream) -> ReceivedRequest {
     let mut data = Vec::new();
     let mut buffer = [0_u8; 4096];
     let end = loop {
@@ -421,7 +437,10 @@ async fn read_request(limit: Option<usize>, stream: &mut TcpStream) -> (String, 
         assert_ne!(read, 0, "the client closed before the end of the body");
         data.extend_from_slice(&buffer[..read]);
     }
-    return (head, data[end..whole].to_vec());
+    return ReceivedRequest {
+        body: data[end..whole].to_vec(),
+        head,
+    };
 }
 
 #[test]
@@ -437,7 +456,7 @@ fn reads_the_received_bytes_of_a_range() {
 #[tokio::test]
 async fn returns_the_file_when_drive_has_all_the_bytes() {
     let server = MockServer::start().await;
-    let (_dir, source) = source_file();
+    let SourceFile { _dir, path: source } = source_file();
     let drive = client(&server).await;
     mount_session(1, &server).await;
     Mock::given(method("PUT"))
@@ -462,11 +481,14 @@ async fn returns_the_file_when_drive_has_all_the_bytes() {
     assert_eq!(upload(&drive, &server, &source).await.unwrap()["id"], "f");
 }
 
-fn source_file() -> (tempfile::TempDir, PathBuf) {
+fn source_file() -> SourceFile {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("big");
     fs::write(&source, content()).unwrap();
-    return (dir, source);
+    return SourceFile {
+        _dir: dir,
+        path: source,
+    };
 }
 
 /// One try to upload `source` as a new file.

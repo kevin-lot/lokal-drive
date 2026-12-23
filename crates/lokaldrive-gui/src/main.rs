@@ -50,6 +50,19 @@ const VERSION: &str = match option_env!("LOKALDRIVE_BUILD") {
     Some(build) => build,
 };
 
+#[derive(Debug, PartialEq, Eq)]
+struct BannerText {
+    button: Option<&'static str>,
+    title: &'static str,
+}
+
+/// The page of a failed start.
+struct FailedPage {
+    page: adw::StatusPage,
+    /// Ends when the user asks to try again.
+    retry: oneshot::Receiver<()>,
+}
+
 /// The window's parts that change after start.
 #[derive(Clone)]
 struct Ui {
@@ -100,34 +113,34 @@ fn add_page(icon: &str, name: &str, title: &str, ui: &Ui, widget: &impl IsA<gtk:
     ui.sidebar.add(icon, name, title);
 }
 
-/// The banner's text and button, when the link to Google needs saying.
-fn banner(status: &Status) -> Option<(&'static str, Option<&'static str>)> {
+/// What the banner shows, when the link to Google needs saying.
+fn banner(status: &Status) -> Option<BannerText> {
     if status.login == Login::Expired {
-        return Some((
-            tr(
+        return Some(BannerText {
+            button: Some(tr("Sign in again", "Se reconnecter")),
+            title: tr(
                 "Google login expired: changes wait until you sign in again",
                 "Connexion Google expirée : les modifications attendent que vous vous reconnectiez",
             ),
-            Some(tr("Sign in again", "Se reconnecter")),
-        ));
+        });
     }
     if status.login == Login::Waiting {
-        return Some((
-            tr(
+        return Some(BannerText {
+            button: None,
+            title: tr(
                 "Waiting for your session's keyring to connect to Google; files on this device are available",
                 "En attente du trousseau de la session pour se connecter à Google ; les fichiers sur cet appareil sont disponibles",
             ),
-            None,
-        ));
+        });
     }
     if !status.online {
-        return Some((
-            tr(
+        return Some(BannerText {
+            button: None,
+            title: tr(
                 "Offline: files on this device stay available, changes are sent later",
                 "Hors ligne : les fichiers sur cet appareil restent disponibles, les modifications partiront plus tard",
             ),
-            None,
-        ));
+        });
     }
     return None;
 }
@@ -209,8 +222,7 @@ fn error_page(message: &str) -> adw::StatusPage {
         .build();
 }
 
-/// The page of a failed start. The receiver ends when the user asks to try again.
-fn failed_page() -> (adw::StatusPage, oneshot::Receiver<()>) {
+fn failed_page() -> FailedPage {
     let button = gtk::Button::builder()
         .label(tr("Try again", "Réessayer"))
         .halign(gtk::Align::Center)
@@ -241,7 +253,7 @@ fn failed_page() -> (adw::StatusPage, oneshot::Receiver<()>) {
         ))
         .child(&button)
         .build();
-    return (page, retry);
+    return FailedPage { page, retry };
 }
 
 fn main() -> glib::ExitCode {
@@ -306,7 +318,7 @@ fn show_banner(button: Option<&str>, title: &str, ui: &Ui) {
 fn show_status(status: &Status, ui: &Ui) {
     match banner(status) {
         None => ui.banner.set_revealed(false),
-        Some((title, button)) => show_banner(button, title, ui),
+        Some(BannerText { button, title }) => show_banner(button, title, ui),
     }
 }
 
@@ -330,8 +342,8 @@ async fn start(ui: Ui) {
     // The tree is rebuilt when the folder moves (preferences, then a restart).
     let drive = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let mut mount = PathBuf::from(&status.mount_point);
-    let (mut tree, mut follower) = tree::view(&daemon, &mount, &ui.toasts);
-    drive.append(&tree);
+    let mut tree = tree::view(&daemon, &mount, &ui.toasts);
+    drive.append(&tree.widget);
     // Pages in the order of the sidebar.
     add_page("folder-remote-symbolic", "drive", "Drive", &ui, &drive);
     let prefs = prefs::PrefsPage::new(&daemon, &ui.toasts, &ui.window);
@@ -371,15 +383,15 @@ async fn start(ui: Ui) {
     loop {
         if Path::new(&status.mount_point) != mount {
             mount = PathBuf::from(&status.mount_point);
-            drive.remove(&tree);
-            (tree, follower) = tree::view(&daemon, &mount, &ui.toasts);
-            drive.append(&tree);
+            drive.remove(&tree.widget);
+            tree = tree::view(&daemon, &mount, &ui.toasts);
+            drive.append(&tree.widget);
             prefs.load().await;
         }
         show_status(&status, &ui);
         page.update(&status);
         ui.sidebar.set_badge(status.attention().count(), "status");
-        status = match next_status(&mut events, &mut follower, &ui).await {
+        status = match next_status(&mut events, &mut tree.follower, &ui).await {
             None => return,
             Some(next) => next,
         };
@@ -403,7 +415,7 @@ async fn start_daemon(daemon: &Daemon, events: &mut Events, ui: &Ui) -> Status {
                 return status;
             }
         }
-        let (page, retry) = failed_page();
+        let FailedPage { page, retry } = failed_page();
         ui.toolbar.set_content(Some(&page));
         // A closed window drops the button: then nothing more to do.
         if retry.await.is_err() {
@@ -482,8 +494,8 @@ mod tests {
             login: Login::Expired,
             ..status(None, false)
         };
-        let (_, button) = banner(&expired).unwrap();
-        assert!(button.is_some(), "sign in again");
+        let text = banner(&expired).unwrap();
+        assert!(text.button.is_some(), "sign in again");
     }
 
     #[test]
@@ -508,7 +520,7 @@ mod tests {
             ..status(None, false)
         };
         let waiting = banner(&keyring).unwrap();
-        assert_ne!(waiting.0, offline.0);
-        assert_eq!((waiting.1, offline.1), (None, None));
+        assert_ne!(waiting.title, offline.title);
+        assert_eq!((waiting.button, offline.button), (None, None));
     }
 }

@@ -26,6 +26,14 @@ const GB: f64 = 1e9;
 const INTERVALS: [u64; 5] = [15, 30, 60, 300, 900];
 const MB: f64 = 1e6;
 
+/// The rows of the Drive folder, with its "Change…" button, and of writing. The first-start
+/// assistant shows them too.
+pub(crate) struct FolderRows {
+    pub choose: gtk::Button,
+    pub folder: adw::ActionRow,
+    pub writing: adw::SwitchRow,
+}
+
 pub(crate) struct PrefsPage {
     apply: gtk::Button,
     cache: adw::SpinRow,
@@ -70,9 +78,22 @@ impl PrefsPage {
         toasts: &adw::ToastOverlay,
         window: &adw::ApplicationWindow,
     ) -> Rc<Self> {
-        let (device, cache, thumbnails) = device_group();
-        let (sync, interval, max_delete) = sync_group();
-        let (mount, folder, choose, writing) = folder_group();
+        let DeviceGroup {
+            cache,
+            group: device,
+            thumbnails,
+        } = device_group();
+        let SyncGroup {
+            group: sync,
+            interval,
+            max_delete,
+        } = sync_group();
+        let FolderGroup { group: mount, rows } = folder_group();
+        let FolderRows {
+            choose,
+            folder,
+            writing,
+        } = rows;
         let page = adw::PreferencesPage::builder().vexpand(true).build();
         page.add(&device);
         page.add(&sync);
@@ -246,6 +267,17 @@ impl PrefsPage {
     }
 }
 
+struct DeviceGroup {
+    cache: adw::SpinRow,
+    group: adw::PreferencesGroup,
+    thumbnails: adw::SpinRow,
+}
+
+struct FolderGroup {
+    group: adw::PreferencesGroup,
+    rows: FolderRows,
+}
+
 /// The preferences of the daemon, and the same ones as the form rounds them.
 struct Loaded {
     saved: Prefs,
@@ -284,6 +316,12 @@ impl Loaded {
     }
 }
 
+struct SyncGroup {
+    group: adw::PreferencesGroup,
+    interval: adw::ComboRow,
+    max_delete: adw::SpinRow,
+}
+
 /// Asks for the Drive folder; `None` when the user cancels.
 pub(crate) async fn choose_folder(window: &adw::ApplicationWindow) -> Option<PathBuf> {
     let dialog = gtk::FileDialog::builder()
@@ -295,9 +333,7 @@ pub(crate) async fn choose_folder(window: &adw::ApplicationWindow) -> Option<Pat
     }
 }
 
-/// The rows of the Drive folder, with its "Change…" button, and of writing.
-/// The first-start assistant shows them too.
-pub(crate) fn folder_rows() -> (adw::ActionRow, gtk::Button, adw::SwitchRow) {
+pub(crate) fn folder_rows() -> FolderRows {
     let folder = adw::ActionRow::builder()
         .title(tr("Drive folder", "Dossier Drive"))
         .build();
@@ -316,7 +352,11 @@ pub(crate) fn folder_rows() -> (adw::ActionRow, gtk::Button, adw::SwitchRow) {
             "Désactivé : le dossier est en lecture seule",
         ))
         .build();
-    return (folder, choose, writing);
+    return FolderRows {
+        choose,
+        folder,
+        writing,
+    };
 }
 
 /// The choice closest to a configured interval.
@@ -329,7 +369,7 @@ fn closest_interval(secs: u64) -> usize {
 }
 
 /// "On this device": the size of the temporary copies and of the previews.
-fn device_group() -> (adw::PreferencesGroup, adw::SpinRow, adw::SpinRow) {
+fn device_group() -> DeviceGroup {
     let cache = spin_row(
         1.0_f64..=10_000.0_f64,
         tr(
@@ -354,17 +394,16 @@ fn device_group() -> (adw::PreferencesGroup, adw::SpinRow, adw::SpinRow) {
         .build();
     group.add(&cache);
     group.add(&thumbnails);
-    return (group, cache, thumbnails);
+    return DeviceGroup {
+        cache,
+        group,
+        thumbnails,
+    };
 }
 
 /// "Folder": where the Drive is mounted and whether it is writable (both need a restart).
-fn folder_group() -> (
-    adw::PreferencesGroup,
-    adw::ActionRow,
-    gtk::Button,
-    adw::SwitchRow,
-) {
-    let (folder, choose, writing) = folder_rows();
+fn folder_group() -> FolderGroup {
+    let rows = folder_rows();
     let group = adw::PreferencesGroup::builder()
         .title(tr("Folder", "Dossier"))
         .description(tr(
@@ -372,9 +411,9 @@ fn folder_group() -> (
             "Un changement ici demande un redémarrage de Lokal Drive : le dossier est monté à nouveau. Rien n'est téléchargé à nouveau.",
         ))
         .build();
-    group.add(&folder);
-    group.add(&writing);
-    return (group, folder, choose, writing);
+    group.add(&rows.folder);
+    group.add(&rows.writing);
+    return FolderGroup { group, rows };
 }
 
 fn from_bytes(bytes: u64, unit: f64) -> f64 {
@@ -425,7 +464,7 @@ fn spin_row(range: RangeInclusive<f64>, subtitle: &str, title: &str) -> adw::Spi
 }
 
 /// "Sync": how often Drive is checked, and the safety limit on deletions.
-fn sync_group() -> (adw::PreferencesGroup, adw::ComboRow, adw::SpinRow) {
+fn sync_group() -> SyncGroup {
     let labels: Vec<String> = INTERVALS
         .iter()
         .map(|secs| return interval_label(*secs))
@@ -454,7 +493,11 @@ fn sync_group() -> (adw::PreferencesGroup, adw::ComboRow, adw::SpinRow) {
         .build();
     group.add(&interval);
     group.add(&max_delete);
-    return (group, interval, max_delete);
+    return SyncGroup {
+        group,
+        interval,
+        max_delete,
+    };
 }
 
 /// The nearest whole number of bytes. Out of range, it stops at 0 or at the largest size.

@@ -177,6 +177,20 @@ mod tests {
 
     use super::*;
 
+    struct Listed {
+        items: Vec<RemoteItem>,
+        max_in_flight: usize,
+        requests: usize,
+    }
+
+    /// The requests that the served Drive counts.
+    #[derive(Default)]
+    struct Stats {
+        in_flight: AtomicUsize,
+        max_in_flight: Mutex<usize>,
+        requests: AtomicUsize,
+    }
+
     fn at(secs: u64) -> SystemTime {
         return UNIX_EPOCH.checked_add(Duration::from_secs(secs)).unwrap();
     }
@@ -195,9 +209,9 @@ mod tests {
 
     #[tokio::test]
     async fn empty_and_tiny_drives() {
-        assert_eq!(list(vec![], 100).await.0.len(), 0);
+        assert_eq!(list(vec![], 100).await.items.len(), 0);
         let one = drive([1_600_000_000]);
-        assert_eq!(ids(&list(one.clone(), 100).await.0), ids(&one));
+        assert_eq!(ids(&list(one.clone(), 100).await.items), ids(&one));
     }
 
     #[tokio::test]
@@ -209,7 +223,11 @@ mod tests {
         timestamps.extend((0..3000).map(|n| return 1_700_000_000 + n * 7));
         timestamps.extend(iter::repeat_n(1_750_000_000, 500));
         let all = drive(timestamps);
-        let (listed, requests, max_in_flight) = list(all.clone(), 100).await;
+        let Listed {
+            items: listed,
+            max_in_flight,
+            requests,
+        } = list(all.clone(), 100).await;
         assert_eq!(listed.len(), all.len(), "no duplicates, nothing missing");
         assert_eq!(ids(&listed), ids(&all));
         assert!(max_in_flight > 1, "requests ran in parallel");
@@ -234,13 +252,13 @@ mod tests {
                 .unwrap();
             all.push(old);
         }
-        assert_eq!(ids(&list(all.clone(), 100).await.0), ids(&all));
-        assert_eq!(ids(&list(all.clone(), 2).await.0), ids(&all));
+        assert_eq!(ids(&list(all.clone(), 100).await.items), ids(&all));
+        assert_eq!(ids(&list(all.clone(), 2).await.items), ids(&all));
     }
 
-    async fn list(items: Vec<RemoteItem>, page_size: usize) -> (Vec<RemoteItem>, usize, usize) {
+    async fn list(items: Vec<RemoteItem>, page_size: usize) -> Listed {
         let items: Arc<[RemoteItem]> = Arc::from(items);
-        let stats = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0), Mutex::new(0)));
+        let stats = Arc::new(Stats::default());
         let now = at(2_000_000_000);
         let listed = list_parallel(
             |w| return serve(Arc::clone(&items), page_size, Arc::clone(&stats), w),
@@ -249,9 +267,12 @@ mod tests {
         )
         .await
         .unwrap();
-        let requests = stats.1.load(Ordering::SeqCst);
-        let max = *stats.2.lock().unwrap();
-        return (listed, requests, max);
+        let max_in_flight = *stats.max_in_flight.lock().unwrap();
+        return Listed {
+            items: listed,
+            max_in_flight,
+            requests: stats.requests.load(Ordering::SeqCst),
+        };
     }
 
     /// A Drive of `items`, served like the API: filtered by window, sorted by modification
@@ -259,15 +280,18 @@ mod tests {
     async fn serve(
         items: Arc<[RemoteItem]>,
         page_size: usize,
-        stats: Arc<(AtomicUsize, AtomicUsize, Mutex<usize>)>,
+        stats: Arc<Stats>,
         window: Window,
     ) -> Result<Page, String> {
-        let current = stats.0.fetch_add(1, Ordering::SeqCst).saturating_add(1);
+        let current = stats
+            .in_flight
+            .fetch_add(1, Ordering::SeqCst)
+            .saturating_add(1);
         {
-            let mut max = stats.2.lock().unwrap();
+            let mut max = stats.max_in_flight.lock().unwrap();
             *max = (*max).max(current);
         }
-        stats.1.fetch_add(1, Ordering::SeqCst);
+        stats.requests.fetch_add(1, Ordering::SeqCst);
         task::yield_now().await;
         let mut matching: Vec<_> = items
             .iter()
@@ -288,7 +312,7 @@ mod tests {
             .as_deref()
             .map_or(0, |token| return token.parse().unwrap());
         let end = start.saturating_add(page_size).min(matching.len());
-        stats.0.fetch_sub(1, Ordering::SeqCst);
+        stats.in_flight.fetch_sub(1, Ordering::SeqCst);
         return Ok(Page {
             items: matching[start..end].to_vec(),
             next_page_token: (end < matching.len()).then(|| return end.to_string()),

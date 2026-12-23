@@ -58,6 +58,7 @@ use crate::files::{
 use crate::{
     DriveError,
     LocalRead,
+    param,
 };
 
 /// Drive keeps a session for one week: a session older than this is not tried again.
@@ -87,14 +88,6 @@ impl Sessions {
     }
 }
 
-/// A session that a failure left open.
-struct OpenSession {
-    opened: Instant,
-    /// The file when the session started. The rest of a changed file does not fit the start.
-    snapshot: Snapshot,
-    url: Url,
-}
-
 /// Where a session stands after a request.
 enum Progress<T> {
     /// Drive has all the bytes and made the file.
@@ -105,6 +98,14 @@ enum Progress<T> {
     Received(u64),
     /// The access token expired or was revoked: a long upload can outlive it.
     Unauthorized,
+}
+
+/// A session that a failure left open.
+struct OpenSession {
+    opened: Instant,
+    /// The file when the session started. The rest of a changed file does not fit the start.
+    snapshot: Snapshot,
+    url: Url,
 }
 
 /// The same request on the same file: the method, the URL, the metadata, the source.
@@ -250,7 +251,7 @@ async fn open_session(
         .send(
             Some(metadata),
             method,
-            &[("uploadType", "resumable"), ("fields", fields)],
+            &[param("uploadType", "resumable"), param("fields", fields)],
             url,
         )
         .await

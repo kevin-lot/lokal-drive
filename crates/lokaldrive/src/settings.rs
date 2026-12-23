@@ -46,6 +46,33 @@ use crate::install::{
     InstallError,
 };
 
+/// Why the preferences cannot be read or saved.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SettingsError {
+    #[error("{0}")]
+    Cache(#[source] ContentError),
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    #[error("the folder cannot be inside the Drive folder itself")]
+    InsideDrive,
+    #[error(transparent)]
+    Install(#[from] InstallError),
+    #[error("invalid max_delete: {0}")]
+    MaxDelete(#[source] TryFromIntError),
+    #[error("invalid configuration: `{0}` must be a table")]
+    NotATable(&'static str),
+    #[error("{} is not an absolute path", .0.display())]
+    NotAbsolute(PathBuf),
+    #[error("{} is not empty", .0.display())]
+    NotEmpty(PathBuf),
+    #[error("cannot read the configuration: {0}")]
+    Read(#[source] io::Error),
+    #[error("invalid configuration: {0}")]
+    Syntax(#[source] toml_edit::TomlError),
+    #[error("{} is not a usable folder: {source}", .path.display())]
+    Unusable { path: PathBuf, source: io::Error },
+}
+
 /// The running daemon's settings that can change without a restart.
 pub(crate) struct Live {
     pub config_path: PathBuf,
@@ -110,33 +137,6 @@ pub(crate) struct Prefs {
     #[serde(default)]
     pub restart_needed: bool,
     pub thumbnail_max_bytes: u64,
-}
-
-/// Why the preferences cannot be read or saved.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum SettingsError {
-    #[error("{0}")]
-    Cache(#[source] ContentError),
-    #[error(transparent)]
-    Config(#[from] ConfigError),
-    #[error("the folder cannot be inside the Drive folder itself")]
-    InsideDrive,
-    #[error(transparent)]
-    Install(#[from] InstallError),
-    #[error("invalid max_delete: {0}")]
-    MaxDelete(#[source] TryFromIntError),
-    #[error("invalid configuration: `{0}` must be a table")]
-    NotATable(&'static str),
-    #[error("{} is not an absolute path", .0.display())]
-    NotAbsolute(PathBuf),
-    #[error("{} is not empty", .0.display())]
-    NotEmpty(PathBuf),
-    #[error("cannot read the configuration: {0}")]
-    Read(#[source] io::Error),
-    #[error("invalid configuration: {0}")]
-    Syntax(#[source] toml_edit::TomlError),
-    #[error("{} is not a usable folder: {source}", .path.display())]
-    Unusable { path: PathBuf, source: io::Error },
 }
 
 /// `lokaldrive setup`: the folder and writing chosen before the first start (the window's

@@ -17,6 +17,12 @@ const COMPOUND_EXTENSIONS: &[&str] = &[
 /// Longest tail treated as an extension; anything longer is part of the stem.
 const MAX_EXTENSION_BYTES: usize = 16;
 
+/// A name in two parts: `archive` and `.tar.gz`.
+struct NameParts<'name> {
+    ext: &'name str,
+    stem: &'name str,
+}
+
 /// The local name of a Drive item when no other item has it.
 /// `extension` is added to the items shown as link files, for example Google Docs.
 #[must_use]
@@ -42,7 +48,7 @@ pub fn derives_from(base: &str, local: &str) -> bool {
     if local == base {
         return true;
     }
-    let (stem, ext) = split_extension(base);
+    let NameParts { ext, stem } = split_extension(base);
     let rest = match local.strip_suffix(ext) {
         None => return false,
         Some(rest) => rest,
@@ -125,14 +131,14 @@ pub fn with_suffix(base: &str, n: u32) -> String {
 /// Builds `stem + suffix + extension`, truncating the stem so the result fits in
 /// [`MAX_NAME_BYTES`].
 fn fit(name: &str, suffix: &str) -> String {
-    let (stem, ext) = split_extension(name);
+    let NameParts { ext, stem } = split_extension(name);
     let budget = MAX_NAME_BYTES.saturating_sub(suffix.len().saturating_add(ext.len()));
     return format!("{}{suffix}{ext}", truncate_utf8(budget, stem));
 }
 
 /// Splits `name` into stem and extension (`archive.tar.gz` → `archive`, `.tar.gz`).
 /// Hidden files without extension (`.bashrc`) have an empty extension.
-fn split_extension(name: &str) -> (&str, &str) {
+fn split_extension(name: &str) -> NameParts<'_> {
     let lower = name.to_ascii_lowercase();
     // The lowercase name has the same length in bytes: only the ASCII letters change.
     let compound = COMPOUND_EXTENSIONS
@@ -151,9 +157,14 @@ fn split_extension(name: &str) -> (&str, &str) {
             if compound.is_some()
                 || (!stem.is_empty() && ext.len() > 1 && ext.len() <= MAX_EXTENSION_BYTES) =>
         {
-            return (stem, ext);
+            return NameParts { ext, stem };
         }
-        _ => return (name, ""),
+        _ => {
+            return NameParts {
+                ext: "",
+                stem: name,
+            };
+        }
     }
 }
 

@@ -22,8 +22,12 @@ use lokaldrive_gdrive::credentials::{
     StoredLogin,
 };
 use lokaldrive_gdrive::files::CredentialSource;
+use serde::Deserialize;
 use tokio::runtime::Handle;
-use zbus::OwnedObjectPath;
+use zbus::{
+    OwnedObjectPath,
+    Type,
+};
 
 /// Shown while the user has not unlocked the keyring.
 const LOCKED: &str = "the keyring is locked: unlock it to use the Google login";
@@ -31,6 +35,14 @@ const LOCKED: &str = "the keyring is locked: unlock it to use the Google login";
 const SECRET_SERVICE: &str = "org.freedesktop.secrets";
 /// Shown by `status` and the window while the session's keyring has not appeared yet.
 const WAITING: &str = "waiting for the session's keyring";
+
+/// The answer of `SearchItems`. The order of the fields is the one of D-Bus.
+#[derive(Deserialize, Type)]
+struct FoundLogins {
+    #[serde(rename = "unlocked")]
+    _unlocked: Vec<OwnedObjectPath>,
+    locked: Vec<OwnedObjectPath>,
+}
 
 /// What the daemon knows of the keyring between two reads.
 #[derive(Default)]
@@ -161,10 +173,8 @@ async fn locked_logins() -> zbus::Result<Vec<OwnedObjectPath>> {
         )
         .await
         .or_error()?;
-    let body = reply.body();
-    let (_, locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) =
-        body.deserialize().or_error()?;
-    return Ok(locked);
+    let found: FoundLogins = reply.body().deserialize().or_error()?;
+    return Ok(found.locked);
 }
 
 #[cfg(test)]
@@ -187,6 +197,17 @@ mod tests {
         let login = keyring.read(|| return false, || return Ok(empty));
         assert_eq!(login.unwrap(), None);
         assert_eq!(keyring.read(|| return false, never).unwrap(), None, "kept");
+    }
+
+    #[test]
+    fn a_search_gives_the_locked_logins() {
+        let path = |name: &str| return OwnedObjectPath::try_from(format!("/{name}")).unwrap();
+        // The two lists of the secret service: unlocked, then locked.
+        let reply = zbus::Message::signal("/a", "a.b", "C")
+            .build(&(vec![path("open")], vec![path("closed")]))
+            .unwrap();
+        let found: FoundLogins = reply.body().deserialize().unwrap();
+        assert_eq!(found.locked, [path("closed")]);
     }
 
     #[test]

@@ -61,7 +61,12 @@ struct CheckFs {
 
 impl CheckFs {
     fn attr(&self, ino: INodeNo) -> FileAttr {
-        let (kind, size, perm, nlink) = self.shape(ino);
+        let Shape {
+            kind,
+            links,
+            permissions,
+            size,
+        } = self.shape(ino);
         return FileAttr {
             atime: self.mounted_at,
             blksize: 4096,
@@ -73,21 +78,30 @@ impl CheckFs {
             ino,
             kind,
             mtime: self.mounted_at,
-            nlink,
-            perm,
+            nlink: links,
+            perm: permissions,
             rdev: 0,
             size,
             uid: self.uid,
         };
     }
 
-    /// The kind, the size, the permissions and the links of `ino`: a read-only root with one
-    /// read-only file.
-    fn shape(&self, ino: INodeNo) -> (FileType, u64, u16, u32) {
+    /// A read-only root with one read-only file.
+    fn shape(&self, ino: INodeNo) -> Shape {
         if ino == INodeNo::ROOT {
-            return (FileType::Directory, 0, 0o500, 2);
+            return Shape {
+                kind: FileType::Directory,
+                links: 2,
+                permissions: 0o500,
+                size: 0,
+            };
         }
-        return (FileType::RegularFile, self.payload_bytes, 0o400, 1);
+        return Shape {
+            kind: FileType::RegularFile,
+            links: 1,
+            permissions: 0o400,
+            size: self.payload_bytes,
+        };
     }
 }
 
@@ -122,6 +136,14 @@ impl Filesystem for CheckFs {
         }
         reply.data(filesystem::window(PAYLOAD, offset, size));
     }
+}
+
+/// What differs between the root and its file.
+struct Shape {
+    kind: FileType,
+    links: u32,
+    permissions: u16,
+    size: u64,
 }
 
 /// Mounts a throwaway filesystem in a temporary directory and reads a file through it.

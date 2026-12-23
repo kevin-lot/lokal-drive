@@ -39,8 +39,6 @@ use crate::toast;
 const ATTRIBUTES: &str = "standard::name,standard::display-name,standard::symbolic-icon,\
                           standard::type,standard::size,standard::is-hidden";
 
-type Rows = Rc<Refresher>;
-
 /// Reads the rows again when the daemon signals a change of their file. The window gives it
 /// the events of its one subscription.
 #[derive(Default)]
@@ -80,6 +78,43 @@ impl Follower {
     }
 }
 
+/// The tree, and what reads its rows again after the events of the daemon.
+pub(crate) struct TreeView {
+    pub follower: Follower,
+    pub widget: gtk::Widget,
+}
+
+/// The rows to read.
+#[derive(Debug, PartialEq, Eq)]
+enum Wanted {
+    /// After a start or a stop of the daemon: each state can be different.
+    All,
+    Paths(HashSet<PathBuf>),
+}
+
+impl Wanted {
+    fn add(&mut self, other: Self) {
+        match (self, other) {
+            (Self::All, _) => {}
+            (wanted, Self::All) => *wanted = Self::All,
+            (Self::Paths(paths), Self::Paths(more)) => paths.extend(more),
+        }
+    }
+
+    fn contains(&self, path: &Path) -> bool {
+        match self {
+            Self::All => return true,
+            Self::Paths(paths) => return paths.contains(path),
+        }
+    }
+}
+
+impl Default for Wanted {
+    fn default() -> Self {
+        return Self::Paths(HashSet::new());
+    }
+}
+
 /// One batch at a time: requests during a batch ask for one more batch, however many came.
 /// So a slow daemon does not get a pile of reads.
 #[derive(Default)]
@@ -109,6 +144,13 @@ impl Batches {
     }
 }
 
+/// An entry of a folder.
+#[derive(Debug, PartialEq, Eq)]
+struct Entry<'name> {
+    is_folder: bool,
+    name: &'name str,
+}
+
 /// Reads the state of the rows on screen in batches, on a worker thread.
 #[derive(Default)]
 struct Refresher {
@@ -128,27 +170,34 @@ impl Refresher {
             .borrow_mut()
             .retain(|row| return row.strong_count() > 0);
         let wanted = self.wanted.take();
-        let (rows, paths): (Vec<Rc<Row>>, Vec<PathBuf>) = self
+        let wanted_rows: Vec<WantedRow> = self
             .rows
             .borrow()
             .iter()
             .filter_map(Weak::upgrade)
             .filter_map(|row| {
                 let path = row.path.borrow().clone().or_none()?;
-                return wanted.contains(&path).then_some((row, path));
+                return wanted.contains(&path).then_some(WantedRow { path, row });
             })
-            .unzip();
+            .collect();
+        let paths: Vec<PathBuf> = wanted_rows
+            .iter()
+            .map(|wanted_row| return wanted_row.path.clone())
+            .collect();
         let read = gio::spawn_blocking(move || {
             return paths
                 .into_iter()
-                .map(|path| return (Availability::read(&path), path))
+                .map(|path| return Availability::read(&path))
                 .collect::<Vec<_>>();
         });
         let states = match read.await {
             Err(_) => return,
             Ok(states) => states,
         };
-        show_states(&rows, states);
+        for (WantedRow { path, row }, state) in wanted_rows.iter().zip(states) {
+            row.show_availability(state, path);
+        }
+        return;
     }
 
     fn request(self: &Rc<Self>, wanted: Wanted) {
@@ -229,7 +278,7 @@ impl Row {
     }
 
     /// The user flipped the box: the daemon applies it.
-    fn flip(&self, daemon: &Daemon, rows: &Rows, toasts: &adw::ToastOverlay) {
+    fn flip(&self, daemon: &Daemon, rows: &Rc<Refresher>, toasts: &adw::ToastOverlay) {
         let path = match self.path.borrow().clone() {
             None => return,
             Some(path) => path,
@@ -287,7 +336,7 @@ impl Row {
     fn new(
         daemon: &Daemon,
         list_item: &gtk::ListItem,
-        rows: &Rows,
+        rows: &Rc<Refresher>,
         toasts: &adw::ToastOverlay,
     ) -> Rc<Self> {
         let icon = gtk::Image::new();
@@ -442,35 +491,10 @@ impl Row {
     }
 }
 
-/// The rows to read.
-#[derive(Debug, PartialEq, Eq)]
-enum Wanted {
-    /// After a start or a stop of the daemon: each state can be different.
-    All,
-    Paths(HashSet<PathBuf>),
-}
-
-impl Wanted {
-    fn add(&mut self, other: Self) {
-        match (self, other) {
-            (Self::All, _) => {}
-            (wanted, Self::All) => *wanted = Self::All,
-            (Self::Paths(paths), Self::Paths(more)) => paths.extend(more),
-        }
-    }
-
-    fn contains(&self, path: &Path) -> bool {
-        match self {
-            Self::All => return true,
-            Self::Paths(paths) => return paths.contains(path),
-        }
-    }
-}
-
-impl Default for Wanted {
-    fn default() -> Self {
-        return Self::Paths(HashSet::new());
-    }
+/// A row to read, and the path of its item.
+struct WantedRow {
+    path: PathBuf,
+    row: Rc<Row>,
 }
 
 /// What a row follows of its folder: being expanded, and its listing still loading.
@@ -480,13 +504,8 @@ struct Watch {
     tree_row: gtk::TreeListRow,
 }
 
-/// The tree of the folder mounted at `mount`, and what reads its rows again after the events
-/// of the daemon.
-pub(crate) fn view(
-    daemon: &Daemon,
-    mount: &Path,
-    toasts: &adw::ToastOverlay,
-) -> (gtk::Widget, Follower) {
+/// The tree of the folder mounted at `mount`.
+pub(crate) fn view(daemon: &Daemon, mount: &Path, toasts: &adw::ToastOverlay) -> TreeView {
     let tree = gtk::TreeListModel::new(
         directory(&gio::File::for_path(mount)),
         false,
@@ -500,7 +519,7 @@ pub(crate) fn view(
         },
     );
 
-    let rows: Rows = Rc::default();
+    let rows: Rc<Refresher> = Rc::default();
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(glib::clone!(
         #[strong]
@@ -524,7 +543,7 @@ pub(crate) fn view(
         .factory(&factory)
         .css_classes(["navigation-sidebar"])
         .build();
-    let view = gtk::ScrolledWindow::builder()
+    let widget = gtk::ScrolledWindow::builder()
         .child(&list)
         .vexpand(true)
         .build()
@@ -533,20 +552,18 @@ pub(crate) fn view(
         restarted: false,
         rows: Rc::downgrade(&rows),
     };
-    return (view, follower);
+    return TreeView { follower, widget };
 }
 
 /// Folders first, then names in a case-insensitive order.
-fn compare(
-    (left_folder, left_name): (bool, &str),
-    (right_folder, right_name): (bool, &str),
-) -> Ordering {
-    return right_folder
-        .cmp(&left_folder)
+fn compare(left: &Entry<'_>, right: &Entry<'_>) -> Ordering {
+    return right
+        .is_folder
+        .cmp(&left.is_folder)
         .then_with(|| {
-            return left_name.to_lowercase().cmp(&right_name.to_lowercase());
+            return left.name.to_lowercase().cmp(&right.name.to_lowercase());
         })
-        .then_with(|| return left_name.cmp(right_name));
+        .then_with(|| return left.name.cmp(right.name));
 }
 
 /// "12 MB · On this device", or only the state for a folder; nothing while unknown.
@@ -574,14 +591,14 @@ fn directory(file: &gio::File) -> gio::ListModel {
             _ => return gtk::Ordering::Equal,
         };
         return compare(
-            (
-                left.file_type() == gio::FileType::Directory,
-                &left.display_name(),
-            ),
-            (
-                right.file_type() == gio::FileType::Directory,
-                &right.display_name(),
-            ),
+            &Entry {
+                is_folder: left.file_type() == gio::FileType::Directory,
+                name: &left.display_name(),
+            },
+            &Entry {
+                is_folder: right.file_type() == gio::FileType::Directory,
+                name: &right.display_name(),
+            },
         )
         .into();
     });
@@ -611,13 +628,6 @@ fn listing(tree_row: &gtk::TreeListRow) -> Option<gtk::DirectoryList> {
         .and_downcast::<gtk::FilterListModel>()
         .and_then(|shown| return shown.model())
         .and_downcast::<gtk::DirectoryList>();
-}
-
-/// Gives each row the state read for its path.
-fn show_states(rows: &[Rc<Row>], states: Vec<(Option<Availability>, PathBuf)>) {
-    for (row, (state, path)) in rows.iter().zip(states) {
-        row.show_availability(state, &path);
-    }
 }
 
 #[cfg(test)]
@@ -679,24 +689,38 @@ mod tests {
         );
     }
 
+    const fn file(name: &str) -> Entry<'_> {
+        return Entry {
+            is_folder: false,
+            name,
+        };
+    }
+
+    const fn folder(name: &str) -> Entry<'_> {
+        return Entry {
+            is_folder: true,
+            name,
+        };
+    }
+
     #[test]
     fn folders_come_first_then_names_ignoring_case() {
         let mut items = vec![
-            (false, "b.txt"),
-            (true, "Photos"),
-            (false, "A.txt"),
-            (true, "archives"),
-            (false, "a.txt"),
+            file("b.txt"),
+            folder("Photos"),
+            file("A.txt"),
+            folder("archives"),
+            file("a.txt"),
         ];
-        items.sort_by(|left, right| return compare(*left, *right));
+        items.sort_by(|left, right| return compare(left, right));
         assert_eq!(
             items,
             [
-                (true, "archives"),
-                (true, "Photos"),
-                (false, "A.txt"),
-                (false, "a.txt"),
-                (false, "b.txt"),
+                folder("archives"),
+                folder("Photos"),
+                file("A.txt"),
+                file("a.txt"),
+                file("b.txt"),
             ]
         );
     }

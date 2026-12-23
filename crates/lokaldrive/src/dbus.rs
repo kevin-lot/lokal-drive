@@ -34,6 +34,7 @@ use lokaldrive_core::api::{
     RemoteCause,
     RemoteDrive as _,
 };
+use lokaldrive_core::connectivity::ItemFailure;
 use lokaldrive_core::pins::PinKeeper;
 use lokaldrive_core::store::{
     Inode,
@@ -73,6 +74,73 @@ pub(crate) const OBJECT_PATH: &str = "/org/lokaldrive/Daemon";
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// The interface of `Api`.
 const INTERFACE: &str = "org.lokaldrive.Daemon1";
+
+/// Why a command cannot use the daemon.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum DaemonError {
+    #[error("{0}")]
+    Call(#[source] zbus::Error),
+    #[error("cannot reach the D-Bus session bus: {0}")]
+    NoSessionBus(#[source] zbus::Error),
+    /// The seconds of the wait.
+    #[error(
+        "Lokal Drive is not responding (no answer within {0} s): it may be busy or stuck; \
+         see `journalctl --user -u lokaldrive`"
+    )]
+    NotResponding(u64),
+    #[error("the Lokal Drive daemon is not running: start it with `lokaldrive mount`")]
+    NotRunning,
+    #[error("{}: not valid UTF-8", .0.display())]
+    NotUtf8(PathBuf),
+    #[error("cannot find the absolute path of {}: {source}", .path.display())]
+    Path { path: PathBuf, source: io::Error },
+    /// The message of the daemon.
+    #[error("{0}")]
+    Refused(String),
+    #[error("unexpected status from the daemon: {0}")]
+    Status(#[source] serde_json::Error),
+}
+
+impl DaemonError {
+    /// The error of a call to the daemon: its message, without the name of the D-Bus error.
+    pub(crate) fn from_call(error: zbus::Error) -> Self {
+        let message = match &error {
+            zbus::Error::FDO(cause)
+                if matches!(**cause, fdo::Error::Failed(_) | fdo::Error::InvalidArgs(_)) =>
+            {
+                cause.description().map(ToOwned::to_owned)
+            }
+            zbus::Error::MethodError(_, detail, _) => detail.clone(),
+            // The other errors of zbus.
+            zbus::Error::FDO(_) | _ => None,
+        };
+        match message {
+            None => return unless_silent(error, Self::Call),
+            Some(message) => return Self::Refused(message),
+        }
+    }
+}
+
+/// The state of the Google login.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Login {
+    /// Google refuses it (7 days in Testing mode, or removed): the user must sign in again.
+    Expired,
+    #[default]
+    Ready,
+    /// It cannot be read yet: the session's keyring is starting.
+    Waiting,
+}
+
+/// Why the daemon cannot give its status.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SnapshotError {
+    #[error("{0}")]
+    Json(#[source] serde_json::Error),
+    #[error(transparent)]
+    Store(#[from] StateError),
+}
 
 pub(crate) struct Api {
     /// Wakes the events task: the preferences change the status.
@@ -235,71 +303,28 @@ impl Daemon {
     }
 }
 
-/// Why a command cannot use the daemon.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum DaemonError {
-    #[error("{0}")]
-    Call(#[source] zbus::Error),
-    #[error("cannot reach the D-Bus session bus: {0}")]
-    NoSessionBus(#[source] zbus::Error),
-    /// The seconds of the wait.
-    #[error(
-        "Lokal Drive is not responding (no answer within {0} s): it may be busy or stuck; \
-         see `journalctl --user -u lokaldrive`"
-    )]
-    NotResponding(u64),
-    #[error("the Lokal Drive daemon is not running: start it with `lokaldrive mount`")]
-    NotRunning,
-    #[error("{}: not valid UTF-8", .0.display())]
-    NotUtf8(PathBuf),
-    #[error("cannot find the absolute path of {}: {source}", .path.display())]
-    Path { path: PathBuf, source: io::Error },
-    /// The message of the daemon.
-    #[error("{0}")]
-    Refused(String),
-    #[error("unexpected status from the daemon: {0}")]
-    Status(#[source] serde_json::Error),
+/// An item that could not be sent or downloaded. In JSON it is `[name, message]`: after an
+/// upgrade, a window and a daemon of two versions can talk to each other.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(from = "[String; 2]", into = "[String; 2]")]
+pub(crate) struct FailedItem {
+    pub message: String,
+    pub name: String,
 }
 
-impl DaemonError {
-    /// The error of a call to the daemon: its message, without the name of the D-Bus error.
-    pub(crate) fn from_call(error: zbus::Error) -> Self {
-        let message = match &error {
-            zbus::Error::FDO(cause)
-                if matches!(**cause, fdo::Error::Failed(_) | fdo::Error::InvalidArgs(_)) =>
-            {
-                cause.description().map(ToOwned::to_owned)
-            }
-            zbus::Error::MethodError(_, detail, _) => detail.clone(),
-            // The other errors of zbus.
-            zbus::Error::FDO(_) | _ => None,
+impl From<ItemFailure> for FailedItem {
+    fn from(failure: ItemFailure) -> Self {
+        return Self {
+            message: failure.message,
+            name: failure.name,
         };
-        match message {
-            None => return unless_silent(error, Self::Call),
-            Some(message) => return Self::Refused(message),
-        }
     }
 }
 
-/// The state of the Google login.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Login {
-    /// Google refuses it (7 days in Testing mode, or removed): the user must sign in again.
-    Expired,
-    #[default]
-    Ready,
-    /// It cannot be read yet: the session's keyring is starting.
-    Waiting,
-}
-
-/// Why the daemon cannot give its status.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum SnapshotError {
-    #[error("{0}")]
-    Json(#[source] serde_json::Error),
-    #[error(transparent)]
-    Store(#[from] StateError),
+impl From<[String; 2]> for FailedItem {
+    fn from([name, message]: [String; 2]) -> Self {
+        return Self { message, name };
+    }
 }
 
 /// Snapshot returned by `Status`, serialised as JSON so the interface can evolve freely.
@@ -326,8 +351,8 @@ pub(crate) struct Status {
     pub pending_renames: u64,
     pub pending_upload_bytes: u64,
     pub pending_uploads: u64,
-    /// `(name, error)` of pinned files that could not be downloaded.
-    pub pin_failures: Vec<(String, String)>,
+    /// The pinned files that could not be downloaded.
+    pub pin_failures: Vec<FailedItem>,
     pub pinned_bytes: u64,
     pub pinned_files: u64,
     pub pinned_missing_bytes: u64,
@@ -335,8 +360,8 @@ pub(crate) struct Status {
     pub quota_limit: Option<u64>,
     pub quota_used: Option<u64>,
     pub read_only: bool,
-    /// `(name, error)` of local changes that could not be sent.
-    pub upload_failures: Vec<(String, String)>,
+    /// The local changes that could not be sent.
+    pub upload_failures: Vec<FailedItem>,
 }
 
 /// The failure of a poll.
@@ -364,6 +389,12 @@ impl SyncState {
             Some(RemoteCause::LoginNotReady) => return Login::Waiting,
             Some(RemoteCause::LoginRefused) => return Login::Expired,
         }
+    }
+}
+
+impl From<FailedItem> for [String; 2] {
+    fn from(item: FailedItem) -> Self {
+        return [item.name, item.message];
     }
 }
 
@@ -568,7 +599,7 @@ fn status_snapshot(api: &Api) -> Result<Status, StateError> {
         pending_renames: pending.renames,
         pending_upload_bytes: pending.upload_bytes,
         pending_uploads: pending.uploads,
-        pin_failures: report.failures,
+        pin_failures: report.failures.into_iter().map(Into::into).collect(),
         pinned_bytes: pins.bytes,
         pinned_files: pins.files,
         pinned_missing_bytes: pins.missing_bytes,
@@ -576,7 +607,7 @@ fn status_snapshot(api: &Api) -> Result<Status, StateError> {
         quota_limit: quota.and_then(|quota| return quota.limit),
         quota_used: quota.map(|quota| return quota.used),
         read_only: api.uploader.is_none(),
-        upload_failures: uploads.failures,
+        upload_failures: uploads.failures.into_iter().map(Into::into).collect(),
     });
 }
 
@@ -612,6 +643,15 @@ mod tests {
         let closed = zbus::Error::InputOutput(Arc::new(io::Error::from(ErrorKind::BrokenPipe)));
         let other = DaemonError::from_call(closed);
         assert!(matches!(other, DaemonError::Call(_)), "{other}");
+    }
+
+    #[test]
+    fn a_failed_item_is_a_name_and_a_message_in_json() {
+        let json = r#"["a.txt","quota exceeded"]"#;
+        let item: FailedItem = serde_json::from_str(json).unwrap();
+        assert_eq!(item.name, "a.txt");
+        assert_eq!(item.message, "quota exceeded");
+        assert_eq!(serde_json::to_string(&item).unwrap(), json);
     }
 
     #[test]

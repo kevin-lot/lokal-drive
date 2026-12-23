@@ -222,10 +222,7 @@ impl Mounted {
     fn push(&self) {
         let outcome = self.runtime.block_on(self.uploader.pass());
         self.invalidator.apply(&self.notifier, &outcome);
-        assert_eq!(
-            self.uploader.report().failures,
-            Vec::<(String, String)>::new()
-        );
+        assert_eq!(self.uploader.report().failures, []);
         self.sync();
     }
 
@@ -264,6 +261,13 @@ impl Drop for Mounted {
             }
         }
     }
+}
+
+/// What a folder watcher sees: the kind of the event, and the name of the item.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct NameEvent {
+    kind: &'static str,
+    name: String,
 }
 
 /// Records local changes; pins go straight to the store.
@@ -418,9 +422,9 @@ fn a_new_item_in_a_renamed_folder_wakes_the_folder_watchers() {
     assert_eq!(
         name_events(3, &inotify),
         [
-            ("create", "new.txt".to_owned()),
-            ("moved_from", "Projets".to_owned()),
-            ("moved_to", "Projects".to_owned()),
+            name_event("create", "new.txt"),
+            name_event("moved_from", "Projets"),
+            name_event("moved_to", "Projects"),
         ]
     );
 }
@@ -449,9 +453,9 @@ fn a_new_remote_folder_wakes_the_folder_watchers() {
     assert_eq!(
         name_events(3, &inotify),
         [
-            ("create", "famille".to_owned()),
-            ("create", "notes.txt".to_owned()),
-            ("create", "raccourci".to_owned()),
+            name_event("create", "famille"),
+            name_event("create", "notes.txt"),
+            name_event("create", "raccourci"),
         ]
     );
     // The reveal changes nothing on Drive.
@@ -521,9 +525,9 @@ fn a_remote_atomic_save_keeps_the_new_file_in_the_folder() {
     assert_eq!(
         name_events(3, &inotify),
         [
-            ("create", "a.txt".to_owned()),
-            ("moved_from", "a.txt".to_owned()),
-            ("moved_to", "a.txt~".to_owned()),
+            name_event("create", "a.txt"),
+            name_event("moved_from", "a.txt"),
+            name_event("moved_to", "a.txt~"),
         ]
     );
     assert_eq!(read(&mounted.path("Documents/a.txt")), b"new");
@@ -551,8 +555,8 @@ fn a_remote_move_into_a_new_folder_wakes_the_folder_watchers() {
     assert_eq!(
         name_events(2, &inotify),
         [
-            ("create", "Photos".to_owned()),
-            ("moved_from", "a.jpg".to_owned()),
+            name_event("create", "Photos"),
+            name_event("moved_from", "a.jpg"),
         ]
     );
 }
@@ -578,7 +582,7 @@ fn a_remote_removal_wakes_the_folder_watchers() {
     assert_eq!(mounted.ls("Documents"), Vec::<String>::new());
     assert_eq!(
         name_events(2, &inotify),
-        [("delete", "Old".to_owned()), ("delete", "a.txt".to_owned())]
+        [name_event("delete", "Old"), name_event("delete", "a.txt")]
     );
     assert_eq!(mounted.hooks.changes.load(Ordering::SeqCst), 0);
 }
@@ -609,10 +613,10 @@ fn a_remote_rename_wakes_the_folder_watchers() {
     assert_eq!(
         name_events(4, &inotify),
         [
-            ("moved_from", "a.txt".to_owned()),
-            ("moved_from", "c.txt".to_owned()),
-            ("moved_to", "b.txt".to_owned()),
-            ("moved_to", "c.txt".to_owned()),
+            name_event("moved_from", "a.txt"),
+            name_event("moved_from", "c.txt"),
+            name_event("moved_to", "b.txt"),
+            name_event("moved_to", "c.txt"),
         ]
     );
     assert_eq!(read(&mounted.path("Documents/b.txt")), b"a");
@@ -640,10 +644,7 @@ fn a_remote_replacement_by_the_same_name_wakes_the_folder_watchers() {
     // The removal comes first: the folder keeps the new a.txt.
     assert_eq!(
         name_events(2, &inotify),
-        [
-            ("create", "a.txt".to_owned()),
-            ("delete", "a.txt".to_owned())
-        ]
+        [name_event("create", "a.txt"), name_event("delete", "a.txt")]
     );
     assert_eq!(read(&mounted.path("Documents/a.txt")), b"new");
     assert_eq!(mounted.hooks.changes.load(Ordering::SeqCst), 0);
@@ -854,10 +855,10 @@ fn an_item_that_leaves_a_renamed_folder_wakes_the_folder_watchers() {
     assert_eq!(
         name_events(4, &inotify),
         [
-            ("moved_from", "sub".to_owned()),
-            ("moved_from", "x.txt".to_owned()),
-            ("moved_to", "sub2".to_owned()),
-            ("moved_to", "x.txt".to_owned()),
+            name_event("moved_from", "sub"),
+            name_event("moved_from", "x.txt"),
+            name_event("moved_to", "sub2"),
+            name_event("moved_to", "x.txt"),
         ]
     );
 }
@@ -1085,8 +1086,15 @@ fn mounted_at(path: &Path) -> bool {
         .any(|line| return line.split(' ').nth(4) == Some(path.to_str().unwrap()));
 }
 
+fn name_event(kind: &'static str, name: &str) -> NameEvent {
+    return NameEvent {
+        kind,
+        name: name.to_owned(),
+    };
+}
+
 /// The first `count` name events of `inotify`, sorted: what a folder watcher sees.
-fn name_events(count: usize, inotify: &Inotify) -> Vec<(&'static str, String)> {
+fn name_events(count: usize, inotify: &Inotify) -> Vec<NameEvent> {
     let mut seen = Vec::new();
     for _ in 0_u32..100 {
         for event in inotify.read_events().unwrap_or_default() {
@@ -1101,7 +1109,7 @@ fn name_events(count: usize, inotify: &Inotify) -> Vec<(&'static str, String)> {
             match (kind, event.name) {
                 (None, _) | (_, None) => {}
                 (Some((_, kind)), Some(name)) => {
-                    seen.push((kind, name.to_string_lossy().into_owned()));
+                    seen.push(name_event(kind, &name.to_string_lossy()));
                 }
             }
         }
