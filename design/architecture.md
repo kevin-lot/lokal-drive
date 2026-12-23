@@ -125,6 +125,8 @@ of each item, not a list of operations: ten saves of a file are one upload. A fi
 nothing wrote to it for 2 seconds. A pass sends the folders, the contents, the renames, then the
 deletions.
 
+- A file that is deleted or replaced while a program has it open stays writable for this program,
+  as on a local disk. Its writes go nowhere: the last close frees the content.
 - A deletion goes to the Drive trash. Above the limit of the preferences, the deletions wait for
   the user.
 - When the two sides changed, the local version becomes a conflict copy.
