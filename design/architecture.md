@@ -29,7 +29,8 @@ The daemon starts in this order (`mount.rs`):
    poll.
 
 When the user ejects the folder, the daemon stops with success. Thus systemd does not start it
-again. The watchdog of systemd restarts a frozen daemon.
+again. The watchdog of systemd restarts a frozen daemon. The decision
+[0009](decision/0009-restarts-after-a-failure.md) gives the restarts after a failure.
 
 When a package replaces the program, the daemon (`upgrade.rs`) waits until nothing uses the folder,
 unmounts it and asks systemd for a restart. A listing of a folder is a use too. The decision

@@ -310,6 +310,14 @@ async fn doctor() -> Result<(), CommandError> {
     return Ok(());
 }
 
+/// Tells systemd not to start the daemon again when only the user can correct the failure.
+fn exit_code(error: &CommandError) -> ExitCode {
+    if matches!(error, CommandError::Mount(cause) if cause.is_permanent()) {
+        return ExitCode::from(install::PERMANENT_FAILURE);
+    }
+    return ExitCode::FAILURE;
+}
+
 /// A fake Google for the tests of the daemon (`tests/daemon.rs`), at `LOKALDRIVE_TEST_GOOGLE`.
 /// Debug builds only: in a release, it would send the login to another server.
 #[cfg(debug_assertions)]
@@ -540,7 +548,7 @@ fn main() -> ExitCode {
     match runtime.block_on(run(command)) {
         Err(error) => {
             console::error(&format!("error: {error}"));
-            return ExitCode::FAILURE;
+            return exit_code(&error);
         }
         Ok(()) => return ExitCode::SUCCESS,
     }

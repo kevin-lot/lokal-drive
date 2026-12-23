@@ -102,6 +102,31 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "mounts a FUSE filesystem"]
+    async fn a_folder_with_files_stops_the_daemon_for_good() {
+        let google = fake_google().await;
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let mount_point = dir.path().join("Drive");
+        sign_in(&home);
+        fs::create_dir_all(&mount_point).unwrap();
+        fs::write(mount_point.join("mine.txt"), "mine").unwrap();
+        let (_bus, address) = session_bus(dir.path());
+
+        let refused = task::block_in_place(|| {
+            return run(
+                lokaldrive(&address, &google.uri(), &home)
+                    .arg("mount")
+                    .arg(&mount_point),
+                Duration::from_secs(20),
+            );
+        });
+        // `RestartPreventExitStatus` of the service.
+        assert_eq!(refused.status.code(), Some(78_i32), "{}", text(&refused));
+        assert!(text(&refused).contains("not empty"), "{}", text(&refused));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "mounts a FUSE filesystem"]
     async fn an_upgrade_restarts_the_daemon_when_nothing_uses_the_folder() {
         let google = fake_google().await;
         let dir = tempfile::tempdir().unwrap();
