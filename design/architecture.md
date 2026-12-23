@@ -51,6 +51,10 @@ as the error of a `Result`. The rules of the programs (`crates/lokaldrive` and
 - `#[from]` is only for an error type of this project. For the others, as `io::Error`, write
   `.map_err(…)`: the line tells what failed.
 
+The text of an error is only for the user: no code compares it. `RemoteCause` tells the failures of
+Drive that a caller handles apart, and the `login` field of `Status` gives the state of the login to
+the window.
+
 The other crates have one general variant for an error of a library (`DriveError::Io`,
 `StateError::Sqlite`), with `#[from]`. The program adds what it did.
 

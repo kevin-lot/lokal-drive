@@ -345,6 +345,18 @@ impl Events {
     }
 }
 
+/// The state of the Google login, as the daemon's `Status` gives it.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Login {
+    /// Google refuses it (7 days in Testing mode, or removed): the user must sign in again.
+    Expired,
+    #[default]
+    Ready,
+    /// The daemon waits for the session's keyring to read it.
+    Waiting,
+}
+
 /// The preferences, as the daemon's `Settings` gives them. Sizes in bytes (decimal units in
 /// `config.toml`), the interval in seconds.
 #[derive(Debug, Default, Clone, Deserialize, PartialEq, Eq, Serialize)]
@@ -374,6 +386,7 @@ pub(crate) struct Status {
     pub last_error: Option<String>,
     /// Seconds since the Unix epoch.
     pub last_sync: Option<u64>,
+    pub login: Login,
     pub mount_point: String,
     pub online: bool,
     pub pending_deletions: u64,
@@ -405,15 +418,6 @@ impl Status {
         };
     }
 
-    /// Google revoked the login (7 days in Testing mode).
-    #[must_use]
-    pub(crate) fn login_expired(&self) -> bool {
-        return self
-            .last_error
-            .as_deref()
-            .is_some_and(|error| return error.contains("invalid_grant"));
-    }
-
     #[must_use]
     pub(crate) const fn pending(&self) -> u64 {
         return self
@@ -421,15 +425,6 @@ impl Status {
             .saturating_add(self.pending_renames)
             .saturating_add(self.pending_deletions)
             .saturating_add(self.pending_folders);
-    }
-
-    /// The daemon is mounted but waits for the session's keyring to read the login.
-    #[must_use]
-    pub(crate) fn waiting_for_keyring(&self) -> bool {
-        return self
-            .last_error
-            .as_deref()
-            .is_some_and(|error| return error.contains("waiting for the session's keyring"));
     }
 }
 
@@ -584,16 +579,6 @@ mod tests {
     }
 
     #[test]
-    fn an_invalid_grant_means_the_login_expired() {
-        let status = Status {
-            last_error: Some("OAuth error: invalid_grant: Token has been expired".into()),
-            ..Status::default()
-        };
-        assert!(status.login_expired());
-        assert!(!status.waiting_for_keyring());
-    }
-
-    #[test]
     fn json_replies_are_read_or_refused() {
         let prefs: Prefs = from_json(
             &(r#"{"cache_max_bytes": 5, "max_delete": 1,
@@ -642,21 +627,12 @@ mod tests {
     fn status_reads_the_daemon_json_and_ignores_new_fields() {
         let status: Status = serde_json::from_str(
             r#"{"mount_point": "/home/u/GoogleDrive", "online": true, "pinned_bytes": 5,
-                "pending_uploads": 2, "pending_deletions": 1, "future_field": [1, 2]}"#,
+                "pending_uploads": 2, "pending_deletions": 1, "login": "waiting",
+                "future_field": [1, 2]}"#,
         )
         .unwrap();
         assert_eq!(status.mount_point, "/home/u/GoogleDrive");
         assert_eq!(status.pending(), 3);
-        assert!(!status.login_expired());
-    }
-
-    #[test]
-    fn the_daemon_says_when_it_waits_for_the_keyring() {
-        // The daemon's message (`lokaldrive_gdrive::DriveError::NotYetAvailable`).
-        let status = Status {
-            last_error: Some("waiting for the session's keyring".into()),
-            ..Status::default()
-        };
-        assert!(status.waiting_for_keyring() && !status.login_expired());
+        assert_eq!(status.login, Login::Waiting);
     }
 }

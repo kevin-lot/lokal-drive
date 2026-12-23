@@ -35,6 +35,7 @@ use crate::daemon::{
     Daemon,
     Event,
     Events,
+    Login,
     Status,
     StatusError,
 };
@@ -56,7 +57,7 @@ struct Ui {
     /// The pages on the left, shown once the daemon answers.
     sidebar: Rc<sidebar::Sidebar>,
     split: adw::OverlaySplitView,
-    /// Drive, Status, Trash and Preferences, filled once the daemon answers.
+    /// Drive, Preferences, Status and Trash, filled once the daemon answers.
     stack: adw::ViewStack,
     toasts: adw::ToastOverlay,
     toolbar: adw::ToolbarView,
@@ -101,7 +102,7 @@ fn add_page(icon: &str, name: &str, title: &str, ui: &Ui, widget: &impl IsA<gtk:
 
 /// The banner's text and button, when the link to Google needs saying.
 fn banner(status: &Status) -> Option<(&'static str, Option<&'static str>)> {
-    if status.login_expired() {
+    if status.login == Login::Expired {
         return Some((
             tr(
                 "Google login expired: changes wait until you sign in again",
@@ -110,7 +111,7 @@ fn banner(status: &Status) -> Option<(&'static str, Option<&'static str>)> {
             Some(tr("Sign in again", "Se reconnecter")),
         ));
     }
-    if status.waiting_for_keyring() {
+    if status.login == Login::Waiting {
         return Some((
             tr(
                 "Waiting for your session's keyring to connect to Google; files on this device are available",
@@ -474,8 +475,11 @@ mod tests {
 
     #[test]
     fn an_expired_login_comes_first_with_its_button() {
-        let expired = Some("OAuth error: invalid_grant: Token has been expired or revoked");
-        let (_, button) = banner(&status(expired, false)).unwrap();
+        let expired = Status {
+            login: Login::Expired,
+            ..status(None, false)
+        };
+        let (_, button) = banner(&expired).unwrap();
         assert!(button.is_some(), "sign in again");
     }
 
@@ -496,7 +500,11 @@ mod tests {
     #[test]
     fn waiting_for_the_keyring_is_not_called_offline() {
         let offline = banner(&status(None, false)).unwrap();
-        let waiting = banner(&status(Some("waiting for the session's keyring"), false)).unwrap();
+        let keyring = Status {
+            login: Login::Waiting,
+            ..status(None, false)
+        };
+        let waiting = banner(&keyring).unwrap();
         assert_ne!(waiting.0, offline.0);
         assert_eq!((waiting.1, offline.1), (None, None));
     }

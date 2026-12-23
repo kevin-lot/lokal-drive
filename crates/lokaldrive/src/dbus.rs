@@ -31,6 +31,7 @@ use std::time::{
 
 use lokaldrive_core::api::{
     Quota,
+    RemoteCause,
     RemoteDrive as _,
 };
 use lokaldrive_core::pins::PinKeeper;
@@ -280,6 +281,18 @@ impl DaemonError {
     }
 }
 
+/// The state of the Google login.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Login {
+    /// Google refuses it (7 days in Testing mode, or removed): the user must sign in again.
+    Expired,
+    #[default]
+    Ready,
+    /// It cannot be read yet: the session's keyring is starting.
+    Waiting,
+}
+
 /// Why the daemon cannot give its status.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum SnapshotError {
@@ -303,6 +316,9 @@ pub(crate) struct Status {
     pub last_error: Option<String>,
     pub last_full_sync: Option<u64>,
     pub last_sync: Option<u64>,
+    /// Absent from an older daemon, which runs until its restart.
+    #[serde(default)]
+    pub login: Login,
     pub mount_point: String,
     pub online: bool,
     pub pending_deletions: u64,
@@ -323,11 +339,29 @@ pub(crate) struct Status {
     pub upload_failures: Vec<(String, String)>,
 }
 
+/// The failure of a poll.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct SyncFailure {
+    pub cause: RemoteCause,
+    pub message: String,
+}
+
 /// The result of the last poll. `Connectivity` holds the state of the network.
 #[derive(Debug, Default)]
 pub(crate) struct SyncState {
-    pub last_error: Option<String>,
+    pub last_error: Option<SyncFailure>,
     pub last_sync: Option<SystemTime>,
+}
+
+impl SyncState {
+    /// What the last poll says about the login.
+    pub(crate) fn login(&self) -> Login {
+        match self.last_error.as_ref().map(|failure| return failure.cause) {
+            None | Some(RemoteCause::Cancelled | RemoteCause::Other) => return Login::Ready,
+            Some(RemoteCause::LoginNotReady) => return Login::Waiting,
+            Some(RemoteCause::LoginRefused) => return Login::Expired,
+        }
+    }
 }
 
 /// Connects to the running daemon, with a clear error when there is none.
@@ -358,11 +392,6 @@ pub(crate) async fn connect() -> Result<Daemon, DaemonError> {
         .map_err(|error| return unless_silent(error, DaemonError::Call))
         .or_error()?;
     return Ok(Daemon { proxy });
-}
-
-/// Whether a sync error means Google revoked the login (expired in Testing mode, or removed).
-pub(crate) fn login_expired(error: &str) -> bool {
-    return error.contains("invalid_grant");
 }
 
 /// Makes a path absolute and removes `.`/`..` without following symlinks (inside the mount,
@@ -522,9 +551,13 @@ fn status_snapshot(api: &Api) -> Result<Status, StateError> {
         deletions_paused: uploads.deletions_paused,
         evictable_bytes,
         items,
-        last_error: sync.last_error.clone(),
+        last_error: sync
+            .last_error
+            .as_ref()
+            .map(|failure| return failure.message.clone()),
         last_full_sync: last_full_sync.map(unix_secs),
         last_sync: sync.last_sync.map(unix_secs),
+        login: sync.login(),
         mount_point: api.mount_point.display().to_string(),
         online: api.remote.connectivity().is_online(),
         pending_deletions: pending.deletions,
@@ -579,6 +612,24 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_poll_tells_the_state_of_the_login() {
+        let login = |cause: RemoteCause| {
+            let failed = SyncState {
+                last_error: Some(SyncFailure {
+                    cause,
+                    message: "invalid_grant".to_owned(),
+                }),
+                last_sync: None,
+            };
+            return failed.login();
+        };
+        assert_eq!(login(RemoteCause::LoginRefused), Login::Expired);
+        assert_eq!(login(RemoteCause::LoginNotReady), Login::Waiting);
+        assert_eq!(login(RemoteCause::Other), Login::Ready, "not the text");
+        assert_eq!(SyncState::default().login(), Login::Ready);
+    }
+
+    #[test]
     fn a_path_through_the_typed_mount_point_is_inside_the_mount() {
         let (real, typed) = (Path::new("/var/home/u/Drive"), Path::new("/home/u/Drive"));
         let inside = |path: &'static str| return inside_mount(Path::new(path), real, typed);
@@ -594,14 +645,6 @@ mod tests {
             DaemonError::from_call(refused).to_string(),
             "mounted read-only"
         );
-    }
-
-    #[test]
-    fn an_invalid_grant_means_the_login_expired() {
-        assert!(login_expired(
-            "OAuth error: invalid_grant: Token has been expired"
-        ));
-        assert!(!login_expired("network unreachable"));
     }
 
     #[test]

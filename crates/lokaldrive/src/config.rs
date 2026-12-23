@@ -50,7 +50,7 @@ pub(crate) struct Config {
     pub mount_point: String,
     /// How often the change log is polled (e.g. `15s`).
     pub poll_interval: String,
-    /// No local change is accepted nor sent to Drive (the default while rclone runs alongside).
+    /// No local change is accepted nor sent to Drive.
     pub read_only: bool,
     pub safety: SafetyConfig,
 }

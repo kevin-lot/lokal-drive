@@ -50,6 +50,7 @@ use tokio::sync::{
 use tokio::time;
 
 use crate::api::{
+    RemoteCause,
     RemoteDrive,
     RemoteError,
 };
@@ -69,7 +70,6 @@ use crate::store::{
 pub const DEFAULT_CANCEL_GRACE: Duration = Duration::from_secs(10);
 
 const ABANDONED: &str = "download abandoned";
-const CANCELLED: &str = "download cancelled: no more readers";
 /// A read waits this long for the network before it fails: the application does not see a
 /// short loss of the network.
 const OFFLINE_WAIT: Duration = Duration::from_secs(15);
@@ -539,7 +539,7 @@ impl<R: RemoteDrive> Downloads<R> {
     ) {
         let result = tokio::select! {
             result = self.fetch(&node, &transfer, &tx, writer) => result,
-            () = transfer.cancel.notified() => Err(RemoteError::transient(CANCELLED)),
+            () = transfer.cancel.notified() => Err(cancelled()),
         };
         let mut inflight = self.inflight();
         // Forgotten (`discard`) or replaced by a newer version: the open files keep its bytes,
@@ -573,10 +573,7 @@ impl<R: RemoteDrive> Downloads<R> {
         drop(inflight);
         match outcome {
             Err(error) => {
-                log_failure(
-                    &error.message,
-                    node.local_name.as_deref().unwrap_or(&node.name),
-                );
+                log_failure(&error, node.local_name.as_deref().unwrap_or(&node.name));
                 remove_part(&transfer.part_path);
                 tx.send_replace(Progress::Failed(error));
                 return;
@@ -596,9 +593,8 @@ impl<R: RemoteDrive> Downloads<R> {
         return lock(&self.store);
     }
 
-    /// The running transfer for this content, or a new one.
-    /// The caller joins it as `join` says, before a new download starts: the download sees
-    /// its readers from its first request.
+    /// The running transfer for this content, or a new one. The caller joins it before a new
+    /// download starts: the download sees its readers from its first request.
     fn transfer(
         self: &Arc<Self>,
         inflight: &mut HashMap<Inode, Arc<Transfer>>,
@@ -806,6 +802,14 @@ enum Join {
     Read,
 }
 
+/// The end of a download without readers: a new reader starts it again.
+fn cancelled() -> RemoteError {
+    return RemoteError {
+        cause: RemoteCause::Cancelled,
+        ..RemoteError::transient("download cancelled: no more readers")
+    };
+}
+
 /// Forgets the transfer of `inode`, so that it never lands in place.
 /// Without readers, it stops at once. Else, the last reader that leaves stops it.
 fn forget(inflight: &mut HashMap<Inode, Arc<Transfer>>, inode: Inode) {
@@ -832,8 +836,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// A cancelled download is expected (nobody reads it any more): only failures are warnings.
-fn log_failure(error: &str, name: &str) {
-    if error == CANCELLED {
+fn log_failure(error: &RemoteError, name: &str) {
+    if error.cause == RemoteCause::Cancelled {
         tracing::debug!(file = %name, "{error}");
         return;
     }
@@ -1170,7 +1174,10 @@ mod tests {
         thread::sleep(Duration::from_millis(200));
         gate.add_permits(10);
         fixture.runtime.block_on(async {
-            assert_eq!(observer.finished().await.unwrap_err().message, CANCELLED);
+            assert_eq!(
+                observer.finished().await.unwrap_err().cause,
+                RemoteCause::Cancelled
+            );
         });
         assert!(
             !fixture

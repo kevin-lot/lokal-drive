@@ -26,9 +26,9 @@ use tokio::sync::watch;
 
 use crate::dbus::{
     self,
+    Login,
     SyncState,
 };
-use crate::keyring;
 use crate::notify::{
     french,
     pick,
@@ -249,25 +249,23 @@ fn read(sources: &Sources) -> State {
         }
         Ok(stats) => dbus::pending_count(&stats),
     };
-    let error = sources
-        .sync
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .last_error
-        .clone()
-        .unwrap_or_default();
     let attention = [
         uploads.conflicts.len(),
         uploads.failures.len(),
         usize::from(uploads.deletions_paused.is_some()),
         sources.keeper.report().failures.len(),
     ];
+    let login = sources
+        .sync
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .login();
     return State {
         attention: attention.into_iter().sum(),
-        login_expired: dbus::login_expired(&error),
+        login_expired: login == Login::Expired,
         online: sources.remote.connectivity().is_online(),
         pending,
-        waiting_for_keyring: error.contains(keyring::WAITING),
+        waiting_for_keyring: login == Login::Waiting,
     };
 }
 

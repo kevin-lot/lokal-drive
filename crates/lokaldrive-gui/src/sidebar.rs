@@ -1,4 +1,4 @@
-//! The window's pages, listed on the left: Drive, Status, Trash, Preferences.
+//! The window's pages, listed on the left: Drive, Preferences, Status, Trash.
 
 use std::cell::RefCell;
 use std::rc::Rc;
