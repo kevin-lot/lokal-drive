@@ -140,7 +140,15 @@ mod tests {
         let bin = real_dir.join("bin");
         fs::create_dir_all(&bin).unwrap();
         let program = bin.join("lokaldrive");
-        fs::copy(env!("CARGO_BIN_EXE_lokaldrive"), &program).unwrap();
+        // Not `fs::copy`: a process that another test starts at this moment inherits the open
+        // file, and the program cannot start ("Text file busy").
+        let copied = run(
+            Command::new("cp")
+                .arg(env!("CARGO_BIN_EXE_lokaldrive"))
+                .arg(&program),
+            Duration::from_secs(20),
+        );
+        assert!(copied.status.success(), "{}", text(&copied));
         let calls = real_dir.join("calls");
         let systemctl = bin.join("systemctl");
         fs::write(
