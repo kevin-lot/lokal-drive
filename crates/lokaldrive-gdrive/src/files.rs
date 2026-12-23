@@ -7,6 +7,10 @@ use std::time::{
 };
 
 use lokaldrive_core::connectivity::Connectivity;
+use lokaldrive_core::values::{
+    FileId,
+    InvalidValue,
+};
 use lokaldrive_exit::{
     OrError as _,
     OrNone as _,
@@ -37,6 +41,7 @@ use crate::{
     Duplicates,
     Param,
     Reach,
+    or_left_out,
     param,
 };
 
@@ -68,7 +73,7 @@ pub struct DriveClient {
     http: reqwest::Client,
     initial_backoff: Duration,
     /// Drive IDs asked in advance, for the items to create.
-    new_ids: Mutex<Vec<String>>,
+    new_ids: Mutex<Vec<FileId>>,
     reload: Option<CredentialSource>,
     token: Mutex<Option<AccessToken>>,
     /// The resumable uploads that a failure left open, for the next try.
@@ -164,10 +169,14 @@ impl DriveClient {
     ///
     /// # Errors
     /// Fails when a request fails.
-    pub async fn list_children(&self, folder_id: &str) -> Result<Vec<DriveFile>, DriveError> {
+    pub async fn list_children(
+        &self,
+        folder_id: Option<&FileId>,
+    ) -> Result<Vec<DriveFile>, DriveError> {
         let filter = format!(
             "'{}' in parents and trashed = false",
-            escape_query(folder_id)
+            // The name that Drive gives to the root of My Drive.
+            folder_id.map_or("root", FileId::as_str)
         );
         let fields = format!("nextPageToken,files({FILE_FIELDS})");
         let mut files = Vec::new();
@@ -187,7 +196,11 @@ impl DriveClient {
                 }
             }
             let page: FileList = self.get_json("files", &query).await.or_error()?;
-            files.extend(page.files);
+            files.extend(
+                page.files
+                    .into_iter()
+                    .filter_map(|file| return or_left_out(file.try_into())),
+            );
             page_token = page.next_page_token;
             if page_token.is_none() {
                 return Ok(files);
@@ -211,7 +224,7 @@ impl DriveClient {
     }
 
     /// The Drive IDs asked in advance.
-    pub(crate) const fn new_ids(&self) -> &Mutex<Vec<String>> {
+    pub(crate) const fn new_ids(&self) -> &Mutex<Vec<FileId>> {
         return &self.new_ids;
     }
 
@@ -249,12 +262,14 @@ impl DriveClient {
             .split('/')
             .filter(|component| return !component.is_empty() && *component != ".")
         {
-            let parent_id = match &current {
-                None => "root".to_owned(),
-                Some(folder) if folder.is_folder() => folder.id.clone(),
-                Some(_) => return Err(DriveError::NotFound(path.to_owned())),
-            };
-            let children = self.list_children(&parent_id).await.or_error()?;
+            if current
+                .as_ref()
+                .is_some_and(|item| return !item.is_folder())
+            {
+                return Err(DriveError::NotFound(path.to_owned()));
+            }
+            let parent_id = current.as_ref().map(|folder| return &folder.id);
+            let children = self.list_children(parent_id).await.or_error()?;
             let mut matches: Vec<_> = children
                 .into_iter()
                 .filter(|file| return file.name == component)
@@ -534,10 +549,9 @@ impl DriveClient {
 }
 
 /// Metadata of a Drive item, as returned by `files.list`.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-#[serde(from = "ListedFile")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DriveFile {
-    pub id: String,
+    pub id: FileId,
     pub md5_checksum: Option<String>,
     pub mime_type: String,
     pub modified_time: Option<String>,
@@ -559,16 +573,18 @@ impl DriveFile {
     }
 }
 
-impl From<ListedFile> for DriveFile {
-    fn from(file: ListedFile) -> Self {
-        return Self {
-            id: file.id,
+impl TryFrom<ListedFile> for DriveFile {
+    type Error = InvalidValue;
+
+    fn try_from(file: ListedFile) -> Result<Self, InvalidValue> {
+        return Ok(Self {
+            id: FileId::new(&file.id).or_error()?,
             md5_checksum: file.md5_checksum,
             mime_type: file.mime_type,
             modified_time: file.modified_time,
             name: file.name,
             size: file.size.map(|size| return size.0),
-        };
+        });
     }
 }
 
@@ -612,12 +628,12 @@ struct ApiErrorDetail {
 #[serde(rename_all = "camelCase")]
 struct FileList {
     #[serde(default)]
-    files: Vec<DriveFile>,
+    files: Vec<ListedFile>,
     next_page_token: Option<String>,
 }
 
 /// [`DriveFile`] as Drive writes it.
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ListedFile {
     id: String,
@@ -642,11 +658,6 @@ pub(crate) async fn api_failure(response: reqwest::Response) -> ApiFailure {
         retryable,
         status,
     };
-}
-
-/// Escapes a literal for the Drive query language.
-fn escape_query(value: &str) -> String {
-    return value.replace('\\', "\\\\").replace('\'', "\\'");
 }
 
 fn is_retryable(body: Option<&ApiErrorBody>, status: u16) -> bool {
@@ -760,7 +771,7 @@ mod tests {
         // Nothing listens on port 9 (discard) of localhost: connection refused at once.
         client.endpoints.token = Url::parse("http://127.0.0.1:9/token").unwrap();
         *client.token.lock().await = None;
-        client.list_children("root").await.unwrap_err();
+        client.list_children(None).await.unwrap_err();
         assert!(!client.connectivity.is_online());
     }
 
@@ -803,7 +814,7 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        let err = client.list_children("root").await.unwrap_err();
+        let err = client.list_children(None).await.unwrap_err();
         assert!(
             matches!(err, DriveError::Api(failure) if failure.retryable && failure.status == 501)
         );
@@ -822,13 +833,8 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        let err = client.list_children("root").await.unwrap_err();
+        let err = client.list_children(None).await.unwrap_err();
         assert!(matches!(err, DriveError::Api(failure) if failure.status == 403));
-    }
-
-    #[test]
-    fn escapes_query_literals() {
-        assert_eq!(escape_query(r"it's a\b"), r"it\'s a\\b");
     }
 
     fn file(id: &str, mime: &str, name: &str) -> serde_json::Value {
@@ -859,7 +865,7 @@ mod tests {
             .await;
 
         let names: Vec<_> = client
-            .list_children("root")
+            .list_children(None)
             .await
             .unwrap()
             .into_iter()
@@ -870,15 +876,16 @@ mod tests {
 
     #[test]
     fn parses_string_sizes_and_kinds() {
-        let pdf: DriveFile = serde_json::from_value(serde_json::json!({
+        let drive_file = |json| {
+            let listed: ListedFile = serde_json::from_value(json).unwrap();
+            return DriveFile::try_from(listed).unwrap();
+        };
+        let pdf = drive_file(serde_json::json!({
             "id": "1", "name": "a.pdf", "mimeType": "application/pdf", "size": "1234"
-        }))
-        .unwrap();
+        }));
         assert_eq!(pdf.size, Some(1234));
         assert!(!pdf.is_folder() && !pdf.is_google_app());
-        let doc: DriveFile =
-            serde_json::from_value(file("2", "application/vnd.google-apps.document", "Doc"))
-                .unwrap();
+        let doc = drive_file(file("2", "application/vnd.google-apps.document", "Doc"));
         assert!(doc.is_google_app() && doc.size.is_none());
     }
 
@@ -909,7 +916,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(notes.id, "c");
+        assert_eq!(notes.id.as_str(), "c");
         assert!(matches!(
             client.resolve_path("Documents/rapport.pdf").await,
             Err(DriveError::Ambiguous(duplicates)) if duplicates.count == 2
@@ -945,7 +952,7 @@ mod tests {
             .mount(&server)
             .await;
         assert_eq!(
-            client.list_children("root").await.unwrap(),
+            client.list_children(None).await.unwrap(),
             Vec::<DriveFile>::new()
         );
     }
@@ -985,7 +992,7 @@ mod tests {
         client.api_base = Url::parse("http://127.0.0.1:9/drive/v3/").unwrap();
         client.initial_backoff = Duration::from_millis(200);
         let started = Instant::now();
-        let err = client.list_children("root").await.unwrap_err();
+        let err = client.list_children(None).await.unwrap_err();
         assert!(
             matches!(&err, DriveError::Http(failure) if failure.is_connect()),
             "{err}"

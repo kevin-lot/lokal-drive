@@ -11,6 +11,7 @@ pub mod sync;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod upload;
+pub mod values;
 
 use std::fs::DirBuilder;
 use std::path::Path;

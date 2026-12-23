@@ -2070,7 +2070,7 @@ fn is_inside(folder: Inode, ancestor: Inode, store: &Store) -> Result<bool, Errn
 
 /// The relative link from `shortcut` to its target, when the two have a path.
 fn link_between(shortcut: &Node, store: &Store) -> Option<String> {
-    let target_id = shortcut.shortcut_target.as_deref().or_none()?;
+    let target_id = shortcut.shortcut_target.as_ref().or_none()?;
     let parent = shortcut.parent_inode.or_none()?;
     let target = store.get_by_file_id(target_id).ok().flatten().or_none()?;
     let to = store.path_of(target.inode).ok().flatten();

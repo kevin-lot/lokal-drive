@@ -17,6 +17,7 @@ use futures_util::stream::{
     StreamExt as _,
 };
 use lokaldrive_core::api::RemoteItem;
+use lokaldrive_core::values::FileId;
 use lokaldrive_exit::{
     OrError as _,
     OrNone as _,
@@ -59,7 +60,7 @@ where
     let parallel = parallel.max(1);
     let mut queue = first_windows(end, parallel);
 
-    let mut items: HashMap<String, RemoteItem> = HashMap::new();
+    let mut items: HashMap<FileId, RemoteItem> = HashMap::new();
     let mut in_flight = FuturesUnordered::new();
     loop {
         while in_flight.len() < parallel
@@ -235,7 +236,7 @@ mod tests {
         assert!(requests < 140, "{requests} requests");
     }
 
-    fn ids(items: &[RemoteItem]) -> Vec<String> {
+    fn ids(items: &[RemoteItem]) -> Vec<FileId> {
         let mut ids: Vec<_> = items.iter().map(|i| return i.id.clone()).collect();
         ids.sort();
         return ids;

@@ -326,10 +326,10 @@ mod tests {
 
     async fn fixture() -> Fixture {
         let drive = Arc::new(FakeDrive::default());
-        let docs = drive.add_folder("Documents", ROOT_ID);
+        let docs = drive.add_folder("Documents", &ROOT_ID);
         drive.create_file(b"aaaa", "a.txt", &docs);
         drive.create_file(b"bbbb", "b.txt", &docs);
-        drive.create_file(b"other", "other.txt", ROOT_ID);
+        drive.create_file(b"other", "other.txt", &ROOT_ID);
         let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
         initial_load(&*drive, &store).await.unwrap();
         let dir = tempfile::tempdir().unwrap();

@@ -243,7 +243,7 @@ impl<R: RemoteDrive> Downloads<R> {
             remove_if_exists(&self.blob_path(entry.inode)).or_error()?;
             store.clear_cached(entry.inode).or_error()?;
             usage = usage.saturating_sub(entry.size);
-            tracing::debug!(file_id = entry.file_id, "evicted from cache");
+            tracing::debug!(file_id = %entry.file_id, "evicted from cache");
         }
         drop(store);
         return Ok(());
@@ -1262,7 +1262,7 @@ mod tests {
 
     fn fixture(drive: FakeDrive, files: &[TestFile<'_>], max_bytes: u64) -> Fixture {
         for TestFile { content, name } in files {
-            drive.create_file(content, name, ROOT_ID);
+            drive.create_file(content, name, &ROOT_ID);
         }
         let runtime = runtime::Builder::new_multi_thread()
             .worker_threads(2)

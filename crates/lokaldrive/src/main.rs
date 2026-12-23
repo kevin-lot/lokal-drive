@@ -555,8 +555,10 @@ async fn ls(long: bool, path: &str) -> Result<(), CommandError> {
     let client = authenticated_client().await.or_error()?;
     let found = client.resolve_path(path).await.or_error()?;
     let entries = match found {
-        None => client.list_children("root").await.or_error()?,
-        Some(folder) if folder.is_folder() => client.list_children(&folder.id).await.or_error()?,
+        None => client.list_children(None).await.or_error()?,
+        Some(folder) if folder.is_folder() => {
+            client.list_children(Some(&folder.id)).await.or_error()?
+        }
         Some(file) => vec![file],
     };
     for entry in &entries {
@@ -911,6 +913,7 @@ fn validated_client(
 mod tests {
     use std::fs;
 
+    use lokaldrive_core::testing::file_id;
     use lokaldrive_gdrive::files;
 
     use super::*;
@@ -955,7 +958,7 @@ mod tests {
 
     fn entry(mime: &str, name: &str, size: Option<u64>) -> DriveFile {
         return DriveFile {
-            id: "x".to_owned(),
+            id: file_id("x"),
             md5_checksum: None,
             mime_type: mime.to_owned(),
             modified_time: Some("2026-11-30T14:05:09.123Z".to_owned()),

@@ -16,6 +16,10 @@ use std::error::Error as StdError;
 use std::io;
 use std::time::Duration;
 
+use lokaldrive_core::values::{
+    FileId,
+    InvalidValue,
+};
 use reqwest::redirect::Policy;
 use serde::{
     Serialize,
@@ -44,7 +48,7 @@ pub enum DriveError {
     #[error("not logged in: run `lokaldrive login` first")]
     NotLoggedIn,
     #[error("not in the Drive trash: {0}")]
-    NotTrashed(String),
+    NotTrashed(FileId),
     /// The login cannot be read yet, but will be (the session's keyring is starting).
     #[error("{0}")]
     NotYetAvailable(String),
@@ -181,6 +185,14 @@ impl Serialize for Param<'_> {
 /// Fails when the HTTP client cannot start, for example without TLS.
 pub fn http_client(version: &str) -> Result<reqwest::Client, DriveError> {
     return client_with(Duration::from_secs(60), version);
+}
+
+/// `item`, or `None`, with a warning, when Drive gave a value that is not correct: one item must not
+/// stop the others.
+pub(crate) fn or_left_out<T>(item: Result<T, InvalidValue>) -> Option<T> {
+    return item
+        .inspect_err(|error| tracing::warn!("an item from Drive is left out: {error}"))
+        .ok();
 }
 
 pub(crate) const fn param<'text>(name: &'static str, value: &'text str) -> Param<'text> {

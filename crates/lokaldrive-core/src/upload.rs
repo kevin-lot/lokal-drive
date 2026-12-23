@@ -67,9 +67,9 @@ use crate::store::{
     Node,
     StateError,
     Store,
-    has_drive_id,
     locked,
 };
+use crate::values::FileId;
 
 /// Failures and conflicts kept for `status`.
 const MAX_REPORTED: usize = 20;
@@ -259,7 +259,7 @@ impl<R: RemoteDrive> Uploader<R> {
     }
 
     /// The item of a creation whose answer was lost.
-    async fn already_there(&self, file_id: &str) -> Result<RemoteItem, SendError> {
+    async fn already_there(&self, file_id: &FileId) -> Result<RemoteItem, SendError> {
         let found = self.remote.get_item(file_id).await.or_error()?;
         match found.filter(|item| return !item.trashed) {
             None => {
@@ -294,8 +294,8 @@ impl<R: RemoteDrive> Uploader<R> {
     }
 
     /// The Drive ID of `node`, in the store before the request that creates the item.
-    async fn drive_id(&self, node: &Node) -> Result<String, SendError> {
-        if has_drive_id(&node.file_id) {
+    async fn drive_id(&self, node: &Node) -> Result<FileId, SendError> {
+        if node.file_id.is_on_drive() {
             return Ok(node.file_id.clone());
         }
         let id = self.remote.new_id().await.or_error()?;
@@ -333,7 +333,7 @@ impl<R: RemoteDrive> Uploader<R> {
     async fn note_upload(
         &self,
         file: &Node,
-        file_id: &str,
+        file_id: &FileId,
         replaced: Option<&RemoteItem>,
         written_at: Option<i64>,
     ) -> Result<(), SendError> {
@@ -349,7 +349,7 @@ impl<R: RemoteDrive> Uploader<R> {
     /// The item of `file` on Drive, not in the trash. A local file with a Drive ID is a creation
     /// without an answer: Drive can have it.
     async fn on_drive(&self, file: &Node) -> Result<Option<RemoteItem>, SendError> {
-        if !has_drive_id(&file.file_id) {
+        if !file.file_id.is_on_drive() {
             return Ok(None);
         }
         let found = self.remote.get_item(&file.file_id).await.or_error()?;
@@ -383,9 +383,9 @@ impl<R: RemoteDrive> Uploader<R> {
             }
             Some(remote) => remote,
         };
-        let old_parent = remote.parents.first().cloned().unwrap_or_default();
-        let moving = (old_parent != parent).then_some(FolderMove {
-            from: &old_parent,
+        let old_parent = remote.parents.first();
+        let moving = (old_parent != Some(&parent)).then_some(FolderMove {
+            from: old_parent,
             to: &parent,
         });
         let item = self
@@ -661,7 +661,7 @@ impl<R: RemoteDrive> Uploader<R> {
     async fn upload_again(
         &self,
         file: &Node,
-        file_id: &str,
+        file_id: &FileId,
         source: &Path,
         written_at: Option<i64>,
     ) -> Result<RemoteItem, SendError> {

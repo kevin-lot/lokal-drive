@@ -46,6 +46,7 @@ use lokaldrive_core::store::{
     locked,
 };
 use lokaldrive_core::upload::Uploader;
+use lokaldrive_core::values::FileId;
 use lokaldrive_exit::OrError as _;
 use lokaldrive_gdrive::files::DriveClient;
 use lokaldrive_gdrive::trash;
@@ -176,8 +177,9 @@ impl Api {
 
     /// Deletes items of the Drive trash for good. Irreversible: the window confirms first.
     async fn delete_forever(&self, ids: Vec<String>) -> fdo::Result<()> {
-        for id in &ids {
-            trash::delete_forever(&self.remote, id)
+        let file_ids = file_ids(&ids).or_error()?;
+        for file_id in &file_ids {
+            trash::delete_forever(&self.remote, file_id)
                 .await
                 .map_err(failed)
                 .or_error()?;
@@ -192,8 +194,9 @@ impl Api {
 
     /// Takes items out of the Drive trash; they come back with the next check for changes.
     async fn restore(&self, ids: Vec<String>) -> fdo::Result<()> {
-        for id in &ids {
-            trash::restore(&self.remote, id)
+        let file_ids = file_ids(&ids).or_error()?;
+        for file_id in &file_ids {
+            trash::restore(&self.remote, file_id)
                 .await
                 .map_err(failed)
                 .or_error()?;
@@ -493,6 +496,14 @@ const fn call_timeout() -> Duration {
 
 fn failed(error: impl Display) -> fdo::Error {
     return fdo::Error::Failed(error.to_string());
+}
+
+/// The IDs that the window sends, all of them correct: nothing is done with a part of them.
+fn file_ids(ids: &[String]) -> fdo::Result<Vec<FileId>> {
+    return ids
+        .iter()
+        .map(|id| return FileId::new(id).map_err(failed))
+        .collect();
 }
 
 /// The part of `path` under the mount: the real path of the mount, or the path in the config.
