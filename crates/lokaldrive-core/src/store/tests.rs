@@ -1359,6 +1359,7 @@ fn write_version_3(path: &Path) {
                  dirty_meta = 1 WHERE inode = {apk};
              DROP INDEX nodes_trashed_from;
              ALTER TABLE nodes DROP COLUMN trashed_from;
+             ALTER TABLE nodes DROP COLUMN sent_md5;
              PRAGMA user_version = 3;",
             files = files.inode,
             files_id = files.file_id,

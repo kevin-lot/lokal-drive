@@ -136,9 +136,11 @@ deletions.
 - A deletion goes to the Drive trash. Above the limit of the preferences, the deletions wait for
   the user.
 - The uploader notes the Drive ID of a new item (`files.generateIds`) in the store before it sends
-  the item. When the answer is lost, the next try finds the item by this ID: no duplicate.
+  the item. When the answer is lost, the next try looks for the item by this ID: no duplicate.
 - When the two sides changed, the local version becomes a conflict copy. The same md5 on the two
   sides is no conflict: the answer to the upload was lost.
+- The uploader notes the md5 of a content (`sent_md5`) before it sends it. When the answer is lost
+  and the file changes again, the next try knows that the content on Drive is its own: no conflict.
 - A file larger than 5 MiB uses a resumable session (`resumable.rs`). After a failure, the next
   try sends only the remaining bytes, if the file did not change and the session is younger than
   6 days.

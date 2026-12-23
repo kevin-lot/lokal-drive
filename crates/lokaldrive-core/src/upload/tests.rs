@@ -278,6 +278,55 @@ async fn a_drive_file_moved_to_the_name_of_a_backup_copy_stays_itself() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_failed_upload_reads_the_file_again_only_after_a_change() {
+    let fixture = fixture().await;
+    fixture.cache(&["Documents", "a.txt"]).await;
+    let file_a = fixture.node(&["Documents", "a.txt"]);
+    fixture.write(b"v2", file_a.inode);
+    let blob = fixture.downloads.blob_path(file_a.inode);
+    let first = fixture.uploader.local_md5(&file_a, Some(1)).await.unwrap();
+    assert_eq!(first, testing::md5_hex(b"v2"));
+    fs::write(&blob, b"v3").unwrap();
+    let same = fixture.uploader.local_md5(&file_a, Some(1)).await.unwrap();
+    assert_eq!(same, first, "not read again");
+    let changed = fixture.uploader.local_md5(&file_a, Some(2)).await.unwrap();
+    assert_eq!(changed, testing::md5_hex(b"v3"));
+
+    fixture.uploader.pass().await;
+    assert!(fixture.uploader.sending().is_empty(), "forgotten once sent");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_changed_after_a_lost_answer_makes_no_conflict() {
+    let fixture = fixture().await;
+    fixture.cache(&["Documents", "a.txt"]).await;
+    let docs = fixture.inode(&["Documents"]);
+    let file_a = fixture.node(&["Documents", "a.txt"]);
+    fixture.drive.lose_answers(true);
+    for content in [b"v2", b"v3"] {
+        fixture.write(content, file_a.inode);
+        fixture.uploader.pass().await;
+        fixture.poll().await;
+    }
+    fixture.drive.lose_answers(false);
+    // An editor saves `v4` with a temporary file: another inode takes the Drive file.
+    let temp = fixture.create(NodeKind::File, ".a.txt.tmp", docs);
+    fixture.write(b"v4", temp);
+    locked(&fixture.store, |store| {
+        return store.replace_content(temp, file_a.inode);
+    })
+    .unwrap();
+
+    fixture.uploader.pass().await;
+    assert_eq!(fixture.uploader.report().conflicts, Vec::<String>::new());
+    assert_eq!(fixture.pending(), PendingStats::default());
+    assert_eq!(fixture.remote_names(&fixture.docs_id), ["a.txt"]);
+    assert_eq!(fixture.drive.content(&file_a.file_id).unwrap(), b"v4");
+    let sent = fixture.node(&["Documents", "a.txt"]);
+    assert_eq!(sent.sent_md5, None, "forgotten after the answer");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_folder_moved_to_the_desktop_trash_counts_as_one_deletion() {
     let fixture = fixture().await;
     let docs = fixture.inode(&["Documents"]);
@@ -335,6 +384,43 @@ async fn a_higher_deletion_limit_applies_at_once() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_lost_answer_before_a_save_with_a_backup_copy_makes_no_conflict() {
+    let fixture = fixture().await;
+    let docs = fixture.inode(&["Documents"]);
+    fixture.cache(&["Documents", "a.txt"]).await;
+    let file_a = fixture.node(&["Documents", "a.txt"]);
+    fixture.write(b"v2", file_a.inode);
+    fixture.drive.lose_answers(true);
+    fixture.uploader.pass().await;
+    fixture.drive.lose_answers(false);
+    fixture.back_up().await;
+    let new = fixture.create(NodeKind::File, "a.txt", docs);
+    fixture.write(b"v3", new);
+
+    fixture.uploader.pass().await;
+    assert_eq!(fixture.uploader.report().conflicts, Vec::<String>::new());
+    assert_eq!(fixture.remote_names(&fixture.docs_id), ["a.txt"]);
+    assert_eq!(fixture.drive.content(&file_a.file_id).unwrap(), b"v3");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_answer_does_not_hide_a_change_of_another_device() {
+    let fixture = fixture().await;
+    fixture.cache(&["Documents", "a.txt"]).await;
+    let file_a = fixture.node(&["Documents", "a.txt"]);
+    fixture.write(b"v2", file_a.inode);
+    fixture.drive.lose_answers(true);
+    fixture.uploader.pass().await;
+    fixture.drive.lose_answers(false);
+    fixture.drive.update_content(b"theirs", &file_a.file_id);
+    fixture.write(b"v3", file_a.inode);
+
+    fixture.uploader.pass().await;
+    assert_eq!(fixture.uploader.report().conflicts.len(), 1);
+    assert_eq!(fixture.drive.content(&file_a.file_id).unwrap(), b"theirs");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_lost_answer_of_a_change_makes_no_conflict() {
     let fixture = fixture().await;
     fixture.cache(&["Documents", "a.txt"]).await;
@@ -352,6 +438,29 @@ async fn a_lost_answer_of_a_change_makes_no_conflict() {
     assert_eq!(fixture.remote_names(&fixture.docs_id), ["a.txt"]);
     assert_eq!(fixture.drive.content(&file_a.file_id).unwrap(), b"v2");
     assert_eq!(fixture.drive.writes().len(), 1, "not sent again");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_answer_of_a_creation_keeps_the_change_of_another_device() {
+    let fixture = fixture().await;
+    let docs = fixture.inode(&["Documents"]);
+    let new = fixture.create(NodeKind::File, "n.txt", docs);
+    fixture.write(b"mine", new);
+    fixture.drive.lose_answers(true);
+    fixture.uploader.pass().await;
+    fixture.drive.lose_answers(false);
+    let id = fixture.node(&["Documents", "n.txt"]).file_id;
+    fixture.drive.update_content(b"theirs", &id);
+    fixture.poll().await;
+
+    fixture.uploader.pass().await;
+    assert_eq!(fixture.uploader.report().conflicts.len(), 1);
+    assert_eq!(fixture.pending(), PendingStats::default());
+    assert_eq!(fixture.drive.content(&id).unwrap(), b"theirs");
+    assert_eq!(fixture.node(&["Documents", "n.txt"]).file_id, id);
+    let copy = fixture.node(&["Documents", &fixture.uploader.report().conflicts[0]]);
+    assert_eq!(copy.inode, new, "the local version keeps its inode");
+    assert_eq!(fixture.drive.content(&copy.file_id).unwrap(), b"mine");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -390,6 +499,27 @@ async fn a_lost_answer_of_a_creation_makes_no_duplicate() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_new_file_changed_after_two_lost_answers_makes_no_conflict() {
+    let fixture = fixture().await;
+    let docs = fixture.inode(&["Documents"]);
+    let new = fixture.create(NodeKind::File, "n.txt", docs);
+    fixture.drive.lose_answers(true);
+    for content in [b"v1", b"v2"] {
+        fixture.write(content, new);
+        fixture.uploader.pass().await;
+    }
+    fixture.drive.lose_answers(false);
+    fixture.write(b"v3", new);
+
+    fixture.uploader.pass().await;
+    assert_eq!(fixture.uploader.report().conflicts, Vec::<String>::new());
+    assert_eq!(fixture.pending(), PendingStats::default());
+    assert_eq!(fixture.remote_names(&fixture.docs_id), ["a.txt", "n.txt"]);
+    let id = fixture.node(&["Documents", "n.txt"]).file_id;
+    assert_eq!(fixture.drive.content(&id).unwrap(), b"v3");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_pending_local_rename_wins_over_a_remote_one() {
     let fixture = fixture().await;
     let file_a = fixture.node(&["Documents", "a.txt"]);
@@ -410,6 +540,25 @@ async fn a_pending_local_rename_wins_over_a_remote_one() {
         fixture.drive.item(&file_a.file_id).unwrap().name,
         "local.txt"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_return_to_an_answered_content_is_a_change_of_another_device() {
+    let fixture = fixture().await;
+    fixture.cache(&["Documents", "a.txt"]).await;
+    let file_a = fixture.node(&["Documents", "a.txt"]);
+    fixture.write(b"v2", file_a.inode);
+    fixture.uploader.pass().await;
+    fixture.drive.update_content(b"theirs", &file_a.file_id);
+    fixture.poll().await;
+    fixture.cache(&["Documents", "a.txt"]).await;
+    fixture.write(b"v3", file_a.inode);
+    // Another device puts the old version back.
+    fixture.drive.update_content(b"v2", &file_a.file_id);
+
+    fixture.uploader.pass().await;
+    assert_eq!(fixture.uploader.report().conflicts.len(), 1);
+    assert_eq!(fixture.drive.content(&file_a.file_id).unwrap(), b"v2");
 }
 
 #[tokio::test(flavor = "multi_thread")]

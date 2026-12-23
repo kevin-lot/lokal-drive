@@ -70,7 +70,7 @@ const META_LOCAL_SEQ: &str = "local_seq";
 const META_SYNCS: &str = "syncs";
 const NODE_COLUMNS: &str = "inode, file_id, parent_inode, name, local_name, kind, mime_type, \
      size, modified_ns, created_ns, md5, version, shortcut_target, cached_key, pin, pinned, \
-     local_only, dirty_content, dirty_meta, base_key, ignored";
+     local_only, dirty_content, dirty_meta, base_key, ignored, sent_md5";
 /// SQL condition: the cached copy is missing or stale (mirrors [`Node::is_cached`]).
 const NOT_CURRENT: &str = "(cached_key IS NULL OR cached_key IS NOT COALESCE(md5, 'v' || version))";
 /// SQL query: the first condition is the one of the index `nodes_pending`. A condition on
@@ -138,7 +138,9 @@ const SCHEMA_3: &str = "ALTER TABLE nodes ADD COLUMN local_only INTEGER NOT NULL
 const SCHEMA_5: &str = "ALTER TABLE nodes ADD COLUMN trashed_from TEXT;
                  CREATE INDEX nodes_trashed_from ON nodes(trashed_from)
                      WHERE trashed_from IS NOT NULL;";
-const SCHEMA_VERSION: i64 = 5;
+/// The uploads without an answer.
+const SCHEMA_6: &str = "ALTER TABLE nodes ADD COLUMN sent_md5 TEXT;";
+const SCHEMA_VERSION: i64 = 6;
 /// SQL prefix: the table `sub` holds the inode `?1` and every inode below it.
 const SUBTREE: &str = "WITH RECURSIVE sub(inode) AS (SELECT ?1 UNION ALL \
      SELECT n.inode FROM nodes n JOIN sub ON n.parent_inode = sub.inode)";
@@ -225,6 +227,8 @@ pub struct Node {
     pub pin: Pin,
     /// Effective setting: kept on this device because of itself or an ancestor.
     pub pinned: bool,
+    /// md5 of the content of the last upload, until Drive answers it.
+    pub sent_md5: Option<String>,
     pub shortcut_target: Option<String>,
     pub size: u64,
     pub version: Option<i64>,
@@ -729,7 +733,7 @@ impl Store {
         db.write_nodes(
             "UPDATE nodes SET md5 = ?3, version = ?4, mime_type = ?5, \
              created_ns = ?6, local_only = 0, dirty_content = ?7, dirty_meta = ?8, \
-             base_key = CASE WHEN ?7 THEN ?9 ELSE NULL END, \
+             base_key = CASE WHEN ?7 THEN ?9 ELSE NULL END, sent_md5 = NULL, \
              cached_key = CASE WHEN ?10 AND NOT ?7 THEN ?9 ELSE cached_key END, \
              cached_size = CASE WHEN ?10 AND NOT ?7 THEN size ELSE cached_size END, \
              modified_ns = CASE WHEN ?7 THEN modified_ns ELSE ?2 END, \
@@ -905,6 +909,22 @@ impl Store {
             )
             .optional()
             .map_err(Into::into);
+    }
+
+    /// Before an upload to the item `file_id`: notes the md5 of the content to send, and the
+    /// version `base_key` that it replaces. When the answer is lost, the next try knows this content.
+    ///
+    /// # Errors
+    /// Fails when the database gives an error.
+    pub fn note_upload(&self, base_key: Option<&str>, file_id: &str, sent_md5: &str) -> Result<()> {
+        self.db()
+            .write_nodes(
+                "UPDATE nodes SET base_key = ?2, sent_md5 = ?3 \
+                 WHERE file_id = ?1 AND dirty_content = 1",
+                params![file_id, base_key, sent_md5],
+            )
+            .or_error()?;
+        return Ok(());
     }
 
     /// Wakes `changed` after each write to the nodes, for the signals of the daemon.
@@ -1131,7 +1151,8 @@ impl Store {
                  (SELECT file_id FROM nodes WHERE inode = ?3), \
              name = ?4, local_name = ?5, base_name = ?6, mime_type = ?7, md5 = ?8, version = ?9, \
              created_ns = ?10, pin = ?11, local_only = ?12, dirty_meta = ?13, base_key = ?14, \
-             ignored = ?15, dirty_content = 1, last_write = ?16 WHERE inode = ?1",
+             ignored = ?15, dirty_content = 1, last_write = ?16, sent_md5 = ?17 \
+             WHERE inode = ?1",
             params![
                 source,
                 dst.file_id,
@@ -1149,6 +1170,7 @@ impl Store {
                 base,
                 dst.ignored,
                 now_ms(),
+                dst.sent_md5,
             ],
         )
         .or_error()?;
@@ -2220,7 +2242,7 @@ fn leave_drive(db: &Db<'_>, top: Inode) -> Result<()> {
         let local_id = new_local_id(db).or_error()?;
         db.write_nodes(
             "UPDATE nodes SET file_id = ?2, local_only = 1, ignored = 1, dirty_meta = 0, \
-             base_key = NULL, md5 = NULL, version = NULL, pin = ?3, \
+             base_key = NULL, md5 = NULL, sent_md5 = NULL, version = NULL, pin = ?3, \
              dirty_content = CASE WHEN kind = ?4 THEN 1 ELSE 0 END WHERE inode = ?1",
             params![
                 inode,
@@ -2253,7 +2275,8 @@ fn make_local_only(db: &Db<'_>, inode: Inode) -> Result<()> {
     let new_id = new_local_id(db).or_error()?;
     db.write_nodes(
         "UPDATE nodes SET file_id = ?2, local_only = 1, dirty_meta = 0, base_key = NULL, \
-         md5 = NULL, version = NULL, dirty_content = CASE WHEN kind = ?3 THEN 1 ELSE 0 END \
+         md5 = NULL, sent_md5 = NULL, version = NULL, \
+         dirty_content = CASE WHEN kind = ?3 THEN 1 ELSE 0 END \
          WHERE inode = ?1",
         params![inode, new_id, NodeKind::File.to_db()],
     )
@@ -2338,6 +2361,7 @@ fn node_from_row(row: &Row<'_>) -> rusqlite::Result<Node> {
         parent_inode: row.get(2).or_error()?,
         pin: Pin::from_db(row.get(14).or_error()?),
         pinned: row.get(15).or_error()?,
+        sent_md5: row.get(21).or_error()?,
         shortcut_target: row.get(12).or_error()?,
         size: row.get(7).or_error()?,
         version: row.get(11).or_error()?,
@@ -2570,8 +2594,8 @@ fn replace_backup(db: &Db<'_>, inode: Inode) -> Result<()> {
     }
     db.write_nodes(
         "UPDATE nodes SET file_id = ?2, mime_type = ?3, md5 = ?4, version = ?5, created_ns = ?6, \
-         pin = ?7, local_only = ?8, dirty_meta = ?9, base_key = ?10, dirty_content = 1 \
-         WHERE inode = ?1",
+         pin = ?7, local_only = ?8, dirty_meta = ?9, base_key = ?10, sent_md5 = ?11, \
+         dirty_content = 1 WHERE inode = ?1",
         params![
             inode,
             backup.file_id,
@@ -2583,6 +2607,7 @@ fn replace_backup(db: &Db<'_>, inode: Inode) -> Result<()> {
             backup.edits.local_only,
             backup.edits.dirty_meta,
             edit_base(&backup),
+            backup.sent_md5,
         ],
     )
     .or_error()?;
@@ -2820,7 +2845,13 @@ fn upgrade_schema(conn: &Connection, journal: &Journal) -> Result<()> {
     }
     let tx = conn.unchecked_transaction().or_error()?;
     // The step to 4 moves items to the desktop trash, and needs the column of the step to 5.
-    for (target, step) in [(1, SCHEMA_1), (2, SCHEMA_2), (3, SCHEMA_3), (5, SCHEMA_5)] {
+    for (target, step) in [
+        (1, SCHEMA_1),
+        (2, SCHEMA_2),
+        (3, SCHEMA_3),
+        (5, SCHEMA_5),
+        (6, SCHEMA_6),
+    ] {
         if version < target {
             tx.execute_batch(step).or_error()?;
         }
