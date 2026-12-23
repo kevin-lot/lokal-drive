@@ -153,11 +153,13 @@ impl StatusPage {
         let toasts = self.toasts.clone();
         send.connect_clicked(move |button| {
             button.set_sensitive(false);
+            let button = button.clone();
             let daemon = daemon.clone();
             let toasts = toasts.clone();
             glib::spawn_future_local(async move {
                 match daemon.confirm_deletions(count).await {
                     Err(error) => {
+                        button.set_sensitive(true);
                         toast::show(&error.to_string(), &toasts);
                     }
                     Ok(()) => {}
