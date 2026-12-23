@@ -11,6 +11,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use lokaldrive_exit::OrError as _;
+use reqwest::StatusCode;
 use serde::{
     Deserialize,
     Serialize,
@@ -31,6 +32,7 @@ use tokio::time;
 use url::Url;
 
 use crate::{
+    ApiFailure,
     DriveError,
     Result,
 };
@@ -405,6 +407,14 @@ async fn token_request(
         return response.json().await.map_err(Into::into);
     }
     let status = response.status();
+    // A failure of Google, not of the login: the callers try again later.
+    if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
+        return Err(DriveError::Api(ApiFailure {
+            message: "the sign-in service has a problem".to_owned(),
+            retryable: true,
+            status: status.as_u16(),
+        }));
+    }
     match response.json::<OAuthErrorBody>().await {
         Err(_) => return Err(DriveError::OAuth(status.to_string())),
         Ok(body) => return Err(refusal(body)),
@@ -416,6 +426,7 @@ mod tests {
     use std::collections::HashMap;
     use std::net::SocketAddr;
 
+    use lokaldrive_core::api::RemoteError;
     use tokio::net::TcpStream;
     use wiremock::matchers::{
         body_string_contains,
@@ -430,6 +441,24 @@ mod tests {
 
     use super::*;
     use crate::testing;
+
+    #[tokio::test]
+    async fn an_outage_of_the_token_server_is_tried_again() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(503).set_body_string("down"))
+            .mount(&server)
+            .await;
+        let error = refresh_access_token(
+            &client(),
+            &testing::endpoints(&server),
+            &reqwest::Client::new(),
+            "rt",
+        )
+        .await
+        .unwrap_err();
+        assert!(RemoteError::from(error).transient);
+    }
 
     #[test]
     fn authorize_url_requests_offline_drive_access_with_pkce() {

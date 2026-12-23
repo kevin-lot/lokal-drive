@@ -1,6 +1,7 @@
 //! Finds the login for the daemon. It never starts a secret service, because D-Bus could start
 //! the wrong one. It waits for the service of the session, however long it takes.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{
     AtomicBool,
@@ -15,18 +16,65 @@ use std::sync::{
 use futures_util::StreamExt as _;
 use lokaldrive_exit::OrError as _;
 use lokaldrive_gdrive::DriveError;
-use lokaldrive_gdrive::credentials::CredentialStore;
+use lokaldrive_gdrive::credentials::{
+    CredentialStore,
+    KEYRING_SERVICE,
+    StoredLogin,
+};
 use lokaldrive_gdrive::files::CredentialSource;
+use tokio::runtime::Handle;
+use zbus::OwnedObjectPath;
 
+/// Shown while the user has not unlocked the keyring.
+const LOCKED: &str = "the keyring is locked: unlock it to use the Google login";
 /// The desktop's secret service.
 const SECRET_SERVICE: &str = "org.freedesktop.secrets";
 /// Shown by `status` and the window while the session's keyring has not appeared yet.
 const WAITING: &str = "waiting for the session's keyring";
 
+/// What the daemon knows of the keyring between two reads.
+#[derive(Default)]
+struct Keyring {
+    /// The user did not unlock the keyring when it asked: do not ask again.
+    refused: bool,
+    store: Option<CredentialStore>,
+}
+
+impl Keyring {
+    /// The login of the store that `open` gives. A failure is not kept: the next read opens the
+    /// store again, but only when `locked` says that this does not ask the user again.
+    fn read(
+        &mut self,
+        locked: impl FnOnce() -> bool,
+        open: impl FnOnce() -> Result<CredentialStore, DriveError>,
+    ) -> Result<Option<StoredLogin>, DriveError> {
+        if self.refused && locked() {
+            return Err(DriveError::NotYetAvailable(LOCKED.to_owned()));
+        }
+        let login = self.try_read(open);
+        self.refused = matches!(login, Err(DriveError::NotYetAvailable(_)));
+        if login.is_err() {
+            self.store = None;
+        }
+        return login;
+    }
+
+    fn try_read(
+        &mut self,
+        open: impl FnOnce() -> Result<CredentialStore, DriveError>,
+    ) -> Result<Option<StoredLogin>, DriveError> {
+        let store = match self.store.take() {
+            None => open().or_error()?,
+            Some(store) => store,
+        };
+        return self.store.insert(store).load();
+    }
+}
+
 /// The login for the Drive client: from `file` when it exists (no desktop), else from the
 /// keyring once `present`; an error meanwhile, so the client simply tries again later.
 pub(crate) fn source(file: PathBuf, present: Arc<AtomicBool>) -> CredentialSource {
-    let keyring: Mutex<Option<CredentialStore>> = Mutex::default();
+    let keyring: Mutex<Keyring> = Mutex::default();
     return Arc::new(move || {
         if file.exists() {
             return CredentialStore::File(file.clone()).load();
@@ -34,10 +82,10 @@ pub(crate) fn source(file: PathBuf, present: Arc<AtomicBool>) -> CredentialSourc
         if !present.load(Ordering::SeqCst) {
             return Err(DriveError::NotYetAvailable(WAITING.to_owned()));
         }
-        let mut store = keyring.lock().unwrap_or_else(PoisonError::into_inner);
-        return store
-            .get_or_insert_with(|| return CredentialStore::detect(file.clone()))
-            .load();
+        return keyring
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .read(is_locked, CredentialStore::keyring);
     });
 }
 
@@ -88,12 +136,58 @@ async fn follow(present: &Arc<AtomicBool>) -> zbus::Result<()> {
     return Ok(());
 }
 
+/// Whether the login is in a locked keyring. This does not ask the user to unlock it.
+/// The drive client reads the login on a blocking thread of the runtime.
+fn is_locked() -> bool {
+    match Handle::current().block_on(locked_logins()) {
+        Err(error) => {
+            tracing::debug!("cannot tell if the keyring is locked: {error}");
+            return true;
+        }
+        Ok(locked) => return !locked.is_empty(),
+    }
+}
+
+/// The logins that the secret service cannot show before the user unlocks the keyring.
+async fn locked_logins() -> zbus::Result<Vec<OwnedObjectPath>> {
+    let bus = zbus::Connection::session().await.or_error()?;
+    let reply = bus
+        .call_method(
+            Some(SECRET_SERVICE),
+            "/org/freedesktop/secrets",
+            Some("org.freedesktop.Secret.Service"),
+            "SearchItems",
+            &HashMap::from([("service", KEYRING_SERVICE)]),
+        )
+        .await
+        .or_error()?;
+    let body = reply.body();
+    let (_, locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) =
+        body.deserialize().or_error()?;
+    return Ok(locked);
+}
+
 #[cfg(test)]
 mod tests {
     use lokaldrive_gdrive::auth::ClientCredentials;
-    use lokaldrive_gdrive::credentials::StoredLogin;
 
     use super::*;
+
+    #[test]
+    fn a_locked_keyring_asks_the_user_one_time() {
+        let refuse = || return Err(DriveError::NotYetAvailable("locked".to_owned()));
+        let never = || -> Result<CredentialStore, DriveError> { panic!("asks again") };
+        let dir = tempfile::tempdir().unwrap();
+        let empty = CredentialStore::File(dir.path().join("credentials.json"));
+        let mut keyring = Keyring::default();
+
+        keyring.read(|| return true, refuse).unwrap_err();
+        keyring.read(|| return true, never).unwrap_err();
+        // The user unlocks it: the daemon reads the login without a restart.
+        let login = keyring.read(|| return false, || return Ok(empty));
+        assert_eq!(login.unwrap(), None);
+        assert_eq!(keyring.read(|| return false, never).unwrap(), None, "kept");
+    }
 
     #[test]
     fn the_keyring_is_not_touched_before_it_appears_and_a_file_needs_no_wait() {
