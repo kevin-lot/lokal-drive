@@ -17,7 +17,6 @@ use crate::files::{
 };
 use crate::{
     DriveError,
-    Result,
     param,
     remote,
 };
@@ -72,7 +71,7 @@ struct TrashState {
 ///
 /// # Errors
 /// Fails when a request fails, or when the item is not in the trash.
-pub async fn delete_forever(client: &DriveClient, file_id: &str) -> Result<()> {
+pub async fn delete_forever(client: &DriveClient, file_id: &str) -> Result<(), DriveError> {
     check_id(file_id).or_error()?;
     let state = client
         .get_json::<TrashState>(&format!("files/{file_id}"), &[param("fields", "trashed")])
@@ -97,7 +96,7 @@ pub async fn delete_forever(client: &DriveClient, file_id: &str) -> Result<()> {
 ///
 /// # Errors
 /// Fails when the request fails.
-pub async fn empty(client: &DriveClient) -> Result<()> {
+pub async fn empty(client: &DriveClient) -> Result<(), DriveError> {
     let url = client.api_url("files/trash").or_error()?;
     return client.send(None, Method::DELETE, &[], url).await.map(drop);
 }
@@ -107,7 +106,7 @@ pub async fn empty(client: &DriveClient) -> Result<()> {
 ///
 /// # Errors
 /// Fails when a request fails.
-pub async fn list(client: &DriveClient) -> Result<Vec<TrashedItem>> {
+pub async fn list(client: &DriveClient) -> Result<Vec<TrashedItem>, DriveError> {
     let fields = "nextPageToken,files(id,name,mimeType,size,modifiedTime,trashedTime,\
                       ownedByMe,explicitlyTrashed)";
     let mut items = Vec::new();
@@ -162,7 +161,7 @@ pub async fn list(client: &DriveClient) -> Result<Vec<TrashedItem>> {
 ///
 /// # Errors
 /// Fails when the request fails, or when `file_id` is not an ID of Drive.
-pub async fn restore(client: &DriveClient, file_id: &str) -> Result<()> {
+pub async fn restore(client: &DriveClient, file_id: &str) -> Result<(), DriveError> {
     check_id(file_id).or_error()?;
     let url = client.api_url(&format!("files/{file_id}")).or_error()?;
     return client
@@ -177,7 +176,7 @@ pub async fn restore(client: &DriveClient, file_id: &str) -> Result<()> {
 }
 
 /// Drive IDs only: the ID goes into a URL path.
-fn check_id(file_id: &str) -> Result<()> {
+fn check_id(file_id: &str) -> Result<(), DriveError> {
     if !remote::is_drive_id(file_id) {
         return Err(DriveError::NotFound(file_id.to_owned()));
     }

@@ -1,6 +1,5 @@
 //! Minimal Google Drive v3 client: token management, retries and folder listing.
 
-use std::result;
 use std::sync::Arc;
 use std::time::{
     Duration,
@@ -38,7 +37,6 @@ use crate::{
     Duplicates,
     Param,
     Reach,
-    Result,
     param,
 };
 
@@ -56,7 +54,8 @@ const MAX_TOKEN_LIFETIME: Duration = Duration::from_secs(3600);
 
 /// Reads the stored credentials again (blocking), so a new `lokaldrive login` is picked up
 /// without restarting the daemon.
-pub type CredentialSource = Arc<dyn Fn() -> Result<Option<StoredLogin>> + Send + Sync + 'static>;
+pub type CredentialSource =
+    Arc<dyn Fn() -> Result<Option<StoredLogin>, DriveError> + Send + Sync + 'static>;
 
 /// Authenticated Drive client. Cheap to share behind an `Arc`.
 pub struct DriveClient {
@@ -81,7 +80,7 @@ impl DriveClient {
     ///
     /// # Errors
     /// Fails when the request fails.
-    pub async fn account_email(&self) -> Result<String> {
+    pub async fn account_email(&self) -> Result<String, DriveError> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct About {
@@ -100,7 +99,7 @@ impl DriveClient {
         return Ok(about.user.email_address);
     }
 
-    pub(crate) fn api_url(&self, endpoint: &str) -> Result<Url> {
+    pub(crate) fn api_url(&self, endpoint: &str) -> Result<Url, DriveError> {
         return self.api_base.join(endpoint).map_err(Into::into);
     }
 
@@ -109,7 +108,10 @@ impl DriveClient {
     ///
     /// # Errors
     /// Fails when a URL of Google is not correct.
-    pub fn from_source(http: reqwest::Client, source: CredentialSource) -> Result<Self> {
+    pub fn from_source(
+        http: reqwest::Client,
+        source: CredentialSource,
+    ) -> Result<Self, DriveError> {
         let base = Url::parse(DRIVE_API).or_error()?;
         let endpoints = OAuthEndpoints::google().or_error()?;
         return Ok(Self::from_source_with_endpoints(
@@ -134,13 +136,17 @@ impl DriveClient {
         &self,
         endpoint: &str,
         query: &[Param<'_>],
-    ) -> Result<reqwest::Response> {
+    ) -> Result<reqwest::Response, DriveError> {
         let url = self.api_url(endpoint).or_error()?;
         return self.send(None, reqwest::Method::GET, query, url).await;
     }
 
     /// GET a Drive endpoint and parse its JSON response.
-    pub(crate) async fn get_json<T>(&self, endpoint: &str, query: &[Param<'_>]) -> Result<T>
+    pub(crate) async fn get_json<T>(
+        &self,
+        endpoint: &str,
+        query: &[Param<'_>],
+    ) -> Result<T, DriveError>
     where
         T: DeserializeOwned,
     {
@@ -158,7 +164,7 @@ impl DriveClient {
     ///
     /// # Errors
     /// Fails when a request fails.
-    pub async fn list_children(&self, folder_id: &str) -> Result<Vec<DriveFile>> {
+    pub async fn list_children(&self, folder_id: &str) -> Result<Vec<DriveFile>, DriveError> {
         let filter = format!(
             "'{}' in parents and trashed = false",
             escape_query(folder_id)
@@ -198,7 +204,7 @@ impl DriveClient {
     ///
     /// # Errors
     /// Fails when a URL of Google is not correct.
-    pub fn new(credentials: StoredLogin, http: reqwest::Client) -> Result<Self> {
+    pub fn new(credentials: StoredLogin, http: reqwest::Client) -> Result<Self, DriveError> {
         let base = Url::parse(DRIVE_API).or_error()?;
         let endpoints = OAuthEndpoints::google().or_error()?;
         return Ok(Self::with_endpoints(base, credentials, endpoints, http));
@@ -211,7 +217,7 @@ impl DriveClient {
 
     /// Sets the connectivity from the result of a request, and returns the result. An answer
     /// from Google, even an error, means online. No answer means offline.
-    pub(crate) fn observe<T>(&self, result: Result<T>) -> Result<T> {
+    pub(crate) fn observe<T>(&self, result: Result<T, DriveError>) -> Result<T, DriveError> {
         let reach = match &result {
             Err(error) => error.reach(),
             Ok(_) => Some(Reach::Answer),
@@ -237,7 +243,7 @@ impl DriveClient {
     ///
     /// # Errors
     /// Fails when a request fails, when no item has this path, or on duplicate names.
-    pub async fn resolve_path(&self, path: &str) -> Result<Option<DriveFile>> {
+    pub async fn resolve_path(&self, path: &str) -> Result<Option<DriveFile>, DriveError> {
         let mut current: Option<DriveFile> = None;
         for component in path
             .split('/')
@@ -275,7 +281,7 @@ impl DriveClient {
         method: reqwest::Method,
         query: &[Param<'_>],
         url: Url,
-    ) -> Result<reqwest::Response> {
+    ) -> Result<reqwest::Response, DriveError> {
         return self
             .send_with(
                 |request| match json {
@@ -297,7 +303,7 @@ impl DriveClient {
         method: reqwest::Method,
         query: &[Param<'_>],
         url: Url,
-    ) -> Result<reqwest::Response> {
+    ) -> Result<reqwest::Response, DriveError> {
         return self
             .send_with(
                 |request| {
@@ -319,7 +325,7 @@ impl DriveClient {
         attach: impl FnOnce(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
         method: reqwest::Method,
         url: Url,
-    ) -> Result<reqwest::Response> {
+    ) -> Result<reqwest::Response, DriveError> {
         let result = self.try_once(attach, method, url).await;
         return self.observe(result);
     }
@@ -332,7 +338,7 @@ impl DriveClient {
         method: reqwest::Method,
         query: &[Param<'_>],
         url: Url,
-    ) -> Result<reqwest::Response> {
+    ) -> Result<reqwest::Response, DriveError> {
         let mut backoff = self.initial_backoff;
         let mut attempt = 1;
         loop {
@@ -373,7 +379,7 @@ impl DriveClient {
     }
 
     /// Base URL of the media upload endpoints.
-    pub(crate) fn upload_base(&self) -> Result<Url> {
+    pub(crate) fn upload_base(&self) -> Result<Url, DriveError> {
         return self
             .api_base
             .join("../../upload/drive/v3/")
@@ -391,7 +397,7 @@ impl DriveClient {
         return Self::build(api_base, Some(credentials), endpoints, http, None);
     }
 
-    async fn access_token(&self) -> Result<String> {
+    async fn access_token(&self) -> Result<String, DriveError> {
         let mut token = self.token.lock().await;
         match token.as_ref() {
             Some(kept) if Instant::now() < kept.expires_at => return Ok(kept.value.clone()),
@@ -444,7 +450,10 @@ impl DriveClient {
     }
 
     /// The credentials in `slot`, read from the source the first time.
-    async fn current_credentials(&self, slot: &mut Option<StoredLogin>) -> Result<StoredLogin> {
+    async fn current_credentials(
+        &self,
+        slot: &mut Option<StoredLogin>,
+    ) -> Result<StoredLogin, DriveError> {
         match slot.as_ref() {
             None => {}
             Some(current) => return Ok(current.clone()),
@@ -455,7 +464,7 @@ impl DriveClient {
     }
 
     /// The credentials from the source; an error until they are there.
-    async fn load(&self) -> Result<StoredLogin> {
+    async fn load(&self) -> Result<StoredLogin, DriveError> {
         let source = self
             .reload
             .as_ref()
@@ -465,7 +474,7 @@ impl DriveClient {
         return source_read.ok_or(DriveError::NotLoggedIn);
     }
 
-    async fn refresh(&self, credentials: &StoredLogin) -> Result<auth::TokenResponse> {
+    async fn refresh(&self, credentials: &StoredLogin) -> Result<auth::TokenResponse, DriveError> {
         return auth::refresh_access_token(
             &credentials.client,
             &self.endpoints,
@@ -481,7 +490,7 @@ impl DriveClient {
         current: &StoredLogin,
         message: String,
         slot: &mut Option<StoredLogin>,
-    ) -> Result<auth::TokenResponse> {
+    ) -> Result<auth::TokenResponse, DriveError> {
         let newer = self
             .reloaded(current)
             .await
@@ -511,7 +520,7 @@ impl DriveClient {
         attach: impl FnOnce(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
         method: reqwest::Method,
         url: Url,
-    ) -> Result<reqwest::Response> {
+    ) -> Result<reqwest::Response, DriveError> {
         let token = self.access_token().await.or_error()?;
         let request = self.http.request(method, url).bearer_auth(token);
         return attach(request).send().await.map_err(Into::into);
@@ -568,7 +577,7 @@ impl From<ListedFile> for DriveFile {
 pub(crate) struct TextNumber(pub u64);
 
 impl<'de> Deserialize<'de> for TextNumber {
-    fn deserialize<D>(deserializer: D) -> result::Result<Self, D::Error>
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,
     {
@@ -671,7 +680,7 @@ fn jittered(base: Duration) -> Duration {
 }
 
 /// Reads the credentials from `source` on a blocking thread: the keyring blocks on D-Bus.
-async fn read_source(source: &CredentialSource) -> Result<Option<StoredLogin>> {
+async fn read_source(source: &CredentialSource) -> Result<Option<StoredLogin>, DriveError> {
     let source = Arc::clone(source);
     let outcome = task::spawn_blocking(move || return source())
         .await

@@ -8,7 +8,6 @@ use std::{
     env,
     fs,
     iter,
-    result,
     thread,
 };
 
@@ -359,7 +358,7 @@ fn check_invariants(
     model: &[ModelItem],
     store: &Store,
     touched: Option<&str>,
-) -> result::Result<(), TestCaseError> {
+) -> Result<(), TestCaseError> {
     let after = snapshot(store);
     let touched_inode = touched
         .and_then(|id| return known(id, store))
@@ -466,7 +465,7 @@ fn check_invariants(
 
 /// Every visible node's effective pin must equal the one recomputed from its ancestors, and
 /// nothing invisible may be pinned.
-fn check_pins(ids: &[String], store: &Store) -> result::Result<(), TestCaseError> {
+fn check_pins(ids: &[String], store: &Store) -> Result<(), TestCaseError> {
     let root = node(ROOT_ID, store);
     let mut queue = vec![(root.inode, root.pin == Pin::Pinned)];
     prop_assert_eq!(root.pinned, root.pin == Pin::Pinned);
@@ -1195,9 +1194,10 @@ fn resolve_and_unknown_nodes() {
         "deep"
     );
     assert!(store.resolve(&["Documents", "nope"]).unwrap().is_none());
+    let unknown = Inode::new(9999);
     assert!(matches!(
-        store.set_pin(9999, Pin::Pinned),
-        Err(StateError::UnknownNode(9999))
+        store.set_pin(unknown, Pin::Pinned),
+        Err(StateError::UnknownNode(inode)) if inode == unknown
     ));
     store.set_pin(ROOT_INODE, Pin::Pinned).unwrap();
     assert!(

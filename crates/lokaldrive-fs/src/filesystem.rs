@@ -171,11 +171,11 @@ impl<R: RemoteDrive> Invalidator<R> {
         for invalidation in &outcome.invalidations {
             let result = match invalidation {
                 Invalidation::Entry { name, parent } => {
-                    notifier.inval_entry(INodeNo(*parent), OsStr::new(name))
+                    notifier.inval_entry(ino_of(*parent), OsStr::new(name))
                 }
                 Invalidation::Inode(inode) => {
                     self.shared.served().remove(inode);
-                    notifier.inval_inode(INodeNo(*inode), 0, 0)
+                    notifier.inval_inode(ino_of(*inode), 0, 0)
                 }
             };
             // ENOENT only means the kernel had nothing cached.
@@ -392,7 +392,7 @@ impl<R: RemoteDrive> LokalFs<R> {
         };
     }
 
-    const fn attr(&self, node: &Node) -> FileAttr {
+    fn attr(&self, node: &Node) -> FileAttr {
         let Times { created, modified } = self.times(node);
         return FileAttr {
             atime: modified,
@@ -421,7 +421,7 @@ impl<R: RemoteDrive> LokalFs<R> {
             ctime: self.mounted_at,
             flags: 0,
             gid: self.options.gid,
-            ino: INodeNo(inode),
+            ino: ino_of(inode),
             kind,
             mtime: self.mounted_at,
             nlink,
@@ -455,10 +455,10 @@ impl<R: RemoteDrive> LokalFs<R> {
     /// The visible child `name` of `parent`.
     fn child(&self, name: &OsStr, parent: INodeNo) -> Result<Node, Errno> {
         let name = name.to_str().ok_or(Errno::ENOENT).or_error()?;
-        if self.shared.reveal.hides(name, parent.0) {
+        if self.shared.reveal.hides(name, inode_of(parent)) {
             return Err(Errno::ENOENT);
         }
-        return self.find(name, parent.0);
+        return self.find(name, inode_of(parent));
     }
 
     /// Makes an empty file, in the store and on the disk.
@@ -466,7 +466,7 @@ impl<R: RemoteDrive> LokalFs<R> {
         self.writable().or_error()?;
         let name = name.to_str().ok_or(Errno::EINVAL).or_error()?;
         let node = locked(&self.shared.store, |store| {
-            return store.create_local(NodeKind::File, name, parent.0);
+            return store.create_local(NodeKind::File, name, inode_of(parent));
         })
         .errno()
         .or_error()?;
@@ -485,7 +485,7 @@ impl<R: RemoteDrive> LokalFs<R> {
         self.writable().or_error()?;
         let name = name.to_str().ok_or(Errno::EINVAL).or_error()?;
         return locked(&self.shared.store, |store| {
-            return store.create_local(NodeKind::Directory, name, parent.0);
+            return store.create_local(NodeKind::Directory, name, inode_of(parent));
         })
         .errno();
     }
@@ -507,7 +507,7 @@ impl<R: RemoteDrive> LokalFs<R> {
         return self.handles().values().find_map(|file| {
             return file
                 .writable()
-                .filter(|copy| return copy.inode == ino.0 && copy.is_detached())
+                .filter(|copy| return copy.inode == inode_of(ino) && copy.is_detached())
                 .cloned();
         });
     }
@@ -569,7 +569,7 @@ impl<R: RemoteDrive> LokalFs<R> {
         if src.kind == NodeKind::Directory {
             // A folder cannot move inside itself.
             let inside = locked(&self.shared.store, |store| {
-                return is_inside(newparent.0, src.inode, store);
+                return is_inside(inode_of(newparent), src.inode, store);
             })
             .or_error()?;
             if inside {
@@ -590,7 +590,7 @@ impl<R: RemoteDrive> LokalFs<R> {
         match dst {
             None => {
                 locked(&self.shared.store, |store| {
-                    return store.rename_local(src.inode, newname, newparent.0);
+                    return store.rename_local(src.inode, newname, inode_of(newparent));
                 })
                 .errno()
                 .or_error()?;
@@ -643,11 +643,13 @@ impl<R: RemoteDrive> LokalFs<R> {
         }
         let parent_ino = node.parent_inode.unwrap_or(ROOT_INODE);
         let parent = self
-            .node(INodeNo(parent_ino))
+            .node(ino_of(parent_ino))
             .unwrap_or_else(|_| return node.clone());
-        let children = locked(&self.shared.store, |store| return store.children(dir.0))
-            .eio()
-            .or_error()?;
+        let children = locked(&self.shared.store, |store| {
+            return store.children(inode_of(dir));
+        })
+        .eio()
+        .or_error()?;
         let mut entries = vec![
             DirEntry { node, offset: 1 },
             DirEntry {
@@ -660,7 +662,7 @@ impl<R: RemoteDrive> LokalFs<R> {
             .filter(|child| return !self.hidden(child))
             .filter_map(|child| return self.visible(child))
         {
-            match child.inode.checked_add(2) {
+            match child.inode.get().checked_add(2) {
                 None => return Err(Errno::EOVERFLOW),
                 Some(offset) => entries.push(DirEntry {
                     node: child,
@@ -690,7 +692,9 @@ impl<R: RemoteDrive> LokalFs<R> {
         if !reveal.is_revealer(req.pid()) {
             return None;
         }
-        let known = reveal.ghost(name.to_str().or_none()?, parent.0).or_none()?;
+        let known = reveal
+            .ghost(name.to_str().or_none()?, inode_of(parent))
+            .or_none()?;
         let node = locked(&self.shared.store, |store| return store.get(known.inode))
             .ok()
             .flatten();
@@ -719,7 +723,9 @@ impl<R: RemoteDrive> LokalFs<R> {
     /// The kernel knows `node` in `parent`.
     fn learn(&self, node: &Node, parent: INodeNo) {
         let name = node.local_name.as_deref().unwrap_or_default();
-        self.shared.reveal.learn(Known::of(node), name, parent.0);
+        self.shared
+            .reveal
+            .learn(Known::of(node), name, inode_of(parent));
     }
 
     /// The kernel listed `dir`: the new items of `dir` can be revealed from now on.
@@ -735,7 +741,7 @@ impl<R: RemoteDrive> LokalFs<R> {
                 return (name, Known::of(&entry.node));
             })
             .collect();
-        self.shared.reveal.listed(names, dir.0);
+        self.shared.reveal.listed(names, inode_of(dir));
     }
 
     /// The entries of `dir` after `offset`. A listing from the start makes the new items
@@ -762,7 +768,7 @@ impl<R: RemoteDrive> LokalFs<R> {
 
     /// A visible node (shortcuts only when their target is in the visible tree).
     fn node(&self, ino: INodeNo) -> Result<Node, Errno> {
-        let node = locked(&self.shared.store, |store| return store.get(ino.0))
+        let node = locked(&self.shared.store, |store| return store.get(inode_of(ino)))
             .eio()
             .or_error()?;
         return node
@@ -965,7 +971,7 @@ impl<R: RemoteDrive> LokalFs<R> {
 
     /// The target of the shortcut `ino`, as the text of a symlink.
     fn read_link(&self, ino: INodeNo) -> Result<String, Errno> {
-        let node = locked(&self.shared.store, |store| return store.get(ino.0))
+        let node = locked(&self.shared.store, |store| return store.get(inode_of(ino)))
             .eio()
             .or_error()?
             .ok_or(Errno::ENOENT)
@@ -1011,14 +1017,14 @@ impl<R: RemoteDrive> LokalFs<R> {
         // The replay of a removal on Drive never changes Drive.
         if reveal.is_revealer(req.pid()) {
             reveal
-                .ghost(&text, parent.0)
+                .ghost(&text, inode_of(parent))
                 .ok_or(Errno::ENOENT)
                 .or_error()?;
-            reveal.gone(&text, parent.0);
+            reveal.gone(&text, inode_of(parent));
             return Ok(());
         }
         self.do_remove(directory, name, parent).or_error()?;
-        reveal.forget(&text, parent.0);
+        reveal.forget(&text, inode_of(parent));
         return Ok(());
     }
 
@@ -1067,7 +1073,7 @@ impl<R: RemoteDrive> LokalFs<R> {
         }
         locked(&self.shared.store, |store| {
             return store
-                .replace_local(newname, newparent.0, src.inode, dst.inode)
+                .replace_local(newname, inode_of(newparent), src.inode, dst.inode)
                 .inspect(|()| self.detach(dst.inode));
         })
         .errno()
@@ -1086,15 +1092,15 @@ impl<R: RemoteDrive> LokalFs<R> {
     ) -> Result<(), Errno> {
         let reveal = &self.shared.reveal;
         let (name, newname) = (name.to_string_lossy(), newname.to_string_lossy());
-        if !reveal.hides(&newname, newparent.0) {
+        if !reveal.hides(&newname, inode_of(newparent)) {
             return Err(Errno::EEXIST);
         }
         let known = reveal
-            .ghost(&name, parent.0)
+            .ghost(&name, inode_of(parent))
             .ok_or(Errno::ENOENT)
             .or_error()?;
-        reveal.gone(&name, parent.0);
-        reveal.shown(known, &newname, newparent.0);
+        reveal.gone(&name, inode_of(parent));
+        reveal.shown(known, &newname, inode_of(newparent));
         return Ok(());
     }
 
@@ -1110,15 +1116,15 @@ impl<R: RemoteDrive> LokalFs<R> {
     fn revealed_node(&self, kind: FileType, name: &OsStr, parent: INodeNo) -> Result<Node, Errno> {
         let name = name.to_str().ok_or(Errno::ENOENT).or_error()?;
         let reveal = &self.shared.reveal;
-        if !reveal.hides(name, parent.0) {
+        if !reveal.hides(name, inode_of(parent)) {
             return Err(Errno::EEXIST);
         }
-        let node = self.find(name, parent.0).or_error()?;
+        let node = self.find(name, inode_of(parent)).or_error()?;
         // The kernel refuses an item of another kind than the system call asked for.
         if self.attr(&node).kind != kind {
             return Err(Errno::EEXIST);
         }
-        reveal.shown(Known::of(&node), name, parent.0);
+        reveal.shown(Known::of(&node), name, inode_of(parent));
         return Ok(node);
     }
 
@@ -1193,7 +1199,7 @@ impl<R: RemoteDrive> LokalFs<R> {
     /// `src` must land first, or the trash copies would have no content.
     fn settle_before_trash(&self, newparent: INodeNo, src: &Node) -> Result<(), Errno> {
         let inodes = locked(&self.shared.store, |store| {
-            return entering_trash(newparent.0, src, store);
+            return entering_trash(inode_of(newparent), src, store);
         })
         .or_error()?;
         if !inodes.is_empty() {
@@ -1212,7 +1218,7 @@ impl<R: RemoteDrive> LokalFs<R> {
     }
 
     /// Modification and creation times; the root's are the mount time.
-    const fn times(&self, node: &Node) -> Times {
+    fn times(&self, node: &Node) -> Times {
         if node.inode == ROOT_INODE {
             return Times {
                 created: self.mounted_at,
@@ -1540,7 +1546,7 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         for entry in &entries {
             let DirEntry { node, offset: next } = entry;
             let kind = self.attr(node).kind;
-            if reply.add(INodeNo(node.inode), *next, kind, entry.name()) {
+            if reply.add(ino_of(node.inode), *next, kind, entry.name()) {
                 break;
             }
         }
@@ -1626,7 +1632,9 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         }
         let renamed = self.do_rename(flags, name, newname, newparent, parent);
         if renamed.is_ok() {
-            self.shared.reveal.forget(&name.to_string_lossy(), parent.0);
+            self.shared
+                .reveal
+                .forget(&name.to_string_lossy(), inode_of(parent));
             match self.child(newname, newparent) {
                 Err(_) => {}
                 Ok(node) => {
@@ -2031,6 +2039,14 @@ fn entering_trash(newparent: Inode, src: &Node, store: &Store) -> Result<Vec<Ino
         return Ok(Vec::new());
     }
     return store.subtree(src.inode).eio();
+}
+
+const fn ino_of(inode: Inode) -> INodeNo {
+    return INodeNo(inode.get());
+}
+
+const fn inode_of(ino: INodeNo) -> Inode {
+    return Inode::new(ino.0);
 }
 
 fn internal(error: &dyn Display) -> Errno {

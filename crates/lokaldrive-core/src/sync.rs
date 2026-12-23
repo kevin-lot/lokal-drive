@@ -228,6 +228,7 @@ mod tests {
 
     use super::*;
     use crate::store::{
+        Inode,
         Invalidation,
         ROOT_INODE,
     };
@@ -366,7 +367,7 @@ mod tests {
         return store.lock().unwrap_or_else(PoisonError::into_inner);
     }
 
-    fn names(parent: u64, store: &Mutex<Store>) -> Vec<String> {
+    fn names(parent: Inode, store: &Mutex<Store>) -> Vec<String> {
         let mut names: Vec<_> = lock(store)
             .children(parent)
             .unwrap()

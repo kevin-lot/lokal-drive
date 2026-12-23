@@ -254,7 +254,7 @@ mod tests {
         let mut shown = Shown(
             (1_000_000..)
                 .take(SHOWN_MAX)
-                .map(|inode| return (inode, "online"))
+                .map(|number| return (Inode::new(number), "online"))
                 .collect(),
         );
 
@@ -286,7 +286,7 @@ mod tests {
         );
         let signals: Vec<usize> = paths.chunks(PATHS_PER_SIGNAL).map(<[_]>::len).collect();
         assert_eq!(signals, [PATHS_PER_SIGNAL, count + 1 - PATHS_PER_SIGNAL]);
-        assert_eq!(store.lock().unwrap().take_changed(), [0_u64; 0]);
+        assert_eq!(store.lock().unwrap().take_changed(), []);
     }
 
     #[test]
@@ -335,7 +335,7 @@ mod tests {
         let downloaded = shown.changed_paths(&store.take_changed(), mount_point, &store);
         assert_eq!(downloaded, ["/home/u/Drive/Docs/a.txt"]);
 
-        let gone = 9999;
+        let gone = Inode::new(9999);
         store.clear_cached(file).unwrap();
         let mut changed = vec![gone];
         changed.extend(store.take_changed());

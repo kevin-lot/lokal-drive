@@ -331,7 +331,7 @@ impl Parts {
         .or_error()?;
         let downloads = Arc::new(cache);
         // The budget may have shrunk since the last run.
-        match downloads.evict(0) {
+        match downloads.evict(None) {
             Err(error) => {
                 tracing::warn!("cannot trim the cache: {error}");
             }
@@ -1329,7 +1329,7 @@ mod tests {
         let changed = Arc::new(Notify::new());
         follow_changes(&changed, &store);
         let mut store = store.into_inner().unwrap();
-        assert_eq!(store.take_changed(), [0_u64; 0], "before the mount");
+        assert!(store.take_changed().is_empty(), "before the mount");
 
         let folder = store.get_by_file_id("d").unwrap().unwrap().inode;
         store.set_pin(folder, Pin::Pinned).unwrap();

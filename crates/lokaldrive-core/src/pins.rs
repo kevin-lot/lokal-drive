@@ -185,7 +185,7 @@ impl<R: RemoteDrive> PinKeeper<R> {
     pub fn set_pin(&self, inode: Inode, pin: Pin) -> Result<(), PinError> {
         locked(&self.store, |store| return store.set_pin(inode, pin)).or_error()?;
         match pin {
-            Pin::Inherit => self.downloads.evict(0).or_error()?,
+            Pin::Inherit => self.downloads.evict(None).or_error()?,
             Pin::OnlineOnly => self.downloads.free(inode).or_error()?,
             Pin::Pinned => {}
         }

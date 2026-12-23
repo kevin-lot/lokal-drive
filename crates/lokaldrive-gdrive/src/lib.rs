@@ -13,19 +13,14 @@ mod resumable;
 mod testing;
 
 use std::error::Error as StdError;
+use std::io;
 use std::time::Duration;
-use std::{
-    io,
-    result,
-};
 
 use reqwest::redirect::Policy;
 use serde::{
     Serialize,
     Serializer,
 };
-
-pub type Result<T> = result::Result<T, DriveError>;
 
 /// An error answer of Drive.
 #[derive(Debug)]
@@ -45,7 +40,7 @@ pub(crate) struct Param<'text> {
 
 impl Serialize for Param<'_> {
     /// A pair: `serde_urlencoded` takes no other form.
-    fn serialize<S>(&self, serializer: S) -> result::Result<S::Ok, S::Error>
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
     {
@@ -184,7 +179,7 @@ pub(crate) enum Reach {
 ///
 /// # Errors
 /// Fails when the HTTP client cannot start, for example without TLS.
-pub fn http_client(version: &str) -> Result<reqwest::Client> {
+pub fn http_client(version: &str) -> Result<reqwest::Client, DriveError> {
     return client_with(Duration::from_secs(60), version);
 }
 
@@ -205,7 +200,7 @@ fn cause_text(cause: &(dyn StdError + 'static)) -> String {
 
 /// `read_timeout` limits each wait for data, not the whole request: a large download or
 /// upload lasts as long as data comes, and a silent server fails.
-fn client_with(read_timeout: Duration, version: &str) -> Result<reqwest::Client> {
+fn client_with(read_timeout: Duration, version: &str) -> Result<reqwest::Client, DriveError> {
     return reqwest::Client::builder()
         .user_agent(format!("lokaldrive/{version}"))
         .connect_timeout(Duration::from_secs(8))

@@ -39,8 +39,6 @@ use crate::toast;
 const ATTRIBUTES: &str = "standard::name,standard::display-name,standard::symbolic-icon,\
                           standard::type,standard::size,standard::is-hidden";
 
-type Rows = Rc<Refresher>;
-
 /// Reads the rows again when the daemon signals a change of their file. The window gives it
 /// the events of its one subscription.
 #[derive(Default)]
@@ -236,7 +234,7 @@ impl Row {
     }
 
     /// The user flipped the box: the daemon applies it.
-    fn flip(&self, daemon: &Daemon, rows: &Rows, toasts: &adw::ToastOverlay) {
+    fn flip(&self, daemon: &Daemon, rows: &Rc<Refresher>, toasts: &adw::ToastOverlay) {
         let path = match self.path.borrow().clone() {
             None => return,
             Some(path) => path,
@@ -294,7 +292,7 @@ impl Row {
     fn new(
         daemon: &Daemon,
         list_item: &gtk::ListItem,
-        rows: &Rows,
+        rows: &Rc<Refresher>,
         toasts: &adw::ToastOverlay,
     ) -> Rc<Self> {
         let icon = gtk::Image::new();
@@ -521,7 +519,7 @@ pub(crate) fn view(daemon: &Daemon, mount: &Path, toasts: &adw::ToastOverlay) ->
         },
     );
 
-    let rows: Rows = Rc::default();
+    let rows: Rc<Refresher> = Rc::default();
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(glib::clone!(
         #[strong]

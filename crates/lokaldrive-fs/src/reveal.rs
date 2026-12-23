@@ -674,7 +674,7 @@ fn fuse_root(mount_point: &Path) -> nix::Result<FuseRoot> {
         .map_err(|error| return nix::Error::from_raw(error.raw_os_error()))
         .or_error()?;
     if !fuse
-        || stat.stx_ino != ROOT_INODE
+        || stat.stx_ino != ROOT_INODE.get()
         || !unique.intersects(StatxFlags::from_bits_retain(stat.stx_mask))
     {
         return Err(nix::Error::ENOTCONN);
@@ -735,7 +735,7 @@ mod tests {
     use super::*;
 
     const FILE: Known = Known {
-        inode: 10,
+        inode: Inode::new(10),
         kind: NodeKind::File,
     };
 
@@ -743,13 +743,22 @@ mod tests {
     fn a_name_is_free_before_it_is_taken() {
         // An atomic save on another computer: a.txt becomes a.txt~, and tmp becomes a.txt.
         let changes = vec![
-            moved(place(2, "Docs/tmp"), place(2, "Docs/a.txt")),
+            moved(
+                place(Inode::new(2), "Docs/tmp"),
+                place(Inode::new(2), "Docs/a.txt"),
+            ),
             Change::Remove(Departure {
-                from: place(2, "Docs/b.txt"),
+                from: place(Inode::new(2), "Docs/b.txt"),
                 known: FILE,
             }),
-            moved(place(2, "Docs/c.txt"), place(2, "Docs/b.txt")),
-            moved(place(2, "Docs/a.txt"), place(2, "Docs/a.txt~")),
+            moved(
+                place(Inode::new(2), "Docs/c.txt"),
+                place(Inode::new(2), "Docs/b.txt"),
+            ),
+            moved(
+                place(Inode::new(2), "Docs/a.txt"),
+                place(Inode::new(2), "Docs/a.txt~"),
+            ),
         ];
         let order = names(&order(changes));
         let before = |first: &str, then: &str| {
@@ -763,26 +772,31 @@ mod tests {
     #[test]
     fn a_new_listed_folder_replaces_the_oldest() {
         let reveal = Reveal::default();
-        let newest = Inode::try_from(KNOWN_FOLDERS_MAX)
-            .unwrap()
-            .saturating_add(1);
+        let newest = u64::try_from(KNOWN_FOLDERS_MAX).unwrap().saturating_add(1);
         for folder in 1..=newest {
-            reveal.listed(HashMap::new(), folder);
+            reveal.listed(HashMap::new(), Inode::new(folder));
         }
-        assert!(!reveal.knows(1), "the oldest folder is forgotten");
-        assert!(reveal.knows(newest));
+        let knows = |folder: u64| return reveal.knows(Inode::new(folder));
+        assert!(!knows(1), "the oldest folder is forgotten");
+        assert!(knows(newest));
         // A folder listed again is the newest.
-        reveal.listed(HashMap::new(), 2);
-        reveal.listed(HashMap::new(), 5000);
-        assert!(reveal.knows(2));
-        assert!(!reveal.knows(3));
+        reveal.listed(HashMap::new(), Inode::new(2));
+        reveal.listed(HashMap::new(), Inode::new(5000));
+        assert!(knows(2));
+        assert!(!knows(3));
     }
 
     #[test]
     fn an_exchange_of_two_names_keeps_both_changes() {
         let changes = vec![
-            moved(place(2, "Docs/a.txt"), place(2, "Docs/b.txt")),
-            moved(place(2, "Docs/b.txt"), place(2, "Docs/a.txt")),
+            moved(
+                place(Inode::new(2), "Docs/a.txt"),
+                place(Inode::new(2), "Docs/b.txt"),
+            ),
+            moved(
+                place(Inode::new(2), "Docs/b.txt"),
+                place(Inode::new(2), "Docs/a.txt"),
+            ),
         ];
         assert_eq!(order(changes).len(), 2);
     }
@@ -791,14 +805,14 @@ mod tests {
     fn an_item_leaves_a_renamed_folder_after_its_rename() {
         // The old path of x goes through the new name of its folder.
         let changes = vec![
-            moved(place(3, "P/sub2/x"), place(ROOT_INODE, "x")),
+            moved(place(Inode::new(3), "P/sub2/x"), place(ROOT_INODE, "x")),
             Change::Move(Relocation {
-                from: place(2, "P/sub"),
+                from: place(Inode::new(2), "P/sub"),
                 known: Known {
-                    inode: 3,
+                    inode: Inode::new(3),
                     kind: NodeKind::Directory,
                 },
-                to: place(2, "P/sub2"),
+                to: place(Inode::new(2), "P/sub2"),
             }),
         ];
         assert_eq!(names(&order(changes)), ["sub -> sub2", "x -> x"]);

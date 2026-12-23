@@ -74,11 +74,6 @@ const ABANDONED: &str = "download abandoned";
 /// short loss of the network.
 const OFFLINE_WAIT: Duration = Duration::from_secs(15);
 
-/// Inodes open for writing, with their number of open files.
-type Editors = Mutex<HashMap<Inode, usize>>;
-
-type Inflight = Mutex<HashMap<Inode, Arc<Transfer>>>;
-
 /// Opened content of a file.
 pub enum Content {
     /// Still downloading: wait on the transfer before reading.
@@ -108,7 +103,7 @@ pub struct Downloads<R> {
     dir: PathBuf,
     editors: Arc<Editors>,
     handle: Handle,
-    inflight: Arc<Inflight>,
+    inflight: Arc<Mutex<Inflight>>,
     /// Budget of evictable content; changed live by the preferences.
     max_bytes: AtomicU64,
     next_part: AtomicU64,
@@ -136,8 +131,10 @@ impl<R: RemoteDrive> Downloads<R> {
     /// Fails when the file cannot be created in the cache directory.
     pub fn discard(&self, inode: Inode) -> io::Result<()> {
         let mut inflight = self.inflight();
-        forget(&mut inflight, inode);
-        File::create(self.blob_path(inode)).or_error()?;
+        inflight.forget(inode);
+        let created = File::create(self.blob_path(inode));
+        drop(inflight);
+        created.or_error()?;
         return Ok(());
     }
 
@@ -155,7 +152,7 @@ impl<R: RemoteDrive> Downloads<R> {
     pub fn drop_blobs(&self, inodes: &[Inode]) {
         let mut inflight = self.inflight();
         for inode in inodes {
-            forget(&mut inflight, *inode);
+            inflight.forget(*inode);
             match remove_if_exists(&self.blob_path(*inode)) {
                 Err(error) => {
                     tracing::warn!("cannot delete cached content of inode {inode}: {error}");
@@ -163,16 +160,14 @@ impl<R: RemoteDrive> Downloads<R> {
                 Ok(()) => {}
             }
         }
+        drop(inflight);
     }
 
     /// Keeps the content of `inode` while the returned value lives: a file open for writing.
     /// Before the first write, the eviction could delete the content under the open file.
     #[must_use]
     pub fn edit(&self, inode: Inode) -> Edit {
-        let mut editors = lock(&self.editors);
-        let open = editors.entry(inode).or_default();
-        *open = open.saturating_add(1);
-        drop(editors);
+        self.editors.opened(inode);
         return Edit {
             editors: Arc::clone(&self.editors),
             inode,
@@ -220,8 +215,8 @@ impl<R: RemoteDrive> Downloads<R> {
     ///
     /// # Errors
     /// Fails when the store gives an error, or when a content cannot be deleted from the disk.
-    pub fn evict(&self, keep: Inode) -> Result<(), ContentError> {
-        let editing = self.editing();
+    pub fn evict(&self, keep: Option<Inode>) -> Result<(), ContentError> {
+        let editing = self.editors.inodes();
         let store = self.store();
         // Pinned content is not subject to the budget.
         let mut usage = store.evictable_usage().or_error()?;
@@ -233,7 +228,7 @@ impl<R: RemoteDrive> Downloads<R> {
             if usage <= self.max_bytes.load(Ordering::Relaxed) {
                 break;
             }
-            if entry.inode == keep || editing.contains(&entry.inode) {
+            if Some(entry.inode) == keep || editing.contains(&entry.inode) {
                 continue;
             }
             remove_if_exists(&self.blob_path(entry.inode)).or_error()?;
@@ -251,7 +246,7 @@ impl<R: RemoteDrive> Downloads<R> {
     /// # Errors
     /// Fails when the store gives an error, or when a content cannot be deleted from the disk.
     pub fn free(&self, inode: Inode) -> Result<(), ContentError> {
-        let editing = self.editing();
+        let editing = self.editors.inodes();
         // The running downloads too: they would bring the content back.
         let subtree = locked(&self.store, |store| return store.subtree(inode)).or_error()?;
         {
@@ -260,7 +255,7 @@ impl<R: RemoteDrive> Downloads<R> {
                 .iter()
                 .filter(|running| return !editing.contains(running))
             {
-                forget(&mut inflight, *running);
+                inflight.forget(*running);
             }
         }
         let store = self.store();
@@ -395,7 +390,7 @@ impl<R: RemoteDrive> Downloads<R> {
     /// Fails as [`Self::evict`] does.
     pub fn set_max_bytes(&self, max: u64) -> Result<(), ContentError> {
         self.max_bytes.store(max, Ordering::Relaxed);
-        return self.evict(0);
+        return self.evict(None);
     }
 
     /// Lets the downloads of `inodes` finish without readers. Only FUSE worker threads call it.
@@ -405,14 +400,14 @@ impl<R: RemoteDrive> Downloads<R> {
             let inflight = self.inflight();
             inodes
                 .iter()
-                .filter_map(|inode| return inflight.get(inode).cloned())
+                .filter_map(|inode| return inflight.get(*inode).cloned())
                 .collect()
         };
         for transfer in running {
             transfer.keep.store(true, Ordering::SeqCst);
             match self.handle.block_on(transfer.finished()) {
                 Err(error) => {
-                    tracing::warn!(inode = transfer.inode, "download not finished: {error}");
+                    tracing::warn!(inode = %transfer.inode, "download not finished: {error}");
                 }
                 Ok(()) => {}
             }
@@ -445,11 +440,6 @@ impl<R: RemoteDrive> Downloads<R> {
             }
             Err(error) => return Err(error.into()),
         }
-    }
-
-    /// The inodes open for writing.
-    fn editing(&self) -> HashSet<Inode> {
-        return lock(&self.editors).keys().copied().collect();
     }
 
     /// Streams the content into the part file, publishing progress; returns the size.
@@ -520,7 +510,7 @@ impl<R: RemoteDrive> Downloads<R> {
         return Ok(written);
     }
 
-    fn inflight(&self) -> MutexGuard<'_, HashMap<Inode, Arc<Transfer>>> {
+    fn inflight(&self) -> MutexGuard<'_, Inflight> {
         return lock(&self.inflight);
     }
 
@@ -544,12 +534,7 @@ impl<R: RemoteDrive> Downloads<R> {
         let mut inflight = self.inflight();
         // Forgotten (`discard`) or replaced by a newer version: the open files keep its bytes,
         // but it never takes the place of the content.
-        let current = inflight
-            .get(&node.inode)
-            .is_some_and(|running| return Arc::ptr_eq(running, &transfer));
-        if current {
-            inflight.remove(&node.inode);
-        }
+        let current = inflight.remove(&transfer);
         let outcome = match (result, current) {
             (Err(error), _) => Err(error),
             (Ok(_), false) => {
@@ -581,7 +566,7 @@ impl<R: RemoteDrive> Downloads<R> {
             Ok(()) => {}
         }
         tx.send_replace(Progress::Done);
-        match self.evict(node.inode) {
+        match self.evict(Some(node.inode)) {
             Err(error) => {
                 tracing::warn!("cache eviction failed: {error}");
             }
@@ -597,12 +582,12 @@ impl<R: RemoteDrive> Downloads<R> {
     /// download starts: the download sees its readers from its first request.
     fn transfer(
         self: &Arc<Self>,
-        inflight: &mut HashMap<Inode, Arc<Transfer>>,
+        inflight: &mut Inflight,
         join: Join,
         key: String,
         node: &Node,
     ) -> io::Result<Arc<Transfer>> {
-        match inflight.get(&node.inode) {
+        match inflight.get(node.inode) {
             Some(transfer) if transfer.content_key == key => {
                 transfer.join(join);
                 return Ok(Arc::clone(transfer));
@@ -630,7 +615,7 @@ impl<R: RemoteDrive> Downloads<R> {
             readers: AtomicUsize::new(0),
         });
         transfer.join(join);
-        inflight.insert(node.inode, Arc::clone(&transfer));
+        inflight.insert(Arc::clone(&transfer));
         let this = Arc::clone(self);
         let node = node.clone();
         let task_transfer = Arc::clone(&transfer);
@@ -650,15 +635,7 @@ pub struct Edit {
 
 impl Drop for Edit {
     fn drop(&mut self) {
-        let mut editors = lock(&self.editors);
-        let open = match editors.get_mut(&self.inode) {
-            None => return,
-            Some(open) => open,
-        };
-        *open = open.saturating_sub(1);
-        if *open == 0 {
-            editors.remove(&self.inode);
-        }
+        self.editors.closed(self.inode);
     }
 }
 
@@ -706,12 +683,7 @@ impl Drop for Reader {
                 return;
             }
             // A transfer that is not current any more (forgotten, replaced) is cancelled too.
-            if inflight
-                .get(&transfer.inode)
-                .is_some_and(|running| return Arc::ptr_eq(running, &transfer))
-            {
-                inflight.remove(&transfer.inode);
-            }
+            inflight.remove(&transfer);
             transfer.cancel.notify_one();
             drop(inflight);
         });
@@ -725,7 +697,7 @@ pub struct Transfer {
     cancel_grace: Duration,
     content_key: String,
     handle: Handle,
-    inflight: Weak<Inflight>,
+    inflight: Weak<Mutex<Inflight>>,
     inode: Inode,
     /// Never cancelled for lack of readers: a pinned file, a settling file, or a download that
     /// has all its bytes.
@@ -802,25 +774,79 @@ enum Join {
     Read,
 }
 
+/// The inodes open for writing, with their number of open files.
+#[derive(Debug, Default)]
+struct Editors(Mutex<HashMap<Inode, usize>>);
+
+impl Editors {
+    fn closed(&self, inode: Inode) {
+        let mut editors = lock(&self.0);
+        let open = match editors.get_mut(&inode) {
+            None => return,
+            Some(open) => open,
+        };
+        *open = open.saturating_sub(1);
+        if *open == 0 {
+            editors.remove(&inode);
+        }
+    }
+
+    fn inodes(&self) -> HashSet<Inode> {
+        return lock(&self.0).keys().copied().collect();
+    }
+
+    fn opened(&self, inode: Inode) {
+        let mut editors = lock(&self.0);
+        let open = editors.entry(inode).or_default();
+        *open = open.saturating_add(1);
+        drop(editors);
+    }
+}
+
+/// The current download of each inode.
+#[derive(Debug, Default)]
+struct Inflight(HashMap<Inode, Arc<Transfer>>);
+
+impl Inflight {
+    /// Forgets the transfer of `inode`, so that it never lands in place.
+    /// Without readers, it stops at once. Else, the last reader that leaves stops it.
+    fn forget(&mut self, inode: Inode) {
+        let transfer = match self.0.remove(&inode) {
+            None => return,
+            Some(transfer) => transfer,
+        };
+        transfer.keep.store(false, Ordering::SeqCst);
+        if transfer.readers.load(Ordering::SeqCst) == 0 {
+            transfer.cancel.notify_one();
+        }
+    }
+
+    fn get(&self, inode: Inode) -> Option<&Arc<Transfer>> {
+        return self.0.get(&inode);
+    }
+
+    fn insert(&mut self, transfer: Arc<Transfer>) {
+        self.0.insert(transfer.inode, transfer);
+    }
+
+    /// Removes `transfer`. False when it is not current any more: forgotten or replaced.
+    fn remove(&mut self, transfer: &Arc<Transfer>) -> bool {
+        let current = self
+            .get(transfer.inode)
+            .is_some_and(|running| return Arc::ptr_eq(running, transfer));
+        if current {
+            self.0.remove(&transfer.inode);
+        }
+        return current;
+    }
+}
+
 /// The end of a download without readers: a new reader starts it again.
 fn cancelled() -> RemoteError {
     return RemoteError {
         cause: RemoteCause::Cancelled,
         ..RemoteError::transient("download cancelled: no more readers")
     };
-}
-
-/// Forgets the transfer of `inode`, so that it never lands in place.
-/// Without readers, it stops at once. Else, the last reader that leaves stops it.
-fn forget(inflight: &mut HashMap<Inode, Arc<Transfer>>, inode: Inode) {
-    let transfer = match inflight.remove(&inode) {
-        None => return,
-        Some(transfer) => transfer,
-    };
-    transfer.keep.store(false, Ordering::SeqCst);
-    if transfer.readers.load(Ordering::SeqCst) == 0 {
-        transfer.cancel.notify_one();
-    }
 }
 
 /// An error of this device during a download: a new try does not help.
@@ -928,7 +954,7 @@ mod tests {
                 .unwrap()
                 .get(name)
                 .cloned()
-                .or_else(|| return self.downloads.inflight().get(&node.inode).cloned());
+                .or_else(|| return self.downloads.inflight().get(node.inode).cloned());
             let deadline = after(Duration::from_secs(10));
             while Instant::now() < deadline {
                 // Read before the store: `run` sends Done after the store update, so Done and
@@ -1126,10 +1152,10 @@ mod tests {
         fixture.downloads.set_max_bytes(0).unwrap();
         assert!(blob.exists());
         drop(first);
-        fixture.downloads.evict(0).unwrap();
+        fixture.downloads.evict(None).unwrap();
         assert!(blob.exists(), "still open once");
         drop(second);
-        fixture.downloads.evict(0).unwrap();
+        fixture.downloads.evict(None).unwrap();
         assert!(!blob.exists());
     }
 
@@ -1431,7 +1457,9 @@ mod tests {
                 gate.add_permits(8);
             })
         };
-        fixture.downloads.settle_blocking(&[node.inode, 999]);
+        fixture
+            .downloads
+            .settle_blocking(&[node.inode, Inode::new(999)]);
         release.join().unwrap();
         assert_eq!(
             fs::read(fixture.downloads.blob_path(node.inode)).unwrap(),
