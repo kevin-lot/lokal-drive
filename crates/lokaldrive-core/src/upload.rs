@@ -301,20 +301,14 @@ impl<R: RemoteDrive> Uploader<R> {
         return Ok(id);
     }
 
-    /// Whether Drive already has the local content of `file`: the answer to its upload was lost.
-    async fn has_content_of(&self, file: &Node, item: &RemoteItem) -> Result<bool, SendError> {
-        let on_drive = match item.md5.clone() {
-            None => return Ok(false),
-            Some(md5) => md5,
-        };
+    /// The md5 of the local content of `file`.
+    async fn local_md5(&self, file: &Node) -> Result<String, SendError> {
         let source = self.downloads.blob_path(file.inode);
-        let local = task::spawn_blocking(move || return md5_of(&source))
+        return task::spawn_blocking(move || return md5_of(&source))
             .await
             .map_err(|error| return SendError::ReadContent(error.into()))
             .or_error()?
-            .map_err(SendError::ReadContent)
-            .or_error()?;
-        return Ok(local == on_drive);
+            .map_err(SendError::ReadContent);
     }
 
     async fn rename(&self, node: &Node) -> Result<(), SendError> {
@@ -564,18 +558,26 @@ impl<R: RemoteDrive> Uploader<R> {
             }
             Some(remote) => remote,
         };
+        let local_md5 = self.local_md5(file).await.or_error()?;
         if file.base_key.is_some() && remote.content_key() != file.base_key {
-            let arrived = self.has_content_of(file, &remote).await.or_error()?;
-            if !arrived {
+            if remote.md5.as_ref() == Some(&local_md5) {
+                locked(&self.store, |store| {
+                    return store.finish_upload(file.inode, &remote, written_at);
+                })
+                .or_error()?;
+                tracing::info!(file = file.name, "already on Drive");
+                return Ok(Sent::Plain);
+            }
+            // The content of an upload without an answer is not a change of another device.
+            if remote.md5.is_none() || remote.md5 != file.sent_md5 {
                 return self.split_conflict(file, remote).await;
             }
-            locked(&self.store, |store| {
-                return store.finish_upload(file.inode, &remote, written_at);
-            })
-            .or_error()?;
-            tracing::info!(file = file.name, "already on Drive");
-            return Ok(Sent::Plain);
         }
+        let base_key = remote.content_key();
+        locked(&self.store, |store| {
+            return store.note_upload(base_key.as_deref(), &file.file_id, &local_md5);
+        })
+        .or_error()?;
         let source = self.downloads.blob_path(file.inode);
         let item = self
             .remote
@@ -598,8 +600,8 @@ impl<R: RemoteDrive> Uploader<R> {
         source: &Path,
     ) -> Result<RemoteItem, SendError> {
         let item = self.already_there(file_id).await.or_error()?;
-        let arrived = self.has_content_of(file, &item).await.or_error()?;
-        if arrived {
+        let local_md5 = self.local_md5(file).await.or_error()?;
+        if item.md5 == Some(local_md5) {
             return Ok(item);
         }
         return self
