@@ -11,6 +11,7 @@ pub mod sync;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod upload;
+pub mod values;
 
 use std::fs::DirBuilder;
 use std::path::Path;
@@ -37,15 +38,6 @@ pub fn create_private_dir(path: &Path) -> io::Result<()> {
         .create(path)
         .or_error()?;
     return fs::set_permissions(path, fs::Permissions::from_mode(0o700));
-}
-
-/// Lowercase hexadecimal encoding (md5 checksums as Drive reports them).
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    return bytes
-        .iter()
-        .flat_map(|byte| return [byte >> 4_u32, byte & 0x0f])
-        .filter_map(|digit| return char::from_digit(u32::from(digit), 16))
-        .collect();
 }
 
 #[cfg(test)]

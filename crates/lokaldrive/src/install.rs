@@ -673,7 +673,10 @@ fn update_desktop_databases(layout: &Layout) {
 mod tests {
     use std::str;
 
-    use lokaldrive_core::api;
+    use lokaldrive_core::{
+        api,
+        testing,
+    };
 
     use super::*;
 
@@ -732,7 +735,7 @@ mod tests {
 
     #[test]
     fn link_files_only_open_google_urls() {
-        let content = api::google_doc_content("abc");
+        let content = api::google_doc_content(&testing::file_id("abc"));
         let url = link_url(str::from_utf8(&content).unwrap()).unwrap();
         assert_eq!(url, "https://drive.google.com/open?id=abc");
         assert_eq!(link_url(r#"{"url": "https://evil.example/x"}"#), None);

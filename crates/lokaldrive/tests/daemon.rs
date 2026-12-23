@@ -362,7 +362,7 @@ mod tests {
         fs::create_dir_all(home.join("config/lokaldrive")).unwrap();
         fs::write(
             home.join("config/lokaldrive/credentials.json"),
-            r#"{"client":{"client_id":"id","client_secret":"cs"},"refresh_token":"rt"}"#,
+            r#"{"client":{"client_id":"id.apps.googleusercontent.com","client_secret":"cs"},"refresh_token":"rt"}"#,
         )
         .unwrap();
     }

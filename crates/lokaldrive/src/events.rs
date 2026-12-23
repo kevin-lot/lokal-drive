@@ -239,18 +239,23 @@ mod tests {
     use lokaldrive_core::api::FOLDER_MIME;
     use lokaldrive_core::store::Pin;
     use lokaldrive_core::testing::{
+        ROOT,
         ROOT_ID,
+        file_id,
         item,
     };
+    use lokaldrive_core::values::PageToken;
 
     use super::*;
 
     #[test]
     fn a_full_map_of_shown_files_starts_again() {
         let mut store = Store::open_in_memory().unwrap();
-        let items = vec![item("f", "text/plain", "a.txt", ROOT_ID, 1)];
-        store.load_initial("t0", items, ROOT_ID).unwrap();
-        let file = store.get_by_file_id("f").unwrap().unwrap().inode;
+        let items = vec![item("f", "text/plain", "a.txt", ROOT, 1)];
+        store
+            .load_initial(&PageToken::at(0_u8), items, &ROOT_ID)
+            .unwrap();
+        let file = store.get_by_file_id(&file_id("f")).unwrap().unwrap().inode;
         let mut shown = Shown(
             (1_000_000..)
                 .take(SHOWN_MAX)
@@ -266,14 +271,16 @@ mod tests {
     #[tokio::test]
     async fn a_large_batch_is_read_in_chunks_and_sent_in_several_signals() {
         let count = CHUNK * 2 + 1;
-        let mut items = vec![item("d", FOLDER_MIME, "Docs", ROOT_ID, 1)];
+        let mut items = vec![item("d", FOLDER_MIME, "Docs", ROOT, 1)];
         items.extend((0..count).map(|index| {
             let id = format!("f{index}");
             return item(&id, "text/plain", &format!("{id}.txt"), "d", 2);
         }));
         let mut store = Store::open_in_memory().unwrap();
-        store.load_initial("t0", items, ROOT_ID).unwrap();
-        let folder = store.get_by_file_id("d").unwrap().unwrap().inode;
+        store
+            .load_initial(&PageToken::at(0_u8), items, &ROOT_ID)
+            .unwrap();
+        let folder = store.get_by_file_id(&file_id("d")).unwrap().unwrap().inode;
         store.take_changed();
         store.set_pin(folder, Pin::Pinned).unwrap();
         let store = Mutex::new(store);
@@ -311,11 +318,13 @@ mod tests {
     fn only_the_files_whose_availability_changed_are_sent() {
         let mut store = Store::open_in_memory().unwrap();
         let items = vec![
-            item("d", FOLDER_MIME, "Docs", ROOT_ID, 1),
+            item("d", FOLDER_MIME, "Docs", ROOT, 1),
             item("f", "text/plain", "a.txt", "d", 2),
         ];
-        store.load_initial("t0", items, ROOT_ID).unwrap();
-        let inode = |id: &str| return store.get_by_file_id(id).unwrap().unwrap().inode;
+        store
+            .load_initial(&PageToken::at(0_u8), items, &ROOT_ID)
+            .unwrap();
+        let inode = |id: &str| return store.get_by_file_id(&file_id(id)).unwrap().unwrap().inode;
         let (folder, file) = (inode("d"), inode("f"));
         store.take_changed();
         let mount_point = Path::new("/home/u/Drive");

@@ -1711,6 +1711,7 @@ dependencies = [
  "lokaldrive-exit",
  "lokaldrive-fs",
  "lokaldrive-gdrive",
+ "lokaldrive-login",
  "rpassword",
  "sd-notify",
  "serde",
@@ -1774,6 +1775,7 @@ dependencies = [
  "keyring-core",
  "lokaldrive-core",
  "lokaldrive-exit",
+ "lokaldrive-login",
  "reqwest",
  "serde",
  "serde_json",
@@ -1797,10 +1799,20 @@ dependencies = [
  "gtk4",
  "libadwaita",
  "lokaldrive-exit",
+ "lokaldrive-login",
  "serde",
  "serde_json",
  "thiserror",
  "xattr",
+]
+
+[[package]]
+name = "lokaldrive-login"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]

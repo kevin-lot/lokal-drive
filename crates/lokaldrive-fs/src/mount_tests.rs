@@ -64,11 +64,13 @@ use lokaldrive_core::sync::{
 use lokaldrive_core::testing::{
     FakeDrive,
     ROOT_ID,
+    file_id,
 };
 use lokaldrive_core::upload::{
     Uploader,
     UploaderConfig,
 };
+use lokaldrive_core::values::FileId;
 use nix::fcntl::OFlag;
 use nix::sys::inotify::{
     AddWatchFlags,
@@ -226,7 +228,7 @@ impl Mounted {
         self.sync();
     }
 
-    fn remote_child(&self, name: &str, parent: &str) -> Option<RemoteItem> {
+    fn remote_child(&self, name: &str, parent: &FileId) -> Option<RemoteItem> {
         return self
             .drive
             .children(parent)
@@ -291,7 +293,7 @@ impl Hooks for TestHooks {
 #[ignore = "mounts a FUSE filesystem"]
 fn a_deleted_file_stays_writable_while_it_is_open() {
     let drive = FakeDrive::default();
-    drive.create_file(b"old", "b.txt", ROOT_ID);
+    drive.create_file(b"old", "b.txt", &ROOT_ID);
     let mounted = Mounted::writable(drive);
     let open = |name: &str| {
         return fs::OpenOptions::new()
@@ -328,7 +330,7 @@ fn a_deleted_file_stays_writable_while_it_is_open() {
     assert_eq!(mounted.ls(""), ["b.txt"]);
     assert_eq!(read(&mounted.path("b.txt")), b"new");
     mounted.push();
-    assert_eq!(mounted.drive.children(ROOT_ID).len(), 1, "nothing more");
+    assert_eq!(mounted.drive.children(&ROOT_ID).len(), 1, "nothing more");
 }
 
 #[test]
@@ -337,7 +339,7 @@ fn a_download_still_running_lands_in_the_desktop_trash() {
     // The download is held after its first chunk while the file goes to the trash.
     let gate = Arc::new(Semaphore::new(1));
     let drive = FakeDrive::with_gate(Arc::clone(&gate), 4);
-    drive.create_file(b"first, then the rest", "notes.txt", ROOT_ID);
+    drive.create_file(b"first, then the rest", "notes.txt", &ROOT_ID);
     let mounted = Mounted::writable(drive);
     let open = fs::File::open(mounted.path("notes.txt")).unwrap();
 
@@ -367,7 +369,7 @@ fn a_download_still_running_lands_in_the_desktop_trash() {
 #[ignore = "mounts a FUSE filesystem"]
 fn a_file_open_for_writing_keeps_its_content() {
     let drive = FakeDrive::default();
-    drive.create_file(b"old content", "notes.txt", ROOT_ID);
+    drive.create_file(b"old content", "notes.txt", &ROOT_ID);
     let mounted = Mounted::writable(drive);
     assert_eq!(read(&mounted.path("notes.txt")), b"old content");
     // Open for writing, not written yet: "free up space" runs on the folder.
@@ -386,11 +388,11 @@ fn a_file_open_for_writing_keeps_its_content() {
 fn a_folder_with_only_hidden_shortcuts_is_empty() {
     // A shortcut to an item outside the Drive is not shown: the folder looks empty.
     let drive = FakeDrive::default();
-    let old = drive.add_folder("Old", ROOT_ID);
-    drive.create_shortcut("Hors de Mon Drive", &old, "not-in-my-drive");
-    let target = drive.add_folder("Target", ROOT_ID);
-    drive.create_shortcut("Hors de Mon Drive", &target, "not-in-my-drive");
-    drive.add_folder("New", ROOT_ID);
+    let old = drive.add_folder("Old", &ROOT_ID);
+    drive.create_shortcut("Hors de Mon Drive", &old, &file_id("not-in-my-drive"));
+    let target = drive.add_folder("Target", &ROOT_ID);
+    drive.create_shortcut("Hors de Mon Drive", &target, &file_id("not-in-my-drive"));
+    drive.add_folder("New", &ROOT_ID);
     let mounted = Mounted::writable(drive);
     assert_eq!(mounted.ls("Old"), Vec::<String>::new());
 
@@ -403,7 +405,7 @@ fn a_folder_with_only_hidden_shortcuts_is_empty() {
 #[ignore = "mounts a FUSE filesystem"]
 fn a_new_item_in_a_renamed_folder_wakes_the_folder_watchers() {
     let drive = FakeDrive::default();
-    let projets = drive.add_folder("Projets", ROOT_ID);
+    let projets = drive.add_folder("Projets", &ROOT_ID);
     let mounted = Mounted::writable(drive);
     assert_eq!(mounted.ls(""), ["Projets"]);
     assert_eq!(mounted.ls("Projets"), Vec::<String>::new());
@@ -434,7 +436,7 @@ fn a_new_item_in_a_renamed_folder_wakes_the_folder_watchers() {
 fn a_new_remote_folder_wakes_the_folder_watchers() {
     // Nautilus and Nemo add an item to an open folder only on an inotify event.
     let drive = FakeDrive::default();
-    let docs = drive.add_folder("Documents", ROOT_ID);
+    let docs = drive.add_folder("Documents", &ROOT_ID);
     let mounted = Mounted::writable(drive);
     assert_eq!(mounted.ls("Documents"), Vec::<String>::new());
     let inotify = Inotify::init(InitFlags::IN_NONBLOCK).unwrap();
@@ -471,7 +473,7 @@ fn a_new_remote_folder_wakes_the_folder_watchers() {
 #[ignore = "mounts a FUSE filesystem"]
 fn a_read_only_mount_shows_new_remote_items() {
     let drive = FakeDrive::default();
-    let docs = drive.add_folder("Documents", ROOT_ID);
+    let docs = drive.add_folder("Documents", &ROOT_ID);
     let mounted = Mounted::new(drive);
     assert_eq!(mounted.ls("Documents"), Vec::<String>::new());
 
@@ -485,8 +487,8 @@ fn a_read_only_mount_shows_new_remote_items() {
 #[ignore = "mounts a FUSE filesystem"]
 fn a_refused_rename_keeps_its_target() {
     let drive = FakeDrive::default();
-    drive.create_google_doc("Plan", ROOT_ID);
-    drive.create_file(b"kept", "b.txt", ROOT_ID);
+    drive.create_google_doc("Plan", &ROOT_ID);
+    drive.create_file(b"kept", "b.txt", &ROOT_ID);
     let mounted = Mounted::writable(drive);
     fs::create_dir_all(mounted.path(".Trash-1000/files")).unwrap();
     let trashed = mounted.path(".Trash-1000/files/Plan.gdoc");
@@ -501,7 +503,7 @@ fn a_refused_rename_keeps_its_target() {
     assert!(target.unwrap().is_some());
     assert_eq!(read(&mounted.path("b.txt")), b"kept");
     mounted.push();
-    assert!(mounted.remote_child("b.txt", ROOT_ID).is_some());
+    assert!(mounted.remote_child("b.txt", &ROOT_ID).is_some());
 }
 
 #[test]
@@ -509,7 +511,7 @@ fn a_refused_rename_keeps_its_target() {
 fn a_remote_atomic_save_keeps_the_new_file_in_the_folder() {
     // An editor on another computer renames a.txt to a.txt~, then writes a new a.txt.
     let drive = FakeDrive::default();
-    let docs = drive.add_folder("Documents", ROOT_ID);
+    let docs = drive.add_folder("Documents", &ROOT_ID);
     let first = drive.create_file(b"old", "a.txt", &docs);
     let mounted = Mounted::writable(drive);
     assert_eq!(mounted.ls("Documents"), ["a.txt"]);
@@ -538,7 +540,7 @@ fn a_remote_atomic_save_keeps_the_new_file_in_the_folder() {
 #[ignore = "mounts a FUSE filesystem"]
 fn a_remote_move_into_a_new_folder_wakes_the_folder_watchers() {
     let drive = FakeDrive::default();
-    let docs = drive.add_folder("Documents", ROOT_ID);
+    let docs = drive.add_folder("Documents", &ROOT_ID);
     let photo = drive.create_file(b"jpg", "a.jpg", &docs);
     let mounted = Mounted::writable(drive);
     assert_eq!(mounted.ls("Documents"), ["a.jpg"]);
@@ -565,7 +567,7 @@ fn a_remote_move_into_a_new_folder_wakes_the_folder_watchers() {
 #[ignore = "mounts a FUSE filesystem"]
 fn a_remote_removal_wakes_the_folder_watchers() {
     let drive = FakeDrive::default();
-    let docs = drive.add_folder("Documents", ROOT_ID);
+    let docs = drive.add_folder("Documents", &ROOT_ID);
     let first = drive.create_file(b"a", "a.txt", &docs);
     let old = drive.add_folder("Old", &docs);
     drive.create_file(b"b", "b.txt", &old);
@@ -591,10 +593,10 @@ fn a_remote_removal_wakes_the_folder_watchers() {
 #[ignore = "mounts a FUSE filesystem"]
 fn a_remote_rename_wakes_the_folder_watchers() {
     let drive = FakeDrive::default();
-    let docs = drive.add_folder("Documents", ROOT_ID);
+    let docs = drive.add_folder("Documents", &ROOT_ID);
     let first = drive.create_file(b"a", "a.txt", &docs);
     let third = drive.create_file(b"c", "c.txt", &docs);
-    let other = drive.add_folder("Other", ROOT_ID);
+    let other = drive.add_folder("Other", &ROOT_ID);
     let mounted = Mounted::writable(drive);
     assert_eq!(mounted.ls("Documents"), ["a.txt", "c.txt"]);
     assert_eq!(mounted.ls("Other"), Vec::<String>::new());
@@ -628,7 +630,7 @@ fn a_remote_rename_wakes_the_folder_watchers() {
 #[ignore = "mounts a FUSE filesystem"]
 fn a_remote_replacement_by_the_same_name_wakes_the_folder_watchers() {
     let drive = FakeDrive::default();
-    let docs = drive.add_folder("Documents", ROOT_ID);
+    let docs = drive.add_folder("Documents", &ROOT_ID);
     let first = drive.create_file(b"old", "a.txt", &docs);
     let mounted = Mounted::writable(drive);
     assert_eq!(mounted.ls("Documents"), ["a.txt"]);
@@ -657,7 +659,7 @@ fn a_replay_after_a_new_mount_writes_nothing_in_it() {
     // number of the old mount, but not its unique mount ID.
     let mut mounted = Mounted::writable(FakeDrive::default());
     assert_eq!(mounted.ls(""), Vec::<String>::new());
-    mounted.drive.add_folder("famille", ROOT_ID);
+    mounted.drive.add_folder("famille", &ROOT_ID);
     unmount(mounted.session.take().unwrap()).unwrap();
     let other = Mounted::on(
         FakeDrive::default(),
@@ -676,7 +678,7 @@ fn a_replay_after_a_new_mount_writes_nothing_in_it() {
 fn a_replay_after_the_unmount_writes_nothing_on_the_disk() {
     let mut mounted = Mounted::writable(FakeDrive::default());
     assert_eq!(mounted.ls(""), Vec::<String>::new());
-    mounted.drive.add_folder("famille", ROOT_ID);
+    mounted.drive.add_folder("famille", &ROOT_ID);
     let session = mounted.session.take().unwrap();
     unmount(session).unwrap();
 
@@ -690,7 +692,7 @@ fn a_replay_after_the_unmount_writes_nothing_on_the_disk() {
 fn a_replay_without_its_plan_changes_nothing_on_drive() {
     // A second plan of the same change finds no hidden name and no ghost.
     let drive = FakeDrive::default();
-    let docs = drive.add_folder("Documents", ROOT_ID);
+    let docs = drive.add_folder("Documents", &ROOT_ID);
     drive.create_file(b"a", "a.txt", &docs);
     drive.create_file(b"b", "b.txt", &docs);
     let mounted = Mounted::writable(drive);
@@ -737,7 +739,7 @@ fn a_replay_without_its_plan_changes_nothing_on_drive() {
 #[ignore = "mounts a FUSE filesystem"]
 fn a_swap_of_two_remote_names_keeps_both_items() {
     let drive = FakeDrive::default();
-    let docs = drive.add_folder("Documents", ROOT_ID);
+    let docs = drive.add_folder("Documents", &ROOT_ID);
     let first = drive.create_file(b"a", "a.txt", &docs);
     let second = drive.create_file(b"b", "b.txt", &docs);
     let mounted = Mounted::writable(drive);
@@ -781,7 +783,7 @@ fn a_truncation_by_path_wins_over_a_running_download() {
     // O_TRUNC and ftruncate(2) open the file first, and the open waits for the download.
     let gate = Arc::new(Semaphore::new(1));
     let drive = FakeDrive::with_gate(Arc::clone(&gate), 4);
-    drive.create_file(b"old content from Drive", "notes.txt", ROOT_ID);
+    drive.create_file(b"old content from Drive", "notes.txt", &ROOT_ID);
     let mounted = Mounted::writable(drive);
     let reader = fs::File::open(mounted.path("notes.txt")).unwrap();
     // The standard library has no truncate(2); Python's os.truncate calls it with a path.
@@ -833,7 +835,7 @@ fn access(writable: bool) -> MountOption {
 #[ignore = "mounts a FUSE filesystem"]
 fn an_item_that_leaves_a_renamed_folder_wakes_the_folder_watchers() {
     let drive = FakeDrive::default();
-    let projets = drive.add_folder("Projets", ROOT_ID);
+    let projets = drive.add_folder("Projets", &ROOT_ID);
     let sub = drive.add_folder("sub", &projets);
     let x = drive.create_file(b"x", "x.txt", &sub);
     let mounted = Mounted::writable(drive);
@@ -848,7 +850,7 @@ fn an_item_that_leaves_a_renamed_folder_wakes_the_folder_watchers() {
     }
 
     mounted.drive.rename(&sub, "sub2");
-    mounted.drive.move_to(&x, ROOT_ID);
+    mounted.drive.move_to(&x, &ROOT_ID);
     mounted.sync();
     assert_eq!(mounted.ls(""), ["Projets", "x.txt"]);
     assert_eq!(mounted.ls("Projets"), ["sub2"]);
@@ -867,7 +869,7 @@ fn an_item_that_leaves_a_renamed_folder_wakes_the_folder_watchers() {
 #[ignore = "mounts a FUSE filesystem"]
 fn an_unused_folder_is_unmounted_and_a_used_one_is_not() {
     let drive = FakeDrive::default();
-    drive.create_file(b"frames", "film.mkv", ROOT_ID);
+    drive.create_file(b"frames", "film.mkv", &ROOT_ID);
     let mut mounted = Mounted::new(drive);
 
     let open = fs::File::open(mounted.path("film.mkv")).unwrap();
@@ -906,7 +908,7 @@ fn an_unused_folder_is_unmounted_and_a_used_one_is_not() {
 #[ignore = "mounts a FUSE filesystem"]
 fn atomic_saves_keep_the_drive_identity() {
     let drive = FakeDrive::default();
-    let docs = drive.add_folder("Documents", ROOT_ID);
+    let docs = drive.add_folder("Documents", &ROOT_ID);
     let report = drive.create_file(b"v1", "report.txt", &docs);
     let mounted = Mounted::writable(drive);
     assert_eq!(read(&mounted.path("Documents/report.txt")), b"v1");
@@ -938,7 +940,7 @@ fn atomic_saves_keep_the_drive_identity() {
 #[ignore = "mounts a FUSE filesystem"]
 fn backup_saves_keep_the_drive_identity() {
     let drive = FakeDrive::default();
-    let id = drive.create_file(b"v0", "a.txt", ROOT_ID);
+    let id = drive.create_file(b"v0", "a.txt", &ROOT_ID);
     let mounted = Mounted::writable(drive);
     let (file, copy) = (mounted.path("a.txt"), mounted.path("a.txt~"));
     // The first save downloads the old content. The second one replaces the copy of the first.
@@ -953,7 +955,7 @@ fn backup_saves_keep_the_drive_identity() {
     }
     fs::remove_file(&copy).unwrap();
     mounted.push();
-    let on_drive = mounted.drive.children(ROOT_ID);
+    let on_drive = mounted.drive.children(&ROOT_ID);
     assert_eq!(on_drive.len(), 1, "one file, not in the trash");
     assert_eq!(on_drive[0].id, id);
     let update = format!("update:{id}");
@@ -964,14 +966,14 @@ fn backup_saves_keep_the_drive_identity() {
 #[ignore = "mounts a FUSE filesystem"]
 fn browse_and_read_with_duplicates_and_google_docs() {
     let drive = FakeDrive::default();
-    let docs = drive.add_folder("Documents", ROOT_ID);
+    let docs = drive.add_folder("Documents", &ROOT_ID);
     drive.create_file(b"first", "rapport.pdf", &docs);
     drive.create_file(b"second", "rapport.pdf", &docs);
-    drive.create_google_doc("Plan", ROOT_ID);
+    drive.create_google_doc("Plan", &ROOT_ID);
     let big: Vec<u8> = (0..3_000_000_u32)
         .map(|i| return u8::try_from(i % 251).unwrap())
         .collect();
-    drive.create_file(&big, "big.bin", ROOT_ID);
+    drive.create_file(&big, "big.bin", &ROOT_ID);
     let mounted = Mounted::new(drive);
 
     assert_eq!(mounted.ls(""), ["Documents", "Plan.gdoc", "big.bin"]);
@@ -1018,7 +1020,7 @@ fn direct_writes_keep_the_full_size() {
 #[ignore = "mounts a FUSE filesystem"]
 fn files_created_and_edited_locally_reach_drive() {
     let drive = FakeDrive::default();
-    let docs = drive.add_folder("Documents", ROOT_ID);
+    let docs = drive.add_folder("Documents", &ROOT_ID);
     let existing = drive.create_file(b"line 1\n", "notes.txt", &docs);
     let mounted = Mounted::writable(drive);
 
@@ -1065,7 +1067,7 @@ fn files_created_and_edited_locally_reach_drive() {
 fn large_directories_are_listed_completely() {
     let drive = FakeDrive::default();
     for i in 0_u32..3000 {
-        drive.create_file(b"", &format!("file-{i:04}.txt"), ROOT_ID);
+        drive.create_file(b"", &format!("file-{i:04}.txt"), &ROOT_ID);
     }
     let mounted = Mounted::new(drive);
     let names = mounted.ls("");
@@ -1126,9 +1128,9 @@ fn name_events(count: usize, inotify: &Inotify) -> Vec<NameEvent> {
 #[ignore = "mounts a FUSE filesystem"]
 fn pin_state_is_exposed_as_xattrs() {
     let drive = FakeDrive::default();
-    let docs = drive.add_folder("Documents", ROOT_ID);
+    let docs = drive.add_folder("Documents", &ROOT_ID);
     drive.create_file(b"a", "a.txt", &docs);
-    drive.create_file(b"b", "b.txt", ROOT_ID);
+    drive.create_file(b"b", "b.txt", &ROOT_ID);
     let mounted = Mounted::new(drive);
     let get = |path: &str, name: &str| {
         return String::from_utf8(xattr::get(mounted.path(path), name).unwrap().unwrap()).unwrap();
@@ -1188,7 +1190,7 @@ fn pin_state_is_exposed_as_xattrs() {
 #[ignore = "mounts a FUSE filesystem"]
 fn pins_can_be_set_with_setfattr_and_df_reports_the_quota() {
     let drive = FakeDrive::default();
-    let docs = drive.add_folder("Documents", ROOT_ID);
+    let docs = drive.add_folder("Documents", &ROOT_ID);
     drive.create_file(b"a", "a.txt", &docs);
     let mounted = Mounted::writable(drive);
     xattr::set(mounted.path("Documents"), "user.lokaldrive.pin", b"pinned").unwrap();
@@ -1241,8 +1243,8 @@ fn read(path: &Path) -> Vec<u8> {
 #[ignore = "mounts a FUSE filesystem"]
 fn remote_changes_show_up_after_a_poll() {
     let drive = FakeDrive::default();
-    let first = drive.create_file(b"v1", "a.txt", ROOT_ID);
-    let gone = drive.create_file(b"x", "gone.txt", ROOT_ID);
+    let first = drive.create_file(b"v1", "a.txt", &ROOT_ID);
+    let gone = drive.create_file(b"x", "gone.txt", &ROOT_ID);
     let mounted = Mounted::new(drive);
     // Prime the kernel caches (entries, attributes, pages).
     assert_eq!(read(&mounted.path("a.txt")), b"v1");
@@ -1251,7 +1253,7 @@ fn remote_changes_show_up_after_a_poll() {
     mounted.drive.update_content(b"version 2", &first);
     mounted.drive.rename(&first, "b.txt");
     mounted.drive.delete(&gone);
-    mounted.drive.create_file(b"new", "new.txt", ROOT_ID);
+    mounted.drive.create_file(b"new", "new.txt", &ROOT_ID);
     mounted.sync();
 
     assert_eq!(mounted.ls(""), ["b.txt", "new.txt"]);
@@ -1268,7 +1270,7 @@ fn remote_changes_show_up_after_a_poll() {
 #[ignore = "mounts a FUSE filesystem"]
 fn renames_moves_and_deletions_reach_drive() {
     let drive = FakeDrive::default();
-    let docs = drive.add_folder("Documents", ROOT_ID);
+    let docs = drive.add_folder("Documents", &ROOT_ID);
     let first = drive.create_file(b"a", "a.txt", &docs);
     let second = drive.create_file(b"b", "b.txt", &docs);
     let old = drive.add_folder("Old", &docs);
@@ -1289,8 +1291,8 @@ fn renames_moves_and_deletions_reach_drive() {
     mounted.push();
     let moved = mounted.drive.item(&first).unwrap();
     assert_eq!(
-        (moved.name.as_str(), moved.parents[0].as_str()),
-        ("renamed.txt", ROOT_ID)
+        (moved.name.as_str(), &moved.parents[0]),
+        ("renamed.txt", &*ROOT_ID)
     );
     assert!(
         mounted.drive.item(&second).unwrap().trashed,
@@ -1309,7 +1311,7 @@ fn seeking_far_ahead_does_not_wait_for_the_download() {
     let video: Vec<u8> = (0..40_u32 << 20_u32)
         .map(|i| return u8::try_from(i % 253).unwrap())
         .collect();
-    drive.create_file(&video, "video.mp4", ROOT_ID);
+    drive.create_file(&video, "video.mp4", &ROOT_ID);
     let mounted = Mounted::new(drive);
 
     let file = fs::File::open(mounted.path("video.mp4")).unwrap();
@@ -1335,12 +1337,12 @@ fn seeking_far_ahead_does_not_wait_for_the_download() {
 #[ignore = "mounts a FUSE filesystem"]
 fn shortcuts_are_relative_symlinks() {
     let drive = FakeDrive::default();
-    let projects = drive.add_folder("Projets", ROOT_ID);
+    let projects = drive.add_folder("Projets", &ROOT_ID);
     let notes = drive.create_file(b"hello", "notes.txt", &projects);
-    let inbox = drive.add_folder("Inbox", ROOT_ID);
-    drive.create_shortcut("Raccourci projets", ROOT_ID, &projects);
+    let inbox = drive.add_folder("Inbox", &ROOT_ID);
+    drive.create_shortcut("Raccourci projets", &ROOT_ID, &projects);
     drive.create_shortcut("notes", &inbox, &notes);
-    drive.create_shortcut("Hors de Mon Drive", ROOT_ID, "not-in-my-drive");
+    drive.create_shortcut("Hors de Mon Drive", &ROOT_ID, &file_id("not-in-my-drive"));
     let mounted = Mounted::new(drive);
 
     assert_eq!(mounted.ls(""), ["Inbox", "Projets", "Raccourci projets"]);
@@ -1366,7 +1368,7 @@ fn shortcuts_are_relative_symlinks() {
 #[ignore = "mounts a FUSE filesystem"]
 fn stopping_frees_the_folder_even_with_files_open() {
     let drive = FakeDrive::default();
-    drive.create_file(b"frames", "film.mkv", ROOT_ID);
+    drive.create_file(b"frames", "film.mkv", &ROOT_ID);
     let mut mounted = Mounted::new(drive);
     // A video player keeps the file open while the daemon stops.
     let open = fs::File::open(mounted.path("film.mkv")).unwrap();
@@ -1391,7 +1393,7 @@ fn stopping_frees_the_folder_even_with_files_open() {
 #[ignore = "mounts a FUSE filesystem"]
 fn the_file_manager_trash_is_the_drive_trash() {
     let drive = FakeDrive::default();
-    let docs = drive.add_folder("Documents", ROOT_ID);
+    let docs = drive.add_folder("Documents", &ROOT_ID);
     let first = drive.create_file(b"kept", "a.txt", &docs);
     let mounted = Mounted::writable(drive);
     assert_eq!(read(&mounted.path("Documents/a.txt")), b"kept");
@@ -1415,7 +1417,7 @@ fn the_file_manager_trash_is_the_drive_trash() {
         "in the Drive trash"
     );
     assert_eq!(
-        mounted.drive.children(ROOT_ID).len(),
+        mounted.drive.children(&ROOT_ID).len(),
         1,
         "no trash folder on Drive"
     );
@@ -1444,7 +1446,7 @@ fn the_file_manager_trash_is_the_drive_trash() {
 #[ignore = "mounts a FUSE filesystem"]
 fn the_last_use_follows_the_files_and_the_changes() {
     let drive = FakeDrive::default();
-    drive.create_file(b"hello", "notes.txt", ROOT_ID);
+    drive.create_file(b"hello", "notes.txt", &ROOT_ID);
     let mounted = Mounted::writable(drive);
     let mut before = mounted.invalidator.last_use();
     let mut used = |what: &str| {
@@ -1474,7 +1476,7 @@ fn the_last_use_follows_the_files_and_the_changes() {
 #[ignore = "mounts a FUSE filesystem"]
 fn the_mount_is_read_only() {
     let drive = FakeDrive::default();
-    drive.create_file(b"v1", "a.txt", ROOT_ID);
+    drive.create_file(b"v1", "a.txt", &ROOT_ID);
     let mounted = Mounted::new(drive);
     let erofs = |error: io::Error| return error.raw_os_error() == Some(30);
     assert!(
@@ -1500,7 +1502,7 @@ fn the_mount_is_read_only() {
 #[ignore = "mounts a FUSE filesystem"]
 fn truncation_touch_and_errors() {
     let drive = FakeDrive::default();
-    let docs = drive.add_folder("Documents", ROOT_ID);
+    let docs = drive.add_folder("Documents", &ROOT_ID);
     let file = drive.create_file(b"0123456789", "data.bin", &docs);
     drive.create_google_doc("Plan", &docs);
     let mounted = Mounted::writable(drive);

@@ -1318,20 +1318,25 @@ mod tests {
     fn the_first_listing_is_not_sent_to_the_clients() {
         use lokaldrive_core::api::FOLDER_MIME;
         use lokaldrive_core::testing::{
+            ROOT,
             ROOT_ID,
+            file_id,
             item,
         };
+        use lokaldrive_core::values::PageToken;
 
         let mut store = Store::open_in_memory().unwrap();
-        let items = vec![item("d", FOLDER_MIME, "Docs", ROOT_ID, 1)];
-        store.load_initial("t0", items, ROOT_ID).unwrap();
+        let items = vec![item("d", FOLDER_MIME, "Docs", ROOT, 1)];
+        store
+            .load_initial(&PageToken::at(0_u8), items, &ROOT_ID)
+            .unwrap();
         let store = Mutex::new(store);
         let changed = Arc::new(Notify::new());
         follow_changes(&changed, &store);
         let mut store = store.into_inner().unwrap();
         assert!(store.take_changed().is_empty(), "before the mount");
 
-        let folder = store.get_by_file_id("d").unwrap().unwrap().inode;
+        let folder = store.get_by_file_id(&file_id("d")).unwrap().unwrap().inode;
         store.set_pin(folder, Pin::Pinned).unwrap();
         assert_eq!(store.take_changed(), [folder]);
         assert!(

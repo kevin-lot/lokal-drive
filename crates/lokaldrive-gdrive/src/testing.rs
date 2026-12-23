@@ -1,5 +1,10 @@
 //! Test helpers shared by the modules of the crate: a client on a local mock of Google.
 
+use lokaldrive_login::{
+    ClientId,
+    ClientSecret,
+    RefreshToken,
+};
 use url::Url;
 use wiremock::matchers::{
     method,
@@ -37,13 +42,17 @@ pub(crate) async fn client(server: &MockServer) -> DriveClient {
     );
 }
 
+pub(crate) fn client_credentials() -> ClientCredentials {
+    return ClientCredentials {
+        client_id: ClientId::new("id.apps.googleusercontent.com").unwrap(),
+        client_secret: ClientSecret::new("cs").unwrap(),
+    };
+}
+
 pub(crate) fn credentials(refresh_token: &str) -> StoredLogin {
     return StoredLogin {
-        client: ClientCredentials {
-            client_id: "id".to_owned(),
-            client_secret: "cs".to_owned(),
-        },
-        refresh_token: refresh_token.to_owned(),
+        client: client_credentials(),
+        refresh_token: RefreshToken::new(refresh_token).unwrap(),
     };
 }
 

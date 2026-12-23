@@ -180,6 +180,11 @@ async fn locked_logins() -> zbus::Result<Vec<OwnedObjectPath>> {
 #[cfg(test)]
 mod tests {
     use lokaldrive_gdrive::auth::ClientCredentials;
+    use lokaldrive_login::{
+        ClientId,
+        ClientSecret,
+        RefreshToken,
+    };
 
     use super::*;
 
@@ -221,10 +226,10 @@ mod tests {
 
         let stored = StoredLogin {
             client: ClientCredentials {
-                client_id: "id".to_owned(),
-                client_secret: "secret".to_owned(),
+                client_id: ClientId::new("id.apps.googleusercontent.com").unwrap(),
+                client_secret: ClientSecret::new("secret").unwrap(),
             },
-            refresh_token: "rt".to_owned(),
+            refresh_token: RefreshToken::new("rt").unwrap(),
         };
         CredentialStore::File(file).save(&stored).unwrap();
         assert_eq!(load().unwrap(), Some(stored), "machines without a desktop");

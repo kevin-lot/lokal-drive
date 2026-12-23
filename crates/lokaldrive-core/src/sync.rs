@@ -1,5 +1,6 @@
 //! Remote → local metadata synchronisation.
 
+use std::collections::HashSet;
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -24,6 +25,7 @@ use crate::store::{
     Store,
     locked,
 };
+use crate::values::FileId;
 
 /// Items read at the same time to check the differences of a full resync.
 const PARALLEL: usize = 8;
@@ -52,10 +54,17 @@ impl PullError {
     }
 }
 
-/// An item as Drive has it now. `None`: it is gone.
+/// An item as Drive has it now.
+enum ItemNow {
+    Gone,
+    Here(Box<RemoteItem>),
+    /// Drive has it, with a value that is not correct: its last known state stays.
+    Unreadable,
+}
+
 struct FoundItem {
-    file_id: String,
-    now: Option<RemoteItem>,
+    file_id: FileId,
+    now: ItemNow,
 }
 
 /// Compares a full listing with the store, and applies the differences that the change log missed.
@@ -145,7 +154,7 @@ where
 async fn confirm<R>(
     differences: ResyncDifferences,
     remote: &R,
-    root_id: &str,
+    root_id: &FileId,
 ) -> Result<Vec<RemoteChange>, PullError>
 where
     R: RemoteDrive,
@@ -160,30 +169,27 @@ where
         .or_error()?;
     let mut changes: Vec<RemoteChange> = found
         .into_iter()
-        .map(|FoundItem { file_id, now }| match now {
-            None => return RemoteChange::Removed { file_id },
-            Some(item) => return RemoteChange::Changed(item),
+        .filter_map(|FoundItem { file_id, now }| match now {
+            ItemNow::Gone => return Some(RemoteChange::Removed { file_id }),
+            ItemNow::Here(item) => return Some(RemoteChange::Changed(*item)),
+            ItemNow::Unreadable => return None,
         })
         .collect();
     let mut known = listed;
-    known.insert(root_id.to_owned());
+    known.insert(root_id.clone());
     let mut pending = read_all(removed.into_iter(), remote).await.or_error()?;
     // A folder made during the listing comes before its contents: repeat while one is found.
     loop {
         let before = pending.len();
         pending.retain(|FoundItem { file_id, now }| {
-            let in_my_drive = now.as_ref().is_some_and(|item| {
-                return !item.trashed
-                    && item
-                        .parents
-                        .first()
-                        .is_some_and(|parent| return known.contains(parent));
-            });
-            if !in_my_drive {
-                return true;
-            }
+            let change = match now {
+                ItemNow::Gone => return true,
+                ItemNow::Here(item) if !is_in_my_drive(item, &known) => return true,
+                ItemNow::Here(item) => Some(RemoteChange::Changed(RemoteItem::clone(item))),
+                ItemNow::Unreadable => None,
+            };
             known.insert(file_id.clone());
-            changes.extend(now.clone().map(RemoteChange::Changed));
+            changes.extend(change);
             return false;
         });
         if pending.len() == before {
@@ -198,20 +204,34 @@ where
     return Ok(changes);
 }
 
+/// Whether the folder of `item` is one of `known`, the items of My Drive.
+fn is_in_my_drive(item: &RemoteItem, known: &HashSet<FileId>) -> bool {
+    return !item.trashed
+        && item
+            .parents
+            .first()
+            .is_some_and(|parent| return known.contains(parent));
+}
+
 /// The items `ids` as Drive has them now, in the same order.
 async fn read_all<I, R>(ids: I, remote: &R) -> Result<Vec<FoundItem>, RemoteError>
 where
-    I: Iterator<Item = String>,
+    I: Iterator<Item = FileId>,
     R: RemoteDrive,
 {
     return stream::iter(ids)
         .map(|id| {
             return async move {
-                let item = remote.get_item(&id).await.or_error()?;
-                return Ok(FoundItem {
-                    file_id: id,
-                    now: item,
-                });
+                let now = match remote.get_item(&id).await {
+                    Err(error) if error.cause == RemoteCause::InvalidValue => {
+                        tracing::warn!(file_id = %id, "an item stays as it is: {error}");
+                        ItemNow::Unreadable
+                    }
+                    Err(error) => return Err(error),
+                    Ok(None) => ItemNow::Gone,
+                    Ok(Some(item)) => ItemNow::Here(Box::new(item)),
+                };
+                return Ok(FoundItem { file_id: id, now });
             };
         })
         .buffered(PARALLEL)
@@ -236,7 +256,9 @@ mod tests {
         self,
         FakeDrive,
         ROOT_ID,
+        file_id,
     };
+    use crate::values::PageToken;
 
     #[tokio::test]
     async fn full_resync_drops_detached_leftovers() {
@@ -246,25 +268,51 @@ mod tests {
         // An orphan whose parent never showed up (e.g. shared with me, outside My Drive).
         let orphan = testing::item("orphan", "text/plain", "o", "elsewhere", 1);
         lock(&store)
-            .apply_changes(&[RemoteChange::Changed(orphan)], "0")
+            .apply_changes(&[RemoteChange::Changed(orphan)], &PageToken::at(0_u8))
             .unwrap();
-        assert!(lock(&store).get_by_file_id("orphan").unwrap().is_some());
+        assert!(
+            lock(&store)
+                .get_by_file_id(&file_id("orphan"))
+                .unwrap()
+                .is_some()
+        );
         full_resync(&drive, &store).await.unwrap();
-        assert!(lock(&store).get_by_file_id("orphan").unwrap().is_none());
+        assert!(
+            lock(&store)
+                .get_by_file_id(&file_id("orphan"))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn full_resync_keeps_an_unreadable_folder_and_repairs_the_others() {
+        let drive = FakeDrive::default();
+        let docs = drive.add_folder("Docs", &ROOT_ID);
+        drive.create_file(b"a", "a.txt", &docs);
+        let gone = drive.create_file(b"x", "gone.txt", &ROOT_ID);
+        let store = Mutex::new(Store::open_in_memory().unwrap());
+        initial_load(&drive, &store).await.unwrap();
+        drive.make_unreadable(&docs);
+        drive.delete(&gone);
+        full_resync(&drive, &store).await.unwrap();
+        assert_eq!(names(ROOT_INODE, &store), ["Docs"]);
+        let folder = lock(&store).get_by_file_id(&docs).unwrap().unwrap().inode;
+        assert_eq!(names(folder, &store), ["a.txt"]);
     }
 
     #[tokio::test]
     async fn full_resync_keeps_what_changed_during_its_listing() {
         let drive = FakeDrive::default();
-        let kept = drive.create_file(b"k", "kept.txt", ROOT_ID);
-        let deleted = drive.create_file(b"d", "deleted.txt", ROOT_ID);
+        let kept = drive.create_file(b"k", "kept.txt", &ROOT_ID);
+        let deleted = drive.create_file(b"d", "deleted.txt", &ROOT_ID);
         let store = Mutex::new(Store::open_in_memory().unwrap());
         initial_load(&drive, &store).await.unwrap();
         // The listing of the full resync starts. These changes happen while it runs, and a
         // poll applies them first.
         drive.freeze_listing();
-        let new = drive.create_file(b"n", "new.txt", ROOT_ID);
-        let folder = drive.add_folder("Fresh", ROOT_ID);
+        let new = drive.create_file(b"n", "new.txt", &ROOT_ID);
+        let folder = drive.add_folder("Fresh", &ROOT_ID);
         drive.create_file(b"i", "inside.txt", &folder);
         drive.rename(&kept, "renamed.txt");
         drive.delete(&deleted);
@@ -285,10 +333,10 @@ mod tests {
     #[tokio::test]
     async fn full_resync_repairs_missed_changes_and_keeps_stable_names() {
         let drive = FakeDrive::default();
-        let docs = drive.add_folder("Docs", ROOT_ID);
+        let docs = drive.add_folder("Docs", &ROOT_ID);
         let first = drive.create_file(b"a", "r.pdf", &docs);
         let second = drive.create_file(b"b", "r.pdf", &docs);
-        let gone = drive.create_file(b"x", "gone.txt", ROOT_ID);
+        let gone = drive.create_file(b"x", "gone.txt", &ROOT_ID);
         let store = Mutex::new(Store::open_in_memory().unwrap());
         initial_load(&drive, &store).await.unwrap();
         let before = lock(&store).get_by_file_id(&second).unwrap().unwrap();
@@ -329,7 +377,7 @@ mod tests {
     #[tokio::test]
     async fn initial_load_then_paginated_changes() {
         let drive = FakeDrive::default();
-        let docs = drive.add_folder("Documents", ROOT_ID);
+        let docs = drive.add_folder("Documents", &ROOT_ID);
         drive.create_file(b"hello", "a.txt", &docs);
         let store = Mutex::new(Store::open_in_memory().unwrap());
 
@@ -342,7 +390,7 @@ mod tests {
         let second = drive.create_file(b"b", "b.txt", &docs);
         drive.create_file(b"dup", "b.txt", &docs);
         drive.rename(&second, "c.txt");
-        drive.create_google_doc("Plan", ROOT_ID);
+        drive.create_google_doc("Plan", &ROOT_ID);
         let sub = drive.add_folder("Sub", &docs);
         let outcome = poll_changes(&drive, &store).await.unwrap();
         assert_eq!(names(ROOT_INODE, &store), ["Documents", "Plan.gdoc"]);
@@ -390,7 +438,7 @@ mod tests {
     #[tokio::test]
     async fn trash_and_restore_round_trip() {
         let drive = FakeDrive::default();
-        let folder = drive.add_folder("F", ROOT_ID);
+        let folder = drive.add_folder("F", &ROOT_ID);
         drive.create_file(b"x", "x", &folder);
         let store = Mutex::new(Store::open_in_memory().unwrap());
         initial_load(&drive, &store).await.unwrap();

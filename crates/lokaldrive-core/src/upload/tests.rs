@@ -1,6 +1,7 @@
 use std::time::SystemTime;
 use std::{
     fs,
+    slice,
     thread,
 };
 
@@ -28,12 +29,13 @@ use crate::testing::{
     self,
     FakeDrive,
     ROOT_ID,
+    file_id,
 };
 
 struct Fixture {
     _dir: tempfile::TempDir,
     changed: Arc<Notify>,
-    docs_id: String,
+    docs_id: FileId,
     downloads: Arc<Downloads<FakeDrive>>,
     drive: Arc<FakeDrive>,
     store: Arc<Mutex<Store>>,
@@ -111,7 +113,7 @@ impl Fixture {
         poll_changes(&*self.drive, &self.store).await.unwrap();
     }
 
-    fn remote_names(&self, parent: &str) -> Vec<String> {
+    fn remote_names(&self, parent: &FileId) -> Vec<String> {
         return self
             .drive
             .children(parent)
@@ -285,12 +287,12 @@ async fn a_failed_upload_reads_the_file_again_only_after_a_change() {
     fixture.write(b"v2", file_a.inode);
     let blob = fixture.downloads.blob_path(file_a.inode);
     let first = fixture.uploader.local_md5(&file_a, Some(1)).await.unwrap();
-    assert_eq!(first, testing::md5_hex(b"v2"));
+    assert_eq!(first, testing::md5_sum(b"v2"));
     fs::write(&blob, b"v3").unwrap();
     let same = fixture.uploader.local_md5(&file_a, Some(1)).await.unwrap();
     assert_eq!(same, first, "not read again");
     let changed = fixture.uploader.local_md5(&file_a, Some(2)).await.unwrap();
-    assert_eq!(changed, testing::md5_hex(b"v3"));
+    assert_eq!(changed, testing::md5_sum(b"v3"));
 
     fixture.uploader.pass().await;
     assert!(fixture.uploader.sending().is_empty(), "forgotten once sent");
@@ -839,7 +841,9 @@ async fn edits_of_a_file_moved_out_of_the_tree_are_sent() {
     let file = fixture.node(&["Documents", "a.txt"]);
     fixture.write(b"precious", file.inode);
     // On the web, the file goes to a folder that My Drive does not show.
-    fixture.drive.move_to(&file.file_id, "unknown-folder");
+    fixture
+        .drive
+        .move_to(&file.file_id, &file_id("unknown-folder"));
     fixture.poll().await;
     assert_eq!(fixture.find(&["Documents", "a.txt"]), None);
     assert_eq!(fixture.pending().uploads, 1, "the status shows it");
@@ -860,7 +864,9 @@ async fn edits_of_a_file_that_left_the_tree_are_kept_at_the_root() {
     fixture.cache(&["Documents", "a.txt"]).await;
     let file = fixture.node(&["Documents", "a.txt"]);
     fixture.write(b"precious", file.inode);
-    fixture.drive.move_to(&file.file_id, "unknown-folder");
+    fixture
+        .drive
+        .move_to(&file.file_id, &file_id("unknown-folder"));
     fixture.poll().await;
     // Gone from Drive before the upload: no folder can receive the edit.
     fixture.drive.delete(&file.file_id);
@@ -870,7 +876,7 @@ async fn edits_of_a_file_that_left_the_tree_are_kept_at_the_root() {
     fixture.uploader.pass().await;
     let sent = fixture.node(&["a.txt"]);
     assert_eq!(fixture.drive.content(&sent.file_id).unwrap(), b"precious");
-    assert_eq!(fixture.remote_names(ROOT_ID), ["Documents", "a.txt"]);
+    assert_eq!(fixture.remote_names(&ROOT_ID), ["Documents", "a.txt"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -879,13 +885,15 @@ async fn edits_on_both_sides_of_a_file_that_left_the_tree_are_kept_at_the_root()
     fixture.cache(&["Documents", "a.txt"]).await;
     let file = fixture.node(&["Documents", "a.txt"]);
     fixture.write(b"precious", file.inode);
-    fixture.drive.move_to(&file.file_id, "unknown-folder");
+    fixture
+        .drive
+        .move_to(&file.file_id, &file_id("unknown-folder"));
     fixture.drive.update_content(b"theirs", &file.file_id);
     fixture.poll().await;
 
     fixture.uploader.pass().await;
     assert_eq!(fixture.drive.content(&file.file_id).unwrap(), b"theirs");
-    let names = fixture.remote_names(ROOT_ID);
+    let names = fixture.remote_names(&ROOT_ID);
     let copy = names
         .iter()
         .find(|name| return name.contains("conflict"))
@@ -995,7 +1003,7 @@ async fn files_deleted_remotely_with_local_edits_are_kept() {
 
 async fn fixture() -> Fixture {
     let drive = Arc::new(FakeDrive::default());
-    let docs_id = drive.add_folder("Documents", ROOT_ID);
+    let docs_id = drive.add_folder("Documents", &ROOT_ID);
     drive.create_file(b"v1", "a.txt", &docs_id);
     let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
     initial_load(&*drive, &store).await.unwrap();
@@ -1150,7 +1158,7 @@ async fn renames_and_moves_are_sent() {
     fixture.uploader.pass().await;
     let item = fixture.drive.item(&file_a.file_id).unwrap();
     assert_eq!(item.name, "b.txt");
-    assert_eq!(item.parents, [ROOT_ID]);
+    assert_eq!(item.parents, slice::from_ref(&*ROOT_ID));
     assert_eq!(fixture.pending().renames, 0);
     // The echo of our own rename changes nothing.
     fixture.poll().await;
@@ -1229,11 +1237,11 @@ async fn the_restart_of_the_daemon_waits_for_the_pass_and_stops_the_next_ones() 
     let pass = fixture.uploader.pass();
     tokio::pin!(pass);
     assert!(pass.as_mut().now_or_never().is_none(), "no pass starts");
-    assert_eq!(fixture.drive.children(ROOT_ID).len(), 1);
+    assert_eq!(fixture.drive.children(&ROOT_ID).len(), 1);
 
     fixture.uploader.resume();
     pass.await;
-    assert_eq!(fixture.drive.children(ROOT_ID).len(), 2);
+    assert_eq!(fixture.drive.children(&ROOT_ID).len(), 2);
     assert!(fixture.uploader.pause(), "the pass gave its permit back");
 }
 
@@ -1276,10 +1284,16 @@ async fn writes_during_an_upload_trigger_another_one() {
     // Simulate an upload that started before the second write.
     let local_id = fixture.node(&["Documents", "n.txt"]).file_id;
     locked(&fixture.store, |store| {
-        return store.reserve_drive_id("remote-n", &local_id);
+        return store.reserve_drive_id(&file_id("remote-n"), &local_id);
     })
     .unwrap();
-    let item = testing::item("remote-n", "text/plain", "n.txt", &fixture.docs_id, 99);
+    let item = testing::item(
+        "remote-n",
+        "text/plain",
+        "n.txt",
+        fixture.docs_id.as_str(),
+        99,
+    );
     fixture
         .store
         .lock()

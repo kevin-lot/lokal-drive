@@ -16,6 +16,10 @@ use gtk::{
     glib,
 };
 use lokaldrive_exit::OrError as _;
+use lokaldrive_login::{
+    ClientId,
+    ClientSecret,
+};
 
 use crate::availability::tr;
 use crate::console::log;
@@ -27,7 +31,6 @@ use crate::prefs::{
 };
 use crate::toast;
 
-const CLIENT_SUFFIX: &str = ".apps.googleusercontent.com";
 const CONSOLE_URL: &str = "https://console.cloud.google.com/apis/credentials";
 // The same path as `install::SETUP_GUIDE` of `lokaldrive` (a test there makes sure).
 const GUIDE: &str = "/usr/share/doc/lokaldrive/doc/google-cloud-setup.md";
@@ -51,8 +54,19 @@ struct EnvVar<'text> {
 
 /// The Google client that the user pasted.
 struct NewClient {
-    id: String,
-    secret: String,
+    id: ClientId,
+    secret: ClientSecret,
+}
+
+impl NewClient {
+    /// The client of the two pasted texts, when they look like a Google desktop client.
+    fn pasted(id: &str, secret: &str) -> Option<Self> {
+        let id = ClientId::new(id.trim()).ok();
+        let secret = ClientSecret::new(secret.trim()).ok();
+        return id
+            .zip(secret)
+            .map(|(id, secret)| return Self { id, secret });
+    }
 }
 
 /// Whether a Google login is stored (`lokaldrive account --json`). When it cannot tell, it
@@ -81,7 +95,7 @@ pub(crate) async fn run(
 ) {
     let mut client = client_page(toolbar).await;
     loop {
-        match sign_in(&client.id, &client.secret, toolbar).await {
+        match sign_in(&client, toolbar).await {
             Err(error) => {
                 if !failed_sign_in(&error, toolbar).await {
                     client = client_page(toolbar).await;
@@ -125,14 +139,6 @@ async fn clicked(button: &gtk::Button) {
     button.disconnect(handler);
 }
 
-/// The two values look like a Google desktop client.
-fn client_ok(id: &str, secret: &str) -> bool {
-    let id = id.trim();
-    return id.len() > CLIENT_SUFFIX.len()
-        && id.ends_with(CLIENT_SUFFIX)
-        && !secret.trim().is_empty();
-}
-
 /// Step 1: what the Google client is, where to create it, and its two values.
 async fn client_page(toolbar: &adw::ToolbarView) -> NewClient {
     let id = adw::EntryRow::builder()
@@ -173,7 +179,7 @@ async fn client_page(toolbar: &adw::ToolbarView) -> NewClient {
         secret,
         #[weak]
         next,
-        move || next.set_sensitive(client_ok(&id.text(), &secret.text()))
+        move || next.set_sensitive(NewClient::pasted(&id.text(), &secret.text()).is_some())
     );
     let check_id = check.clone();
     id.connect_changed(move |_| check_id());
@@ -192,11 +198,13 @@ async fn client_page(toolbar: &adw::ToolbarView) -> NewClient {
         "dialog-password-symbolic",
         tr("Connect your Google Drive", "Connectez votre Google Drive"),
     )));
-    clicked(&next).await;
-    return NewClient {
-        id: id.text().trim().to_owned(),
-        secret: secret.text().trim().to_owned(),
-    };
+    loop {
+        clicked(&next).await;
+        match NewClient::pasted(&id.text(), &secret.text()) {
+            None => {}
+            Some(client) => return client,
+        }
+    }
 }
 
 fn column(children: &[&gtk::Widget]) -> gtk::Box {
@@ -398,11 +406,7 @@ fn page(
 }
 
 /// Step 2: `lokaldrive login` opens the browser; answers the account's address.
-async fn sign_in(
-    client_id: &str,
-    client_secret: &str,
-    toolbar: &adw::ToolbarView,
-) -> Result<String, SetupError> {
+async fn sign_in(client: &NewClient, toolbar: &adw::ToolbarView) -> Result<String, SetupError> {
     let spinner = gtk::Spinner::builder()
         .spinning(true)
         .width_request(32)
@@ -429,11 +433,11 @@ async fn sign_in(
         &[
             EnvVar {
                 name: "LOKALDRIVE_CLIENT_ID",
-                value: client_id,
+                value: client.id.as_str(),
             },
             EnvVar {
                 name: "LOKALDRIVE_CLIENT_SECRET",
-                value: client_secret,
+                value: client.secret.as_str(),
             },
         ],
     )
@@ -472,13 +476,11 @@ mod tests {
 
     #[test]
     fn only_desktop_client_ids_are_accepted() {
-        assert!(client_ok(
-            " 123-abc.apps.googleusercontent.com\n",
-            "GOCSPX-x"
-        ));
-        assert!(!client_ok("123-abc", "GOCSPX-x"));
-        assert!(!client_ok("123-abc.apps.googleusercontent.com", " "));
-        assert!(!client_ok(".apps.googleusercontent.com", "x"));
+        let client = NewClient::pasted(" 123-abc.apps.googleusercontent.com\n", "GOCSPX-x\r\n");
+        assert_eq!(client.unwrap().secret.as_str(), "GOCSPX-x");
+        assert!(NewClient::pasted("123-abc", "GOCSPX-x").is_none());
+        assert!(NewClient::pasted("123-abc.apps.googleusercontent.com", " ").is_none());
+        assert!(NewClient::pasted(".apps.googleusercontent.com", "x").is_none());
     }
 
     #[test]
