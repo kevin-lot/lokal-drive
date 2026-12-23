@@ -1,7 +1,15 @@
 //! Sends the local changes to Drive. The filesystem records them in the store.
 //! The uploader sends a state, not a log of operations: ten saves of a file are one upload.
 
-use std::fs;
+use std::fs::{
+    self,
+    File,
+};
+use std::io::{
+    self,
+    Read as _,
+};
+use std::path::Path;
 use std::sync::atomic::{
     AtomicUsize,
     Ordering,
@@ -22,14 +30,22 @@ use futures_util::stream::{
     StreamExt as _,
 };
 use lokaldrive_exit::OrError as _;
+use md5::{
+    Digest as _,
+    Md5,
+};
 use tokio::sync::{
     Notify,
     Semaphore,
     SemaphorePermit,
 };
-use tokio::time;
+use tokio::{
+    task,
+    time,
+};
 
 use crate::api::{
+    RemoteCause,
     RemoteChange,
     RemoteDrive,
     RemoteError,
@@ -47,6 +63,7 @@ use crate::store::{
     Node,
     StateError,
     Store,
+    has_drive_id,
     locked,
 };
 
@@ -56,6 +73,8 @@ const MAX_REPORTED: usize = 20;
 const MAX_SETTLE: Duration = Duration::from_secs(10);
 /// Uploads and deletions in flight at once: each is mostly network latency.
 const PARALLEL: usize = 8;
+/// Bytes read at once for the md5 of a local content.
+const READ_SIZE: usize = 1 << 16;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PassReport {
@@ -234,23 +253,68 @@ impl<R: RemoteDrive> Uploader<R> {
         self.wake.notify_one();
     }
 
+    /// The item of a creation whose answer was lost.
+    async fn already_there(&self, file_id: &str) -> Result<RemoteItem, SendError> {
+        let found = self.remote.get_item(file_id).await.or_error()?;
+        match found.filter(|item| return !item.trashed) {
+            None => {
+                locked(&self.store, |store| return store.forget_drive_id(file_id)).or_error()?;
+                return Err(SendError::GoneFromDrive);
+            }
+            Some(item) => return Ok(item),
+        }
+    }
+
     async fn create_folder(&self, folder: &Node) -> Result<(), SendError> {
         let parent_id = locked(&self.store, |store| {
             return store.remote_parent(folder.inode);
         })
         .or_error()?;
         let parent = parent_id.ok_or(SendError::ParentPending).or_error()?;
-        let item = self
-            .remote
-            .create_folder(&folder.name, &parent)
-            .await
-            .or_error()?;
+        let id = self.drive_id(folder).await.or_error()?;
+        let created = self.remote.create_folder(&id, &folder.name, &parent).await;
+        let item = match created {
+            Err(error) if error.cause == RemoteCause::AlreadyExists => {
+                self.already_there(&id).await.or_error()?
+            }
+            Err(error) => return Err(error.into()),
+            Ok(item) => item,
+        };
         locked(&self.store, |store| {
             return store.finish_upload(folder.inode, &item, None);
         })
         .or_error()?;
         tracing::info!(folder = folder.name, "created on Drive");
         return Ok(());
+    }
+
+    /// The Drive ID of `node`, in the store before the request that creates the item.
+    async fn drive_id(&self, node: &Node) -> Result<String, SendError> {
+        if has_drive_id(&node.file_id) {
+            return Ok(node.file_id.clone());
+        }
+        let id = self.remote.new_id().await.or_error()?;
+        locked(&self.store, |store| {
+            return store.reserve_drive_id(&id, &node.file_id);
+        })
+        .or_error()?;
+        return Ok(id);
+    }
+
+    /// Whether Drive already has the local content of `file`: the answer to its upload was lost.
+    async fn has_content_of(&self, file: &Node, item: &RemoteItem) -> Result<bool, SendError> {
+        let on_drive = match item.md5.clone() {
+            None => return Ok(false),
+            Some(md5) => md5,
+        };
+        let source = self.downloads.blob_path(file.inode);
+        let local = task::spawn_blocking(move || return md5_of(&source))
+            .await
+            .map_err(|error| return SendError::ReadContent(error.into()))
+            .or_error()?
+            .map_err(SendError::ReadContent)
+            .or_error()?;
+        return Ok(local == on_drive);
     }
 
     async fn rename(&self, node: &Node) -> Result<(), SendError> {
@@ -490,14 +554,27 @@ impl<R: RemoteDrive> Uploader<R> {
         let remote = match remote {
             None => {
                 // Gone from Drive meanwhile: the local version becomes a new file.
-                self.upload_new(file, written_at).await.or_error()?;
+                let new = locked(&self.store, |store| {
+                    return store.forget_drive_id(&file.file_id);
+                })
+                .or_error()?;
+                self.upload_new(&new, written_at).await.or_error()?;
                 tracing::warn!(file = file.name, "deleted on Drive: uploaded again as new");
                 return Ok(Sent::Plain);
             }
             Some(remote) => remote,
         };
         if file.base_key.is_some() && remote.content_key() != file.base_key {
-            return self.split_conflict(file, remote).await;
+            let arrived = self.has_content_of(file, &remote).await.or_error()?;
+            if !arrived {
+                return self.split_conflict(file, remote).await;
+            }
+            locked(&self.store, |store| {
+                return store.finish_upload(file.inode, &remote, written_at);
+            })
+            .or_error()?;
+            tracing::info!(file = file.name, "already on Drive");
+            return Ok(Sent::Plain);
         }
         let source = self.downloads.blob_path(file.inode);
         let item = self
@@ -513,17 +590,43 @@ impl<R: RemoteDrive> Uploader<R> {
         return Ok(Sent::Plain);
     }
 
+    /// The file of a creation whose answer was lost, with the content of now.
+    async fn upload_again(
+        &self,
+        file: &Node,
+        file_id: &str,
+        source: &Path,
+    ) -> Result<RemoteItem, SendError> {
+        let item = self.already_there(file_id).await.or_error()?;
+        let arrived = self.has_content_of(file, &item).await.or_error()?;
+        if arrived {
+            return Ok(item);
+        }
+        return self
+            .remote
+            .upload_content(file_id, source)
+            .await
+            .map_err(Into::into);
+    }
+
     /// Creates `file` on Drive with its local content, and records it.
     async fn upload_new(&self, file: &Node, written_at: Option<i64>) -> Result<(), SendError> {
         let parent_id =
             locked(&self.store, |store| return store.remote_parent(file.inode)).or_error()?;
         let parent = parent_id.ok_or(SendError::ParentPending).or_error()?;
+        let id = self.drive_id(file).await.or_error()?;
         let source = self.downloads.blob_path(file.inode);
-        let item = self
+        let created = self
             .remote
-            .upload_new(&file.name, &parent, &source)
-            .await
-            .or_error()?;
+            .upload_new(&id, &file.name, &parent, &source)
+            .await;
+        let item = match created {
+            Err(error) if error.cause == RemoteCause::AlreadyExists => {
+                self.upload_again(file, &id, &source).await.or_error()?
+            }
+            Err(error) => return Err(error.into()),
+            Ok(item) => item,
+        };
         locked(&self.store, |store| {
             return store.finish_upload(file.inode, &item, written_at);
         })
@@ -544,8 +647,12 @@ pub struct UploaderConfig {
 
 #[derive(Debug, thiserror::Error)]
 enum SendError {
+    #[error("deleted on Drive before its first upload ended: sent again as new")]
+    GoneFromDrive,
     #[error("waiting for its folder to be created on Drive")]
     ParentPending,
+    #[error("cannot read the local content: {0}")]
+    ReadContent(io::Error),
     #[error(transparent)]
     Remote(#[from] RemoteError),
     #[error(transparent)]
@@ -570,6 +677,20 @@ pub fn device_name() -> String {
         .map(|name| return name.trim().to_owned())
         .filter(|name| return !name.is_empty())
         .unwrap_or_else(|| return "this device".to_owned());
+}
+
+/// The md5 of a local content, as Drive writes it.
+fn md5_of(source: &Path) -> io::Result<String> {
+    let mut file = File::open(source).or_error()?;
+    let mut hasher = Md5::new();
+    let mut buffer = vec![0; READ_SIZE];
+    loop {
+        let read = file.read(&mut buffer).or_error()?;
+        if read == 0 {
+            return Ok(crate::hex(&hasher.finalize()));
+        }
+        hasher.update(buffer.get(..read).unwrap_or_default());
+    }
 }
 
 fn record(error: &SendError, node: &Node, report: &mut PassReport) {

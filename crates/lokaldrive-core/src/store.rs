@@ -381,6 +381,8 @@ pub enum StateError {
     RootMismatch(Roots),
     #[error("database error: {}", sqlite_text(.0))]
     Sqlite(#[from] rusqlite::Error),
+    #[error("the item is no longer in the folder")]
+    UnknownItem,
     #[error("no such item (inode {0})")]
     UnknownNode(Inode),
 }
@@ -682,14 +684,15 @@ impl Store {
         return Ok(outcome);
     }
 
-    /// Records the result of the creation or the upload of `inode` on Drive.
-    /// If the file changed after `written_at`, it stays dirty for the next upload.
+    /// Records the result of the creation or the upload of `item` on Drive, with the content of
+    /// `sent_inode`. An atomic save can give the Drive ID to another node during the request.
+    /// If the content changed after `written_at`, it stays dirty for the next upload.
     ///
     /// # Errors
-    /// Fails when the item is unknown, or when the database gives an error.
+    /// Fails when the database gives an error.
     pub fn finish_upload(
         &mut self,
-        inode: Inode,
+        sent_inode: Inode,
         item: &RemoteItem,
         written_at: Option<i64>,
     ) -> Result<()> {
@@ -697,36 +700,40 @@ impl Store {
         let db = Db::new(&tx, &self.journal);
         let found = tx
             .query_row(
-                "SELECT file_id, last_write, name, parent_file_id, kind FROM nodes \
-                 WHERE inode = ?1",
-                [inode],
+                "SELECT inode, last_write, name, parent_file_id, kind FROM nodes \
+                 WHERE file_id = ?1",
+                [&item.id],
                 |row| return row.try_into(),
             )
             .optional()
             .or_error()?;
-        let (old_id, last_write, name, parent_file_id, kind): (
-            String,
+        let (inode, last_write, name, parent_file_id, kind): (
+            Inode,
             Option<i64>,
             String,
             Option<String>,
             i64,
-        ) = found.ok_or(StateError::UnknownNode(inode)).or_error()?;
+        ) = match found {
+            // Deleted while the request was in flight: its tombstone waits.
+            None => return Ok(()),
+            Some(row) => row,
+        };
         let is_file = NodeKind::from_db(kind) == NodeKind::File;
         let key = item.content_key();
-        let still_dirty = is_file && last_write != written_at;
+        let still_dirty = is_file && (inode != sent_inode || last_write != written_at);
         // Renamed or moved locally while the request was in flight.
         let meta_changed = name != item.name || parent_file_id.as_ref() != item.parents.first();
         db.write_nodes(
-            "UPDATE nodes SET file_id = ?2, md5 = ?3, version = ?4, mime_type = ?5, \
+            "UPDATE nodes SET md5 = ?3, version = ?4, mime_type = ?5, \
              created_ns = ?6, local_only = 0, dirty_content = ?7, dirty_meta = ?8, \
              base_key = CASE WHEN ?7 THEN ?9 ELSE NULL END, \
              cached_key = CASE WHEN ?10 AND NOT ?7 THEN ?9 ELSE cached_key END, \
              cached_size = CASE WHEN ?10 AND NOT ?7 THEN size ELSE cached_size END, \
-             modified_ns = CASE WHEN ?7 THEN modified_ns ELSE ?12 END, \
+             modified_ns = CASE WHEN ?7 THEN modified_ns ELSE ?2 END, \
              last_access = ?11 WHERE inode = ?1",
             params![
                 inode,
-                item.id,
+                to_ns(item.modified),
                 item.md5,
                 item.version,
                 item.mime_type,
@@ -736,19 +743,26 @@ impl Store {
                 key,
                 is_file,
                 now_secs(),
-                to_ns(item.modified),
             ],
         )
         .or_error()?;
-        if old_id != item.id {
-            db.write_nodes(
-                "UPDATE nodes SET parent_file_id = ?2 WHERE parent_file_id = ?1",
-                params![old_id, item.id],
-            )
-            .or_error()?;
-        }
         tx.commit().or_error()?;
         return Ok(());
+    }
+
+    /// Drive no longer has the item `file_id`: it is to create again, with another ID.
+    ///
+    /// # Errors
+    /// Fails when the item is unknown, or when the database gives an error.
+    pub fn forget_drive_id(&mut self, file_id: &str) -> Result<Node> {
+        let tx = self.conn.transaction().or_error()?;
+        let db = Db::new(&tx, &self.journal);
+        let found = node_by_file_id(&db, file_id).or_error()?;
+        let inode = found.ok_or(StateError::UnknownItem).or_error()?.inode;
+        make_local_only(&db, inode).or_error()?;
+        let node = node_by_inode(&db, inode).or_error()?;
+        tx.commit().or_error()?;
+        return node.ok_or(StateError::UnknownNode(inode));
     }
 
     /// The item `inode`.
@@ -1103,7 +1117,7 @@ impl Store {
             .parent_inode
             .ok_or(StateError::UnknownNode(target))
             .or_error()?;
-        if !src.edits.local_only && !src.ignored {
+        if has_drive_id(&src.file_id) && !src.ignored {
             add_tombstone(&tx, &src.file_id, &src.name).or_error()?;
         }
         let base = edit_base(&dst);
@@ -1156,6 +1170,28 @@ impl Store {
         let db = Db::new(&tx, &self.journal);
         delete_node(&db, target).or_error()?;
         rename_node(&db, source, new_name, new_parent).or_error()?;
+        tx.commit().or_error()?;
+        return Ok(());
+    }
+
+    /// Notes the Drive ID `file_id` before the request that creates the item. After a lost answer,
+    /// the next try finds the item with it.
+    ///
+    /// # Errors
+    /// Fails when no item has the ID `local_id` any more, or when the database gives an error.
+    pub fn reserve_drive_id(&mut self, file_id: &str, local_id: &str) -> Result<()> {
+        let tx = self.conn.transaction().or_error()?;
+        let db = Db::new(&tx, &self.journal);
+        let changed = db
+            .write_nodes(
+                "UPDATE nodes SET file_id = ?2 WHERE file_id = ?1",
+                [local_id, file_id],
+            )
+            .or_error()?;
+        if changed == 0 {
+            return Err(StateError::UnknownItem);
+        }
+        move_children(&db, file_id, local_id).or_error()?;
         tx.commit().or_error()?;
         return Ok(());
     }
@@ -1583,6 +1619,12 @@ impl KnownItem {
     }
 }
 
+/// Whether `inode` or anything below it holds data that exists only on this device.
+/// Whether Drive can have an item with this ID: its creation started, with or without an answer.
+pub(crate) fn has_drive_id(file_id: &str) -> bool {
+    return !file_id.starts_with(LOCAL_ID_PREFIX);
+}
+
 /// Runs `action` on the store, and gives the lock back before the caller uses the result.
 pub fn locked<T, F>(store: &Mutex<Store>, action: F) -> T
 where
@@ -1748,7 +1790,7 @@ fn delete_node(db: &Db<'_>, inode: Inode) -> Result<Node> {
         .filter(|n| return n.inode != ROOT_INODE)
         .ok_or(StateError::UnknownNode(inode))
         .or_error()?;
-    if !node.edits.local_only && !node.ignored {
+    if has_drive_id(&node.file_id) && !node.ignored {
         add_tombstone(db, &node.file_id, &node.name).or_error()?;
     }
     // Children of a deleted folder: none through the filesystem (rmdir needs it empty).
@@ -1913,7 +1955,6 @@ fn google_doc_size(file_id: &str) -> Result<u64> {
         .map_err(|error| return rusqlite::Error::ToSqlConversionFailure(error.into()).into());
 }
 
-/// Whether `inode` or anything below it holds data that exists only on this device.
 fn has_pending_work(conn: &Connection, inode: Inode) -> Result<bool> {
     return conn
         .query_row(
@@ -2101,7 +2142,7 @@ fn known_item_from_row(row: &Row<'_>) -> rusqlite::Result<(String, KnownItem)> {
 /// Takes `top` and its subtree out of Drive: the uploader moves them to the Drive trash.
 /// The subtree becomes local and ignored. Its cached content stays readable.
 fn leave_drive(db: &Db<'_>, top: Inode) -> Result<()> {
-    let subtree: Vec<(Inode, Option<Inode>, String, String, bool, bool)> = {
+    let subtree: Vec<(Inode, Option<Inode>, String, String, bool)> = {
         let mut stmt = db
             .prepare_cached(
                 "WITH RECURSIVE sub(inode, depth) AS (
@@ -2109,7 +2150,7 @@ fn leave_drive(db: &Db<'_>, top: Inode) -> Result<()> {
                  UNION ALL
                  SELECT n.inode, sub.depth + 1 FROM nodes n JOIN sub ON n.parent_inode = sub.inode
              )
-             SELECT n.inode, n.parent_inode, n.file_id, n.name, n.local_only, n.ignored
+             SELECT n.inode, n.parent_inode, n.file_id, n.name, n.ignored
              FROM nodes n JOIN sub USING (inode) ORDER BY sub.depth, n.inode",
             )
             .or_error()?;
@@ -2120,8 +2161,8 @@ fn leave_drive(db: &Db<'_>, top: Inode) -> Result<()> {
     };
     // Trashing a folder on Drive trashes its content: only the topmost Drive items count.
     let mut on_drive = HashSet::new();
-    for (inode, parent, file_id, name, local_only, ignored) in &subtree {
-        if *local_only || *ignored {
+    for (inode, parent, file_id, name, ignored) in &subtree {
+        if !has_drive_id(file_id) || *ignored {
             continue;
         }
         on_drive.insert(*inode);
@@ -2177,6 +2218,11 @@ fn make_local_only(db: &Db<'_>, inode: Inode) -> Result<()> {
         params![inode, new_id, NodeKind::File.to_db()],
     )
     .or_error()?;
+    return move_children(db, &new_id, &old_id);
+}
+
+/// The children of the folder `old_id` follow it to its new ID.
+fn move_children(db: &Db<'_>, new_id: &str, old_id: &str) -> Result<()> {
     db.write_nodes(
         "UPDATE nodes SET parent_file_id = ?2 WHERE parent_file_id = ?1",
         params![old_id, new_id],
@@ -2715,6 +2761,10 @@ fn upsert(db: &Db<'_>, item: &RemoteItem, outcome: &mut ApplyOutcome) -> Result<
         .as_ref()
         .is_some_and(|n| return n.inode == ROOT_INODE)
     {
+        return Ok(());
+    }
+    // Its creation got no answer: the uploader finds it at its next try, with the content.
+    if existing.as_ref().is_some_and(|n| return n.edits.local_only) {
         return Ok(());
     }
     let mut incoming = Incoming::new(db, item).or_error()?;

@@ -31,6 +31,7 @@ use crate::api::{
     ChangesPage,
     FOLDER_MIME,
     Quota,
+    RemoteCause,
     RemoteChange,
     RemoteDrive,
     RemoteError,
@@ -138,6 +139,15 @@ impl FakeDrive {
         return self.state().items.get(id).cloned();
     }
 
+    /// Makes the answers to the creations and the uploads fail: Drive does the work, and the
+    /// network fails after it.
+    pub fn lose_answers(&self, lose: bool) {
+        self.state().losing_answers = lose;
+        if !lose {
+            self.connectivity.set_online();
+        }
+    }
+
     pub fn move_to(&self, id: &str, parent: &str) {
         self.modify(|i| i.parents = vec![parent.to_owned()], id);
     }
@@ -182,10 +192,16 @@ impl FakeDrive {
         return self.state().writes.clone();
     }
 
-    fn answer_create_folder(&self, name: &str, parent_id: &str) -> Result<RemoteItem, RemoteError> {
+    fn answer_create_folder(
+        &self,
+        file_id: &str,
+        name: &str,
+        parent_id: &str,
+    ) -> Result<RemoteItem, RemoteError> {
         self.check_writable(format!("mkdir:{name}")).or_error()?;
-        let id = self.add_folder(name, parent_id);
-        return self.known(&id);
+        self.check_free(file_id).or_error()?;
+        self.insert_as(None, file_id, FOLDER_MIME, name, parent_id);
+        return self.written(file_id);
     }
 
     fn answer_trash(&self, file_id: &str) -> Result<(), RemoteError> {
@@ -236,11 +252,12 @@ impl FakeDrive {
             return Err(RemoteError::permanent("File not found"));
         }
         self.update_content(&data, file_id);
-        return self.known(file_id);
+        return self.written(file_id);
     }
 
     fn answer_upload_new(
         &self,
+        file_id: &str,
         name: &str,
         parent_id: &str,
         source: &Path,
@@ -249,8 +266,10 @@ impl FakeDrive {
         let data = fs::read(source)
             .map_err(|error| return RemoteError::permanent(error.to_string()))
             .or_error()?;
-        let id = self.create_file(&data, name, parent_id);
-        return self.known(&id);
+        self.check_free(file_id).or_error()?;
+        let mime = "application/octet-stream";
+        self.insert_as(Some(&data), file_id, mime, name, parent_id);
+        return self.written(file_id);
     }
 
     fn changes_since(&self, page_token: &str) -> Result<ChangesPage, RemoteError> {
@@ -283,6 +302,16 @@ impl FakeDrive {
         });
     }
 
+    fn check_free(&self, file_id: &str) -> Result<(), RemoteError> {
+        if self.item(file_id).is_none() {
+            return Ok(());
+        }
+        return Err(RemoteError {
+            cause: RemoteCause::AlreadyExists,
+            ..RemoteError::permanent("A file already exists with the provided ID.")
+        });
+    }
+
     fn check_writable(&self, op: String) -> Result<(), RemoteError> {
         let mut state = self.state();
         if state.failing_uploads {
@@ -294,22 +323,26 @@ impl FakeDrive {
     }
 
     fn insert(&self, content: Option<&[u8]>, mime: &str, name: &str, parent: &str) -> String {
+        let id = self.next_id();
+        self.insert_as(content, &id, mime, name, parent);
+        return id;
+    }
+
+    fn insert_as(&self, content: Option<&[u8]>, id: &str, mime: &str, name: &str, parent: &str) {
         let mut state = self.state();
         let seq = state.next_seq();
-        let id = format!("id{seq}");
-        let mut new = item(&id, mime, name, parent, seq);
+        let mut new = item(id, mime, name, parent, seq);
         match content {
             None => {}
             Some(data) => {
                 new.size = byte_count(data);
                 new.md5 = Some(md5_hex(data));
-                state.contents.insert(id.clone(), data.to_vec());
+                state.contents.insert(id.to_owned(), data.to_vec());
             }
         }
-        state.items.insert(id.clone(), new);
-        state.record(&id);
+        state.items.insert(id.to_owned(), new);
+        state.record(id);
         drop(state);
-        return id;
     }
 
     /// The item `id`, for the answer to a request.
@@ -359,6 +392,11 @@ impl FakeDrive {
         return RemoteError::no_answer("network unreachable");
     }
 
+    fn next_id(&self) -> String {
+        let seq = self.state().next_seq();
+        return format!("id{seq}");
+    }
+
     fn range(&self, file_id: &str, len: u64, offset: u64) -> Result<Vec<u8>, RemoteError> {
         if self.state().failing_downloads {
             return Err(self.network_error());
@@ -392,6 +430,14 @@ impl FakeDrive {
             used,
         };
     }
+
+    /// The answer to a request that changed `file_id`.
+    fn written(&self, file_id: &str) -> Result<RemoteItem, RemoteError> {
+        if self.state().losing_answers {
+            return Err(self.network_error());
+        }
+        return self.known(file_id);
+    }
 }
 
 impl Default for FakeDrive {
@@ -420,10 +466,11 @@ impl RemoteDrive for FakeDrive {
 
     fn create_folder(
         &self,
+        file_id: &str,
         name: &str,
         parent_id: &str,
     ) -> impl Future<Output = Result<RemoteItem, RemoteError>> + Send {
-        return future::ready(self.answer_create_folder(name, parent_id));
+        return future::ready(self.answer_create_folder(file_id, name, parent_id));
     }
 
     async fn download(&self, file_id: &str, sink: Sink<'_>) -> Result<(), RemoteError> {
@@ -467,6 +514,10 @@ impl RemoteDrive for FakeDrive {
 
     fn list_all(&self) -> impl Future<Output = Result<Vec<RemoteItem>, RemoteError>> + Send {
         return future::ready(Ok(self.listing()));
+    }
+
+    fn new_id(&self) -> impl Future<Output = Result<String, RemoteError>> + Send {
+        return future::ready(Ok(self.next_id()));
     }
 
     fn quota(&self) -> impl Future<Output = Result<Quota, RemoteError>> + Send {
@@ -513,11 +564,12 @@ impl RemoteDrive for FakeDrive {
 
     fn upload_new(
         &self,
+        file_id: &str,
         name: &str,
         parent_id: &str,
         source: &Path,
     ) -> impl Future<Output = Result<RemoteItem, RemoteError>> + Send {
-        return future::ready(self.answer_upload_new(name, parent_id, source));
+        return future::ready(self.answer_upload_new(file_id, name, parent_id, source));
     }
 }
 
@@ -530,6 +582,7 @@ struct State {
     frozen_listing: Option<Vec<RemoteItem>>,
     items: BTreeMap<String, RemoteItem>,
     log: Vec<RemoteChange>,
+    losing_answers: bool,
     seq: u64,
     /// Write operations received, for assertions (`"create:name"`, `"update:id"`…).
     writes: Vec<String>,

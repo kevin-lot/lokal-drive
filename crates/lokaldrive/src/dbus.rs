@@ -357,7 +357,10 @@ impl SyncState {
     /// What the last poll says about the login.
     pub(crate) fn login(&self) -> Login {
         match self.last_error.as_ref().map(|failure| return failure.cause) {
-            None | Some(RemoteCause::Cancelled | RemoteCause::Other) => return Login::Ready,
+            None
+            | Some(RemoteCause::AlreadyExists | RemoteCause::Cancelled | RemoteCause::Other) => {
+                return Login::Ready;
+            }
             Some(RemoteCause::LoginNotReady) => return Login::Waiting,
             Some(RemoteCause::LoginRefused) => return Login::Expired,
         }

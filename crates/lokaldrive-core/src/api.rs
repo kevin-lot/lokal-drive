@@ -74,6 +74,8 @@ pub struct Quota {
 /// The failures that a caller handles apart. The text of an error is only for the user.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RemoteCause {
+    /// Drive already has an item with the ID of the item to create.
+    AlreadyExists,
     /// Nobody reads the download any more.
     Cancelled,
     /// The login cannot be read yet: the session's keyring is starting.
@@ -134,15 +136,22 @@ pub trait RemoteDrive: Send + Sync + 'static {
         file_id: &str,
     ) -> impl Future<Output = Result<Option<RemoteItem>, RemoteError>> + Send;
 
+    /// A Drive ID for an item to create. With the same ID, a second try of a creation cannot make
+    /// a duplicate: it fails with [`RemoteCause::AlreadyExists`].
+    fn new_id(&self) -> impl Future<Output = Result<String, RemoteError>> + Send;
+
+    /// `file_id` comes from [`Self::new_id`].
     fn create_folder(
         &self,
+        file_id: &str,
         name: &str,
         parent_id: &str,
     ) -> impl Future<Output = Result<RemoteItem, RemoteError>> + Send;
 
-    /// Creates a file with the content of `source`.
+    /// Creates a file with the content of `source`. `file_id` comes from [`Self::new_id`].
     fn upload_new(
         &self,
+        file_id: &str,
         name: &str,
         parent_id: &str,
         source: &Path,
