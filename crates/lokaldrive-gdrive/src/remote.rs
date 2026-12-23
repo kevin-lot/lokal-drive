@@ -32,7 +32,10 @@ use crate::files::{
     DriveClient,
     TextNumber,
 };
-use crate::listing::Page;
+use crate::listing::{
+    Page,
+    Window,
+};
 use crate::{
     DriveError,
     Reach,
@@ -223,11 +226,7 @@ impl RemoteDrive for DriveClient {
             |window| {
                 let fields = fields.clone();
                 return async move {
-                    let filter = format!(
-                        "trashed = false and modifiedTime >= '{}' and modifiedTime < '{}'",
-                        rfc3339_millis(window.from),
-                        rfc3339_millis(window.to),
-                    );
+                    let filter = window_filter(&window);
                     let mut query = vec![
                         ("q", filter.as_str()),
                         ("fields", fields.as_str()),
@@ -629,6 +628,21 @@ async fn upload(
     return read_item(response).await;
 }
 
+/// The items of `window` in the search language of Drive.
+fn window_filter(window: &Window) -> String {
+    let from = window
+        .from
+        .map(|from| return format!(" and modifiedTime >= '{}'", rfc3339_millis(from)));
+    let to = window
+        .to
+        .map(|to| return format!(" and modifiedTime < '{}'", rfc3339_millis(to)));
+    return format!(
+        "trashed = false{}{}",
+        from.unwrap_or_default(),
+        to.unwrap_or_default()
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -844,7 +858,7 @@ mod tests {
         Mock::given(path("/drive/v3/files"))
             .and(query_param_contains(
                 "q",
-                "trashed = false and modifiedTime >= '",
+                "trashed = false and modifiedTime ",
             ))
             .and(query_param("orderBy", "modifiedTime"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -856,7 +870,20 @@ mod tests {
         let items = drive.list_all().await.unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].id, "1");
-        assert!(server.received_requests().await.unwrap().len() >= LISTING_PARALLEL);
+        let requests = server.received_requests().await.unwrap();
+        assert!(requests.len() >= LISTING_PARALLEL);
+        let has_filter = |start: &str, limits: usize| {
+            return requests.iter().any(|request| {
+                return request.url.query_pairs().any(|(key, value)| {
+                    return key == "q"
+                        && value.starts_with(start)
+                        && value.matches("modifiedTime").count() == limits;
+                });
+            });
+        };
+        assert!(has_filter("trashed = false and modifiedTime < '", 1));
+        assert!(has_filter("trashed = false and modifiedTime >= '", 1));
+        assert!(has_filter("trashed = false and modifiedTime >= '", 2));
     }
 
     #[tokio::test]

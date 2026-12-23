@@ -33,11 +33,12 @@ pub struct Page {
 }
 
 /// A window `[from, to)` of modification times, possibly continued by a page token.
+/// `None`: no limit on this side.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Window {
-    pub from: SystemTime,
+    pub from: Option<SystemTime>,
     pub page_token: Option<String>,
-    pub to: SystemTime,
+    pub to: Option<SystemTime>,
 }
 
 /// Lists everything with up to `parallel` requests in flight.
@@ -92,8 +93,8 @@ where
     return Ok(items.into_values().collect());
 }
 
-/// As many equal windows as requests in flight, from the epoch to `end`: clients can set old
-/// modification times. The windows touch each other, so that no item is between two of them.
+/// As many equal windows as requests in flight, from the epoch to `end`, and one after `end`.
+/// They touch each other and have no outer limit: a client can set any modification time.
 fn first_windows(end: SystemTime, parallel: usize) -> VecDeque<Window> {
     let slices = u32::try_from(parallel).unwrap_or(u32::MAX);
     let slice = end
@@ -101,7 +102,7 @@ fn first_windows(end: SystemTime, parallel: usize) -> VecDeque<Window> {
         .unwrap_or_default()
         .checked_div(slices)
         .unwrap_or_default();
-    let mut from = UNIX_EPOCH;
+    let mut from = None;
     let mut windows = VecDeque::new();
     for index in 1..slices {
         match slice
@@ -113,9 +114,9 @@ fn first_windows(end: SystemTime, parallel: usize) -> VecDeque<Window> {
                 windows.push_back(Window {
                     from,
                     page_token: None,
-                    to: edge,
+                    to: Some(edge),
                 });
-                from = edge;
+                from = Some(edge);
             }
         }
     }
@@ -123,15 +124,22 @@ fn first_windows(end: SystemTime, parallel: usize) -> VecDeque<Window> {
     windows.push_back(Window {
         from,
         page_token: None,
-        to: end,
+        to: Some(end),
+    });
+    windows.push_back(Window {
+        from: Some(end),
+        page_token: None,
+        to: None,
     });
     return windows;
 }
 
 /// The two halves of `window` after `reached`, if progress was made and the rest is wide enough.
+/// A window without an end has no half.
 fn split(reached: SystemTime, window: &Window) -> Option<[Window; 2]> {
-    let rest = window.to.duration_since(reached).unwrap_or_default();
-    if reached <= window.from || rest <= MIN_SPLIT {
+    let to = window.to.or_none()?;
+    let rest = to.duration_since(reached).unwrap_or_default();
+    if window.from.is_some_and(|from| return reached <= from) || rest <= MIN_SPLIT {
         return None;
     }
     let mid = rest
@@ -140,14 +148,14 @@ fn split(reached: SystemTime, window: &Window) -> Option<[Window; 2]> {
         .or_none()?;
     return Some([
         Window {
-            from: reached,
+            from: Some(reached),
             page_token: None,
-            to: mid,
+            to: Some(mid),
         },
         Window {
-            from: mid,
+            from: Some(mid),
             page_token: None,
-            to: window.to,
+            to: Some(to),
         },
     ]);
 }
@@ -215,6 +223,21 @@ mod tests {
         return ids;
     }
 
+    #[tokio::test]
+    async fn items_with_a_date_out_of_range_are_listed() {
+        // A wrong clock: 1900, and the year 2100. More than one page of each.
+        let mut all = drive([1_600_000_000, 4_102_444_800, 4_102_444_801, 4_102_444_801]);
+        for index in 0_u8..3 {
+            let mut old = item(&format!("old{index}"), "text/plain", "old", "root", 0);
+            old.modified = UNIX_EPOCH
+                .checked_sub(Duration::from_hours(613_608))
+                .unwrap();
+            all.push(old);
+        }
+        assert_eq!(ids(&list(all.clone(), 100).await.0), ids(&all));
+        assert_eq!(ids(&list(all.clone(), 2).await.0), ids(&all));
+    }
+
     async fn list(items: Vec<RemoteItem>, page_size: usize) -> (Vec<RemoteItem>, usize, usize) {
         let items: Arc<[RemoteItem]> = Arc::from(items);
         let stats = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0), Mutex::new(0)));
@@ -248,7 +271,10 @@ mod tests {
         task::yield_now().await;
         let mut matching: Vec<_> = items
             .iter()
-            .filter(|i| return i.modified >= window.from && i.modified < window.to)
+            .filter(|i| {
+                return window.from.is_none_or(|from| return i.modified >= from)
+                    && window.to.is_none_or(|to| return i.modified < to);
+            })
             .cloned()
             .collect();
         matching.sort_by(|first, second| {
