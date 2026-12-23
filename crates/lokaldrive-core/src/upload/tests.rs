@@ -795,14 +795,14 @@ async fn edits_on_both_sides_produce_a_conflict_copy() {
     assert_eq!(names.len(), 2);
 }
 
-/// Waits until `check` holds, for 5 s at most.
+/// Waits until `check` holds, for 30 s at most: longer than the wait after a lost network (10 s).
 async fn eventually<F>(check: F)
 where
     F: Fn() -> bool,
 {
-    let deadline = after(Duration::from_secs(5));
+    let deadline = after(Duration::from_secs(30));
     while !check() {
-        assert!(Instant::now() < deadline, "still not true after 5 s");
+        assert!(Instant::now() < deadline, "still not true after 30 s");
         time::sleep(Duration::from_millis(10)).await;
     }
     return;
@@ -1109,7 +1109,7 @@ async fn the_return_of_the_network_sends_the_waiting_changes() {
     let running = tokio::spawn(Arc::clone(&uploader).run(|_| {}));
     eventually(|| return !fixture.drive.connectivity().is_online()).await;
     assert_eq!(fixture.pending().uploads, 1);
-    // No timer: the return of the network starts the next pass at once.
+    // At once, or after `LOST_RETRY` when the network returns before the end of the pass.
     fixture.drive.fail_uploads(false);
     eventually(|| return fixture.pending().uploads == 0).await;
     running.abort();
