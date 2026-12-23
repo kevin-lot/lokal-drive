@@ -16,6 +16,7 @@ use lokaldrive_exit::{
     OrError as _,
     OrNone as _,
 };
+use lokaldrive_login::AccessToken;
 use reqwest::header;
 use serde::de::DeserializeOwned;
 use serde::{
@@ -77,7 +78,7 @@ pub struct DriveClient {
     /// Drive IDs asked in advance, for the items to create.
     new_ids: Mutex<Vec<FileId>>,
     reload: Option<CredentialSource>,
-    token: Mutex<Option<AccessToken>>,
+    token: Mutex<Option<KeptToken>>,
     /// The resumable uploads that a failure left open, for the next try.
     upload_sessions: Sessions,
 }
@@ -414,7 +415,7 @@ impl DriveClient {
         return Self::build(api_base, Some(credentials), endpoints, http, None);
     }
 
-    async fn access_token(&self) -> Result<String, DriveError> {
+    async fn access_token(&self) -> Result<AccessToken, DriveError> {
         let mut token = self.token.lock().await;
         match token.as_ref() {
             Some(kept) if Instant::now() < kept.expires_at => return Ok(kept.value.clone()),
@@ -435,7 +436,7 @@ impl DriveClient {
             .min(MAX_TOKEN_LIFETIME)
             .saturating_sub(EXPIRY_MARGIN);
         *token = Instant::now().checked_add(lifetime).map(|expires_at| {
-            return AccessToken {
+            return KeptToken {
                 expires_at,
                 value: fresh.access_token.clone(),
             };
@@ -539,7 +540,7 @@ impl DriveClient {
         url: Url,
     ) -> Result<reqwest::Response, DriveError> {
         let token = self.access_token().await.or_error()?;
-        let request = self.http.request(method, url).bearer_auth(token);
+        let request = self.http.request(method, url).bearer_auth(token.as_str());
         return attach(request).send().await.map_err(Into::into);
     }
 
@@ -602,11 +603,6 @@ impl<'de> Deserialize<'de> for TextNumber {
     }
 }
 
-struct AccessToken {
-    expires_at: Instant,
-    value: String,
-}
-
 #[derive(Debug, Deserialize)]
 struct ApiError {
     #[serde(default)]
@@ -630,6 +626,11 @@ struct FileList {
     #[serde(default)]
     files: Vec<ListedFile>,
     next_page_token: Option<String>,
+}
+
+struct KeptToken {
+    expires_at: Instant,
+    value: AccessToken,
 }
 
 /// [`DriveFile`] as Drive writes it.
@@ -730,9 +731,9 @@ mod tests {
     async fn a_new_login_is_picked_up_after_google_revokes_the_old_one() {
         let server = MockServer::start().await;
         let client = revoked_client(&server, "rt-new").await;
-        assert_eq!(client.access_token().await.unwrap(), "at-new");
+        assert_eq!(client.access_token().await.unwrap().as_str(), "at-new");
         let credentials = client.credentials.lock().await.clone().unwrap();
-        assert_eq!(credentials.refresh_token, "rt-new");
+        assert_eq!(credentials.refresh_token.as_str(), "rt-new");
     }
 
     #[tokio::test]
@@ -760,7 +761,7 @@ mod tests {
             reqwest::Client::new(),
         );
         // Adding that lifetime to the time of now would overflow (a panic).
-        assert_eq!(client.access_token().await.unwrap(), "at");
+        assert_eq!(client.access_token().await.unwrap().as_str(), "at");
     }
 
     #[tokio::test]
@@ -800,7 +801,7 @@ mod tests {
         let waiting = client.access_token().await.unwrap_err().to_string();
         assert!(waiting.contains("waiting for the keyring"), "{waiting}");
         ready.store(true, Ordering::SeqCst);
-        assert_eq!(client.access_token().await.unwrap(), "at");
+        assert_eq!(client.access_token().await.unwrap().as_str(), "at");
     }
 
     #[tokio::test]

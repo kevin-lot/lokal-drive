@@ -1,16 +1,17 @@
 //! OAuth 2.0 for installed applications: PKCE (S256) with a loopback redirect.
 //! See <https://developers.google.com/identity/protocols/oauth2/native-app>.
 
-use std::fmt;
-use std::fmt::{
-    Debug,
-    Formatter,
-};
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use lokaldrive_exit::OrError as _;
+use lokaldrive_login::{
+    AccessToken,
+    ClientId,
+    ClientSecret,
+    RefreshToken,
+};
 use reqwest::StatusCode;
 use serde::{
     Deserialize,
@@ -56,20 +57,10 @@ const LOGIN_REFUSED: &[&str] = &[
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The user's own OAuth client ("Desktop app" type in Google Cloud Console).
-#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ClientCredentials {
-    pub client_id: String,
-    pub client_secret: String,
-}
-
-impl Debug for ClientCredentials {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        return f
-            .debug_struct("ClientCredentials")
-            .field("client_id", &self.client_id)
-            .field("client_secret", &"<redacted>")
-            .finish();
-    }
+    pub client_id: ClientId,
+    pub client_secret: ClientSecret,
 }
 
 /// Google's OAuth endpoints, overridable for tests.
@@ -124,25 +115,11 @@ impl Pkce {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct TokenResponse {
-    pub access_token: String,
+    pub access_token: AccessToken,
     pub expires_in: u64,
-    pub refresh_token: Option<String>,
-}
-
-impl Debug for TokenResponse {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        return f
-            .debug_struct("TokenResponse")
-            .field("access_token", &"<redacted>")
-            .field("expires_in", &self.expires_in)
-            .field(
-                "refresh_token",
-                &self.refresh_token.as_ref().map(|_| return "<redacted>"),
-            )
-            .finish();
-    }
+    pub refresh_token: Option<RefreshToken>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -162,7 +139,7 @@ pub fn authorize_url(
 ) -> Url {
     let mut url = endpoints.authorize.clone();
     url.query_pairs_mut()
-        .append_pair("client_id", &client.client_id)
+        .append_pair("client_id", client.client_id.as_str())
         .append_pair("redirect_uri", redirect_uri)
         .append_pair("response_type", "code")
         .append_pair("scope", DRIVE_SCOPE)
@@ -194,8 +171,8 @@ pub async fn exchange_code(
             param("code", code),
             param("redirect_uri", redirect_uri),
             param("code_verifier", &pkce.verifier),
-            param("client_id", &client.client_id),
-            param("client_secret", &client.client_secret),
+            param("client_id", client.client_id.as_str()),
+            param("client_secret", client.client_secret.as_str()),
         ],
         http,
     )
@@ -234,15 +211,15 @@ pub async fn refresh_access_token(
     client: &ClientCredentials,
     endpoints: &OAuthEndpoints,
     http: &reqwest::Client,
-    refresh_token: &str,
+    refresh_token: &RefreshToken,
 ) -> Result<TokenResponse, DriveError> {
     return token_request(
         endpoints,
         &[
             param("grant_type", "refresh_token"),
-            param("refresh_token", refresh_token),
-            param("client_id", &client.client_id),
-            param("client_secret", &client.client_secret),
+            param("refresh_token", refresh_token.as_str()),
+            param("client_id", client.client_id.as_str()),
+            param("client_secret", client.client_secret.as_str()),
         ],
         http,
     )
@@ -256,11 +233,11 @@ pub async fn refresh_access_token(
 pub async fn revoke(
     endpoints: &OAuthEndpoints,
     http: &reqwest::Client,
-    token: &str,
+    token: &RefreshToken,
 ) -> Result<(), DriveError> {
     let response = http
         .post(endpoints.revoke.clone())
-        .form(&[param("token", token)])
+        .form(&[param("token", token.as_str())])
         .send()
         .await
         .or_error()?;
@@ -458,10 +435,10 @@ mod tests {
             .mount(&server)
             .await;
         let error = refresh_access_token(
-            &client(),
+            &testing::client_credentials(),
             &testing::endpoints(&server),
             &reqwest::Client::new(),
-            "rt",
+            &RefreshToken::new("rt").unwrap(),
         )
         .await
         .unwrap_err();
@@ -472,7 +449,7 @@ mod tests {
     fn authorize_url_requests_offline_drive_access_with_pkce() {
         let pkce = Pkce::from_verifier("v".repeat(43));
         let url = authorize_url(
-            &client(),
+            &testing::client_credentials(),
             &OAuthEndpoints::google().unwrap(),
             &pkce,
             "http://127.0.0.1:4242",
@@ -485,27 +462,20 @@ mod tests {
         assert_eq!(params["access_type"], "offline");
         assert_eq!(params["redirect_uri"], "http://127.0.0.1:4242");
         assert_eq!(params["state"], "st");
-        assert!(!url.as_str().contains("secret"), "secret must not leak");
-    }
-
-    fn client() -> ClientCredentials {
-        return ClientCredentials {
-            client_id: "id.apps.googleusercontent.com".to_owned(),
-            client_secret: "secret".to_owned(),
-        };
+        assert!(!url.as_str().contains("cs"), "secret must not leak");
     }
 
     #[test]
     fn debug_output_redacts_the_client_secret() {
-        assert!(!format!("{:?}", client()).contains("secret\""));
+        assert!(!format!("{:?}", testing::client_credentials()).contains("cs"));
     }
 
     #[test]
     fn debug_output_redacts_the_tokens() {
         let tokens = TokenResponse {
-            access_token: "ya29.secret".to_owned(),
+            access_token: AccessToken::new("ya29.secret").unwrap(),
             expires_in: 3599,
-            refresh_token: Some("1//secret".to_owned()),
+            refresh_token: Some(RefreshToken::new("1//secret").unwrap()),
         };
         let shown = format!("{tokens:?}");
         assert!(!shown.contains("secret"), "{shown}");
@@ -526,7 +496,7 @@ mod tests {
             .mount(&server)
             .await;
         let tokens = exchange_code(
-            &client(),
+            &testing::client_credentials(),
             "code",
             &testing::endpoints(&server),
             &reqwest::Client::new(),
@@ -535,8 +505,8 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(tokens.access_token, "at");
-        assert_eq!(tokens.refresh_token.as_deref(), Some("rt"));
+        assert_eq!(tokens.access_token.as_str(), "at");
+        assert_eq!(tokens.refresh_token, Some(RefreshToken::new("rt").unwrap()));
     }
 
     async fn get(addr: SocketAddr, target: &str) -> String {
@@ -647,10 +617,10 @@ mod tests {
             .mount(&server)
             .await;
         let err = refresh_access_token(
-            &client(),
+            &testing::client_credentials(),
             &testing::endpoints(&server),
             &reqwest::Client::new(),
-            "rt",
+            &RefreshToken::new("rt").unwrap(),
         )
         .await
         .unwrap_err();

@@ -53,6 +53,11 @@ use lokaldrive_gdrive::files::{
     DriveClient,
     DriveFile,
 };
+use lokaldrive_login::{
+    ClientId,
+    ClientSecret,
+    InvalidLoginValue,
+};
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::task::{
@@ -91,10 +96,6 @@ const VERSION: &str = match option_env!("LOKALDRIVE_BUILD") {
 enum CommandError {
     #[error(transparent)]
     Check(#[from] CheckError),
-    #[error("this does not look like a Google OAuth client ID (…apps.googleusercontent.com)")]
-    ClientId,
-    #[error("the OAuth client secret is empty or malformed")]
-    ClientSecret,
     #[error(transparent)]
     Config(#[from] ConfigError),
     #[error(transparent)]
@@ -106,6 +107,8 @@ enum CommandError {
     FakeGoogle(#[source] url::ParseError),
     #[error(transparent)]
     Install(#[from] InstallError),
+    #[error(transparent)]
+    InvalidLoginValue(#[from] InvalidLoginValue),
     #[error("cannot listen for the answer of the browser: {0}")]
     Listen(#[source] io::Error),
     #[error("timed out waiting for the browser authorization: {0}")]
@@ -484,6 +487,15 @@ async fn login(
     client_id: Option<String>,
     client_secret: Option<String>,
 ) -> Result<(), CommandError> {
+    // Trimmed: a pasted value often ends with a new line.
+    let client_id = client_id
+        .map(|text| return ClientId::new(text.trim()))
+        .transpose()
+        .or_error()?;
+    let client_secret = client_secret
+        .map(|text| return ClientSecret::new(text.trim()))
+        .transpose()
+        .or_error()?;
     let LoginPlace {
         login: existing,
         store,
@@ -707,8 +719,8 @@ fn printable(text: &str) -> String {
 
 /// Asks for whatever part of the OAuth client was not given on the command line.
 fn prompt_client(
-    client_id: Option<String>,
-    client_secret: Option<String>,
+    client_id: Option<ClientId>,
+    client_secret: Option<ClientSecret>,
 ) -> Result<ClientCredentials, CommandError> {
     if !io::stdin().is_terminal() {
         return Err(CommandError::NoClient);
@@ -718,16 +730,25 @@ fn prompt_client(
         guide_hint()
     ));
     let client_id = match client_id {
-        None => prompt_line("OAuth client ID: ").or_error()?,
+        None => {
+            let text = prompt_line("OAuth client ID: ").or_error()?;
+            ClientId::new(text.trim()).or_error()?
+        }
         Some(id) => id,
     };
     let client_secret = match client_secret {
-        None => rpassword::prompt_password("OAuth client secret (hidden): ")
-            .map_err(CommandError::Prompt)
-            .or_error()?,
+        None => {
+            let text = rpassword::prompt_password("OAuth client secret (hidden): ")
+                .map_err(CommandError::Prompt)
+                .or_error()?;
+            ClientSecret::new(text.trim()).or_error()?
+        }
         Some(secret) => secret,
     };
-    return validated_client(&client_id, &client_secret);
+    return Ok(ClientCredentials {
+        client_id,
+        client_secret,
+    });
 }
 
 fn prompt_line(prompt: &str) -> Result<String, CommandError> {
@@ -888,27 +909,6 @@ fn uninstall_desktop() -> Result<(), CommandError> {
     return Ok(());
 }
 
-/// Trims pasted values and rejects obviously wrong ones before opening the browser.
-fn validated_client(
-    client_id: &str,
-    client_secret: &str,
-) -> Result<ClientCredentials, CommandError> {
-    let client_id = client_id.trim();
-    let client_secret = client_secret.trim();
-    if !client_id.ends_with(".apps.googleusercontent.com")
-        || client_id.contains(char::is_whitespace)
-    {
-        return Err(CommandError::ClientId);
-    }
-    if client_secret.is_empty() || client_secret.contains(char::is_whitespace) {
-        return Err(CommandError::ClientSecret);
-    }
-    return Ok(ClientCredentials {
-        client_id: client_id.to_owned(),
-        client_secret: client_secret.to_owned(),
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -1000,14 +1000,5 @@ mod tests {
             "a\\u{1b}]52;c;cm0gLXJm\\u{7}invoice\\u{202e}fdp.exe"
         );
         assert_eq!(printable("Résumé\tété.txt"), "Résumé\\tété.txt");
-    }
-
-    #[test]
-    fn validates_pasted_client_credentials() {
-        let ok = validated_client(" 123-abc.apps.googleusercontent.com\n", "GOCSPX-x\r\n").unwrap();
-        assert_eq!(ok.client_id, "123-abc.apps.googleusercontent.com");
-        assert_eq!(ok.client_secret, "GOCSPX-x");
-        validated_client("not-an-id", "s").unwrap_err();
-        validated_client("1-a.apps.googleusercontent.com", "  ").unwrap_err();
     }
 }

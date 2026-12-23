@@ -33,6 +33,7 @@ use keyring_core::{
     Entry,
 };
 use lokaldrive_exit::OrError as _;
+use lokaldrive_login::RefreshToken;
 use serde::{
     Deserialize,
     Serialize,
@@ -210,20 +211,10 @@ impl Drop for KeyringEntry {
 }
 
 /// Everything needed to obtain access tokens without user interaction.
-#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct StoredLogin {
     pub client: ClientCredentials,
-    pub refresh_token: String,
-}
-
-impl Debug for StoredLogin {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        return f
-            .debug_struct("StoredLogin")
-            .field("client", &self.client)
-            .field("refresh_token", &"<redacted>")
-            .finish();
-    }
+    pub refresh_token: RefreshToken,
 }
 
 /// Deletes the file of the login. A missing file is not an error.
@@ -300,6 +291,7 @@ mod tests {
     use tokio::task;
 
     use super::*;
+    use crate::testing;
 
     #[test]
     fn a_link_left_in_place_of_the_temporary_file_is_not_followed() {
@@ -366,13 +358,7 @@ mod tests {
     }
 
     fn sample() -> StoredLogin {
-        return StoredLogin {
-            client: ClientCredentials {
-                client_id: "id".to_owned(),
-                client_secret: "cs".to_owned(),
-            },
-            refresh_token: "rt".to_owned(),
-        };
+        return testing::credentials("rt");
     }
 
     #[test]
