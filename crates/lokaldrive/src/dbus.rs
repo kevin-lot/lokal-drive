@@ -386,7 +386,12 @@ impl SyncState {
     pub(crate) fn login(&self) -> Login {
         match self.last_error.as_ref().map(|failure| return failure.cause) {
             None
-            | Some(RemoteCause::AlreadyExists | RemoteCause::Cancelled | RemoteCause::Other) => {
+            | Some(
+                RemoteCause::AlreadyExists
+                | RemoteCause::Cancelled
+                | RemoteCause::InvalidValue
+                | RemoteCause::Other,
+            ) => {
                 return Login::Ready;
             }
             Some(RemoteCause::LoginNotReady) => return Login::Waiting,

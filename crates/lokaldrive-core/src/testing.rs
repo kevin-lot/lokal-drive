@@ -2,7 +2,10 @@
 
 // The trait is async; the fake answers immediately.
 
-use std::collections::BTreeMap;
+use std::collections::{
+    BTreeMap,
+    BTreeSet,
+};
 use std::fs;
 use std::future;
 use std::num::ParseIntError;
@@ -43,6 +46,7 @@ use crate::api::{
 use crate::connectivity::Connectivity;
 use crate::values::{
     FileId,
+    InvalidValue,
     Md5Sum,
     PageToken,
 };
@@ -155,6 +159,11 @@ impl FakeDrive {
         if !lose {
             self.connectivity.set_online();
         }
+    }
+
+    /// From now on, Drive answers `id` with a value that is not correct.
+    pub fn make_unreadable(&self, id: &FileId) {
+        self.state().unreadable.insert(id.clone());
     }
 
     pub fn move_to(&self, id: &FileId, parent: &FileId) {
@@ -375,7 +384,7 @@ impl FakeDrive {
             return state
                 .items
                 .values()
-                .filter(|i| return !i.trashed)
+                .filter(|i| return !i.trashed && !state.unreadable.contains(&i.id))
                 .cloned()
                 .collect();
         });
@@ -526,6 +535,13 @@ impl RemoteDrive for FakeDrive {
         &self,
         file_id: &FileId,
     ) -> impl Future<Output = Result<Option<RemoteItem>, RemoteError>> + Send {
+        if self.state().unreadable.contains(file_id) {
+            return future::ready(Err(InvalidValue {
+                kind: "md5",
+                text: "abc".to_owned(),
+            }
+            .into()));
+        }
         return future::ready(Ok(self.item(file_id)));
     }
 
@@ -601,6 +617,7 @@ struct State {
     log: Vec<RemoteChange>,
     losing_answers: bool,
     seq: u64,
+    unreadable: BTreeSet<FileId>,
     /// Write operations received, for assertions (`"create:name"`, `"update:id"`…).
     writes: Vec<String>,
 }

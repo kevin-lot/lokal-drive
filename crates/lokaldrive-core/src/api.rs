@@ -151,6 +151,8 @@ pub enum RemoteCause {
     AlreadyExists,
     /// Nobody reads the download any more.
     Cancelled,
+    /// Drive answered a value that is not correct: the item exists, and cannot be read.
+    InvalidValue,
     /// The login cannot be read yet: the session's keyring is starting.
     LoginNotReady,
     /// Google refuses the login: the user must sign in again.
@@ -245,7 +247,10 @@ impl RemoteError {
 
 impl From<InvalidValue> for RemoteError {
     fn from(error: InvalidValue) -> Self {
-        return Self::permanent(format!("Drive answered an {error}"));
+        return Self {
+            cause: RemoteCause::InvalidValue,
+            ..Self::permanent(format!("Drive answered an {error}"))
+        };
     }
 }
 

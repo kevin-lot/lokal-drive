@@ -544,13 +544,13 @@ const fn cause(error: &DriveError) -> RemoteCause {
         | DriveError::Api(_)
         | DriveError::Credentials(_)
         | DriveError::Http(_)
-        | DriveError::InvalidValue(_)
         | DriveError::Io(_)
         | DriveError::NotFound(_)
         | DriveError::NotLoggedIn
         | DriveError::NotTrashed(_)
         | DriveError::OAuth(_)
         | DriveError::Url(_) => return RemoteCause::Other,
+        DriveError::InvalidValue(_) => return RemoteCause::InvalidValue,
         DriveError::LoginRefused(_) => return RemoteCause::LoginRefused,
         DriveError::NotYetAvailable(_) => return RemoteCause::LoginNotReady,
     }
