@@ -898,7 +898,22 @@ fn paths_are_resolved_through_local_names() {
 }
 
 #[test]
-fn pending_items_give_the_errors_of_the_tree_walk() {
+fn pending_counts_read_only_the_pending_rows() {
+    // The daemon counts at each poll: a scan of a large Drive uses the processor for nothing.
+    let store = loaded(vec![file("a", "a.pdf", ROOT_ID, 1)]);
+    let plan: String = store
+        .conn
+        .query_row(
+            &format!("EXPLAIN QUERY PLAN {PENDING_STATS}"),
+            params![NodeKind::Directory.to_db(), NodeKind::File.to_db()],
+            |row| return row.get("detail"),
+        )
+        .unwrap();
+    assert!(plan.contains("nodes_pending"), "{plan}");
+}
+
+#[test]
+fn pending_items_give_the_errors_of_their_rows() {
     // A silent skip would leave the item out of each pass, with no error in the status.
     let mut store = loaded(vec![
         folder("f", "F", ROOT_ID, 1),
@@ -910,7 +925,7 @@ fn pending_items_give_the_errors_of_the_tree_walk() {
         .conn
         .execute(
             "UPDATE nodes SET parent_inode = 'bad' WHERE inode = ?1",
-            [folder_f],
+            [file_a],
         )
         .unwrap();
     store.pending_renames().unwrap_err();
@@ -1224,6 +1239,22 @@ fn suffixes_never_reuse_a_siblings_genuine_name() {
         &mut store,
     );
     assert_eq!(local_name("d", &store).unwrap(), "x (3)");
+}
+
+#[test]
+fn the_count_of_items_leaves_out_the_detached_folders() {
+    let mut store = loaded(vec![
+        folder("f", "F", ROOT_ID, 1),
+        folder("g", "G", "f", 2),
+        file("a", "a.pdf", "g", 3),
+        file("b", "b.pdf", ROOT_ID, 4),
+    ]);
+    assert_eq!(attached(&store), 4);
+    change(
+        RemoteChange::Changed(folder("f", "F", "unknown", 5)),
+        &mut store,
+    );
+    assert_eq!(attached(&store), 1, "only b.pdf can be reached");
 }
 
 #[test]

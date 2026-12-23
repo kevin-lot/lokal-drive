@@ -428,6 +428,69 @@ async fn editor_temporary_files_never_reach_drive() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn edits_of_a_file_moved_out_of_the_tree_are_sent() {
+    let fixture = fixture().await;
+    fixture.cache(&["Documents", "a.txt"]).await;
+    let file = fixture.node(&["Documents", "a.txt"]);
+    fixture.write(b"precious", file.inode);
+    // On the web, the file goes to a folder that My Drive does not show.
+    fixture.drive.move_to(&file.file_id, "unknown-folder");
+    fixture.poll().await;
+    assert_eq!(fixture.find(&["Documents", "a.txt"]), None);
+    assert_eq!(fixture.pending().uploads, 1, "the status shows it");
+
+    fixture.uploader.pass().await;
+    assert_eq!(
+        fixture.drive.content(&file.file_id).unwrap(),
+        b"precious",
+        "the edit follows the file"
+    );
+    assert_eq!(fixture.pending(), PendingStats::default());
+    assert_eq!(fixture.uploader.settle_delay(), None, "nothing waits");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn edits_of_a_file_that_left_the_tree_are_kept_at_the_root() {
+    let fixture = fixture().await;
+    fixture.cache(&["Documents", "a.txt"]).await;
+    let file = fixture.node(&["Documents", "a.txt"]);
+    fixture.write(b"precious", file.inode);
+    fixture.drive.move_to(&file.file_id, "unknown-folder");
+    fixture.poll().await;
+    // Gone from Drive before the upload: no folder can receive the edit.
+    fixture.drive.delete(&file.file_id);
+    fixture.poll().await;
+    assert_eq!(fixture.node(&["a.txt"]).inode, file.inode);
+
+    fixture.uploader.pass().await;
+    let sent = fixture.node(&["a.txt"]);
+    assert_eq!(fixture.drive.content(&sent.file_id).unwrap(), b"precious");
+    assert_eq!(fixture.remote_names(ROOT_ID), ["Documents", "a.txt"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn edits_on_both_sides_of_a_file_that_left_the_tree_are_kept_at_the_root() {
+    let fixture = fixture().await;
+    fixture.cache(&["Documents", "a.txt"]).await;
+    let file = fixture.node(&["Documents", "a.txt"]);
+    fixture.write(b"precious", file.inode);
+    fixture.drive.move_to(&file.file_id, "unknown-folder");
+    fixture.drive.update_content(b"theirs", &file.file_id);
+    fixture.poll().await;
+
+    fixture.uploader.pass().await;
+    assert_eq!(fixture.drive.content(&file.file_id).unwrap(), b"theirs");
+    let names = fixture.remote_names(ROOT_ID);
+    let copy = names
+        .iter()
+        .find(|name| return name.contains("conflict"))
+        .unwrap();
+    let sent = fixture.node(&[copy.as_str()]);
+    assert_eq!(sent.inode, file.inode);
+    assert_eq!(fixture.drive.content(&sent.file_id).unwrap(), b"precious");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn edits_on_both_sides_produce_a_conflict_copy() {
     let fixture = fixture().await;
     fixture.cache(&["Documents", "a.txt"]).await;
