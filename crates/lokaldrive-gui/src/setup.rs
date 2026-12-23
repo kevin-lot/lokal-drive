@@ -83,6 +83,18 @@ pub(crate) async fn run(
     }
 }
 
+/// Signs in again with the stored client, after Google refused the login. Shows why it failed.
+pub(crate) async fn sign_in_again(toasts: &adw::ToastOverlay) {
+    match lokaldrive(&["login"], &[]).await {
+        Err(error) => {
+            let failed = tr("The sign-in did not work", "La connexion n'a pas abouti");
+            toast::show(&format!("{failed}: {error}"), toasts);
+        }
+        // The daemon uses the new login at its next check, and the banner goes away.
+        Ok(_) => {}
+    }
+}
+
 /// Waits for one click on `button`.
 async fn clicked(button: &gtk::Button) {
     let (sender, receiver) = oneshot::channel::<()>();

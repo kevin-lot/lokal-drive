@@ -34,7 +34,7 @@ pub(crate) struct PrefsPage {
     folder_path: RefCell<String>,
     interval: adw::ComboRow,
     /// What the daemon has saved; the "Apply" button is active when the form differs.
-    loaded: RefCell<Option<Prefs>>,
+    loaded: RefCell<Option<Loaded>>,
     max_delete: adw::SpinRow,
     restart: adw::Banner,
     root: gtk::Box,
@@ -53,9 +53,12 @@ impl PrefsPage {
             Ok(prefs) => {
                 self.fill(&prefs);
                 self.restart.set_revealed(prefs.restart_needed);
-                self.loaded.replace(Some(Prefs {
-                    restart_needed: false,
-                    ..prefs
+                self.loaded.replace(Some(Loaded {
+                    saved: Prefs {
+                        restart_needed: false,
+                        ..prefs
+                    },
+                    shown: self.form(),
                 }));
                 self.update_apply();
             }
@@ -173,9 +176,11 @@ impl PrefsPage {
     }
 
     fn fill(&self, prefs: &Prefs) {
-        self.cache.set_value(from_bytes(prefs.cache_max_bytes, GB));
+        // Whole numbers, as the rows show them: a row rounds its value when it loses the focus.
+        self.cache
+            .set_value(from_bytes(prefs.cache_max_bytes, GB).round());
         self.thumbnails
-            .set_value(from_bytes(prefs.thumbnail_max_bytes, MB));
+            .set_value(from_bytes(prefs.thumbnail_max_bytes, MB).round());
         self.interval
             .set_selected(u32::try_from(closest_interval(prefs.poll_interval_secs)).unwrap_or(0));
         self.max_delete.set_value(to_float(prefs.max_delete));
@@ -201,7 +206,11 @@ impl PrefsPage {
     }
 
     async fn save(&self) {
-        let prefs = self.form();
+        let shown = self.form();
+        let prefs = match self.loaded.borrow().as_ref() {
+            None => return,
+            Some(loaded) => loaded.edited(shown.clone()),
+        };
         self.apply.set_sensitive(false);
         match self.daemon.set_settings(&prefs).await {
             Err(error) => {
@@ -209,7 +218,10 @@ impl PrefsPage {
                 self.update_apply();
             }
             Ok(restart) => {
-                self.loaded.replace(Some(prefs));
+                self.loaded.replace(Some(Loaded {
+                    saved: prefs,
+                    shown,
+                }));
                 self.restart.set_revealed(restart);
                 toast::show(
                     tr("Preferences saved", "Préférences enregistrées"),
@@ -229,8 +241,46 @@ impl PrefsPage {
             .loaded
             .borrow()
             .as_ref()
-            .is_some_and(|loaded| return *loaded != self.form());
+            .is_some_and(|loaded| return loaded.edited(self.form()) != loaded.saved);
         self.apply.set_sensitive(changed);
+    }
+}
+
+/// The preferences of the daemon, and the same ones as the form rounds them.
+struct Loaded {
+    saved: Prefs,
+    shown: Prefs,
+}
+
+impl Loaded {
+    /// The preferences to save: a value that the user did not change stays as it is saved.
+    fn edited(&self, form: Prefs) -> Prefs {
+        let (saved, shown) = (&self.saved, &self.shown);
+        return Prefs {
+            cache_max_bytes: kept(
+                form.cache_max_bytes,
+                saved.cache_max_bytes,
+                &shown.cache_max_bytes,
+            ),
+            max_delete: kept(form.max_delete, saved.max_delete, &shown.max_delete),
+            mount_point: kept(
+                form.mount_point,
+                saved.mount_point.clone(),
+                &shown.mount_point,
+            ),
+            poll_interval_secs: kept(
+                form.poll_interval_secs,
+                saved.poll_interval_secs,
+                &shown.poll_interval_secs,
+            ),
+            read_only: form.read_only,
+            restart_needed: false,
+            thumbnail_max_bytes: kept(
+                form.thumbnail_max_bytes,
+                saved.thumbnail_max_bytes,
+                &shown.thumbnail_max_bytes,
+            ),
+        };
     }
 }
 
@@ -339,6 +389,17 @@ fn interval_label(secs: u64) -> String {
     return format!("{}\u{a0}min", secs.div_euclid(60));
 }
 
+/// `form`, or `saved` when the form still shows the value that it had at the start.
+fn kept<T>(form: T, saved: T, shown: &T) -> T
+where
+    T: PartialEq,
+{
+    if form == *shown {
+        return saved;
+    }
+    return form;
+}
+
 /// Restarts the service, which mounts the folder again with the saved settings.
 fn restart_service() {
     spawn_detached(
@@ -413,6 +474,42 @@ fn to_float(value: u64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_that_the_user_did_not_change_stays_as_it_is_saved() {
+        let saved = Prefs {
+            cache_max_bytes: 1_234_567_890,
+            max_delete: 50,
+            mount_point: "/home/me/Drive".to_owned(),
+            poll_interval_secs: 45,
+            read_only: false,
+            restart_needed: false,
+            thumbnail_max_bytes: 0,
+        };
+        // The form shows whole gigabytes and a list of intervals.
+        let shown = Prefs {
+            cache_max_bytes: 1_000_000_000,
+            poll_interval_secs: 30,
+            ..saved.clone()
+        };
+        let loaded = Loaded {
+            saved: saved.clone(),
+            shown: shown.clone(),
+        };
+        assert_eq!(loaded.edited(shown.clone()), saved, "nothing to apply");
+
+        let form = Prefs {
+            max_delete: 80,
+            poll_interval_secs: 300,
+            ..shown
+        };
+        let expected = Prefs {
+            max_delete: 80,
+            poll_interval_secs: 300,
+            ..saved
+        };
+        assert_eq!(loaded.edited(form), expected);
+    }
 
     #[test]
     fn intervals_round_to_the_closest_choice() {

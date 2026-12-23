@@ -189,8 +189,11 @@ fn build_window(app: &adw::Application) {
         toolbar,
         window,
     };
-    ui.banner
-        .connect_button_clicked(|_| run_lokaldrive("login"));
+    let failures = ui.toasts.clone();
+    ui.banner.connect_button_clicked(move |_| {
+        let failures = failures.clone();
+        glib::spawn_future_local(async move { setup::sign_in_again(&failures).await });
+    });
     ui.window.present();
     glib::spawn_future_local(start(ui));
 }
