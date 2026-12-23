@@ -127,6 +127,9 @@ deletions.
 
 - A file that is deleted or replaced while a program has it open stays writable for this program,
   as on a local disk. Its writes go nowhere: the last close frees the content.
+- `fsync` puts the content of the file and its row in the store on the disk. On a folder, it does
+  the same for the renames. The other writes of the store wait for the next checkpoint of SQLite: a
+  power cut can lose them.
 - A deletion goes to the Drive trash. Above the limit of the preferences, the deletions wait for
   the user.
 - When the two sides changed, the local version becomes a conflict copy.

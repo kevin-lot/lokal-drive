@@ -66,6 +66,8 @@ const MAX_DEPTH: usize = 4096;
 const META_CHANGE_TOKEN: &str = "changes_page_token";
 const META_LAST_FULL_SYNC: &str = "last_full_sync";
 const META_LOCAL_SEQ: &str = "local_seq";
+/// The number of calls of [`Store::sync`].
+const META_SYNCS: &str = "syncs";
 const NODE_COLUMNS: &str = "inode, file_id, parent_inode, name, local_name, kind, mime_type, \
      size, modified_ns, created_ns, md5, version, shortcut_target, cached_key, pin, pinned, \
      local_only, dirty_content, dirty_meta, base_key, ignored";
@@ -1343,6 +1345,30 @@ impl Store {
         return rows.collect::<rusqlite::Result<_>>().map_err(Into::into);
     }
 
+    /// Puts the changes until now on the disk: `fsync` of a file. A commit puts them there only
+    /// with `synchronous = FULL`, and it takes the changes before it with it.
+    ///
+    /// # Errors
+    /// Fails when the database cannot be written.
+    pub fn sync(&self) -> Result<()> {
+        self.conn
+            .pragma_update(None, "synchronous", "FULL")
+            .or_error()?;
+        let written = count_sync(&self.conn);
+        self.conn
+            .pragma_update(None, "synchronous", "NORMAL")
+            .or_error()?;
+        return written;
+    }
+
+    /// The number of calls of [`Self::sync`], for the tests.
+    ///
+    /// # Errors
+    /// Fails when the database cannot be read.
+    pub fn sync_count(&self) -> Result<Option<String>> {
+        return get_meta(&self.conn, META_SYNCS);
+    }
+
     /// The inodes written since the last call, deleted ones included. A write that changes
     /// nothing visible is in it too: the reader compares the states.
     pub fn take_changed(&self) -> Vec<Inode> {
@@ -1702,6 +1728,17 @@ fn change_file_id(change: &RemoteChange) -> &str {
         RemoteChange::Changed(item) => return &item.id,
         RemoteChange::Removed { file_id } => return file_id,
     }
+}
+
+/// A change for the commit of [`Store::sync`]. `SQLite` skips the write of a value that is the same.
+fn count_sync(conn: &Connection) -> Result<()> {
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, 1) \
+         ON CONFLICT(key) DO UPDATE SET value = value + 1",
+        [META_SYNCS],
+    )
+    .or_error()?;
+    return Ok(());
 }
 
 /// Removes the row of `inode`, with a tombstone when Drive has the item.

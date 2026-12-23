@@ -212,6 +212,24 @@ fn a_subtree_holds_a_folder_and_all_its_content() {
 }
 
 #[test]
+fn a_sync_writes_the_log_and_leaves_the_fast_mode() {
+    let store = loaded(vec![]);
+    store.sync().unwrap();
+    store.sync().unwrap();
+    let mode: i64 = store
+        .conn
+        .pragma_query_value(None, "synchronous", |row| return row.get(0))
+        .unwrap();
+    assert_eq!(mode, 1, "NORMAL");
+    let count = store.sync_count().unwrap();
+    assert_eq!(
+        count.as_deref(),
+        Some("2"),
+        "each sync has a change to commit"
+    );
+}
+
+#[test]
 fn a_trashed_folder_takes_its_subtree_and_restoring_brings_it_back() {
     let mut store = loaded(vec![
         folder("f", "Docs", ROOT_ID, 1),
