@@ -2,7 +2,6 @@
 //! The window follows the signals of the daemon, of the bus and of systemd: it does not poll.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 use futures_channel::mpsc;
 use futures_util::StreamExt as _;
@@ -14,6 +13,10 @@ use gtk::{
 use lokaldrive_exit::{
     OrError as _,
     OrNone as _,
+};
+use lokaldrive_paths::{
+    MountPoint,
+    SyncedPath,
 };
 use serde::de::DeserializeOwned;
 use serde::{
@@ -88,7 +91,7 @@ pub(crate) enum Event {
     /// The daemon came on the bus (`true`) or left it (`false`).
     Running(bool),
     /// The files whose state changed.
-    States(Vec<PathBuf>),
+    States(Vec<SyncedPath>),
     /// The new status of the daemon.
     Status(Box<Status>),
 }
@@ -255,7 +258,8 @@ impl Daemon {
     }
 
     /// Checks or unchecks "Always keep on this device".
-    pub(crate) async fn set_kept(&self, kept: bool, paths: Vec<String>) -> Result<(), CallError> {
+    pub(crate) async fn set_kept(&self, kept: bool, paths: &[SyncedPath]) -> Result<(), CallError> {
+        let paths: Vec<String> = paths.iter().map(ToString::to_string).collect();
         let parameters = (paths, kept).to_variant();
         return self
             .call("SetKept", Some(&parameters), None, 60_000)
@@ -398,7 +402,7 @@ impl From<[String; 2]> for FailedItem {
 pub(crate) struct Prefs {
     pub cache_max_bytes: u64,
     pub max_delete: u64,
-    pub mount_point: String,
+    pub mount_point: MountPoint,
     pub poll_interval_secs: u64,
     pub read_only: bool,
     /// The saved folder or writing setting waits for a restart (answer only).
@@ -422,7 +426,7 @@ pub(crate) struct Status {
     /// Seconds since the Unix epoch.
     pub last_sync: Option<u64>,
     pub login: Login,
-    pub mount_point: String,
+    pub mount_point: MountPoint,
     pub online: bool,
     pub pending_deletions: u64,
     pub pending_folders: u64,
@@ -554,7 +558,7 @@ fn readable(message: &str) -> &str {
 fn states_changed(parameters: &glib::Variant) -> Option<Event> {
     let change = parameters.get::<StatesChange>().or_none()?;
     return Some(Event::States(
-        change.paths.into_iter().map(PathBuf::from).collect(),
+        change.paths.into_iter().map(SyncedPath::new).collect(),
     ));
 }
 
@@ -665,7 +669,7 @@ mod tests {
         let paths = vec!["/home/u/Drive/a.txt".to_owned()];
         assert_eq!(
             states_changed(&(paths,).to_variant()),
-            Some(Event::States(vec![PathBuf::from("/home/u/Drive/a.txt")]))
+            Some(Event::States(vec![SyncedPath::new("/home/u/Drive/a.txt")]))
         );
         let json = r#"{"mount_point": "/home/u/Drive", "online": true}"#;
         let status = match status_changed(&(json,).to_variant()) {
@@ -684,7 +688,7 @@ mod tests {
                 "pin_failures": [["a.txt", "quota exceeded"]], "future_field": [1, 2]}"#,
         )
         .unwrap();
-        assert_eq!(status.mount_point, "/home/u/GoogleDrive");
+        assert_eq!(status.mount_point, MountPoint::new("/home/u/GoogleDrive"));
         assert_eq!(status.pending(), 3);
         assert_eq!(status.login, Login::Waiting);
         let failed = FailedItem {

@@ -2,7 +2,6 @@
 //! It mounts a filesystem with one file, reads the file through the kernel, then unmounts.
 
 use std::ffi::OsStr;
-use std::os::unix::fs::MetadataExt as _;
 use std::time::{
     Duration,
     SystemTime,
@@ -30,7 +29,10 @@ use fuser::{
 };
 use lokaldrive_exit::OrError as _;
 
-use crate::filesystem;
+use crate::filesystem::{
+    self,
+    Owner,
+};
 
 const FILE_INO: INodeNo = INodeNo(2);
 const FILE_NAME: &str = "check";
@@ -53,10 +55,9 @@ pub enum CheckError {
 }
 
 struct CheckFs {
-    gid: u32,
     mounted_at: SystemTime,
+    owner: Owner,
     payload_bytes: u64,
-    uid: u32,
 }
 
 impl CheckFs {
@@ -74,7 +75,7 @@ impl CheckFs {
             crtime: self.mounted_at,
             ctime: self.mounted_at,
             flags: 0,
-            gid: self.gid,
+            gid: self.owner.gid.as_raw(),
             ino,
             kind,
             mtime: self.mounted_at,
@@ -82,7 +83,7 @@ impl CheckFs {
             perm: permissions,
             rdev: 0,
             size,
-            uid: self.uid,
+            uid: self.owner.uid.as_raw(),
         };
     }
 
@@ -157,7 +158,7 @@ pub fn check() -> Result<(), CheckError> {
         .or_error()?;
     let mount_point = dir.path().join("mnt");
     fs::create_dir_all(&mount_point).or_error()?;
-    let owner = fs::metadata(&mount_point).or_error()?;
+    let owner = Owner::of(&fs::metadata(&mount_point).or_error()?);
 
     let payload_bytes = match u64::try_from(PAYLOAD.len()) {
         Err(error) => return Err(io::Error::other(error).into()),
@@ -165,10 +166,9 @@ pub fn check() -> Result<(), CheckError> {
     };
 
     let check_fs = CheckFs {
-        gid: owner.gid(),
         mounted_at: SystemTime::now(),
+        owner,
         payload_bytes,
-        uid: owner.uid(),
     };
     let mut config = Config::default();
     config

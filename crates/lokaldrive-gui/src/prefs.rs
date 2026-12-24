@@ -3,7 +3,6 @@
 
 use std::cell::RefCell;
 use std::ops::RangeInclusive;
-use std::path::PathBuf;
 use std::process::Command;
 use std::rc::{
     Rc,
@@ -12,6 +11,7 @@ use std::rc::{
 
 use adw::prelude::*;
 use gtk::glib;
+use lokaldrive_paths::MountPoint;
 
 use crate::availability::tr;
 use crate::daemon::{
@@ -39,11 +39,11 @@ pub(crate) struct PrefsPage {
     cache: adw::SpinRow,
     daemon: Daemon,
     folder: adw::ActionRow,
-    folder_path: RefCell<String>,
     interval: adw::ComboRow,
     /// What the daemon has saved; the "Apply" button is active when the form differs.
     loaded: RefCell<Option<Loaded>>,
     max_delete: adw::SpinRow,
+    mount_point: RefCell<MountPoint>,
     restart: adw::Banner,
     root: gtk::Box,
     thumbnails: adw::SpinRow,
@@ -123,7 +123,7 @@ impl PrefsPage {
             cache,
             daemon: daemon.clone(),
             folder,
-            folder_path: RefCell::default(),
+            mount_point: RefCell::default(),
             interval,
             loaded: RefCell::default(),
             max_delete,
@@ -183,10 +183,10 @@ impl PrefsPage {
                 glib::spawn_future_local(async move {
                     match choose_folder(&window).await {
                         None => {}
-                        Some(path) => match moved.upgrade() {
+                        Some(mount_point) => match moved.upgrade() {
                             None => {}
                             Some(page) => {
-                                page.set_folder(&path.display().to_string());
+                                page.set_folder(mount_point);
                                 page.update_apply();
                             }
                         },
@@ -205,7 +205,7 @@ impl PrefsPage {
         self.interval
             .set_selected(u32::try_from(closest_interval(prefs.poll_interval_secs)).unwrap_or(0));
         self.max_delete.set_value(to_float(prefs.max_delete));
-        self.set_folder(&prefs.mount_point);
+        self.set_folder(prefs.mount_point.clone());
         self.writing.set_active(!prefs.read_only);
     }
 
@@ -214,7 +214,7 @@ impl PrefsPage {
         return Prefs {
             cache_max_bytes: to_bytes(GB, self.cache.value()),
             max_delete: to_bytes(1.0, self.max_delete.value()),
-            mount_point: self.folder_path.borrow().clone(),
+            mount_point: self.mount_point.borrow().clone(),
             poll_interval_secs: usize::try_from(self.interval.selected())
                 .ok()
                 .and_then(|position| return INTERVALS.get(position))
@@ -252,9 +252,10 @@ impl PrefsPage {
         }
     }
 
-    fn set_folder(&self, path: &str) {
-        self.folder.set_subtitle(&glib::markup_escape_text(path));
-        self.folder_path.replace(path.to_owned());
+    fn set_folder(&self, mount_point: MountPoint) {
+        self.folder
+            .set_subtitle(&glib::markup_escape_text(&mount_point.to_string()));
+        self.mount_point.replace(mount_point);
     }
 
     fn update_apply(&self) {
@@ -323,13 +324,13 @@ struct SyncGroup {
 }
 
 /// Asks for the Drive folder; `None` when the user cancels.
-pub(crate) async fn choose_folder(window: &adw::ApplicationWindow) -> Option<PathBuf> {
+pub(crate) async fn choose_folder(window: &adw::ApplicationWindow) -> Option<MountPoint> {
     let dialog = gtk::FileDialog::builder()
         .title(tr("Drive folder", "Dossier Drive"))
         .build();
     match dialog.select_folder_future(Some(window)).await {
         Err(_) => return None,
-        Ok(folder) => return folder.path(),
+        Ok(folder) => return folder.path().map(MountPoint::new),
     }
 }
 
@@ -523,7 +524,7 @@ mod tests {
         let saved = Prefs {
             cache_max_bytes: 1_234_567_890,
             max_delete: 50,
-            mount_point: "/home/me/Drive".to_owned(),
+            mount_point: MountPoint::new("/home/me/Drive"),
             poll_interval_secs: 45,
             read_only: false,
             restart_needed: false,

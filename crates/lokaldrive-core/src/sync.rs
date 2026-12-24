@@ -247,6 +247,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::naming::LocalName;
     use crate::store::{
         Inode,
         Invalidation,
@@ -340,7 +341,7 @@ mod tests {
         let store = Mutex::new(Store::open_in_memory().unwrap());
         initial_load(&drive, &store).await.unwrap();
         let before = lock(&store).get_by_file_id(&second).unwrap().unwrap();
-        assert_eq!(before.local_name.as_deref(), Some("r (2).pdf"));
+        assert_eq!(before.local_name, Some(LocalName::new("r (2).pdf")));
 
         // Changes the log will never deliver: they happen, then the token skips past them.
         drive.delete(&gone);
@@ -421,6 +422,7 @@ mod tests {
             .unwrap()
             .into_iter()
             .filter_map(|n| return n.local_name)
+            .map(|name| return name.to_string())
             .collect();
         names.sort();
         return names;

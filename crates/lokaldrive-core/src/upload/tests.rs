@@ -30,7 +30,9 @@ use crate::testing::{
     FakeDrive,
     ROOT_ID,
     file_id,
+    local_names,
 };
+use crate::values::DriveName;
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -49,7 +51,7 @@ impl Fixture {
         let file = self.node(&["Documents", "a.txt"]);
         let docs = self.inode(&["Documents"]);
         locked(&self.store, |store| {
-            return store.rename_local(file.inode, "a.txt~", docs);
+            return store.rename_local(file.inode, &LocalName::new("a.txt~"), docs);
         })
         .unwrap();
         return file;
@@ -66,7 +68,7 @@ impl Fixture {
             .store
             .lock()
             .unwrap()
-            .create_local(kind, name, parent)
+            .create_local(kind, &LocalName::new(name), parent)
             .unwrap();
         if kind == NodeKind::File {
             fs::write(self.downloads.blob_path(node.inode), b"").unwrap();
@@ -75,7 +77,12 @@ impl Fixture {
     }
 
     fn find(&self, path: &[&str]) -> Option<Node> {
-        return self.store.lock().unwrap().resolve(path).unwrap();
+        return self
+            .store
+            .lock()
+            .unwrap()
+            .resolve(&local_names(path))
+            .unwrap();
     }
 
     fn inode(&self, path: &[&str]) -> Inode {
@@ -95,7 +102,7 @@ impl Fixture {
             |node| return node.inode,
         );
         let node = self.node(path);
-        let name = node.local_name.unwrap_or(node.name);
+        let name = node.local_name.unwrap();
         return locked(&self.store, |store| {
             return store.rename_local(node.inode, &name, files);
         });
@@ -118,7 +125,7 @@ impl Fixture {
             .drive
             .children(parent)
             .into_iter()
-            .map(|i| return i.name)
+            .map(|i| return i.name.to_string())
             .collect();
     }
 
@@ -155,8 +162,12 @@ async fn a_backup_copy_renamed_back_is_the_same_drive_file() {
     let file_a = fixture.back_up().await;
     let docs = fixture.inode(&["Documents"]);
     locked(&fixture.store, |store| {
-        store.rename_local(file_a.inode, "old~", docs).unwrap();
-        store.rename_local(file_a.inode, "a.txt", docs).unwrap();
+        store
+            .rename_local(file_a.inode, &LocalName::new("old~"), docs)
+            .unwrap();
+        store
+            .rename_local(file_a.inode, &LocalName::new("a.txt"), docs)
+            .unwrap();
     });
 
     fixture.uploader.pass().await;
@@ -268,7 +279,7 @@ async fn a_drive_file_moved_to_the_name_of_a_backup_copy_stays_itself() {
     let docs = fixture.inode(&["Documents"]);
     let file_b = fixture.inode(&["Documents", "b.txt"]);
     locked(&fixture.store, |store| {
-        return store.rename_local(file_b, "a.txt", docs);
+        return store.rename_local(file_b, &LocalName::new("a.txt"), docs);
     })
     .unwrap();
 
@@ -286,12 +297,24 @@ async fn a_failed_upload_reads_the_file_again_only_after_a_change() {
     let file_a = fixture.node(&["Documents", "a.txt"]);
     fixture.write(b"v2", file_a.inode);
     let blob = fixture.downloads.blob_path(file_a.inode);
-    let first = fixture.uploader.local_md5(&file_a, Some(1)).await.unwrap();
+    let first = fixture
+        .uploader
+        .local_md5(&file_a, written(1))
+        .await
+        .unwrap();
     assert_eq!(first, testing::md5_sum(b"v2"));
     fs::write(&blob, b"v3").unwrap();
-    let same = fixture.uploader.local_md5(&file_a, Some(1)).await.unwrap();
+    let same = fixture
+        .uploader
+        .local_md5(&file_a, written(1))
+        .await
+        .unwrap();
     assert_eq!(same, first, "not read again");
-    let changed = fixture.uploader.local_md5(&file_a, Some(2)).await.unwrap();
+    let changed = fixture
+        .uploader
+        .local_md5(&file_a, written(2))
+        .await
+        .unwrap();
     assert_eq!(changed, testing::md5_sum(b"v3"));
 
     fixture.uploader.pass().await;
@@ -320,7 +343,7 @@ async fn a_file_changed_after_a_lost_answer_makes_no_conflict() {
     .unwrap();
 
     fixture.uploader.pass().await;
-    assert_eq!(fixture.uploader.report().conflicts, Vec::<String>::new());
+    assert_eq!(fixture.uploader.report().conflicts, []);
     assert_eq!(fixture.pending(), PendingStats::default());
     assert_eq!(fixture.remote_names(&fixture.docs_id), ["a.txt"]);
     assert_eq!(fixture.drive.content(&file_a.file_id).unwrap(), b"v4");
@@ -400,7 +423,7 @@ async fn a_lost_answer_before_a_save_with_a_backup_copy_makes_no_conflict() {
     fixture.write(b"v3", new);
 
     fixture.uploader.pass().await;
-    assert_eq!(fixture.uploader.report().conflicts, Vec::<String>::new());
+    assert_eq!(fixture.uploader.report().conflicts, []);
     assert_eq!(fixture.remote_names(&fixture.docs_id), ["a.txt"]);
     assert_eq!(fixture.drive.content(&file_a.file_id).unwrap(), b"v3");
 }
@@ -435,7 +458,7 @@ async fn a_lost_answer_of_a_change_makes_no_conflict() {
     fixture.poll().await;
 
     fixture.uploader.pass().await;
-    assert_eq!(fixture.uploader.report().conflicts, Vec::<String>::new());
+    assert_eq!(fixture.uploader.report().conflicts, []);
     assert_eq!(fixture.pending(), PendingStats::default());
     assert_eq!(fixture.remote_names(&fixture.docs_id), ["a.txt"]);
     assert_eq!(fixture.drive.content(&file_a.file_id).unwrap(), b"v2");
@@ -460,7 +483,7 @@ async fn a_lost_answer_of_a_creation_keeps_the_change_of_another_device() {
     assert_eq!(fixture.pending(), PendingStats::default());
     assert_eq!(fixture.drive.content(&id).unwrap(), b"theirs");
     assert_eq!(fixture.node(&["Documents", "n.txt"]).file_id, id);
-    let copy = fixture.node(&["Documents", &fixture.uploader.report().conflicts[0]]);
+    let copy = fixture.node(&["Documents", fixture.uploader.report().conflicts[0].as_str()]);
     assert_eq!(copy.inode, new, "the local version keeps its inode");
     assert_eq!(fixture.drive.content(&copy.file_id).unwrap(), b"mine");
 }
@@ -514,7 +537,7 @@ async fn a_new_file_changed_after_two_lost_answers_makes_no_conflict() {
     fixture.write(b"v3", new);
 
     fixture.uploader.pass().await;
-    assert_eq!(fixture.uploader.report().conflicts, Vec::<String>::new());
+    assert_eq!(fixture.uploader.report().conflicts, []);
     assert_eq!(fixture.pending(), PendingStats::default());
     assert_eq!(fixture.remote_names(&fixture.docs_id), ["a.txt", "n.txt"]);
     let id = fixture.node(&["Documents", "n.txt"]).file_id;
@@ -529,7 +552,11 @@ async fn a_pending_local_rename_wins_over_a_remote_one() {
         .store
         .lock()
         .unwrap()
-        .rename_local(file_a.inode, "local.txt", file_a.parent_inode.unwrap())
+        .rename_local(
+            file_a.inode,
+            &LocalName::new("local.txt"),
+            file_a.parent_inode.unwrap(),
+        )
         .unwrap();
     fixture.drive.rename(&file_a.file_id, "remote.txt");
     fixture.poll().await;
@@ -540,7 +567,7 @@ async fn a_pending_local_rename_wins_over_a_remote_one() {
     fixture.uploader.pass().await;
     assert_eq!(
         fixture.drive.item(&file_a.file_id).unwrap().name,
-        "local.txt"
+        DriveName::new("local.txt")
     );
 }
 
@@ -586,7 +613,7 @@ async fn a_save_during_an_upload_makes_no_conflict() {
     });
 
     fixture.uploader.pass().await;
-    assert_eq!(fixture.uploader.report().conflicts, Vec::<String>::new());
+    assert_eq!(fixture.uploader.report().conflicts, []);
     assert_eq!(fixture.remote_names(&fixture.docs_id), ["a.txt"]);
     assert_eq!(fixture.drive.content(&file_a.file_id).unwrap(), b"v3");
 }
@@ -604,7 +631,9 @@ async fn a_save_with_a_backup_copy_during_an_upload_makes_no_conflict() {
     let sent = fixture.drive.item(&id).unwrap();
     locked(&fixture.store, |store| {
         let written_at = store.last_write(first).unwrap();
-        store.rename_local(first, "n.txt~", docs).unwrap();
+        store
+            .rename_local(first, &LocalName::new("n.txt~"), docs)
+            .unwrap();
         // The answer comes between the two steps of the save.
         store.finish_upload(first, &sent, written_at).unwrap();
     });
@@ -612,7 +641,7 @@ async fn a_save_with_a_backup_copy_during_an_upload_makes_no_conflict() {
     fixture.write(b"v2", second);
 
     fixture.uploader.pass().await;
-    assert_eq!(fixture.uploader.report().conflicts, Vec::<String>::new());
+    assert_eq!(fixture.uploader.report().conflicts, []);
     assert_eq!(fixture.remote_names(&fixture.docs_id), ["a.txt", "n.txt"]);
     assert_eq!(fixture.drive.content(&id).unwrap(), b"v2");
     assert!(fixture.find(&["Documents", "n.txt~"]).is_some());
@@ -815,7 +844,7 @@ async fn deletions_go_to_the_trash_and_mass_deletions_wait_for_confirmation() {
             .store
             .lock()
             .unwrap()
-            .resolve(&["Documents", "x"])
+            .resolve(&[LocalName::new("Documents"), LocalName::new("x")])
             .unwrap()
             .is_none()
     );
@@ -922,6 +951,7 @@ async fn edits_on_both_sides_produce_a_conflict_copy() {
     let copy_name = &report.conflicts[0];
     // `a (conflict laptop 2026-12-03 14h05).txt`: the local date and time.
     let date = copy_name
+        .as_str()
         .strip_prefix("a (conflict laptop ")
         .and_then(|rest| return rest.strip_suffix(").txt"))
         .unwrap_or_default();
@@ -940,7 +970,7 @@ async fn edits_on_both_sides_produce_a_conflict_copy() {
         fixture.drive.content(&file_a.file_id).unwrap(),
         b"remote edit"
     );
-    let copy = fixture.node(&["Documents", copy_name]);
+    let copy = fixture.node(&["Documents", copy_name.as_str()]);
     assert_eq!(copy.inode, file_a.inode, "the local file keeps its inode");
     assert_eq!(fixture.drive.content(&copy.file_id).unwrap(), b"local edit");
     let original = fixture.node(&["Documents", "a.txt"]);
@@ -1152,12 +1182,12 @@ async fn renames_and_moves_are_sent() {
         .store
         .lock()
         .unwrap()
-        .rename_local(file_a.inode, "b.txt", ROOT_INODE)
+        .rename_local(file_a.inode, &LocalName::new("b.txt"), ROOT_INODE)
         .unwrap();
     assert_eq!(fixture.pending().renames, 1);
     fixture.uploader.pass().await;
     let item = fixture.drive.item(&file_a.file_id).unwrap();
-    assert_eq!(item.name, "b.txt");
+    assert_eq!(item.name, DriveName::new("b.txt"));
     assert_eq!(item.parents, slice::from_ref(&*ROOT_ID));
     assert_eq!(fixture.pending().renames, 0);
     // The echo of our own rename changes nothing.
@@ -1168,7 +1198,7 @@ async fn renames_and_moves_are_sent() {
             .store
             .lock()
             .unwrap()
-            .resolve(&["Documents", "a.txt"])
+            .resolve(&[LocalName::new("Documents"), LocalName::new("a.txt")])
             .unwrap()
             .is_none()
     );
@@ -1212,11 +1242,12 @@ async fn the_desktop_trash_sends_items_to_the_drive_trash_and_keeps_them_here() 
 
     // Restoring goes through the Drive trash, not the desktop one.
     let docs = fixture.inode(&["Documents"]);
-    let restore = fixture
-        .store
-        .lock()
-        .unwrap()
-        .rename_local(file_a.inode, "a.txt", docs);
+    let restore =
+        fixture
+            .store
+            .lock()
+            .unwrap()
+            .rename_local(file_a.inode, &LocalName::new("a.txt"), docs);
     assert!(matches!(restore, Err(StateError::InTrash)));
     // Emptying the desktop trash leaves Drive alone.
     fixture
@@ -1306,4 +1337,10 @@ async fn writes_during_an_upload_trigger_another_one() {
         "written again since: upload again"
     );
     assert!(!node.edits.local_only);
+}
+
+/// The write at `millis` milliseconds after 1970.
+fn written(millis: u64) -> Option<WriteTime> {
+    let time = SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(millis));
+    return time.map(WriteTime::of);
 }

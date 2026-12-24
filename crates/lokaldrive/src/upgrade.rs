@@ -35,6 +35,7 @@ use lokaldrive_fs::unmount::{
     InUseError,
 };
 use lokaldrive_gdrive::files::DriveClient;
+use lokaldrive_paths::MountPoint;
 use tokio::sync::Notify;
 use tokio::{
     task,
@@ -61,7 +62,7 @@ pub(crate) struct Upgrade {
     /// Wakes the notifications.
     changed: Arc<Notify>,
     invalidator: Invalidator<DriveClient>,
-    mount_point: PathBuf,
+    mount_point: MountPoint,
     /// Where the next start finds the program.
     program: PathBuf,
     timing: Timing,
@@ -74,7 +75,7 @@ impl Upgrade {
     pub(crate) fn new(
         changed: Arc<Notify>,
         invalidator: Invalidator<DriveClient>,
-        mount_point: PathBuf,
+        mount_point: MountPoint,
         uploader: Option<Arc<Uploader<DriveClient>>>,
         waits: Arc<AtomicBool>,
     ) -> Result<Self, InstallError> {

@@ -1712,6 +1712,7 @@ dependencies = [
  "lokaldrive-fs",
  "lokaldrive-gdrive",
  "lokaldrive-login",
+ "lokaldrive-paths",
  "rpassword",
  "sd-notify",
  "serde",
@@ -1755,6 +1756,7 @@ dependencies = [
  "fuser",
  "lokaldrive-core",
  "lokaldrive-exit",
+ "lokaldrive-paths",
  "nix",
  "rustix",
  "tempfile",
@@ -1800,6 +1802,7 @@ dependencies = [
  "libadwaita",
  "lokaldrive-exit",
  "lokaldrive-login",
+ "lokaldrive-paths",
  "serde",
  "serde_json",
  "thiserror",
@@ -1813,6 +1816,14 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "lokaldrive-paths"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

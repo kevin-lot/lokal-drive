@@ -12,6 +12,7 @@ use clap::{
     value_parser,
 };
 use lokaldrive_exit::OrError as _;
+use lokaldrive_paths::MountPoint;
 
 use crate::VERSION;
 
@@ -108,7 +109,7 @@ pub(crate) enum Command {
         path: String,
     },
     Mount {
-        mount_point: Option<PathBuf>,
+        mount_point: Option<MountPoint>,
     },
     Open {
         file: PathBuf,
@@ -118,7 +119,7 @@ pub(crate) enum Command {
     },
     Resume,
     Setup {
-        mount_point: PathBuf,
+        mount_point: MountPoint,
         read_only: bool,
     },
     Start {
@@ -190,7 +191,9 @@ where
         }
         "mount" => {
             return Ok(Command::Mount {
-                mount_point: args.remove_one("mount_point"),
+                mount_point: args
+                    .remove_one::<PathBuf>("mount_point")
+                    .map(MountPoint::new),
             });
         }
         "open" => return required(&mut args, "file").map(|file| return Command::Open { file }),
@@ -204,7 +207,7 @@ where
             let read_only = args.get_flag("read_only");
             return required(&mut args, "mount_point").map(|mount_point| {
                 return Command::Setup {
-                    mount_point,
+                    mount_point: MountPoint::new(mount_point),
                     read_only,
                 };
             });
@@ -392,7 +395,7 @@ mod tests {
         let setup = parse_from(["lokaldrive", "setup", "--mount-point", "d"]).unwrap();
         assert!(matches!(
             setup,
-            Command::Setup { mount_point, read_only: false } if mount_point.as_os_str() == "d"
+            Command::Setup { mount_point, read_only: false } if mount_point == MountPoint::new("d")
         ));
         let list = parse_from(["lokaldrive", "ls"]).unwrap();
         assert!(matches!(list, Command::Ls { long: false, path } if path == "/"));

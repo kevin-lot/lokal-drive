@@ -1,6 +1,7 @@
 //! The values that Drive gives, each kind with its type: the compiler refuses one in the place of
 //! another. A type checks its text once, where the program reads it.
 
+use std::borrow::Cow;
 use std::fmt::{
     self,
     Display,
@@ -17,6 +18,7 @@ use rusqlite::types::{
     ValueRef,
 };
 
+const GOOGLE_APPS_PREFIX: &str = "application/vnd.google-apps.";
 /// The start of the ID of an item that Drive does not have yet.
 const LOCAL_ID_PREFIX: &str = "local-";
 
@@ -26,7 +28,7 @@ pub struct ContentKey(String);
 
 impl ContentKey {
     #[must_use]
-    pub fn of(md5: Option<Md5Sum>, version: Option<i64>) -> Option<Self> {
+    pub fn of(md5: Option<Md5Sum>, version: Option<DriveVersion>) -> Option<Self> {
         return md5
             .map(|sum| return Self(sum.to_string()))
             .or_else(|| return version.map(|number| return Self(format!("v{number}"))));
@@ -47,6 +49,76 @@ impl FromSql for ContentKey {
 }
 
 impl ToSql for ContentKey {
+    fn to_sql(&self, a: Assign) -> rusqlite::Result<()> {
+        return self.0.to_sql(a);
+    }
+}
+
+/// The name of an item on Drive: it can have a `/`, and two items of a folder can have the same.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DriveName(String);
+
+impl DriveName {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        return &self.0;
+    }
+
+    pub fn new<T>(text: T) -> Self
+    where
+        T: Into<String>,
+    {
+        return Self(text.into());
+    }
+}
+
+impl Display for DriveName {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        return f.pad(&self.0);
+    }
+}
+
+impl FromSql for DriveName {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        return String::column_result(value).map(Self);
+    }
+}
+
+impl ToSql for DriveName {
+    fn to_sql(&self, a: Assign) -> rusqlite::Result<()> {
+        return self.0.to_sql(a);
+    }
+}
+
+/// The number that Drive gives to a state of an item: it grows at each change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct DriveVersion(i64);
+
+impl DriveVersion {
+    #[must_use]
+    pub const fn get(self) -> i64 {
+        return self.0;
+    }
+
+    #[must_use]
+    pub const fn new(number: i64) -> Self {
+        return Self(number);
+    }
+}
+
+impl Display for DriveVersion {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        return self.0.fmt(f);
+    }
+}
+
+impl FromSql for DriveVersion {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        return i64::column_result(value).map(Self);
+    }
+}
+
+impl ToSql for DriveVersion {
     fn to_sql(&self, a: Assign) -> rusqlite::Result<()> {
         return self.0.to_sql(a);
     }
@@ -172,6 +244,47 @@ impl ToSql for Md5Sum {
     }
 }
 
+/// The kind of a content, as Drive writes it: `application/pdf`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MimeType(Cow<'static, str>);
+
+impl MimeType {
+    /// A content that Drive does not know: each new local file.
+    pub const BINARY: Self = Self(Cow::Borrowed("application/octet-stream"));
+    pub const FOLDER: Self = Self(Cow::Borrowed("application/vnd.google-apps.folder"));
+    pub const SHORTCUT: Self = Self(Cow::Borrowed("application/vnd.google-apps.shortcut"));
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        return &self.0;
+    }
+
+    /// The kind of a Google document (`document`, `spreadsheet`…), also `folder` and `shortcut`.
+    #[must_use]
+    pub fn google_kind(&self) -> Option<&str> {
+        return self.0.strip_prefix(GOOGLE_APPS_PREFIX);
+    }
+
+    pub fn new<T>(text: T) -> Self
+    where
+        T: Into<String>,
+    {
+        return Self(Cow::Owned(text.into()));
+    }
+}
+
+impl FromSql for MimeType {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        return String::column_result(value).map(Self::new);
+    }
+}
+
+impl ToSql for MimeType {
+    fn to_sql(&self, a: Assign) -> rusqlite::Result<()> {
+        return self.as_str().to_sql(a);
+    }
+}
+
 /// A position in a list of Drive: its next page, or the end of the change log.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PageToken(String);
@@ -226,8 +339,14 @@ mod tests {
     fn a_content_key_prefers_the_md5() {
         let sum = Md5Sum::from_bytes(Md5::digest("abc").into());
         let key = |text: String| return Some(ContentKey(text));
-        assert_eq!(ContentKey::of(Some(sum), Some(7)), key(sum.to_string()));
-        assert_eq!(ContentKey::of(None, Some(7)), key("v7".to_owned()));
+        assert_eq!(
+            ContentKey::of(Some(sum), Some(DriveVersion::new(7))),
+            key(sum.to_string())
+        );
+        assert_eq!(
+            ContentKey::of(None, Some(DriveVersion::new(7))),
+            key("v7".to_owned())
+        );
         assert_eq!(ContentKey::of(None, None), None);
     }
 

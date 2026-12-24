@@ -17,6 +17,7 @@ use std::io;
 use std::time::Duration;
 
 use lokaldrive_core::values::{
+    DriveName,
     FileId,
     InvalidValue,
     PageToken,
@@ -30,7 +31,7 @@ use serde::{
 /// Errors raised while talking to Google.
 #[derive(Debug, thiserror::Error)]
 pub enum DriveError {
-    #[error("ambiguous path: {} items named {:?} in the same folder", .0.count, .0.name)]
+    #[error("ambiguous path: {} items named {:?} in the same folder", .0.count, .0.name.as_str())]
     Ambiguous(Duplicates),
     #[error("Google API error {}: {}", .0.status, .0.message)]
     Api(ApiFailure),
@@ -158,7 +159,7 @@ pub struct ApiFailure {
 #[derive(Debug)]
 pub struct Duplicates {
     pub count: usize,
-    pub name: String,
+    pub name: DriveName,
 }
 
 /// An error of the local file that a request sends: not an error of the network.

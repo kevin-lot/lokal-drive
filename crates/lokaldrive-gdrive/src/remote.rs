@@ -9,7 +9,6 @@ use std::time::{
 
 use lokaldrive_core::api::{
     ChangesPage,
-    FOLDER_MIME,
     FolderMove,
     Quota,
     RemoteCause,
@@ -21,9 +20,12 @@ use lokaldrive_core::api::{
 };
 use lokaldrive_core::connectivity::Connectivity;
 use lokaldrive_core::values::{
+    DriveName,
+    DriveVersion,
     FileId,
     InvalidValue,
     Md5Sum,
+    MimeType,
     PageToken,
 };
 use lokaldrive_exit::OrError as _;
@@ -173,11 +175,11 @@ impl RemoteDrive for DriveClient {
     async fn create_folder(
         &self,
         file_id: &FileId,
-        name: &str,
+        name: &DriveName,
         parent_id: &FileId,
     ) -> Result<RemoteItem, RemoteError> {
         let metadata = serde_json::json!({
-            "id": file_id.as_str(), "name": name, "mimeType": FOLDER_MIME,
+            "id": file_id.as_str(), "name": name.as_str(), "mimeType": MimeType::FOLDER.as_str(),
             "parents": [parent_id.as_str()]
         });
         let url = self.api_url("files").or_error()?;
@@ -419,7 +421,7 @@ impl RemoteDrive for DriveClient {
         &self,
         file_id: &FileId,
         moving: Option<FolderMove<'_>>,
-        name: &str,
+        name: &DriveName,
     ) -> Result<RemoteItem, RemoteError> {
         let mut query = vec![param("fields", ITEM_FIELDS)];
         match moving {
@@ -432,7 +434,7 @@ impl RemoteDrive for DriveClient {
         let url = self.api_url(&format!("files/{file_id}")).or_error()?;
         let response = self
             .send(
-                Some(&serde_json::json!({ "name": name })),
+                Some(&serde_json::json!({ "name": name.as_str() })),
                 Method::PATCH,
                 &query,
                 url,
@@ -458,12 +460,12 @@ impl RemoteDrive for DriveClient {
     async fn upload_new(
         &self,
         file_id: &FileId,
-        name: &str,
+        name: &DriveName,
         parent_id: &FileId,
         source: &Path,
     ) -> Result<RemoteItem, RemoteError> {
         let metadata = serde_json::json!({
-            "id": file_id.as_str(), "name": name, "parents": [parent_id.as_str()]
+            "id": file_id.as_str(), "name": name.as_str(), "parents": [parent_id.as_str()]
         });
         let base = self.upload_base().or_error()?;
         let url = base.join("files").map_err(DriveError::from).or_error()?;
@@ -513,9 +515,9 @@ impl TryFrom<ApiItem> for RemoteItem {
                 .map(|sum| return Md5Sum::new(&sum))
                 .transpose()
                 .or_error()?,
-            mime_type: api.mime_type,
+            mime_type: MimeType::new(api.mime_type),
             modified: parse_time(api.modified_time.as_deref()),
-            name: api.name,
+            name: DriveName::new(api.name),
             parents: api
                 .parents
                 .iter()
@@ -532,7 +534,8 @@ impl TryFrom<ApiItem> for RemoteItem {
             trashed: api.trashed,
             version: api
                 .version
-                .and_then(|version| return i64::try_from(version.0).ok()),
+                .and_then(|version| return i64::try_from(version.0).ok())
+                .map(DriveVersion::new),
         });
     }
 }
@@ -759,13 +762,13 @@ mod tests {
         let len = usize::try_from(MULTIPART_MAX).unwrap() + 1;
         fs::write(&big, vec![b'x'; len]).unwrap();
         let folder = drive
-            .create_folder(&file_id("i"), "n", &file_id("p"))
+            .create_folder(&file_id("i"), &DriveName::new("n"), &file_id("p"))
             .await
             .unwrap_err();
         assert_eq!(folder.cause, RemoteCause::AlreadyExists, "{folder}");
         for source in [&small, &big] {
             let file = drive
-                .upload_new(&file_id("i"), "n", &file_id("p"), source)
+                .upload_new(&file_id("i"), &DriveName::new("n"), &file_id("p"), source)
                 .await
                 .unwrap_err();
             assert_eq!(file.cause, RemoteCause::AlreadyExists, "{file}");
@@ -833,7 +836,12 @@ mod tests {
         .unwrap();
         // The client adds the token itself to the request to the session: only to Google.
         drive
-            .upload_new(&file_id("new"), "a.txt", &file_id("p"), &source)
+            .upload_new(
+                &file_id("new"),
+                &DriveName::new("a.txt"),
+                &file_id("p"),
+                &source,
+            )
             .await
             .unwrap_err();
     }
@@ -866,7 +874,7 @@ mod tests {
         .unwrap();
         let item = RemoteItem::try_from(api).unwrap();
         assert_eq!(item.size, Some(42));
-        assert_eq!(item.version, Some(17));
+        assert_eq!(item.version, Some(DriveVersion::new(17)));
         assert_eq!(item.md5, Some(md5_sum(b"abc")));
         assert_eq!(item.parents, [file_id("p")]);
         assert!(item.modified > item.created);
@@ -1059,7 +1067,12 @@ mod tests {
         let source = dir.path().join("s.txt");
         fs::write(&source, b"tiny content").unwrap();
         let item = drive
-            .upload_new(&file_id("small"), "s.txt", &file_id("p"), &source)
+            .upload_new(
+                &file_id("small"),
+                &DriveName::new("s.txt"),
+                &file_id("p"),
+                &source,
+            )
             .await
             .unwrap();
         assert_eq!(item.id.as_str(), "small");
@@ -1132,11 +1145,11 @@ mod tests {
                     from: Some(&file_id("old-parent")),
                     to: &file_id("new-parent"),
                 }),
-                "b.txt",
+                &DriveName::new("b.txt"),
             )
             .await
             .unwrap();
-        assert_eq!(moved.name, "b.txt");
+        assert_eq!(moved.name, DriveName::new("b.txt"));
         drive.trash(&file_id("f")).await.unwrap();
         drive.trash(&file_id("gone")).await.unwrap();
     }
@@ -1176,7 +1189,12 @@ mod tests {
         let big = vec![b'x'; usize::try_from(MULTIPART_MAX).unwrap() + 1];
         fs::write(&source, &big).unwrap();
         let item = drive
-            .upload_new(&file_id("new"), "a.txt", &file_id("p"), &source)
+            .upload_new(
+                &file_id("new"),
+                &DriveName::new("a.txt"),
+                &file_id("p"),
+                &source,
+            )
             .await
             .unwrap();
         assert_eq!(item.id.as_str(), "new");

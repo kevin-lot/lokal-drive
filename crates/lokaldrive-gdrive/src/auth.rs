@@ -10,6 +10,11 @@ use lokaldrive_login::{
     AccessToken,
     ClientId,
     ClientSecret,
+    LoginCode,
+    LoginState,
+    PkceChallenge,
+    PkceVerifier,
+    RedirectUri,
     RefreshToken,
 };
 use reqwest::StatusCode;
@@ -45,8 +50,6 @@ pub const DRIVE_SCOPE: &str = "https://www.googleapis.com/auth/drive";
 /// How long `login` waits for the user to finish consenting in the browser.
 pub const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// How long a connection to the loopback redirect may take to send its request: a silent one
-/// must not hold the browser's back.
 /// The OAuth codes for a login or a client that Google does not accept any more.
 const LOGIN_REFUSED: &[&str] = &[
     "deleted_client",
@@ -54,6 +57,8 @@ const LOGIN_REFUSED: &[&str] = &[
     "invalid_grant",
     "unauthorized_client",
 ];
+/// How long a connection to the loopback redirect may take to send its request: a silent one
+/// must not hold the browser's back.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The user's own OAuth client ("Desktop app" type in Google Cloud Console).
@@ -91,18 +96,24 @@ impl OAuthEndpoints {
 /// A PKCE verifier and its S256 challenge (RFC 7636).
 #[derive(Debug, Clone)]
 pub struct Pkce {
-    pub challenge: String,
-    pub verifier: String,
+    pub challenge: PkceChallenge,
+    pub verifier: PkceVerifier,
 }
 
 impl Pkce {
-    #[must_use]
-    pub fn from_verifier(verifier: String) -> Self {
-        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-        return Self {
+    /// The verifier with its challenge.
+    ///
+    /// # Errors
+    /// Fails when the hash is not a challenge.
+    pub fn from_verifier(verifier: PkceVerifier) -> Result<Self, DriveError> {
+        let hash = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_str().as_bytes()));
+        let challenge = PkceChallenge::new(&hash)
+            .map_err(|error| return DriveError::OAuth(error.to_string()))
+            .or_error()?;
+        return Ok(Self {
             challenge,
             verifier,
-        };
+        });
     }
 
     /// A new verifier from random bytes, for one login.
@@ -110,8 +121,10 @@ impl Pkce {
     /// # Errors
     /// Fails when the system gives no random bytes.
     pub fn generate() -> Result<Self, DriveError> {
-        let verifier = random_token().or_error()?;
-        return Ok(Self::from_verifier(verifier));
+        let verifier = PkceVerifier::new(&random_token().or_error()?)
+            .map_err(|error| return DriveError::OAuth(error.to_string()))
+            .or_error()?;
+        return Self::from_verifier(verifier);
     }
 }
 
@@ -134,18 +147,18 @@ pub fn authorize_url(
     client: &ClientCredentials,
     endpoints: &OAuthEndpoints,
     pkce: &Pkce,
-    redirect_uri: &str,
-    state: &str,
+    redirect_uri: &RedirectUri,
+    state: &LoginState,
 ) -> Url {
     let mut url = endpoints.authorize.clone();
     url.query_pairs_mut()
         .append_pair("client_id", client.client_id.as_str())
-        .append_pair("redirect_uri", redirect_uri)
+        .append_pair("redirect_uri", redirect_uri.as_str())
         .append_pair("response_type", "code")
         .append_pair("scope", DRIVE_SCOPE)
-        .append_pair("code_challenge", &pkce.challenge)
+        .append_pair("code_challenge", pkce.challenge.as_str())
         .append_pair("code_challenge_method", "S256")
-        .append_pair("state", state)
+        .append_pair("state", state.as_str())
         // Offline access + forced consent so Google always returns a refresh token.
         .append_pair("access_type", "offline")
         .append_pair("prompt", "consent");
@@ -158,19 +171,19 @@ pub fn authorize_url(
 /// Fails when the request fails or when Google refuses the code.
 pub async fn exchange_code(
     client: &ClientCredentials,
-    code: &str,
+    code: &LoginCode,
     endpoints: &OAuthEndpoints,
     http: &reqwest::Client,
     pkce: &Pkce,
-    redirect_uri: &str,
+    redirect_uri: &RedirectUri,
 ) -> Result<TokenResponse, DriveError> {
     return token_request(
         endpoints,
         &[
             param("grant_type", "authorization_code"),
-            param("code", code),
-            param("redirect_uri", redirect_uri),
-            param("code_verifier", &pkce.verifier),
+            param("code", code.as_str()),
+            param("redirect_uri", redirect_uri.as_str()),
+            param("code_verifier", pkce.verifier.as_str()),
             param("client_id", client.client_id.as_str()),
             param("client_secret", client.client_secret.as_str()),
         ],
@@ -179,11 +192,16 @@ pub async fn exchange_code(
     .await;
 }
 
-/// 32 random bytes, base64url-encoded (43 characters, valid as PKCE verifier and as `state`).
+/// A new state from random bytes, for one login.
 ///
 /// # Errors
 /// Fails when the system gives no random bytes.
-pub fn random_token() -> Result<String, DriveError> {
+pub fn new_state() -> Result<LoginState, DriveError> {
+    return random_token().map(LoginState::new);
+}
+
+/// 32 random bytes, base64url-encoded: 43 characters, valid as PKCE verifier and as `state`.
+pub(crate) fn random_token() -> Result<String, DriveError> {
     let mut bytes = [0_u8; 32];
     getrandom::fill(&mut bytes)
         .map_err(|error| return DriveError::OAuth(format!("no randomness: {error}")))
@@ -197,9 +215,9 @@ pub fn random_token() -> Result<String, DriveError> {
 /// # Errors
 /// Fails when the port gives no connection or when Google refuses the login.
 pub async fn receive_code(
-    expected_state: &str,
+    expected_state: &LoginState,
     listener: &TcpListener,
-) -> Result<String, DriveError> {
+) -> Result<LoginCode, DriveError> {
     return receive_code_within(expected_state, listener, REQUEST_TIMEOUT).await;
 }
 
@@ -280,10 +298,10 @@ async fn read_request_target(stream: &mut TcpStream) -> Result<Option<String>, D
 }
 
 async fn receive_code_within(
-    expected_state: &str,
+    expected_state: &LoginState,
     listener: &TcpListener,
     request_timeout: Duration,
-) -> Result<String, DriveError> {
+) -> Result<LoginCode, DriveError> {
     loop {
         let (mut stream, _) = listener.accept().await.or_error()?;
         let request = time::timeout(request_timeout, read_request_target(&mut stream));
@@ -304,7 +322,7 @@ async fn receive_code_within(
         }
         if !url
             .query_pairs()
-            .any(|(key, value)| return key == "state" && value == expected_state)
+            .any(|(key, value)| return key == "state" && value == expected_state.as_str())
         {
             respond("Unexpected request.", "400 Bad Request", &mut stream).await;
             continue;
@@ -326,14 +344,14 @@ async fn receive_code_within(
 }
 
 /// The authorization code in Google's redirect, once its state matches the one sent.
-fn redirect_code(expected_state: &str, url: &Url) -> Result<String, DriveError> {
+fn redirect_code(expected_state: &LoginState, url: &Url) -> Result<LoginCode, DriveError> {
     let param = |key: &str| {
         return url
             .query_pairs()
             .find(|(name, _)| return name == key)
             .map(|(_, value)| return value.into_owned());
     };
-    if param("state").as_deref() != Some(expected_state) {
+    if param("state").as_deref() != Some(expected_state.as_str()) {
         return Err(DriveError::OAuth(
             "state mismatch in OAuth redirect".to_owned(),
         ));
@@ -343,6 +361,7 @@ fn redirect_code(expected_state: &str, url: &Url) -> Result<String, DriveError> 
         Some(error) => return Err(DriveError::OAuth(format!("authorization refused: {error}"))),
     }
     return param("code")
+        .map(LoginCode::new)
         .ok_or_else(|| return DriveError::OAuth("redirect without code".to_owned()));
 }
 
@@ -427,6 +446,9 @@ mod tests {
     use super::*;
     use crate::testing;
 
+    /// The verifier in the example of RFC 7636.
+    const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+
     #[tokio::test]
     async fn an_outage_of_the_token_server_is_tried_again() {
         let server = MockServer::start().await;
@@ -447,17 +469,17 @@ mod tests {
 
     #[test]
     fn authorize_url_requests_offline_drive_access_with_pkce() {
-        let pkce = Pkce::from_verifier("v".repeat(43));
+        let pkce = Pkce::from_verifier(PkceVerifier::new(&"v".repeat(43)).unwrap()).unwrap();
         let url = authorize_url(
             &testing::client_credentials(),
             &OAuthEndpoints::google().unwrap(),
             &pkce,
-            "http://127.0.0.1:4242",
-            "st",
+            &RedirectUri::new("http://127.0.0.1:4242"),
+            &LoginState::new("st"),
         );
         let params: HashMap<_, _> = url.query_pairs().into_owned().collect();
         assert_eq!(params["scope"], DRIVE_SCOPE);
-        assert_eq!(params["code_challenge"], pkce.challenge);
+        assert_eq!(params["code_challenge"], pkce.challenge.as_str());
         assert_eq!(params["code_challenge_method"], "S256");
         assert_eq!(params["access_type"], "offline");
         assert_eq!(params["redirect_uri"], "http://127.0.0.1:4242");
@@ -488,7 +510,7 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/token"))
             .and(body_string_contains("grant_type=authorization_code"))
-            .and(body_string_contains("code_verifier=verif"))
+            .and(body_string_contains("code_verifier=dBjftJeZ4CVP"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "access_token": "at", "expires_in": 3599_i32, "refresh_token": "rt",
                 "scope": DRIVE_SCOPE, "token_type": "Bearer"
@@ -497,11 +519,11 @@ mod tests {
             .await;
         let tokens = exchange_code(
             &testing::client_credentials(),
-            "code",
+            &LoginCode::new("code"),
             &testing::endpoints(&server),
             &reqwest::Client::new(),
-            &Pkce::from_verifier("verif".to_owned()),
-            "http://127.0.0.1:1",
+            &Pkce::from_verifier(PkceVerifier::new(VERIFIER).unwrap()).unwrap(),
+            &RedirectUri::new("http://127.0.0.1:1"),
         )
         .await
         .unwrap();
@@ -527,7 +549,12 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            return receive_code_within("good", &listener, Duration::from_millis(200)).await;
+            return receive_code_within(
+                &LoginState::new("good"),
+                &listener,
+                Duration::from_millis(200),
+            )
+            .await;
         });
         assert!(
             get(addr, "/?state=evil&code=x")
@@ -540,14 +567,17 @@ mod tests {
                 .await
                 .starts_with("HTTP/1.1 200")
         );
-        assert_eq!(server.await.unwrap().unwrap(), "right");
+        assert_eq!(server.await.unwrap().unwrap().as_str(), "right");
     }
 
     #[tokio::test]
     async fn loopback_reports_user_denial() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { return receive_code("s", &listener).await });
+        let server =
+            tokio::spawn(
+                async move { return receive_code(&LoginState::new("s"), &listener).await },
+            );
         get(addr, "/?state=s&error=access_denied").await;
         let err = server.await.unwrap().unwrap_err();
         assert!(err.to_string().contains("access_denied"));
@@ -557,14 +587,17 @@ mod tests {
     async fn loopback_returns_code_and_ignores_other_paths() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { return receive_code("good", &listener).await });
+        let server =
+            tokio::spawn(
+                async move { return receive_code(&LoginState::new("good"), &listener).await },
+            );
         assert!(get(addr, "/favicon.ico").await.starts_with("HTTP/1.1 404"));
         assert!(
             get(addr, "/?state=good&code=4%2Fabc")
                 .await
                 .starts_with("HTTP/1.1 200")
         );
-        assert_eq!(server.await.unwrap().unwrap(), "4/abc");
+        assert_eq!(server.await.unwrap().unwrap().as_str(), "4/abc");
     }
 
     #[test]
@@ -585,9 +618,9 @@ mod tests {
 
     #[test]
     fn pkce_challenge_matches_rfc7636_example() {
-        let pkce = Pkce::from_verifier("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk".to_owned());
+        let pkce = Pkce::from_verifier(PkceVerifier::new(VERIFIER).unwrap()).unwrap();
         assert_eq!(
-            pkce.challenge,
+            pkce.challenge.as_str(),
             "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
         );
     }
@@ -595,14 +628,7 @@ mod tests {
     #[test]
     fn random_tokens_are_valid_pkce_verifiers() {
         let first = random_token().unwrap();
-        assert_eq!(first.len(), 43);
-        assert!(
-            first
-                .chars()
-                .all(|letter| return letter.is_ascii_alphanumeric()
-                    || letter == '-'
-                    || letter == '_')
-        );
+        PkceVerifier::new(&first).unwrap();
         assert_ne!(first, random_token().unwrap());
     }
 

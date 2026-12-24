@@ -28,7 +28,10 @@ use std::time::{
     UNIX_EPOCH,
 };
 
-use lokaldrive_exit::OrError as _;
+use lokaldrive_exit::{
+    OrError as _,
+    OrNone as _,
+};
 use rusqlite::types::{
     Assign,
     FromSql,
@@ -52,15 +55,16 @@ use crate::api::{
     google_doc_content,
     google_doc_extension,
 };
+use crate::naming;
+use crate::naming::LocalName;
 use crate::values::{
     ContentKey,
+    DriveName,
+    DriveVersion,
     FileId,
     Md5Sum,
+    MimeType,
     PageToken,
-};
-use crate::{
-    api,
-    naming,
 };
 
 pub const ROOT_INODE: Inode = Inode(1);
@@ -161,7 +165,7 @@ const SUBTREE: &str = "WITH RECURSIVE sub(inode) AS (SELECT ?1 UNION ALL \
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Invalidation {
     /// The name no longer designates the same inode.
-    Entry { name: String, parent: Inode },
+    Entry { name: LocalName, parent: Inode },
     /// Attributes or content of this inode changed (directories: their listing changed).
     Inode(Inode),
 }
@@ -331,12 +335,12 @@ pub struct Node {
     pub inode: Inode,
     pub kind: NodeKind,
     /// Name exposed in the filesystem; `None` for the root and detached nodes.
-    pub local_name: Option<String>,
+    pub local_name: Option<LocalName>,
     pub md5: Option<Md5Sum>,
-    pub mime_type: String,
+    pub mime_type: MimeType,
     pub modified: SystemTime,
     /// Name on Drive (source of truth, never altered locally).
-    pub name: String,
+    pub name: DriveName,
     pub parent_inode: Option<Inode>,
     /// Explicit setting on this node.
     pub pin: Pin,
@@ -346,7 +350,7 @@ pub struct Node {
     pub sent_md5: Option<Md5Sum>,
     pub shortcut_target: Option<FileId>,
     pub size: u64,
-    pub version: Option<i64>,
+    pub version: Option<DriveVersion>,
 }
 
 impl Node {
@@ -369,7 +373,7 @@ impl Node {
 
     /// Name this node would get without collision.
     #[must_use]
-    pub fn base_name(&self) -> String {
+    pub fn base_name(&self) -> LocalName {
         return base_name_for(self.kind, &self.mime_type, &self.name);
     }
 
@@ -389,6 +393,14 @@ impl Node {
     #[must_use]
     pub fn is_cached(&self) -> bool {
         return self.cached_key.is_some() && self.cached_key == self.content_key();
+    }
+
+    /// The name for the user: the local one, or the one of Drive when the node is detached.
+    pub(crate) fn shown_name(&self) -> String {
+        return self
+            .local_name
+            .as_ref()
+            .map_or_else(|| return self.name.to_string(), ToString::to_string);
     }
 }
 
@@ -622,7 +634,7 @@ impl Store {
     pub fn create_local(
         &mut self,
         kind: NodeKind,
-        local_name: &str,
+        local_name: &LocalName,
         parent: Inode,
     ) -> Result<Node, StateError> {
         let tx = self.conn.transaction().or_error()?;
@@ -635,8 +647,8 @@ impl Store {
         let into_ignored_folder = is_ignored_node(&db, parent).or_error()?;
         let name = naming::drive_name(local_name);
         let mime_type = match kind {
-            NodeKind::Directory => api::FOLDER_MIME,
-            NodeKind::File | NodeKind::GoogleDoc | NodeKind::Shortcut => "application/octet-stream",
+            NodeKind::Directory => MimeType::FOLDER,
+            NodeKind::File | NodeKind::GoogleDoc | NodeKind::Shortcut => MimeType::BINARY,
         };
         let now = to_ns(SystemTime::now());
         let id = new_local_id(&db).or_error()?;
@@ -651,13 +663,13 @@ impl Store {
                 parent,
                 name,
                 local_name,
-                base_name_for(kind, mime_type, &name),
+                base_name_for(kind, &mime_type, &name),
                 kind.to_db(),
                 mime_type,
                 now,
                 kind == NodeKind::File,
                 naming::is_ignored(local_name) || into_ignored_folder,
-                now_ms(),
+                WriteTime::now(),
             ],
         )
         .or_error()?;
@@ -741,7 +753,7 @@ impl Store {
         &mut self,
         sent_inode: Inode,
         item: &RemoteItem,
-        written_at: Option<i64>,
+        written_at: Option<WriteTime>,
     ) -> Result<(), StateError> {
         let tx = self.conn.transaction().or_error()?;
         let db = Db::new(&tx, &self.journal);
@@ -859,11 +871,11 @@ impl Store {
             .map(|secs| return from_ns(secs.saturating_mul(1_000_000_000))));
     }
 
-    /// Latest write (milliseconds) among files waiting to be uploaded.
+    /// Latest write among files waiting to be uploaded.
     ///
     /// # Errors
     /// Fails when the database cannot be read.
-    pub fn last_pending_write(&self) -> Result<Option<i64>, StateError> {
+    pub fn last_pending_write(&self) -> Result<Option<WriteTime>, StateError> {
         return self
             .conn
             .query_row(
@@ -875,11 +887,11 @@ impl Store {
             .map_err(Into::into);
     }
 
-    /// Time of the last local write (milliseconds), to detect writes during an upload.
+    /// Time of the last local write, to detect writes during an upload.
     ///
     /// # Errors
     /// Fails when the database cannot be read.
-    pub fn last_write(&self, inode: Inode) -> Result<Option<i64>, StateError> {
+    pub fn last_write(&self, inode: Inode) -> Result<Option<WriteTime>, StateError> {
         let found = self
             .conn
             .query_row(
@@ -938,7 +950,7 @@ impl Store {
                     inode,
                     size,
                     to_ns(modified),
-                    now_ms(),
+                    WriteTime::now(),
                     NodeKind::File.to_db()
                 ],
             )
@@ -953,7 +965,11 @@ impl Store {
     ///
     /// # Errors
     /// Fails when the database cannot be read.
-    pub fn lookup(&self, local_name: &str, parent: Inode) -> Result<Option<Node>, StateError> {
+    pub fn lookup(
+        &self,
+        local_name: &LocalName,
+        parent: Inode,
+    ) -> Result<Option<Node>, StateError> {
         return self
             .conn
             .query_row(
@@ -1015,7 +1031,7 @@ impl Store {
     ///
     /// # Errors
     /// Fails when the database cannot be read.
-    pub fn path_of(&self, inode: Inode) -> Result<Option<Vec<String>>, StateError> {
+    pub fn path_of(&self, inode: Inode) -> Result<Option<Vec<LocalName>>, StateError> {
         let mut components = Vec::new();
         let mut current = inode;
         while current != ROOT_INODE {
@@ -1098,10 +1114,7 @@ impl Store {
         return self.pending(
             "(local_only = 1 OR dirty_content = 1) AND kind = ?1 \
              AND (last_write IS NULL OR last_write <= ?2)",
-            params![
-                NodeKind::File.to_db(),
-                to_ns(idle_since).saturating_div(1_000_000)
-            ],
+            params![NodeKind::File.to_db(), WriteTime::of(idle_since)],
         );
     }
 
@@ -1176,7 +1189,7 @@ impl Store {
     pub fn rename_local(
         &mut self,
         inode: Inode,
-        new_name: &str,
+        new_name: &LocalName,
         new_parent: Inode,
     ) -> Result<(), StateError> {
         let tx = self.conn.transaction().or_error()?;
@@ -1236,7 +1249,7 @@ impl Store {
                 dst.edits.dirty_meta,
                 base,
                 dst.ignored,
-                now_ms(),
+                WriteTime::now(),
                 dst.sent_md5,
             ],
         )
@@ -1253,7 +1266,7 @@ impl Store {
     /// Fails as [`Self::delete_local`] and [`Self::rename_local`].
     pub fn replace_local(
         &mut self,
-        new_name: &str,
+        new_name: &LocalName,
         new_parent: Inode,
         source: Inode,
         target: Inode,
@@ -1296,7 +1309,7 @@ impl Store {
     ///
     /// # Errors
     /// Fails when the database cannot be read.
-    pub fn resolve(&self, components: &[&str]) -> Result<Option<Node>, StateError> {
+    pub fn resolve(&self, components: &[LocalName]) -> Result<Option<Node>, StateError> {
         let mut node = self.get(ROOT_INODE).or_error()?;
         for component in components {
             node = match node {
@@ -1431,7 +1444,7 @@ impl Store {
     /// Fails when the item is unknown, or when the database gives an error.
     pub fn split_conflict(
         &mut self,
-        conflict_name: &str,
+        conflict_name: &LocalName,
         inode: Inode,
     ) -> Result<ApplyOutcome, StateError> {
         let tx = self.conn.transaction().or_error()?;
@@ -1602,13 +1615,49 @@ impl Store {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tombstone {
     pub file_id: FileId,
-    pub name: String,
+    pub name: DriveName,
 }
 
 /// The text is not the name of a pin state (`Pin::as_str`).
 #[derive(Debug, thiserror::Error)]
 #[error("unknown pin state {0:?} (expected inherit, pinned or online-only)")]
 pub struct UnknownPinError(pub String);
+
+/// When the user last wrote a file, in milliseconds. It identifies the write: another time tells of
+/// a write during an upload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct WriteTime(i64);
+
+impl WriteTime {
+    /// The write at `time`.
+    #[must_use]
+    pub fn of(time: SystemTime) -> Self {
+        return Self(to_ns(time).saturating_div(1_000_000));
+    }
+
+    /// The time of the write. `None` before 1970.
+    #[must_use]
+    pub fn time(self) -> Option<SystemTime> {
+        let millis = u64::try_from(self.0).ok().or_none()?;
+        return UNIX_EPOCH.checked_add(Duration::from_millis(millis));
+    }
+
+    fn now() -> Self {
+        return Self::of(SystemTime::now());
+    }
+}
+
+impl FromSql for WriteTime {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        return i64::column_result(value).map(Self);
+    }
+}
+
+impl ToSql for WriteTime {
+    fn to_sql(&self, a: Assign) -> rusqlite::Result<()> {
+        return self.0.to_sql(a);
+    }
+}
 
 /// A connection or a transaction, with the journal of its writes to the nodes.
 struct Db<'store> {
@@ -1666,7 +1715,7 @@ struct DirectoryRow {
 
 /// A Drive item as the store records it.
 struct Incoming<'item> {
-    base: String,
+    base: LocalName,
     item: &'item RemoteItem,
     kind: NodeKind,
     parent_file_id: Option<&'item FileId>,
@@ -1709,12 +1758,12 @@ struct KnownItem {
     attached: bool,
     local_only: bool,
     md5: Option<Md5Sum>,
-    mime_type: String,
+    mime_type: MimeType,
     modified_ns: i64,
-    name: String,
+    name: DriveName,
     parent_file_id: Option<FileId>,
     shortcut_target: Option<FileId>,
-    version: Option<i64>,
+    version: Option<DriveVersion>,
 }
 
 impl KnownItem {
@@ -1750,12 +1799,12 @@ impl KnownItem {
 struct LeavingNode {
     file_id: FileId,
     inode: Inode,
-    name: String,
+    name: DriveName,
     parent: Option<Inode>,
 }
 
 struct NamedNode {
-    base_name: String,
+    base_name: LocalName,
     inode: Inode,
 }
 
@@ -1780,8 +1829,8 @@ struct SentNode {
     ignored: bool,
     inode: Inode,
     kind: i64,
-    last_write: Option<i64>,
-    name: String,
+    last_write: Option<WriteTime>,
+    name: DriveName,
     parent_file_id: Option<FileId>,
 }
 
@@ -1803,7 +1852,7 @@ struct TrashedCopy {
 
 /// Where a node shows in the tree. A detached node has no name and no parent.
 struct TreePlace {
-    name: Option<String>,
+    name: Option<LocalName>,
     parent: Option<Inode>,
 }
 
@@ -1817,7 +1866,7 @@ where
 }
 
 /// A local deletion for the uploader: it moves `file_id` to the Drive trash.
-fn add_tombstone(conn: &Connection, file_id: &FileId, name: &str) -> Result<(), StateError> {
+fn add_tombstone(conn: &Connection, file_id: &FileId, name: &DriveName) -> Result<(), StateError> {
     conn.execute(
         "INSERT OR REPLACE INTO tombstones (file_id, name, deleted_at) VALUES (?1, ?2, ?3)",
         params![file_id, name, now_secs()],
@@ -1880,7 +1929,7 @@ fn apply_change(
 /// Gives `inode` its name under `parent`, or the first free ` (n)` variant of it.
 /// A node with a ` (n)` name gives the plain name back to the node that really has it.
 fn assign_name(
-    base: &str,
+    base: &LocalName,
     db: &Db<'_>,
     inode: Inode,
     outcome: &mut ApplyOutcome,
@@ -1895,8 +1944,8 @@ fn assign_name(
         .optional()
         .or_error()?;
     let name = match holder {
-        None => base.to_owned(),
-        Some(found) if found.base_name == base => free_name(base, db, inode, parent).or_error()?,
+        None => base.clone(),
+        Some(found) if found.base_name == *base => free_name(base, db, inode, parent).or_error()?,
         Some(found) => {
             let displaced = free_name(&found.base_name, db, found.inode, parent).or_error()?;
             db.write_nodes(
@@ -1905,11 +1954,11 @@ fn assign_name(
             )
             .or_error()?;
             outcome.invalidate(Invalidation::Entry {
-                name: base.to_owned(),
+                name: base.clone(),
                 parent,
             });
             outcome.invalidate(Invalidation::Inode(found.inode));
-            base.to_owned()
+            base.clone()
         }
     };
     db.write_nodes(
@@ -1957,7 +2006,7 @@ fn backup_of(conn: &Connection, inode: Inode) -> Result<Option<Node>, StateError
     return Ok(None);
 }
 
-fn base_name_for(kind: NodeKind, mime_type: &str, name: &str) -> String {
+fn base_name_for(kind: NodeKind, mime_type: &MimeType, name: &DriveName) -> LocalName {
     let extension = (kind == NodeKind::GoogleDoc).then(|| return google_doc_extension(mime_type));
     return naming::base_name(name, extension);
 }
@@ -2040,7 +2089,7 @@ fn ensure_root(db: &Db<'_>, root_id: &FileId) -> Result<(), StateError> {
                     ROOT_INODE,
                     root_id,
                     NodeKind::Directory.to_db(),
-                    api::FOLDER_MIME
+                    MimeType::FOLDER
                 ],
             )
             .or_error()?;
@@ -2114,7 +2163,7 @@ fn forget_subtree(db: &Db<'_>, outcome: &mut ApplyOutcome, top: Inode) -> Result
 fn forget_trash_info(
     db: &Db<'_>,
     files: Inode,
-    name: &str,
+    name: &LocalName,
     outcome: &mut ApplyOutcome,
 ) -> Result<(), StateError> {
     let found = trash_info_of(db, files, name).or_error()?;
@@ -2126,11 +2175,11 @@ fn forget_trash_info(
 
 /// First variant of `base` that is neither held nor the base name of another sibling.
 fn free_name(
-    base: &str,
+    base: &LocalName,
     conn: &Connection,
     except: Inode,
     parent: Inode,
-) -> Result<String, StateError> {
+) -> Result<LocalName, StateError> {
     let mut stmt = conn
         .prepare_cached(
             "SELECT 1 FROM nodes WHERE parent_inode = ?1 \
@@ -2357,7 +2406,7 @@ fn is_visible(conn: &Connection, inode: Inode) -> Result<bool, StateError> {
 /// it keeps the Drive ID, name and folder of `a.txt` for the new file ([`replace_backup`]).
 fn keep_as_backup(
     db: &Db<'_>,
-    new_name: &str,
+    new_name: &LocalName,
     new_parent: Inode,
     node: &Node,
 ) -> Result<(), StateError> {
@@ -2477,7 +2526,11 @@ fn move_children(db: &Db<'_>, new_id: &FileId, old_id: &FileId) -> Result<(), St
     return Ok(());
 }
 
-fn name_taken(conn: &Connection, local_name: &str, parent: Inode) -> Result<bool, StateError> {
+fn name_taken(
+    conn: &Connection,
+    local_name: &LocalName,
+    parent: Inode,
+) -> Result<bool, StateError> {
     let found = conn
         .query_row(
             "SELECT 1 FROM nodes WHERE parent_inode = ?1 AND local_name = ?2",
@@ -2549,10 +2602,6 @@ fn node_from_row(row: &Row<'_>) -> rusqlite::Result<Node> {
         size: row.get(7).or_error()?,
         version: row.get(11).or_error()?,
     });
-}
-
-fn now_ms() -> i64 {
-    return to_ns(SystemTime::now()).saturating_div(1_000_000);
 }
 
 fn now_secs() -> i64 {
@@ -2664,7 +2713,7 @@ fn remove(db: &Db<'_>, file_id: &FileId, outcome: &mut ApplyOutcome) -> Result<(
     let pending_work = has_pending_work(db, node.inode).or_error()?;
     if pending_work {
         tracing::warn!(
-            name = node.name,
+            name = node.name.as_str(),
             "removed on Drive with local changes: keeping it"
         );
         make_local_only(db, node.inode).or_error()?;
@@ -2714,7 +2763,7 @@ fn remove(db: &Db<'_>, file_id: &FileId, outcome: &mut ApplyOutcome) -> Result<(
 fn rename_node(
     db: &Db<'_>,
     inode: Inode,
-    new_name: &str,
+    new_name: &LocalName,
     new_parent: Inode,
 ) -> Result<(), StateError> {
     let parent_file_id = visible_directory(db, new_parent).or_error()?;
@@ -2945,7 +2994,11 @@ fn trash_ignored_folders(db: &Db<'_>) -> Result<(), StateError> {
 }
 
 /// The `info/<name>.trashinfo` file next to the `files` folder holding a trashed item.
-fn trash_info_of(conn: &Connection, files: Inode, name: &str) -> Result<Option<Inode>, StateError> {
+fn trash_info_of(
+    conn: &Connection,
+    files: Inode,
+    name: &LocalName,
+) -> Result<Option<Inode>, StateError> {
     return conn
         .query_row(
             "SELECT info.inode FROM nodes files

@@ -19,6 +19,7 @@ use lokaldrive_exit::{
     OrError as _,
     OrNone as _,
 };
+use lokaldrive_paths::MountPoint;
 use serde::Deserialize;
 use toml::de::Error as TomlError;
 
@@ -125,8 +126,8 @@ impl Config {
         }
     }
 
-    pub(crate) fn mount_point(&self) -> Result<PathBuf, ConfigError> {
-        return expand_home(&self.mount_point);
+    pub(crate) fn mount_point(&self) -> Result<MountPoint, ConfigError> {
+        return expand_home(&self.mount_point).map(MountPoint::new);
     }
 
     /// Parses and validates the text of a configuration file.
@@ -242,17 +243,18 @@ pub(crate) fn parse_size(text: &str) -> Result<u64, ConfigError> {
 
 /// `path` without symbolic links. The end that does not exist yet, or a dead mount at the end,
 /// stays as it is: only the existing start resolves.
-pub(crate) fn real_path(path: &Path) -> PathBuf {
+pub(crate) fn real_path(path: &MountPoint) -> MountPoint {
     let mut rest = Vec::new();
-    let mut existing = path;
+    let mut existing = path.as_path();
     loop {
         match fs::canonicalize(existing) {
             Err(_) => {}
             Ok(real) => {
-                return rest
-                    .iter()
-                    .rev()
-                    .fold(real, |real, name| return real.join(name));
+                return MountPoint::new(
+                    rest.iter()
+                        .rev()
+                        .fold(real, |real, name| return real.join(name)),
+                );
             }
         }
         match (existing.parent(), existing.file_name()) {
@@ -260,7 +262,7 @@ pub(crate) fn real_path(path: &Path) -> PathBuf {
                 rest.push(name);
                 existing = parent;
             }
-            _ => return path.to_path_buf(),
+            _ => return path.clone(),
         }
     }
 }
@@ -372,7 +374,13 @@ mod tests {
         assert_eq!(config.safety.max_delete, 50);
         assert_eq!(config.poll_interval().unwrap(), Duration::from_secs(15));
         assert_eq!(config.cache_max_bytes().unwrap(), 10_000_000_000);
-        assert!(config.mount_point().unwrap().ends_with("LokalDrive"));
+        assert!(
+            config
+                .mount_point()
+                .unwrap()
+                .as_path()
+                .ends_with("LokalDrive")
+        );
     }
 
     #[test]
@@ -386,7 +394,7 @@ mod tests {
         )
         .unwrap();
         let config = Config::load(&path).unwrap();
-        assert_eq!(config.mount_point().unwrap(), PathBuf::from("/mnt/drive"));
+        assert_eq!(config.mount_point().unwrap(), MountPoint::new("/mnt/drive"));
         assert_eq!(config.poll_interval().unwrap(), Duration::from_secs(60));
         assert_eq!(config.cache_max_bytes().unwrap(), 2_000_000_000);
         assert!(!config.read_only);
@@ -408,10 +416,11 @@ mod tests {
         fs::create_dir_all(real.join("home")).unwrap();
         symlink(real.join("home"), real.join("link")).unwrap();
         assert_eq!(
-            real_path(&real.join("link/new/Drive")),
-            real.join("home/new/Drive")
+            real_path(&MountPoint::new(real.join("link/new/Drive"))),
+            MountPoint::new(real.join("home/new/Drive"))
         );
-        assert_eq!(real_path(&real.join("home")), real.join("home"));
+        let home = MountPoint::new(real.join("home"));
+        assert_eq!(real_path(&home), home);
     }
 
     #[test]

@@ -8,8 +8,10 @@ use std::time::{
 
 use lokaldrive_core::connectivity::Connectivity;
 use lokaldrive_core::values::{
+    DriveName,
     FileId,
     InvalidValue,
+    MimeType,
     PageToken,
 };
 use lokaldrive_exit::{
@@ -53,13 +55,11 @@ use crate::{
 pub type CredentialSource =
     Arc<dyn Fn() -> Result<Option<StoredLogin>, DriveError> + Send + Sync + 'static>;
 
-pub const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
 /// Google's Drive API.
 const DRIVE_API: &str = "https://www.googleapis.com/drive/v3/";
 /// Renew access tokens slightly before Google expires them.
 const EXPIRY_MARGIN: Duration = Duration::from_secs(60);
 const FILE_FIELDS: &str = "id,name,mimeType,size,modifiedTime";
-const GOOGLE_APPS_PREFIX: &str = "application/vnd.google-apps.";
 const MAX_ATTEMPTS: u32 = 6;
 /// Google's access tokens last one hour: a longer lifetime is capped, so that the expiry time
 /// never overflows.
@@ -275,7 +275,7 @@ impl DriveClient {
             let children = self.list_children(parent_id).await.or_error()?;
             let mut matches: Vec<_> = children
                 .into_iter()
-                .filter(|file| return file.name == component)
+                .filter(|file| return file.name.as_str() == component)
                 .collect();
             current = match matches.len() {
                 0 => return Err(DriveError::NotFound(path.to_owned())),
@@ -283,7 +283,7 @@ impl DriveClient {
                 count => {
                     return Err(DriveError::Ambiguous(Duplicates {
                         count,
-                        name: component.to_owned(),
+                        name: DriveName::new(component),
                     }));
                 }
             };
@@ -555,9 +555,9 @@ impl DriveClient {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DriveFile {
     pub id: FileId,
-    pub mime_type: String,
+    pub mime_type: MimeType,
     pub modified_time: Option<String>,
-    pub name: String,
+    pub name: DriveName,
     /// Absent for folders and Google Docs.
     pub size: Option<u64>,
 }
@@ -565,13 +565,13 @@ pub struct DriveFile {
 impl DriveFile {
     #[must_use]
     pub fn is_folder(&self) -> bool {
-        return self.mime_type == FOLDER_MIME;
+        return self.mime_type == MimeType::FOLDER;
     }
 
     /// Google Docs/Sheets/Slides… have no binary content.
     #[must_use]
     pub fn is_google_app(&self) -> bool {
-        return self.mime_type.starts_with(GOOGLE_APPS_PREFIX) && !self.is_folder();
+        return self.mime_type.google_kind().is_some() && !self.is_folder();
     }
 }
 
@@ -581,9 +581,9 @@ impl TryFrom<ListedFile> for DriveFile {
     fn try_from(file: ListedFile) -> Result<Self, InvalidValue> {
         return Ok(Self {
             id: FileId::new(&file.id).or_error()?,
-            mime_type: file.mime_type,
+            mime_type: MimeType::new(file.mime_type),
             modified_time: file.modified_time,
-            name: file.name,
+            name: DriveName::new(file.name),
             size: file.size.map(|size| return size.0),
         });
     }
@@ -851,7 +851,7 @@ mod tests {
             .and(query_param("q", "'root' in parents and trashed = false"))
             .and(query_param_is_missing("pageToken"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "files": [file("1", FOLDER_MIME, "Documents")], "nextPageToken": "p2"
+                "files": [file("1", MimeType::FOLDER.as_str(), "Documents")], "nextPageToken": "p2"
             })))
             .mount(&server)
             .await;
@@ -869,7 +869,7 @@ mod tests {
             .await
             .unwrap()
             .into_iter()
-            .map(|file| return file.name)
+            .map(|file| return file.name.to_string())
             .collect();
         assert_eq!(names, ["Documents", "notes.txt"]);
     }
@@ -896,7 +896,7 @@ mod tests {
         Mock::given(method("GET"))
             .and(query_param("q", "'root' in parents and trashed = false"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "files": [file("d1", FOLDER_MIME, "Documents")]
+                "files": [file("d1", MimeType::FOLDER.as_str(), "Documents")]
             })))
             .mount(&server)
             .await;

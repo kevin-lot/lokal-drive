@@ -1,6 +1,22 @@
 //! Local names in the filesystem: a view of the Drive name, which they never change.
 //! This module has the pure rules. The store has the rules that need a state.
 
+use std::fmt::{
+    self,
+    Display,
+    Formatter,
+};
+
+use rusqlite::ToSql;
+use rusqlite::types::{
+    Assign,
+    FromSql,
+    FromSqlResult,
+    ValueRef,
+};
+
+use crate::values::DriveName;
+
 /// Linux limit for one path component, in bytes.
 pub const MAX_NAME_BYTES: usize = 255;
 
@@ -17,6 +33,43 @@ const COMPOUND_EXTENSIONS: &[&str] = &[
 /// Longest tail treated as an extension; anything longer is part of the stem.
 const MAX_EXTENSION_BYTES: usize = 16;
 
+/// The name of an item on the disk, one component of a path. Two items of a folder never have the
+/// same.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LocalName(String);
+
+impl LocalName {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        return &self.0;
+    }
+
+    pub fn new<T>(text: T) -> Self
+    where
+        T: Into<String>,
+    {
+        return Self(text.into());
+    }
+}
+
+impl Display for LocalName {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        return f.pad(&self.0);
+    }
+}
+
+impl FromSql for LocalName {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        return String::column_result(value).map(Self);
+    }
+}
+
+impl ToSql for LocalName {
+    fn to_sql(&self, a: Assign) -> rusqlite::Result<()> {
+        return self.0.to_sql(a);
+    }
+}
+
 /// A name in two parts: `archive` and `.tar.gz`.
 struct NameParts<'name> {
     ext: &'name str,
@@ -26,8 +79,8 @@ struct NameParts<'name> {
 /// The local name of a Drive item when no other item has it.
 /// `extension` is added to the items shown as link files, for example Google Docs.
 #[must_use]
-pub fn base_name(drive_name: &str, extension: Option<&str>) -> String {
-    let escaped: String = match drive_name {
+pub fn base_name(drive_name: &DriveName, extension: Option<&str>) -> LocalName {
+    let escaped: String = match drive_name.as_str() {
         "" => "_".to_owned(),
         // One/two dot leaders look like `.`/`..` but are ordinary names.
         "." => "\u{2024}".to_owned(),
@@ -44,12 +97,12 @@ pub fn base_name(drive_name: &str, extension: Option<&str>) -> String {
 
 /// Whether `local` is `base` itself or one of its suffixed variants.
 #[must_use]
-pub fn derives_from(base: &str, local: &str) -> bool {
+pub fn derives_from(base: &LocalName, local: &LocalName) -> bool {
     if local == base {
         return true;
     }
-    let NameParts { ext, stem } = split_extension(base);
-    let rest = match local.strip_suffix(ext) {
+    let NameParts { ext, stem } = split_extension(base.as_str());
+    let rest = match local.as_str().strip_suffix(ext) {
         None => return false,
         Some(rest) => rest,
     };
@@ -70,27 +123,27 @@ pub fn derives_from(base: &str, local: &str) -> bool {
         && digits.bytes().all(|byte| return byte.is_ascii_digit())
         && !digits.starts_with('0')
         && stem.starts_with(local_stem)
-        && local == with_suffix(base, digits.parse().unwrap_or(u32::MAX));
+        && *local == with_suffix(base, digits.parse().unwrap_or(u32::MAX));
 }
 
 /// The Drive name for a name typed locally: the inverse of [`base_name`]'s escaping.
 #[must_use]
-pub fn drive_name(local_name: &str) -> String {
-    match local_name {
-        "\u{2024}" => return ".".to_owned(),
-        "\u{2025}" => return "..".to_owned(),
-        name => return name.replace('\u{2215}', "/"),
+pub fn drive_name(local_name: &LocalName) -> DriveName {
+    match local_name.as_str() {
+        "\u{2024}" => return DriveName::new("."),
+        "\u{2025}" => return DriveName::new(".."),
+        name => return DriveName::new(name.replace('\u{2215}', "/")),
     }
 }
 
 /// Returns the first candidate among `base`, `base (2)`, `base (3)`… that is not taken.
 /// Terminates: only finitely many names are taken.
-pub fn first_free<F>(base: &str, mut is_taken: F) -> String
+pub fn first_free<F>(base: &LocalName, mut is_taken: F) -> LocalName
 where
-    F: FnMut(&str) -> bool,
+    F: FnMut(&LocalName) -> bool,
 {
     if !is_taken(base) {
-        return base.to_owned();
+        return base.clone();
     }
     let mut n = 2_u32;
     loop {
@@ -104,11 +157,12 @@ where
 
 /// Files created by editors and desktops that must never reach Drive.
 #[must_use]
-pub fn is_ignored(name: &str) -> bool {
+pub fn is_ignored(name: &LocalName) -> bool {
     const PREFIXES: &[&str] = &[".~lock.", ".goutputstream-", ".Trash-", ".#"];
     const SUFFIXES: &[&str] = &["~", ".swp", ".swo", ".swx", ".part", ".crdownload"];
     // Vim probes a directory's writability with a file named 4913.
     const EXACT: &[&str] = &["4913", ".directory", ".DS_Store", "Thumbs.db"];
+    let name = name.as_str();
     return PREFIXES
         .iter()
         .any(|prefix| return name.starts_with(prefix))
@@ -118,22 +172,22 @@ pub fn is_ignored(name: &str) -> bool {
 
 /// `name` with a ` (label)` inserted before its extension (conflict copies).
 #[must_use]
-pub fn with_label(label: &str, name: &str) -> String {
-    return fit(name, &format!(" ({label})"));
+pub fn with_label(label: &str, name: &LocalName) -> LocalName {
+    return fit(name.as_str(), &format!(" ({label})"));
 }
 
 /// `base` with a ` (n)` disambiguation suffix inserted before its extension.
 #[must_use]
-pub fn with_suffix(base: &str, n: u32) -> String {
-    return fit(base, &format!(" ({n})"));
+pub fn with_suffix(base: &LocalName, n: u32) -> LocalName {
+    return fit(base.as_str(), &format!(" ({n})"));
 }
 
 /// Builds `stem + suffix + extension`, truncating the stem so the result fits in
 /// [`MAX_NAME_BYTES`].
-fn fit(name: &str, suffix: &str) -> String {
+fn fit(name: &str, suffix: &str) -> LocalName {
     let NameParts { ext, stem } = split_extension(name);
     let budget = MAX_NAME_BYTES.saturating_sub(suffix.len().saturating_add(ext.len()));
-    return format!("{}{suffix}{ext}", truncate_utf8(budget, stem));
+    return LocalName(format!("{}{suffix}{ext}", truncate_utf8(budget, stem)));
 }
 
 /// Splits `name` into stem and extension (`archive.tar.gz` → `archive`, `.tar.gz`).
@@ -179,20 +233,38 @@ mod tests {
 
     #[test]
     fn derives_from_recognises_only_own_variants() {
-        assert!(derives_from("rapport.pdf", "rapport.pdf"));
-        assert!(derives_from("rapport.pdf", "rapport (2).pdf"));
-        assert!(derives_from("rapport.pdf", "rapport (10).pdf"));
-        assert!(!derives_from("rapport.pdf", "rapport (02).pdf"));
-        assert!(!derives_from("rapport.pdf", "rapport ().pdf"));
-        assert!(!derives_from("rapport.pdf", "rapport (2).txt"));
-        assert!(!derives_from("rapport.pdf", "autre (2).pdf"));
+        assert!(derives_from(&local("rapport.pdf"), &local("rapport.pdf")));
+        assert!(derives_from(
+            &local("rapport.pdf"),
+            &local("rapport (2).pdf")
+        ));
+        assert!(derives_from(
+            &local("rapport.pdf"),
+            &local("rapport (10).pdf")
+        ));
+        assert!(!derives_from(
+            &local("rapport.pdf"),
+            &local("rapport (02).pdf")
+        ));
+        assert!(!derives_from(
+            &local("rapport.pdf"),
+            &local("rapport ().pdf")
+        ));
+        assert!(!derives_from(
+            &local("rapport.pdf"),
+            &local("rapport (2).txt")
+        ));
+        assert!(!derives_from(
+            &local("rapport.pdf"),
+            &local("autre (2).pdf")
+        ));
     }
 
     #[test]
     fn drive_names_undo_escaping() {
         for name in ["a/b", ".", "..", "plain.txt", ""] {
             if !name.is_empty() {
-                assert_eq!(drive_name(&base_name(name, None)), name);
+                assert_eq!(drive_name(&base_name(&remote(name), None)), remote(name));
             }
         }
     }
@@ -206,10 +278,10 @@ mod tests {
             "4913",
             ".#x",
         ] {
-            assert!(is_ignored(name), "{name}");
+            assert!(is_ignored(&local(name)), "{name}");
         }
         for name in ["rapport.odt", "swp", "4913.txt", "notes"] {
-            assert!(!is_ignored(name), "{name}");
+            assert!(!is_ignored(&local(name)), "{name}");
         }
     }
 
@@ -217,50 +289,76 @@ mod tests {
     fn first_free_skips_taken_names() {
         let taken = ["a.txt", "a (2).txt"];
         assert_eq!(
-            first_free("a.txt", |n| return taken.contains(&n)),
-            "a (3).txt"
+            first_free(&local("a.txt"), |n| return taken.contains(&n.as_str())),
+            local("a (3).txt")
         );
-        assert_eq!(first_free("b.txt", |n| return taken.contains(&n)), "b.txt");
+        assert_eq!(
+            first_free(&local("b.txt"), |n| return taken.contains(&n.as_str())),
+            local("b.txt")
+        );
     }
 
     #[test]
     fn invalid_names_are_escaped() {
-        assert_eq!(base_name("a/b", None), "a\u{2215}b");
-        assert_eq!(base_name("", None), "_");
-        assert_eq!(base_name(".", None), "\u{2024}");
-        assert_eq!(base_name("..", None), "\u{2025}");
-        assert_eq!(base_name("nul\0byte", None), "nul_byte");
-        assert_eq!(base_name("Plan", Some(".gdoc")), "Plan.gdoc");
+        assert_eq!(base_name(&remote("a/b"), None), local("a\u{2215}b"));
+        assert_eq!(base_name(&remote(""), None), local("_"));
+        assert_eq!(base_name(&remote("."), None), local("\u{2024}"));
+        assert_eq!(base_name(&remote(".."), None), local("\u{2025}"));
+        assert_eq!(base_name(&remote("nul\0byte"), None), local("nul_byte"));
+        assert_eq!(
+            base_name(&remote("Plan"), Some(".gdoc")),
+            local("Plan.gdoc")
+        );
+    }
+
+    fn local(text: &str) -> LocalName {
+        return LocalName::new(text);
     }
 
     #[test]
     fn long_names_are_truncated_on_char_boundaries_keeping_extension() {
         let long = format!("{}.pdf", "é".repeat(200)); // 400 bytes of stem
-        let base = base_name(&long, None);
-        assert!(base.len() <= MAX_NAME_BYTES);
-        assert!(base.to_ascii_lowercase().ends_with(".pdf"));
+        let base = base_name(&remote(&long), None);
+        assert!(base.as_str().len() <= MAX_NAME_BYTES);
+        assert!(base.as_str().to_ascii_lowercase().ends_with(".pdf"));
         let suffixed = with_suffix(&base, 12);
-        assert!(suffixed.len() <= MAX_NAME_BYTES);
-        assert!(suffixed.ends_with(" (12).pdf"));
+        assert!(suffixed.as_str().len() <= MAX_NAME_BYTES);
+        assert!(suffixed.as_str().ends_with(" (12).pdf"));
         assert!(derives_from(&base, &suffixed));
     }
 
     #[test]
     fn long_tails_are_not_extensions() {
         assert_eq!(
-            with_suffix("notes.this is not an extension", 2),
-            "notes.this is not an extension (2)"
+            with_suffix(&local("notes.this is not an extension"), 2),
+            local("notes.this is not an extension (2)")
         );
+    }
+
+    fn remote(text: &str) -> DriveName {
+        return DriveName::new(text);
     }
 
     #[test]
     fn suffix_goes_before_the_extension() {
-        assert_eq!(with_suffix("rapport.pdf", 2), "rapport (2).pdf");
-        assert_eq!(with_suffix("archive.tar.gz", 2), "archive (2).tar.gz");
-        assert_eq!(with_suffix("ARCHIVE.TAR.GZ", 3), "ARCHIVE (3).TAR.GZ");
-        assert_eq!(with_suffix(".bashrc", 2), ".bashrc (2)");
-        assert_eq!(with_suffix("Makefile", 2), "Makefile (2)");
-        assert_eq!(with_suffix("trailing.", 2), "trailing. (2)");
-        assert_eq!(with_suffix("photo.2024.jpg", 2), "photo.2024 (2).jpg");
+        assert_eq!(
+            with_suffix(&local("rapport.pdf"), 2),
+            local("rapport (2).pdf")
+        );
+        assert_eq!(
+            with_suffix(&local("archive.tar.gz"), 2),
+            local("archive (2).tar.gz")
+        );
+        assert_eq!(
+            with_suffix(&local("ARCHIVE.TAR.GZ"), 3),
+            local("ARCHIVE (3).TAR.GZ")
+        );
+        assert_eq!(with_suffix(&local(".bashrc"), 2), local(".bashrc (2)"));
+        assert_eq!(with_suffix(&local("Makefile"), 2), local("Makefile (2)"));
+        assert_eq!(with_suffix(&local("trailing."), 2), local("trailing. (2)"));
+        assert_eq!(
+            with_suffix(&local("photo.2024.jpg"), 2),
+            local("photo.2024 (2).jpg")
+        );
     }
 }

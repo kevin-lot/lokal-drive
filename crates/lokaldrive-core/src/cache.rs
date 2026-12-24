@@ -571,7 +571,7 @@ impl<R: RemoteDrive> Downloads<R> {
         drop(inflight);
         match outcome {
             Err(error) => {
-                log_failure(&error, node.local_name.as_deref().unwrap_or(&node.name));
+                log_failure(&error, &node.shown_name());
                 remove_part(&transfer.part_path);
                 tx.send_replace(Progress::Failed(error));
                 return;
@@ -901,6 +901,7 @@ mod tests {
     use tokio::time::Instant;
 
     use super::*;
+    use crate::naming::LocalName;
     use crate::store::ROOT_INODE;
     use crate::sync::{
         initial_load,
@@ -924,7 +925,10 @@ mod tests {
     impl Fixture {
         fn node(&self, name: &str) -> Node {
             let store = self.store.lock().unwrap();
-            return store.lookup(name, ROOT_INODE).unwrap().unwrap();
+            return store
+                .lookup(&LocalName::new(name), ROOT_INODE)
+                .unwrap()
+                .unwrap();
         }
 
         fn read_all(&self, name: &str) -> Vec<u8> {

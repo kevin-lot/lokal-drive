@@ -3,9 +3,13 @@
 
 use std::cmp::Reverse;
 
+use std::fmt::Display;
+
 use lokaldrive_core::values::{
+    DriveName,
     FileId,
     InvalidValue,
+    MimeType,
     PageToken,
 };
 use lokaldrive_exit::OrError as _;
@@ -18,7 +22,6 @@ use serde::{
 
 use crate::files::{
     DriveClient,
-    FOLDER_MIME,
     TextNumber,
 };
 use crate::{
@@ -36,7 +39,8 @@ pub struct TrashedItem {
     pub id: FileId,
     /// RFC 3339. The trashing time itself is only known in shared drives.
     pub modified_time: Option<String>,
-    pub name: String,
+    #[serde(serialize_with = "as_text")]
+    pub name: DriveName,
     /// Only the owner can delete an item for good.
     pub owned: bool,
     pub size: Option<u64>,
@@ -49,10 +53,10 @@ impl TryFrom<Entry> for TrashedItem {
 
     fn try_from(entry: Entry) -> Result<Self, InvalidValue> {
         return Ok(Self {
-            folder: entry.mime_type == FOLDER_MIME,
+            folder: entry.mime_type == MimeType::FOLDER.as_str(),
             id: FileId::new(&entry.id).or_error()?,
             modified_time: entry.modified_time,
-            name: entry.name,
+            name: DriveName::new(entry.name),
             owned: entry.owned_by_me,
             size: entry.size.map(|size| return size.0),
             trashed_time: entry.trashed_time,
@@ -187,11 +191,12 @@ pub async fn restore(client: &DriveClient, file_id: &FileId) -> Result<(), Drive
         .map(drop);
 }
 
-fn as_text<S>(file_id: &FileId, serializer: S) -> Result<S::Ok, S::Error>
+fn as_text<S, T>(value: &T, serializer: S) -> Result<S::Ok, S::Error>
 where
     S: Serializer,
+    T: Display,
 {
-    return serializer.serialize_str(file_id.as_str());
+    return serializer.collect_str(value);
 }
 
 #[cfg(test)]
@@ -250,7 +255,7 @@ mod tests {
                       "explicitlyTrashed": true },
                     { "id": "inside", "name": "a.txt", "mimeType": "text/plain",
                       "trashedTime": "2026-11-20T10:00:00.000Z", "explicitlyTrashed": false },
-                    { "id": "dir", "name": "Projet", "mimeType": FOLDER_MIME,
+                    { "id": "dir", "name": "Projet", "mimeType": MimeType::FOLDER.as_str(),
                       "trashedTime": "2026-11-20T10:00:00.000Z", "ownedByMe": false,
                       "explicitlyTrashed": true },
                     { "id": "mine", "name": "b.txt", "mimeType": "text/plain",

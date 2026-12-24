@@ -8,18 +8,17 @@ use std::time::SystemTime;
 use crate::connectivity::Connectivity;
 use crate::values::{
     ContentKey,
+    DriveName,
+    DriveVersion,
     FileId,
     InvalidValue,
     Md5Sum,
+    MimeType,
     PageToken,
 };
 
 /// Receives downloaded bytes in order.
 pub type Sink<'sink> = &'sink mut (dyn FnMut(&[u8]) -> io::Result<()> + Send);
-
-pub const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
-pub const SHORTCUT_MIME: &str = "application/vnd.google-apps.shortcut";
-const GOOGLE_APPS_PREFIX: &str = "application/vnd.google-apps.";
 
 /// The subset of the Drive API the sync engine uses.
 pub trait RemoteDrive: Send + Sync + 'static {
@@ -70,7 +69,7 @@ pub trait RemoteDrive: Send + Sync + 'static {
     fn create_folder(
         &self,
         file_id: &FileId,
-        name: &str,
+        name: &DriveName,
         parent_id: &FileId,
     ) -> impl Future<Output = Result<RemoteItem, RemoteError>> + Send;
 
@@ -78,7 +77,7 @@ pub trait RemoteDrive: Send + Sync + 'static {
     fn upload_new(
         &self,
         file_id: &FileId,
-        name: &str,
+        name: &DriveName,
         parent_id: &FileId,
         source: &Path,
     ) -> impl Future<Output = Result<RemoteItem, RemoteError>> + Send;
@@ -95,7 +94,7 @@ pub trait RemoteDrive: Send + Sync + 'static {
         &self,
         file_id: &FileId,
         moving: Option<FolderMove<'_>>,
-        name: &str,
+        name: &DriveName,
     ) -> impl Future<Output = Result<RemoteItem, RemoteError>> + Send;
 
     /// Moves an item to the Drive trash (recoverable for 30 days). Succeeds if it is gone.
@@ -125,12 +124,12 @@ impl NodeKind {
     }
 
     #[must_use]
-    pub fn from_mime(mime_type: &str) -> Self {
-        match mime_type {
-            FOLDER_MIME => return Self::Directory,
-            SHORTCUT_MIME => return Self::Shortcut,
-            mime if mime.starts_with(GOOGLE_APPS_PREFIX) => return Self::GoogleDoc,
-            _ => return Self::File,
+    pub fn from_mime(mime_type: &MimeType) -> Self {
+        match mime_type.google_kind() {
+            None => return Self::File,
+            Some(_) if *mime_type == MimeType::FOLDER => return Self::Directory,
+            Some(_) if *mime_type == MimeType::SHORTCUT => return Self::Shortcut,
+            Some(_) => return Self::GoogleDoc,
         }
     }
 
@@ -260,15 +259,15 @@ pub struct RemoteItem {
     pub created: SystemTime,
     pub id: FileId,
     pub md5: Option<Md5Sum>,
-    pub mime_type: String,
+    pub mime_type: MimeType,
     pub modified: SystemTime,
-    pub name: String,
+    pub name: DriveName,
     /// Only the first parent is used (multiple parents are a legacy Drive feature).
     pub parents: Vec<FileId>,
     pub shortcut_target: Option<FileId>,
     pub size: Option<u64>,
     pub trashed: bool,
-    pub version: Option<i64>,
+    pub version: Option<DriveVersion>,
 }
 
 impl RemoteItem {
@@ -294,8 +293,8 @@ pub fn google_doc_content(file_id: &FileId) -> Vec<u8> {
 
 /// Extension of the link file exposing a Google Docs item.
 #[must_use]
-pub fn google_doc_extension(mime_type: &str) -> &'static str {
-    match mime_type.strip_prefix(GOOGLE_APPS_PREFIX) {
+pub fn google_doc_extension(mime_type: &MimeType) -> &'static str {
+    match mime_type.google_kind() {
         Some("document") => return ".gdoc",
         Some("spreadsheet") => return ".gsheet",
         Some("presentation") => return ".gslides",

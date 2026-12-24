@@ -23,7 +23,6 @@ use std::io::{
 };
 use std::path::{
     self,
-    Path,
     PathBuf,
 };
 use std::process::{
@@ -57,7 +56,10 @@ use lokaldrive_login::{
     ClientId,
     ClientSecret,
     InvalidLoginValue,
+    LoginCode,
+    RedirectUri,
 };
+use lokaldrive_paths::MountPoint;
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::task::{
@@ -145,9 +147,9 @@ struct FakeGoogle {
 
 /// The answer of Google in the browser, and what proves that this program asked for it.
 struct Grant {
-    code: String,
+    code: LoginCode,
     pkce: Pkce,
-    redirect_uri: String,
+    redirect_uri: RedirectUri,
 }
 
 /// Where the login is kept, and the login if there is one.
@@ -218,9 +220,9 @@ async fn authorize(
         .local_addr()
         .map_err(CommandError::Listen)
         .or_error()?;
-    let redirect_uri = format!("http://127.0.0.1:{}", address.port());
+    let redirect_uri = RedirectUri::new(format!("http://127.0.0.1:{}", address.port()));
     let pkce = Pkce::generate().or_error()?;
-    let state = auth::random_token().or_error()?;
+    let state = auth::new_state().or_error()?;
     let url = auth::authorize_url(client, endpoints, &pkce, &redirect_uri, &state);
 
     console::line(&format!(
@@ -307,7 +309,7 @@ async fn daemon_status(daemon: &dbus::Daemon) -> Result<dbus::Status, CommandErr
 
 /// Folders end with a `/`, like `ls -F`.
 fn display_name(entry: &DriveFile) -> String {
-    let name = printable(&entry.name);
+    let name = printable(entry.name.as_str());
     if entry.is_folder() {
         return format!("{name}/");
     }
@@ -846,18 +848,22 @@ async fn set_pin(paths: &[PathBuf], state: &str) -> Result<(), CommandError> {
 }
 
 /// `lokaldrive setup`: an absolute folder, whatever the current folder is.
-fn setup(mount_point: &Path, read_only: bool) -> Result<(), CommandError> {
+fn setup(mount_point: &MountPoint, read_only: bool) -> Result<(), CommandError> {
     let dir = config::config_dir().or_error()?;
-    let absolute = path::absolute(mount_point)
+    let absolute = path::absolute(mount_point.as_path())
         .map_err(|source| {
             return CommandError::Path {
-                path: mount_point.to_path_buf(),
+                path: mount_point.as_path().to_path_buf(),
                 source,
             };
         })
         .or_error()?;
-    return settings::setup(&dir.join("config.toml"), &absolute, read_only)
-        .map_err(CommandError::Settings);
+    return settings::setup(
+        &dir.join("config.toml"),
+        &MountPoint::new(absolute),
+        read_only,
+    )
+    .map_err(CommandError::Settings);
 }
 
 /// Starts the service, then opens the folder with `open`.
@@ -871,7 +877,7 @@ fn start(open: bool) -> Result<(), CommandError> {
     let config = config::Config::load(&dir.join("config.toml")).or_error()?;
     let mount_point = config.mount_point().or_error()?;
     process::Command::new("xdg-open")
-        .arg(mount_point)
+        .arg(mount_point.as_path())
         .spawn()
         .map_err(CommandError::OpenFolder)
         .or_error()?;
@@ -914,7 +920,10 @@ mod tests {
     use std::fs;
 
     use lokaldrive_core::testing::file_id;
-    use lokaldrive_gdrive::files;
+    use lokaldrive_core::values::{
+        DriveName,
+        MimeType,
+    };
 
     use super::*;
 
@@ -959,16 +968,16 @@ mod tests {
     fn entry(mime: &str, name: &str, size: Option<u64>) -> DriveFile {
         return DriveFile {
             id: file_id("x"),
-            mime_type: mime.to_owned(),
+            mime_type: MimeType::new(mime),
             modified_time: Some("2026-11-30T14:05:09.123Z".to_owned()),
-            name: name.to_owned(),
+            name: DriveName::new(name),
             size,
         };
     }
 
     #[test]
     fn formats_entries() {
-        let folder = entry(files::FOLDER_MIME, "Documents", None);
+        let folder = entry(MimeType::FOLDER.as_str(), "Documents", None);
         assert_eq!(format_entry(&folder, false), "Documents/");
         let doc = entry("application/vnd.google-apps.document", "Plan", None);
         assert_eq!(
