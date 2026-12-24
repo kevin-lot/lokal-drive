@@ -45,8 +45,6 @@ pub const DRIVE_SCOPE: &str = "https://www.googleapis.com/auth/drive";
 /// How long `login` waits for the user to finish consenting in the browser.
 pub const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// How long a connection to the loopback redirect may take to send its request: a silent one
-/// must not hold the browser's back.
 /// The OAuth codes for a login or a client that Google does not accept any more.
 const LOGIN_REFUSED: &[&str] = &[
     "deleted_client",
@@ -54,6 +52,8 @@ const LOGIN_REFUSED: &[&str] = &[
     "invalid_grant",
     "unauthorized_client",
 ];
+/// How long a connection to the loopback redirect may take to send its request: a silent one
+/// must not hold the browser's back.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The user's own OAuth client ("Desktop app" type in Google Cloud Console).
