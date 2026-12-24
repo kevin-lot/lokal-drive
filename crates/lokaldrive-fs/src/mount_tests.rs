@@ -49,6 +49,7 @@ use lokaldrive_core::api::{
     RemoteItem,
 };
 use lokaldrive_core::cache::Downloads;
+use lokaldrive_core::naming::LocalName;
 use lokaldrive_core::pins::PinError;
 use lokaldrive_core::store::{
     Inode,
@@ -65,12 +66,14 @@ use lokaldrive_core::testing::{
     FakeDrive,
     ROOT_ID,
     file_id,
+    local_names,
 };
 use lokaldrive_core::upload::{
     Uploader,
     UploaderConfig,
 };
 use lokaldrive_core::values::FileId;
+use lokaldrive_paths::MountPoint;
 use nix::fcntl::OFlag;
 use nix::sys::inotify::{
     AddWatchFlags,
@@ -86,6 +89,7 @@ use crate::filesystem::{
     Hooks,
     Invalidator,
     LokalFs,
+    Owner,
 };
 use crate::reveal::{
     Arrival,
@@ -110,7 +114,7 @@ struct Mounted {
     drive: Arc<FakeDrive>,
     hooks: Arc<TestHooks>,
     invalidator: Invalidator<FakeDrive>,
-    mount_point: PathBuf,
+    mount_point: MountPoint,
     notifier: Notifier,
     runtime: Runtime,
     session: Option<BackgroundSession>,
@@ -133,7 +137,7 @@ impl Mounted {
     }
 
     /// A mount at `mount_point`, or at a new folder.
-    fn on(drive: FakeDrive, mount_point: Option<PathBuf>, writable: bool) -> Self {
+    fn on(drive: FakeDrive, mount_point: Option<MountPoint>, writable: bool) -> Self {
         let runtime = runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -174,18 +178,17 @@ impl Mounted {
         let mount_point = mount_point.unwrap_or_else(|| {
             let new = dir.path().join("mnt");
             fs::create_dir_all(&new).unwrap();
-            return new;
+            return MountPoint::new(new);
         });
         let registered: Arc<dyn Hooks> = Arc::<TestHooks>::clone(&hooks);
         let fs = LokalFs::new(
             Arc::clone(&downloads),
             registered,
             FsOptions {
-                gid: meta.gid(),
                 mount_point: mount_point.clone(),
+                owner: Owner::of(&meta),
                 thumbnail_max_bytes: Arc::new(AtomicU64::new(u64::MAX)),
                 ttl: Duration::from_secs(3600),
-                uid: meta.uid(),
                 writable,
             },
             Arc::clone(&store),
@@ -198,7 +201,7 @@ impl Mounted {
             MountOption::DefaultPermissions,
         ]);
         config.n_threads = Some(4);
-        let session = fuser::spawn_mount(fs, &mount_point, &config).unwrap();
+        let session = fuser::spawn_mount(fs, mount_point.as_path(), &config).unwrap();
         invalidator.mounted();
         let notifier = session.notifier();
         return Self {
@@ -217,7 +220,7 @@ impl Mounted {
     }
 
     fn path(&self, relative: &str) -> PathBuf {
-        return self.mount_point.join(relative);
+        return self.mount_point.as_path().join(relative);
     }
 
     /// One pass of the uploader, then one poll (as the daemon would do).
@@ -233,7 +236,7 @@ impl Mounted {
             .drive
             .children(parent)
             .into_iter()
-            .find(|i| return i.name == name);
+            .find(|i| return i.name.as_str() == name);
     }
 
     /// One polling cycle of the daemon.
@@ -498,7 +501,7 @@ fn a_refused_rename_keeps_its_target() {
     assert_eq!(refused.unwrap_err().raw_os_error(), Some(libc_exdev()));
     // The store, not the folder: the kernel can still show a name that is gone.
     let target = locked(&mounted.store, |store| {
-        return store.lookup("b.txt", ROOT_INODE);
+        return store.lookup(&LocalName::new("b.txt"), ROOT_INODE);
     });
     assert!(target.unwrap().is_some());
     assert_eq!(read(&mounted.path("b.txt")), b"kept");
@@ -684,7 +687,10 @@ fn a_replay_after_the_unmount_writes_nothing_on_the_disk() {
 
     // The poll ends after the unmount: the folder under the mount point must stay empty.
     mounted.sync();
-    assert_eq!(fs::read_dir(&mounted.mount_point).unwrap().count(), 0);
+    assert_eq!(
+        fs::read_dir(mounted.mount_point.as_path()).unwrap().count(),
+        0
+    );
 }
 
 #[test]
@@ -698,16 +704,18 @@ fn a_replay_without_its_plan_changes_nothing_on_drive() {
     let mounted = Mounted::writable(drive);
     assert_eq!(mounted.ls("Documents"), ["a.txt", "b.txt"]);
     let find = |name: &str, parent: Inode| {
-        return locked(&mounted.store, |store| return store.lookup(name, parent))
-            .unwrap()
-            .unwrap();
+        return locked(&mounted.store, |store| {
+            return store.lookup(&LocalName::new(name), parent);
+        })
+        .unwrap()
+        .unwrap();
     };
     let folder = find("Documents", ROOT_INODE);
     let moved = find("a.txt", folder.inode);
     let removed = find("b.txt", folder.inode);
     let place = |name: &str| {
         return Place {
-            name: name.to_owned(),
+            name: LocalName::new(name),
             parent: folder.inode,
             path: PathBuf::from("Documents").join(name),
         };
@@ -880,7 +888,7 @@ fn an_unused_folder_is_unmounted_and_a_used_one_is_not() {
     // A terminal or a script in the folder, with no file open.
     let mut script = Command::new("sleep")
         .arg("60")
-        .current_dir(&mounted.mount_point)
+        .current_dir(mounted.mount_point.as_path())
         .spawn()
         .unwrap();
     let in_use = unmount::if_unused(&mounted.mount_point);
@@ -892,7 +900,7 @@ fn an_unused_folder_is_unmounted_and_a_used_one_is_not() {
     // A file manager that watches the folder does not hold it.
     let inotify = Inotify::init(InitFlags::IN_NONBLOCK).unwrap();
     inotify
-        .add_watch(&mounted.mount_point, AddWatchFlags::IN_CREATE)
+        .add_watch(mounted.mount_point.as_path(), AddWatchFlags::IN_CREATE)
         .unwrap();
     // The kernel can close the files some milliseconds after the program.
     let closed = Instant::now();
@@ -900,7 +908,7 @@ fn an_unused_folder_is_unmounted_and_a_used_one_is_not() {
         assert!(closed.elapsed() < Duration::from_secs(10), "still in use");
         thread::sleep(Duration::from_millis(20));
     }
-    assert!(!mounted_at(&mounted.mount_point));
+    assert!(!mounted_at(mounted.mount_point.as_path()));
     mounted.session.take().unwrap().join().unwrap();
 }
 
@@ -1010,7 +1018,7 @@ fn direct_writes_keep_the_full_size() {
             .write_all(&data)
             .unwrap();
         let node = locked(&mounted.store, |store| {
-            return store.lookup("disk.img", ROOT_INODE);
+            return store.lookup(&LocalName::new("disk.img"), ROOT_INODE);
         });
         assert_eq!(node.unwrap().unwrap().size, 8 * 1024 * 1024, "{round}");
     }
@@ -1142,7 +1150,7 @@ fn pin_state_is_exposed_as_xattrs() {
         .store
         .lock()
         .unwrap()
-        .resolve(&["Documents"])
+        .resolve(&local_names(&["Documents"]))
         .unwrap()
         .unwrap()
         .inode;
@@ -1222,7 +1230,7 @@ fn pins_can_be_set_with_setfattr_and_df_reports_the_quota() {
     });
     let out = Command::new("df")
         .args(["-B1", "--output=size,avail"])
-        .arg(&mounted.mount_point)
+        .arg(mounted.mount_point.as_path())
         .output()
         .unwrap();
     let text = String::from_utf8(out.stdout).unwrap();
@@ -1375,7 +1383,7 @@ fn stopping_frees_the_folder_even_with_files_open() {
     let session = mounted.session.take().unwrap();
     assert_eq!(unmount(session).unwrap(), Unmounted::Detached);
     assert!(
-        !mounted_at(&mounted.mount_point),
+        !mounted_at(mounted.mount_point.as_path()),
         "free for the next mount at once"
     );
     drop(open);
@@ -1386,7 +1394,7 @@ fn stopping_frees_the_folder_even_with_files_open() {
         unmount(unused.session.take().unwrap()).unwrap(),
         Unmounted::Clean
     );
-    assert!(!mounted_at(&unused.mount_point));
+    assert!(!mounted_at(unused.mount_point.as_path()));
 }
 
 #[test]

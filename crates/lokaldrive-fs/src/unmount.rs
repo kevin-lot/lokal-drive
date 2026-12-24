@@ -1,11 +1,11 @@
 //! Unmounting the folder when the daemon stops, even while files are open in it.
 
 use std::io;
-use std::path::Path;
 use std::process::Command;
 
 use fuser::BackgroundSession;
 use lokaldrive_exit::OrError as _;
+use lokaldrive_paths::MountPoint;
 
 /// Why the folder stays mounted.
 #[derive(Debug, thiserror::Error)]
@@ -32,10 +32,10 @@ pub enum Unmounted {
 ///
 /// # Errors
 /// Fails when the folder stays mounted.
-pub fn if_unused(mount_point: &Path) -> Result<(), InUseError> {
+pub fn if_unused(mount_point: &MountPoint) -> Result<(), InUseError> {
     let output = Command::new("fusermount3")
         .arg("-u")
-        .arg(mount_point)
+        .arg(mount_point.as_path())
         .output()
         .map_err(InUseError::Fusermount)
         .or_error()?;

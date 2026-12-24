@@ -266,11 +266,12 @@ async fn a_shorter_file_is_not_a_loss_of_the_network() {
     let drive = client(&server).await;
     // Reads the request until the client stops: wiremock fails on an incomplete body.
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let session = Url::parse(&format!(
+    let address = Url::parse(&format!(
         "http://{}/session",
         listener.local_addr().unwrap()
     ))
     .unwrap();
+    let session = UploadSession::new(&address.origin(), address).unwrap();
     tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
         let mut sink = Vec::new();

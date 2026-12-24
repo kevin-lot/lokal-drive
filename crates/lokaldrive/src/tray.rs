@@ -22,6 +22,7 @@ use lokaldrive_core::store::{
 };
 use lokaldrive_core::upload::Uploader;
 use lokaldrive_gdrive::files::DriveClient;
+use lokaldrive_paths::MountPoint;
 use tokio::sync::watch;
 
 use crate::dbus::{
@@ -37,7 +38,7 @@ use crate::notify::{
 /// What the tray reads, after each change.
 pub(crate) struct Sources {
     pub keeper: Arc<PinKeeper<DriveClient>>,
-    pub mount_point: PathBuf,
+    pub mount_point: MountPoint,
     pub remote: Arc<DriveClient>,
     pub store: Arc<Mutex<Store>>,
     pub sync: Arc<Mutex<SyncState>>,
@@ -104,14 +105,14 @@ impl State {
 
 struct Tray {
     fr: bool,
-    mount_point: PathBuf,
+    mount_point: MountPoint,
     state: State,
 }
 
 impl Tray {
     fn open_folder(&self) {
         let mut command = Command::new("xdg-open");
-        command.arg(&self.mount_point);
+        command.arg(self.mount_point.as_path());
         spawn(command);
     }
 

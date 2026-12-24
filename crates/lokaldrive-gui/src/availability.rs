@@ -2,9 +2,10 @@
 //! means) belong to the daemon.
 
 use std::env;
-use std::path::Path;
 use std::str;
 use std::sync::OnceLock;
+
+use lokaldrive_paths::SyncedPath;
 
 /// `user.lokaldrive.state`: where the content of an item is.
 pub(crate) const XATTR_STATE: &str = "user.lokaldrive.state";
@@ -55,8 +56,8 @@ impl Availability {
 
     /// `None` outside the mount, or when the daemon is gone.
     #[must_use]
-    pub(crate) fn read(path: &Path) -> Option<Self> {
-        let value = match xattr::get(path, XATTR_STATE) {
+    pub(crate) fn read(path: &SyncedPath) -> Option<Self> {
+        let value = match xattr::get(path.as_path(), XATTR_STATE) {
             Err(_) | Ok(None) => return None,
             Ok(Some(value)) => value,
         };
@@ -95,7 +96,7 @@ mod tests {
 
     #[test]
     fn items_outside_the_mount_have_no_state() {
-        assert_eq!(Availability::read(&env::temp_dir()), None);
+        assert_eq!(Availability::read(&SyncedPath::new(env::temp_dir())), None);
     }
 
     #[test]

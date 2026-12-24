@@ -60,13 +60,17 @@ use crate::connectivity::{
     Resume,
     RetryDelay,
 };
-use crate::naming;
+use crate::naming::{
+    self,
+    LocalName,
+};
 use crate::store::{
     ApplyOutcome,
     Inode,
     Node,
     StateError,
     Store,
+    WriteTime,
     locked,
 };
 use crate::values::{
@@ -86,7 +90,7 @@ const READ_SIZE: usize = 1 << 16;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PassReport {
     /// Conflict copies created (local names), most recent passes first.
-    pub conflicts: Vec<String>,
+    pub conflicts: Vec<LocalName>,
     /// Local deletions held back by the safety limit, awaiting confirmation.
     pub deletions_paused: Option<usize>,
     /// The kind of the failures of the last pass: it sets the wait before the next pass.
@@ -292,7 +296,7 @@ impl<R: RemoteDrive> Uploader<R> {
             return store.finish_upload(folder.inode, &item, None);
         })
         .or_error()?;
-        tracing::info!(folder = folder.name, "created on Drive");
+        tracing::info!(folder = folder.name.as_str(), "created on Drive");
         return Ok(());
     }
 
@@ -310,7 +314,11 @@ impl<R: RemoteDrive> Uploader<R> {
     }
 
     /// The md5 of the local content of `file`, last written at `written_at`.
-    async fn local_md5(&self, file: &Node, written_at: Option<i64>) -> Result<Md5Sum, SendError> {
+    async fn local_md5(
+        &self,
+        file: &Node,
+        written_at: Option<WriteTime>,
+    ) -> Result<Md5Sum, SendError> {
         let known = self.sending().get(&file.inode).cloned();
         match known.filter(|sum| return sum.written_at == written_at) {
             None => {}
@@ -335,7 +343,7 @@ impl<R: RemoteDrive> Uploader<R> {
         file: &Node,
         file_id: &FileId,
         replaced: Option<&RemoteItem>,
-        written_at: Option<i64>,
+        written_at: Option<WriteTime>,
     ) -> Result<(), SendError> {
         let local_md5 = self.local_md5(file, written_at).await.or_error()?;
         let base_key = replaced.and_then(RemoteItem::content_key);
@@ -361,7 +369,7 @@ impl<R: RemoteDrive> Uploader<R> {
         &self,
         file: &Node,
         item: &RemoteItem,
-        written_at: Option<i64>,
+        written_at: Option<WriteTime>,
     ) -> Result<(), StateError> {
         locked(&self.store, |store| {
             return store.finish_upload(file.inode, item, written_at);
@@ -397,7 +405,7 @@ impl<R: RemoteDrive> Uploader<R> {
             return store.finish_rename(node.inode, &item);
         })
         .or_error()?;
-        tracing::info!(name = node.name, "renamed or moved on Drive");
+        tracing::info!(name = node.name.as_str(), "renamed or moved on Drive");
         return Ok(());
     }
 
@@ -442,7 +450,7 @@ impl<R: RemoteDrive> Uploader<R> {
                 Err(error) => {
                     report.failed.add(error.no_answer);
                     report.failures.push(ItemFailure {
-                        name: tombstone.name,
+                        name: tombstone.name.to_string(),
                         message: error.to_string(),
                     });
                     continue;
@@ -537,23 +545,20 @@ impl<R: RemoteDrive> Uploader<R> {
     /// Time until the last pending write is idle. A cap stops a busy file from delaying the others.
     /// `None` when nothing waits for an upload.
     fn settle_delay(&self) -> Option<Duration> {
-        let last_ms = match locked(&self.store, |store| return store.last_pending_write()) {
+        let last_write = match locked(&self.store, |store| return store.last_pending_write()) {
             Err(error) => {
                 tracing::warn!("cannot read the time of the last write: {error}");
                 return None;
             }
             Ok(None) => return None,
-            Ok(Some(last_ms)) => last_ms,
+            Ok(Some(last_write)) => last_write,
         };
-        let since_epoch = match u64::try_from(last_ms) {
+        let written_at = match last_write.time() {
             // Before 1970: the file is idle.
-            Err(_) => return None,
-            Ok(millis) => Duration::from_millis(millis),
+            None => return None,
+            Some(time) => time,
         };
-        let quiet_at = match SystemTime::UNIX_EPOCH
-            .checked_add(since_epoch)
-            .and_then(|last| return last.checked_add(self.config.idle))
-        {
+        let quiet_at = match written_at.checked_add(self.config.idle) {
             None => return Some(MAX_SETTLE),
             Some(quiet_at) => quiet_at,
         };
@@ -569,12 +574,15 @@ impl<R: RemoteDrive> Uploader<R> {
         let date = jiff::ZonedDateTime::now()
             .strftime("%Y-%m-%d %Hh%M")
             .to_string();
-        let local_name = file.local_name.as_deref().unwrap_or(&file.name);
+        let local_name = file
+            .local_name
+            .clone()
+            .unwrap_or_else(|| return file.base_name());
         let label = format!("conflict {} {date}", self.config.device);
-        let conflict_name = naming::with_label(&label, local_name);
+        let conflict_name = naming::with_label(&label, &local_name);
         tracing::warn!(
-            file = local_name,
-            copy = conflict_name,
+            file = local_name.as_str(),
+            copy = conflict_name.as_str(),
             "edited on both sides"
         );
         let outcome = {
@@ -611,7 +619,7 @@ impl<R: RemoteDrive> Uploader<R> {
         let remote = match on_drive {
             None if file.edits.local_only => {
                 self.upload_new(file, written_at).await.or_error()?;
-                tracing::info!(file = file.name, "created on Drive");
+                tracing::info!(file = file.name.as_str(), "created on Drive");
                 return Ok(Sent::Plain);
             }
             None => {
@@ -621,7 +629,10 @@ impl<R: RemoteDrive> Uploader<R> {
                 })
                 .or_error()?;
                 self.upload_new(&new, written_at).await.or_error()?;
-                tracing::warn!(file = file.name, "deleted on Drive: uploaded again as new");
+                tracing::warn!(
+                    file = file.name.as_str(),
+                    "deleted on Drive: uploaded again as new"
+                );
                 return Ok(Sent::Plain);
             }
             Some(remote) => remote,
@@ -635,7 +646,7 @@ impl<R: RemoteDrive> Uploader<R> {
             let local_md5 = self.local_md5(file, written_at).await.or_error()?;
             if remote.md5 == Some(local_md5) {
                 self.record_upload(file, &remote, written_at).or_error()?;
-                tracing::info!(file = file.name, "already on Drive");
+                tracing::info!(file = file.name.as_str(), "already on Drive");
                 return Ok(Sent::Plain);
             }
             // The content of an upload without an answer is not a change of another device.
@@ -653,7 +664,7 @@ impl<R: RemoteDrive> Uploader<R> {
             .await
             .or_error()?;
         self.record_upload(file, &item, written_at).or_error()?;
-        tracing::info!(file = file.name, "uploaded");
+        tracing::info!(file = file.name.as_str(), "uploaded");
         return Ok(Sent::Plain);
     }
 
@@ -663,7 +674,7 @@ impl<R: RemoteDrive> Uploader<R> {
         file: &Node,
         file_id: &FileId,
         source: &Path,
-        written_at: Option<i64>,
+        written_at: Option<WriteTime>,
     ) -> Result<RemoteItem, SendError> {
         let item = self.already_there(file_id).await.or_error()?;
         let local_md5 = self.local_md5(file, written_at).await.or_error()?;
@@ -678,7 +689,11 @@ impl<R: RemoteDrive> Uploader<R> {
     }
 
     /// Creates `file` on Drive with its local content, and records it.
-    async fn upload_new(&self, file: &Node, written_at: Option<i64>) -> Result<(), SendError> {
+    async fn upload_new(
+        &self,
+        file: &Node,
+        written_at: Option<WriteTime>,
+    ) -> Result<(), SendError> {
         let parent_id =
             locked(&self.store, |store| return store.remote_parent(file.inode)).or_error()?;
         let parent = parent_id.ok_or(SendError::ParentPending).or_error()?;
@@ -732,7 +747,7 @@ enum SendError {
 enum Sent {
     /// Both sides had changed: the local version went to a conflict copy.
     Conflict {
-        copy: String,
+        copy: LocalName,
         outcome: ApplyOutcome,
     },
     Plain,
@@ -742,7 +757,7 @@ enum Sent {
 #[derive(Clone)]
 struct LocalSum {
     md5: Md5Sum,
-    written_at: Option<i64>,
+    written_at: Option<WriteTime>,
 }
 
 /// Name of this machine, for conflict copies.
@@ -769,7 +784,7 @@ fn md5_of(source: &Path) -> io::Result<Md5Sum> {
 }
 
 fn record(error: &SendError, node: &Node, report: &mut PassReport) {
-    let name = node.local_name.as_ref().unwrap_or(&node.name).clone();
+    let name = node.shown_name();
     tracing::debug!(name, "not sent: {error}");
     report
         .failed

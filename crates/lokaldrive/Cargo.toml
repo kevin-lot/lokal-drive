@@ -9,6 +9,7 @@ lokaldrive-exit = { path = "../lokaldrive-exit" }
 lokaldrive-fs = { path = "../lokaldrive-fs" }
 lokaldrive-gdrive = { path = "../lokaldrive-gdrive" }
 lokaldrive-login = { path = "../lokaldrive-login" }
+lokaldrive-paths = { path = "../lokaldrive-paths" }
 rpassword = "7"
 sd-notify = "0.5"
 serde = { features = ["derive"], version = "1" }

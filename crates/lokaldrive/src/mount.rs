@@ -63,12 +63,14 @@ use lokaldrive_fs::filesystem::{
     Hooks,
     Invalidator,
     LokalFs,
+    Owner,
 };
 use lokaldrive_fs::unmount::{
     self,
     Unmounted,
 };
 use lokaldrive_gdrive::files::DriveClient;
+use lokaldrive_paths::MountPoint;
 use tokio::runtime::Handle;
 use tokio::signal::unix::{
     Signal,
@@ -149,27 +151,27 @@ pub(crate) enum MountError {
     CacheFolder(#[source] io::Error),
     #[error(transparent)]
     Config(#[from] ConfigError),
-    #[error("cannot create {}: {source}", .path.display())]
-    CreateFolder { path: PathBuf, source: io::Error },
+    #[error("cannot create {path}: {source}")]
+    CreateFolder { path: MountPoint, source: io::Error },
     #[error("cannot run fusermount3 (is the fuse3 package installed?): {0}")]
     Fusermount(#[source] io::Error),
-    #[error("cannot access {}: {source}", .path.display())]
-    Inspect { path: PathBuf, source: io::Error },
+    #[error("cannot access {path}: {source}")]
+    Inspect { path: MountPoint, source: io::Error },
     #[error(transparent)]
     Install(#[from] InstallError),
-    #[error("cannot list {}: {source}", .path.display())]
-    List { path: PathBuf, source: io::Error },
+    #[error("cannot list {path}: {source}")]
+    List { path: MountPoint, source: io::Error },
     /// The first listing of My Drive failed.
     #[error("{0}")]
     Listing(#[source] PullError),
-    #[error("cannot mount {}: {source}", .path.display())]
-    Mount { path: PathBuf, source: io::Error },
+    #[error("cannot mount {path}: {source}")]
+    Mount { path: MountPoint, source: io::Error },
     #[error("cannot reach the D-Bus session bus: {0}")]
     NoSessionBus(#[source] zbus::Error),
-    #[error("{} is not a directory", .0.display())]
-    NotDirectory(PathBuf),
-    #[error("{} is not empty: refusing to hide its content under the mount", .0.display())]
-    NotEmpty(PathBuf),
+    #[error("{0} is not a directory")]
+    NotDirectory(MountPoint),
+    #[error("{0} is not empty: refusing to hide its content under the mount")]
+    NotEmpty(MountPoint),
     #[error("cannot open the local state: {0}")]
     OpenState(#[source] StateError),
     #[error("cannot publish the D-Bus interface: {0}")]
@@ -181,15 +183,15 @@ pub(crate) enum MountError {
     Session(#[source] io::Error),
     #[error("cannot listen for the stop signal: {0}")]
     Signal(#[source] io::Error),
-    #[error("cannot clear the stale mount at {}", .0.display())]
-    StaleMount(PathBuf),
+    #[error("cannot clear the stale mount at {0}")]
+    StaleMount(MountPoint),
     #[error(transparent)]
     Store(#[from] StateError),
     /// A task of the runtime panicked.
     #[error("internal error: {0}")]
     Task(#[source] JoinError),
-    #[error("cannot unmount {}: {source}", .path.display())]
-    Unmount { path: PathBuf, source: io::Error },
+    #[error("cannot unmount {path}: {source}")]
+    Unmount { path: MountPoint, source: io::Error },
 }
 
 impl MountError {
@@ -254,7 +256,7 @@ struct Mounted {
     bus: zbus::Connection,
     full_resync_interval: Duration,
     invalidator: Invalidator<DriveClient>,
-    mount_point: PathBuf,
+    mount_point: MountPoint,
     parts: Parts,
     poll_interval_secs: Arc<AtomicU64>,
     session: fuser::BackgroundSession,
@@ -282,15 +284,14 @@ impl Parts {
     /// The filesystem to mount at `mount_point`, owned by the folder's owner.
     fn filesystem(
         &self,
-        mount_point: &Path,
+        mount_point: &MountPoint,
         thumbnail_max_bytes: Arc<AtomicU64>,
         writable: bool,
     ) -> Result<LokalFs<DriveClient>, MountError> {
-        use std::os::unix::fs::MetadataExt as _;
-        let owner = fs::metadata(mount_point)
+        let owner = fs::metadata(mount_point.as_path())
             .map_err(|source| {
                 return MountError::Inspect {
-                    path: mount_point.to_path_buf(),
+                    path: mount_point.clone(),
                     source,
                 };
             })
@@ -302,11 +303,10 @@ impl Parts {
                 uploader: self.uploader.clone(),
             }),
             FsOptions {
-                gid: owner.gid(),
-                mount_point: mount_point.to_path_buf(),
+                mount_point: mount_point.clone(),
+                owner: Owner::of(&owner),
                 thumbnail_max_bytes,
                 ttl: KERNEL_TTL,
-                uid: owner.uid(),
                 writable,
             },
             Arc::clone(&self.store),
@@ -375,13 +375,13 @@ impl Parts {
     async fn serve(
         &self,
         bus: &zbus::Connection,
-        mount_point: &Path,
+        mount_point: &MountPoint,
         settings: Arc<settings::Live>,
     ) -> Result<InterfaceRef<Api>, MountError> {
         let api = Api {
             changed: Arc::clone(&self.changed),
             keeper: Arc::clone(&self.keeper),
-            mount_point: mount_point.to_owned(),
+            mount_point: mount_point.clone(),
             mounted: AtomicBool::new(false),
             quota: Arc::clone(&self.quota),
             remote: Arc::clone(&self.remote),
@@ -407,7 +407,7 @@ impl Parts {
         &self,
         api: InterfaceRef<Api>,
         bus: &zbus::Connection,
-        mount_point: &Path,
+        mount_point: &MountPoint,
     ) -> Vec<AbortHandle> {
         let (updated, _) = watch::channel(());
         return vec![
@@ -422,7 +422,7 @@ impl Parts {
             .abort_handle(),
             tokio::spawn(tray::run(tray::Sources {
                 keeper: Arc::clone(&self.keeper),
-                mount_point: mount_point.to_owned(),
+                mount_point: mount_point.clone(),
                 remote: Arc::clone(&self.remote),
                 store: Arc::clone(&self.store),
                 sync: Arc::clone(&self.sync),
@@ -434,7 +434,7 @@ impl Parts {
                 Events {
                     api,
                     changed: Arc::clone(&self.changed),
-                    mount_point: mount_point.to_owned(),
+                    mount_point: mount_point.clone(),
                     online: self.remote.connectivity().subscribe(),
                     store: Arc::clone(&self.store),
                     updated,
@@ -505,7 +505,7 @@ struct SyncLoop {
 
 pub(crate) async fn run(
     client: DriveClient,
-    chosen_mount_point: Option<PathBuf>,
+    chosen_mount_point: Option<MountPoint>,
 ) -> Result<(), MountError> {
     let dir = config::config_dir().or_error()?;
     let config_path = dir.join("config.toml");
@@ -577,7 +577,7 @@ const fn access(writable: bool) -> Access {
 async fn announce_mount(
     api: &InterfaceRef<Api>,
     invalidator: &Invalidator<DriveClient>,
-    mount_point: &Path,
+    mount_point: &MountPoint,
 ) -> Result<(), MountError> {
     let mounted = invalidator.clone();
     task::spawn_blocking(move || mounted.mounted())
@@ -587,7 +587,7 @@ async fn announce_mount(
     api.get().await.mounted.store(true, Ordering::Release);
     systemd(&[
         sd_notify::NotifyState::Ready,
-        sd_notify::NotifyState::Status(&format!("mounted at {}", mount_point.display())),
+        sd_notify::NotifyState::Status(&format!("mounted at {mount_point}")),
     ]);
     return Ok(());
 }
@@ -636,17 +636,17 @@ async fn claim_bus_name() -> Result<zbus::Connection, MountError> {
     }
 }
 
-fn clear_stale_mount(path: &Path) -> Result<(), MountError> {
-    tracing::warn!("clearing a stale mount at {}", path.display());
+fn clear_stale_mount(path: &MountPoint) -> Result<(), MountError> {
+    tracing::warn!("clearing a stale mount at {path}");
     // Unmount, lazily (fusermount3 has no long options).
     let status = Command::new("fusermount3")
         .args(["-u", "-z"])
-        .arg(path)
+        .arg(path.as_path())
         .status()
         .map_err(MountError::Fusermount)
         .or_error()?;
     if !status.success() {
-        return Err(MountError::StaleMount(path.to_path_buf()));
+        return Err(MountError::StaleMount(path.clone()));
     }
     return Ok(());
 }
@@ -728,7 +728,7 @@ fn full_resync_due(
 }
 
 /// Whether `mountinfo` lists `path` as a FUSE mount point.
-fn is_mounted(mountinfo: &str, path: &Path) -> bool {
+fn is_mounted(mountinfo: &str, path: &MountPoint) -> bool {
     return mount_type(mountinfo, path).is_some_and(|kind| return kind.starts_with("fuse"));
 }
 
@@ -743,7 +743,7 @@ async fn join(session: fuser::BackgroundSession) -> Result<(), MountError> {
 
 /// Whether `path` is still a Lokal Drive mount. The caller holds the D-Bus name, so a dead daemon
 /// left it. The mount table decides: the root can still answer `stat` from the kernel cache.
-fn left_by_dead_daemon(mountinfo: &str, path: &Path) -> bool {
+fn left_by_dead_daemon(mountinfo: &str, path: &MountPoint) -> bool {
     return mount_type(mountinfo, path) == Some(LOKALDRIVE_FS_TYPE);
 }
 
@@ -759,7 +759,7 @@ const fn link_status(online: bool) -> &'static str {
 fn live_settings(
     config: &Config,
     config_path: PathBuf,
-    mount_point: PathBuf,
+    mount_point: MountPoint,
     parts: &Parts,
 ) -> Result<settings::Live, MountError> {
     let interval = config.poll_interval().or_error()?;
@@ -778,7 +778,7 @@ fn live_settings(
 /// Mounts `fs` at `mount_point`, served by its own threads.
 fn mount(
     fs: impl fuser::Filesystem + 'static,
-    mount_point: &Path,
+    mount_point: &MountPoint,
     writable: bool,
 ) -> Result<fuser::BackgroundSession, MountError> {
     let Access {
@@ -796,31 +796,29 @@ fn mount(
         fuser::MountOption::DefaultPermissions,
     ]);
     fuse_config.n_threads = Some(FUSE_THREADS);
-    let session = fuser::spawn_mount(fs, mount_point, &fuse_config)
+    let session = fuser::spawn_mount(fs, mount_point.as_path(), &fuse_config)
         .map_err(|source| {
             return MountError::Mount {
-                path: mount_point.to_path_buf(),
+                path: mount_point.clone(),
                 source,
             };
         })
         .or_error()?;
     console::line(&format!(
-        "My Drive is mounted {access_word} at {} (Ctrl+C to unmount).",
-        mount_point.display()
+        "My Drive is mounted {access_word} at {mount_point} (Ctrl+C to unmount).",
     ));
     return Ok(session);
 }
 
 /// The filesystem type mounted at `path`, per `mountinfo` (the last mount wins).
-fn mount_type<'table>(mountinfo: &'table str, path: &Path) -> Option<&'table str> {
+fn mount_type<'table>(mountinfo: &'table str, path: &MountPoint) -> Option<&'table str> {
     return mountinfo
         .lines()
         .rev()
         .filter(|line| {
-            return line
-                .split(' ')
-                .nth(4)
-                .is_some_and(|point| return Path::new(&unescape_mountinfo(point)) == path);
+            return line.split(' ').nth(4).is_some_and(|point| {
+                return Path::new(&unescape_mountinfo(point)) == path.as_path();
+            });
         })
         .find_map(|line| {
             return line
@@ -879,7 +877,7 @@ async fn open_state(remote: &DriveClient) -> Result<Arc<Mutex<Store>>, MountErro
     lokaldrive_core::create_private_dir(&data_dir)
         .map_err(|source| {
             return MountError::CreateFolder {
-                path: data_dir.clone(),
+                path: MountPoint::new(data_dir.clone()),
                 source,
             };
         })
@@ -899,21 +897,21 @@ async fn open_state(remote: &DriveClient) -> Result<Arc<Mutex<Store>>, MountErro
 }
 
 /// Creates the mount point, clears a stale mount left by a crash, and refuses to hide files.
-fn prepare_mount_point(path: &Path) -> Result<(), MountError> {
+fn prepare_mount_point(path: &MountPoint) -> Result<(), MountError> {
     let table = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
     if left_by_dead_daemon(&table, path) {
         clear_stale_mount(path).or_error()?;
     }
-    match fs::metadata(path) {
+    match fs::metadata(path.as_path()) {
         // Another FUSE filesystem that died there.
         Err(error) if error.raw_os_error() == Some(ENOTCONN) => {
             clear_stale_mount(path).or_error()?;
         }
         Err(error) if error.kind() == ErrorKind::NotFound => {
-            fs::create_dir_all(path)
+            fs::create_dir_all(path.as_path())
                 .map_err(|source| {
                     return MountError::CreateFolder {
-                        path: path.to_path_buf(),
+                        path: path.clone(),
                         source,
                     };
                 })
@@ -922,23 +920,23 @@ fn prepare_mount_point(path: &Path) -> Result<(), MountError> {
         }
         Err(error) => {
             return Err(MountError::Inspect {
-                path: path.to_path_buf(),
+                path: path.clone(),
                 source: error,
             });
         }
-        Ok(meta) if !meta.is_dir() => return Err(MountError::NotDirectory(path.to_path_buf())),
+        Ok(meta) if !meta.is_dir() => return Err(MountError::NotDirectory(path.clone())),
         Ok(_) => {}
     }
-    let mut entries = fs::read_dir(path)
+    let mut entries = fs::read_dir(path.as_path())
         .map_err(|source| {
             return MountError::List {
-                path: path.to_path_buf(),
+                path: path.clone(),
                 source,
             };
         })
         .or_error()?;
     if entries.next().is_some() {
-        return Err(MountError::NotEmpty(path.to_path_buf()));
+        return Err(MountError::NotEmpty(path.clone()));
     }
     return Ok(());
 }
@@ -1033,8 +1031,7 @@ async fn serve_until_end(mounted: Mounted) -> Result<(), MountError> {
             // Unmounted from outside (the file manager's eject button): stop for good, with
             // success, so that systemd does not mount it again behind the user's back.
             console::line(&format!(
-                "{} was unmounted from outside: stopping.",
-                mount_point.display()
+                "{mount_point} was unmounted from outside: stopping.",
             ));
             notifier_for_eject.ejected().await;
             drop(bus);
@@ -1159,7 +1156,10 @@ fn unescape_mountinfo(field: &str) -> String {
 }
 
 /// Unmounts at the end of a normal stop; files still open are detached.
-async fn unmount(mount_point: &Path, session: fuser::BackgroundSession) -> Result<(), MountError> {
+async fn unmount(
+    mount_point: &MountPoint,
+    session: fuser::BackgroundSession,
+) -> Result<(), MountError> {
     console::line("Unmounting…");
     let outcome = task::spawn_blocking(move || return unmount::unmount(session))
         .await
@@ -1168,7 +1168,7 @@ async fn unmount(mount_point: &Path, session: fuser::BackgroundSession) -> Resul
     let unmounted = outcome
         .map_err(|source| {
             return MountError::Unmount {
-                path: mount_point.to_path_buf(),
+                path: mount_point.clone(),
                 source,
             };
         })
@@ -1176,7 +1176,7 @@ async fn unmount(mount_point: &Path, session: fuser::BackgroundSession) -> Resul
     if unmounted == Unmounted::Detached {
         tracing::warn!(
             "files were still open in {}: detached, they stop working now",
-            mount_point.display()
+            mount_point
         );
     }
     return Ok(());
@@ -1184,7 +1184,7 @@ async fn unmount(mount_point: &Path, session: fuser::BackgroundSession) -> Resul
 
 /// Waits for the reason to stop the daemon.
 async fn wait_for_end(
-    mount_point: &Path,
+    mount_point: &MountPoint,
     stop: &mut StopSignals,
     sync_task: JoinHandle<Result<(), MountError>>,
     upgrade: &Upgrade,
@@ -1213,7 +1213,7 @@ async fn wait_for_next_poll(ctx: &SyncLoop) {
 }
 
 /// Returns once `mount_point` is no longer mounted (checked every 2 seconds).
-async fn wait_for_unmount(mount_point: &Path) {
+async fn wait_for_unmount(mount_point: &MountPoint) {
     let mut ticker = time::interval(Duration::from_secs(2));
     loop {
         ticker.tick().await;
@@ -1262,18 +1262,27 @@ mod tests {
         let table = "36 25 0:32 / /home/u/GoogleDrive rw - fuse.lokaldrive lokaldrive rw\n\
                      37 25 0:33 / /home/u/rclone rw - fuse.rclone remote: rw\n\
                      38 25 0:34 / /home/u/Disk rw - ext4 /dev/sda1 rw\n";
-        assert!(left_by_dead_daemon(table, Path::new("/home/u/GoogleDrive")));
+        assert!(left_by_dead_daemon(
+            table,
+            &MountPoint::new("/home/u/GoogleDrive")
+        ));
         assert!(
-            !left_by_dead_daemon(table, Path::new("/home/u/rclone")),
+            !left_by_dead_daemon(table, &MountPoint::new("/home/u/rclone")),
             "another program's mount is left alone"
         );
-        assert!(!left_by_dead_daemon(table, Path::new("/home/u/Disk")));
-        assert!(!left_by_dead_daemon(table, Path::new("/home/u/Empty")));
+        assert!(!left_by_dead_daemon(
+            table,
+            &MountPoint::new("/home/u/Disk")
+        ));
+        assert!(!left_by_dead_daemon(
+            table,
+            &MountPoint::new("/home/u/Empty")
+        ));
         // Mounted over by something else afterwards: the last mount is the visible one.
         let covered = format!("{table}39 36 0:35 / /home/u/GoogleDrive rw - ext4 /dev/sdb1 rw\n");
         assert!(!left_by_dead_daemon(
             &covered,
-            Path::new("/home/u/GoogleDrive")
+            &MountPoint::new("/home/u/GoogleDrive")
         ));
     }
 
@@ -1287,17 +1296,17 @@ mod tests {
     fn mount_point_is_created_and_must_be_empty() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("a/b");
-        prepare_mount_point(&target).unwrap();
+        prepare_mount_point(&MountPoint::new(target.as_path())).unwrap();
         assert!(target.is_dir());
-        prepare_mount_point(&target).unwrap();
+        prepare_mount_point(&MountPoint::new(target.as_path())).unwrap();
 
         fs::write(target.join("file"), b"x").unwrap();
-        let err = prepare_mount_point(&target).unwrap_err();
+        let err = prepare_mount_point(&MountPoint::new(target.as_path())).unwrap_err();
         assert!(err.to_string().contains("not empty"));
 
         let file = dir.path().join("plain");
         fs::write(&file, b"x").unwrap();
-        assert!(prepare_mount_point(&file).is_err());
+        assert!(prepare_mount_point(&MountPoint::new(file.as_path())).is_err());
     }
 
     #[test]
@@ -1305,28 +1314,30 @@ mod tests {
         let table = "36 25 0:32 / /home/u/Google\\040Drive rw,nosuid shared:1 - fuse.lokaldrive \
                      lokaldrive rw,user_id=1000\n\
                      37 25 0:33 / /home/u/other rw shared:2 - ext4 /dev/sda1 rw\n";
-        assert!(is_mounted(table, Path::new("/home/u/Google Drive")));
+        assert!(is_mounted(table, &MountPoint::new("/home/u/Google Drive")));
         assert!(
-            !is_mounted(table, Path::new("/home/u/other")),
+            !is_mounted(table, &MountPoint::new("/home/u/other")),
             "not a FUSE mount"
         );
-        assert!(!is_mounted(table, Path::new("/home/u/GoogleDrive")));
+        assert!(!is_mounted(table, &MountPoint::new("/home/u/GoogleDrive")));
         assert_eq!(unescape_mountinfo("a\\040b\\134c"), "a b\\c");
     }
 
     #[test]
     fn the_first_listing_is_not_sent_to_the_clients() {
-        use lokaldrive_core::api::FOLDER_MIME;
         use lokaldrive_core::testing::{
             ROOT,
             ROOT_ID,
             file_id,
             item,
         };
-        use lokaldrive_core::values::PageToken;
+        use lokaldrive_core::values::{
+            MimeType,
+            PageToken,
+        };
 
         let mut store = Store::open_in_memory().unwrap();
-        let items = vec![item("d", FOLDER_MIME, "Docs", ROOT, 1)];
+        let items = vec![item("d", MimeType::FOLDER.as_str(), "Docs", ROOT, 1)];
         store
             .load_initial(&PageToken::at(0_u8), items, &ROOT_ID)
             .unwrap();

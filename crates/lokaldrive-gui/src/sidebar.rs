@@ -5,15 +5,36 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 
+/// A page, as the stack and the rows name it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WindowPage {
+    Drive,
+    Preferences,
+    Status,
+    Trash,
+}
+
+impl WindowPage {
+    /// The name of the child of the stack.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Drive => return "drive",
+            Self::Preferences => return "preferences",
+            Self::Status => return "status",
+            Self::Trash => return "trash",
+        }
+    }
+}
+
 pub(crate) struct Sidebar {
     list: gtk::ListBox,
     /// In display order.
-    pages: RefCell<Vec<Page>>,
+    rows: RefCell<Vec<PageRow>>,
 }
 
 impl Sidebar {
-    /// Adds a row for the page `name`; the first one added is selected.
-    pub(crate) fn add(&self, icon: &str, name: &str, title: &str) {
+    /// Adds a row for `page`; the first one added is selected.
+    pub(crate) fn add(&self, icon: &str, page: WindowPage, title: &str) {
         let badge = gtk::Label::builder()
             .css_classes(["dim-label", "numeric"])
             .visible(false)
@@ -30,10 +51,10 @@ impl Sidebar {
         content.append(&badge);
         let row = gtk::ListBoxRow::builder().child(&content).build();
         self.list.append(&row);
-        let first = self.pages.borrow().is_empty();
-        self.pages.borrow_mut().push(Page {
+        let first = self.rows.borrow().is_empty();
+        self.rows.borrow_mut().push(PageRow {
             badge,
-            name: name.to_owned(),
+            page,
             title: title.to_owned(),
         });
         if first {
@@ -49,7 +70,7 @@ impl Sidebar {
             .build();
         let this = Rc::new(Self {
             list,
-            pages: RefCell::default(),
+            rows: RefCell::default(),
         });
         let weak = Rc::downgrade(&this);
         let stack = stack.clone();
@@ -60,29 +81,29 @@ impl Sidebar {
                 _ => return,
             };
             let index = usize::try_from(row.index()).unwrap_or(0);
-            match sidebar.pages.borrow().get(index) {
+            match sidebar.rows.borrow().get(index) {
                 None => {}
-                Some(page) => {
-                    stack.set_visible_child_name(&page.name);
-                    title.set_title(&page.title);
+                Some(shown) => {
+                    stack.set_visible_child_name(shown.page.name());
+                    title.set_title(&shown.title);
                 }
             }
         });
         return this;
     }
 
-    /// Shows `count` next to the page `name`, or nothing for zero.
-    pub(crate) fn set_badge(&self, count: usize, name: &str) {
+    /// Shows `count` next to `page`, or nothing for zero.
+    pub(crate) fn set_badge(&self, count: usize, page: WindowPage) {
         match self
-            .pages
+            .rows
             .borrow()
             .iter()
-            .find(|page| return page.name == name)
+            .find(|row| return row.page == page)
         {
             None => {}
-            Some(page) => {
-                page.badge.set_label(&count.to_string());
-                page.badge.set_visible(count > 0);
+            Some(row) => {
+                row.badge.set_label(&count.to_string());
+                row.badge.set_visible(count > 0);
             }
         }
     }
@@ -92,9 +113,9 @@ impl Sidebar {
     }
 }
 
-/// A page of the window, and the badge of its row.
-struct Page {
+/// The row of a page.
+struct PageRow {
     badge: gtk::Label,
-    name: String,
+    page: WindowPage,
     title: String,
 }

@@ -12,17 +12,16 @@ use std::{
 };
 
 use futures_util::FutureExt as _;
-use lokaldrive_exit::OrNone as _;
 use proptest::prelude::*;
 
 use super::*;
-use crate::api::FOLDER_MIME;
 use crate::naming::derives_from;
 use crate::testing::{
     ROOT,
     ROOT_ID,
     file_id,
     item,
+    local_names,
     md5_sum,
 };
 
@@ -73,8 +72,8 @@ struct ModelItem {
 /// The names and the folder of an attached node.
 #[derive(Clone, Debug, PartialEq)]
 struct Placed {
-    base: String,
-    local: String,
+    base: LocalName,
+    local: LocalName,
     parent: Inode,
 }
 
@@ -173,13 +172,24 @@ fn a_folder_restored_on_drive_comes_back_with_its_content() {
     ]);
     let files = desktop_trash(&mut store).files;
     let projet = node("projet", &store).inode;
-    store.rename_local(projet, "Projet", files).unwrap();
+    store
+        .rename_local(projet, &LocalName::new("Projet"), files)
+        .unwrap();
     let sub = store
-        .resolve(&[".Trash-1000", "files", "Projet", "Sub"])
+        .resolve(&[
+            LocalName::new(".Trash-1000"),
+            LocalName::new("files"),
+            LocalName::new("Projet"),
+            LocalName::new("Sub"),
+        ])
         .unwrap()
         .unwrap();
     store
-        .create_local(NodeKind::File, "made-in-trash.txt", sub.inode)
+        .create_local(
+            NodeKind::File,
+            &LocalName::new("made-in-trash.txt"),
+            sub.inode,
+        )
         .unwrap();
     store.clear_tombstone(&file_id("projet")).unwrap();
 
@@ -286,9 +296,15 @@ fn an_item_restored_on_drive_leaves_the_desktop_trash() {
     let apk = node("apk", &store).inode;
     for (id, name) in [("apk", "app.apk"), ("other", "other.pdf")] {
         let inode = node(id, &store).inode;
-        store.rename_local(inode, name, files).unwrap();
         store
-            .create_local(NodeKind::File, &format!("{name}.trashinfo"), info)
+            .rename_local(inode, &LocalName::new(name), files)
+            .unwrap();
+        store
+            .create_local(
+                NodeKind::File,
+                &LocalName::new(format!("{name}.trashinfo")),
+                info,
+            )
             .unwrap();
     }
     // The uploader moved both to the Drive trash; then app.apk is restored there.
@@ -308,7 +324,7 @@ fn an_item_restored_on_drive_leaves_the_desktop_trash() {
     assert_eq!(store.tombstones().unwrap(), []);
     for (parent, name) in [(files, "app.apk"), (info, "app.apk.trashinfo")] {
         assert!(outcome.invalidations.contains(&Invalidation::Entry {
-            name: name.to_owned(),
+            name: LocalName::new(name.to_owned()),
             parent,
         }));
     }
@@ -393,7 +409,7 @@ fn check_invariants(
         let found = known(&expected.id, store);
         prop_assert!(found.is_some(), "missing {}", expected.id);
         let item = node(&expected.id, store);
-        prop_assert_eq!(&item.name, NAMES[expected.name]);
+        prop_assert_eq!(item.name.as_str(), NAMES[expected.name]);
         let parent = node(&folder_id(expected.parent), store);
         prop_assert_eq!(item.parent_inode, Some(parent.inode));
     }
@@ -553,13 +569,17 @@ fn deleting_the_original_keeps_duplicate_names_stable() {
 /// The desktop trash of the mount: `.Trash-1000/files` and `.Trash-1000/info`.
 fn desktop_trash(store: &mut Store) -> DesktopTrash {
     let trash = store
-        .create_local(NodeKind::Directory, ".Trash-1000", ROOT_INODE)
+        .create_local(
+            NodeKind::Directory,
+            &LocalName::new(".Trash-1000"),
+            ROOT_INODE,
+        )
         .unwrap();
     let files = store
-        .create_local(NodeKind::Directory, "files", trash.inode)
+        .create_local(NodeKind::Directory, &LocalName::new("files"), trash.inode)
         .unwrap();
     let info = store
-        .create_local(NodeKind::Directory, "info", trash.inode)
+        .create_local(NodeKind::Directory, &LocalName::new("info"), trash.inode)
         .unwrap();
     return DesktopTrash {
         files: files.inode,
@@ -591,7 +611,7 @@ fn each_write_to_the_nodes_is_in_the_journal() {
         changed.notified().now_or_never().is_some(),
         "a write wakes the reader"
     );
-    let key = ContentKey::of(None, Some(2)).unwrap();
+    let key = ContentKey::of(None, Some(DriveVersion::new(2))).unwrap();
     store.set_cached(file_f, &key, 10).unwrap();
     assert_eq!(store.take_changed(), [file_f]);
     store.touch(file_f).unwrap();
@@ -610,7 +630,9 @@ fn each_write_to_the_nodes_is_in_the_journal() {
         .finish_upload(file_f, &file("f", "f.pdf", "d", 4), None)
         .unwrap();
     assert_eq!(store.take_changed(), [file_f]);
-    store.rename_local(file_g, "h.pdf", folder_d).unwrap();
+    store
+        .rename_local(file_g, &LocalName::new("h.pdf"), folder_d)
+        .unwrap();
     assert!(store.take_changed().contains(&file_g));
     store
         .finish_rename(file_g, &file("g", "h.pdf", "d", 5))
@@ -618,7 +640,7 @@ fn each_write_to_the_nodes_is_in_the_journal() {
     assert_eq!(store.take_changed(), [file_g]);
 
     let new = store
-        .create_local(NodeKind::File, "new.txt", ROOT_INODE)
+        .create_local(NodeKind::File, &LocalName::new("new.txt"), ROOT_INODE)
         .unwrap()
         .inode;
     assert_eq!(store.take_changed(), [new]);
@@ -628,7 +650,9 @@ fn each_write_to_the_nodes_is_in_the_journal() {
         [file_g, new],
         "the target goes, the source takes its place"
     );
-    store.split_conflict("f (conflict).pdf", file_f).unwrap();
+    store
+        .split_conflict(&LocalName::new("f (conflict).pdf"), file_f)
+        .unwrap();
     assert!(store.take_changed().contains(&file_f));
     store.delete_local(new).unwrap();
     assert_eq!(store.take_changed(), [new]);
@@ -674,7 +698,7 @@ proptest! {
                     let id = format!("n{seq}");
                     items.push((id.clone(), is_folder, parent.clone()));
                     let mime = mime_of(is_folder);
-                    Some(RemoteChange::Changed(item(&id, mime, &id, &parent, seq)))
+                    Some(RemoteChange::Changed(item(&id, mime.as_str(), &id, &parent, seq)))
                 }
                 _ if items.is_empty() => None,
                 PinOp::Move { parent, target } => {
@@ -690,7 +714,7 @@ proptest! {
                     (!cycle).then(|| {
                         items[index].2 = parent.clone();
                         let (id, is_folder, _) = &items[index];
-                        return RemoteChange::Changed(item(id, mime_of(*is_folder), id, &parent, seq))
+                        return RemoteChange::Changed(item(id, mime_of(*is_folder).as_str(), id, &parent, seq))
                     })
                 }
                 PinOp::Pin { pin, target } => {
@@ -728,7 +752,7 @@ fn file(id: &str, name: &str, parent: &str, seq: u64) -> RemoteItem {
 }
 
 fn folder(id: &str, name: &str, parent: &str, seq: u64) -> RemoteItem {
-    return item(id, FOLDER_MIME, name, parent, seq);
+    return item(id, MimeType::FOLDER.as_str(), name, parent, seq);
 }
 
 fn folder_id(index: usize) -> String {
@@ -748,7 +772,7 @@ fn google_docs_are_link_files() {
         1,
     )]);
     let doc = store.get_by_file_id(&file_id("doc")).unwrap().unwrap();
-    assert_eq!(doc.local_name.as_deref(), Some("Plan.gdoc"));
+    assert_eq!(doc.local_name, Some(LocalName::new("Plan.gdoc")));
     assert_eq!(doc.kind, NodeKind::GoogleDoc);
     let content = google_doc_content(&file_id("doc"));
     assert_eq!(doc.size, u64::try_from(content.len()).unwrap());
@@ -765,7 +789,11 @@ fn initial_duplicates_are_numbered_oldest_first() {
     assert_eq!(local_name("b", &store).unwrap(), "rapport (2).pdf");
     assert_eq!(local_name("c", &store).unwrap(), "rapport (3).pdf");
     let node = store.get_by_file_id(&file_id("b")).unwrap().unwrap();
-    assert_eq!(node.name, "rapport.pdf", "the Drive name is never altered");
+    assert_eq!(
+        node.name,
+        DriveName::new("rapport.pdf"),
+        "the Drive name is never altered"
+    );
 }
 
 #[test]
@@ -814,6 +842,7 @@ fn listing(parent: Inode, store: &Store) -> Vec<String> {
         .unwrap()
         .into_iter()
         .filter_map(|n| return n.local_name)
+        .map(|name| return name.to_string())
         .collect();
     names.sort();
     return names;
@@ -829,7 +858,7 @@ fn loaded(items: Vec<RemoteItem>) -> Store {
 
 fn local_name(id: &str, store: &Store) -> Option<String> {
     let n = store.get_by_file_id(&file_id(id)).unwrap().or_none()?;
-    return n.local_name;
+    return n.local_name.map(|name| return name.to_string());
 }
 
 #[test]
@@ -845,11 +874,11 @@ fn metadata_updates_keep_the_inode_and_the_name() {
     assert_eq!(outcome.invalidations, [Invalidation::Inode(before.inode)]);
 }
 
-fn mime_of(is_folder: bool) -> &'static str {
+fn mime_of(is_folder: bool) -> MimeType {
     if is_folder {
-        return FOLDER_MIME;
+        return MimeType::FOLDER;
     }
-    return PDF;
+    return MimeType::new(PDF);
 }
 
 proptest! {
@@ -953,11 +982,11 @@ fn paths_are_resolved_through_local_names() {
     let node_b = store.get_by_file_id(&file_id("b")).unwrap().unwrap().inode;
     assert_eq!(
         store.path_of(node_b).unwrap().unwrap(),
-        ["Docs", "r (2).pdf"]
+        local_names(&["Docs", "r (2).pdf"])
     );
     assert_eq!(
         store.path_of(ROOT_INODE).unwrap().unwrap(),
-        Vec::<String>::new()
+        Vec::<LocalName>::new()
     );
     change(
         RemoteChange::Changed(file("b", "r.pdf", "elsewhere", 3)),
@@ -986,7 +1015,9 @@ fn pending_items_give_the_errors_of_their_rows() {
     // A silent skip would leave the item out of each pass, with no error in the status.
     let mut store = loaded(vec![folder("f", "F", ROOT, 1), file("a", "a.pdf", "f", 2)]);
     let (file_a, folder_f) = (node("a", &store).inode, node("f", &store).inode);
-    store.rename_local(file_a, "b.pdf", folder_f).unwrap();
+    store
+        .rename_local(file_a, &LocalName::new("b.pdf"), folder_f)
+        .unwrap();
     store
         .conn
         .execute(
@@ -1002,11 +1033,13 @@ fn pending_renames_hold_the_drive_items_renamed_locally() {
     let mut store = loaded(vec![file("a", "a.pdf", ROOT, 1)]);
     let node_a = node("a", &store).inode;
     let new = store
-        .create_local(NodeKind::File, "new.txt", ROOT_INODE)
+        .create_local(NodeKind::File, &LocalName::new("new.txt"), ROOT_INODE)
         .unwrap();
-    store.rename_local(node_a, "b.pdf", ROOT_INODE).unwrap();
     store
-        .rename_local(new.inode, "new2.txt", ROOT_INODE)
+        .rename_local(node_a, &LocalName::new("b.pdf"), ROOT_INODE)
+        .unwrap();
+    store
+        .rename_local(new.inode, &LocalName::new("new2.txt"), ROOT_INODE)
         .unwrap();
     let renames: Vec<Inode> = store
         .pending_renames()
@@ -1022,7 +1055,7 @@ fn pending_renames_hold_the_drive_items_renamed_locally() {
 fn pending_uploads_wait_until_the_last_write_is_old_enough() {
     let mut store = loaded(vec![]);
     let new = store
-        .create_local(NodeKind::File, "new.txt", ROOT_INODE)
+        .create_local(NodeKind::File, &LocalName::new("new.txt"), ROOT_INODE)
         .unwrap();
     let uploads = |idle_since: SystemTime| -> Vec<Inode> {
         return store
@@ -1183,7 +1216,7 @@ fn rename_and_move_invalidate_the_old_entry() {
     assert_eq!(listing(ROOT_INODE, &store), ["Documents", "b.pdf"]);
     assert!(outcome.invalidations.contains(&Invalidation::Entry {
         parent: ROOT_INODE,
-        name: "a.pdf".into()
+        name: LocalName::new("a.pdf")
     }));
 
     let moved = change(
@@ -1201,13 +1234,22 @@ fn resolve_and_unknown_nodes() {
     assert_eq!(store.resolve(&[]).unwrap().unwrap().inode, ROOT_INODE);
     assert_eq!(
         store
-            .resolve(&["Documents", "Sub", "deep.pdf"])
+            .resolve(&[
+                LocalName::new("Documents"),
+                LocalName::new("Sub"),
+                LocalName::new("deep.pdf")
+            ])
             .unwrap()
             .unwrap()
             .file_id,
         file_id("deep")
     );
-    assert!(store.resolve(&["Documents", "nope"]).unwrap().is_none());
+    assert!(
+        store
+            .resolve(&[LocalName::new("Documents"), LocalName::new("nope")])
+            .unwrap()
+            .is_none()
+    );
     let unknown = Inode::new(9999);
     assert!(matches!(
         store.set_pin(unknown, Pin::Pinned),
@@ -1282,7 +1324,11 @@ fn states_of_older_versions_send_the_desktop_trash_to_the_drive_trash() {
     assert_eq!(tombstones.len(), 1);
     assert_eq!(tombstones[0].file_id, file_id("apk"));
     let apk = store
-        .resolve(&[".Trash-1000", "files", "app.apk"])
+        .resolve(&[
+            LocalName::new(".Trash-1000"),
+            LocalName::new("files"),
+            LocalName::new("app.apk"),
+        ])
         .unwrap()
         .unwrap();
     assert!(apk.ignored && apk.edits.local_only, "kept here, never sent");
@@ -1340,7 +1386,7 @@ fn the_genuine_name_wins_over_a_disambiguated_one() {
     assert_eq!(local_name("b", &store).unwrap(), "rapport (3).pdf");
     assert!(outcome.invalidations.contains(&Invalidation::Entry {
         parent: ROOT_INODE,
-        name: "rapport (2).pdf".into()
+        name: LocalName::new("rapport (2).pdf")
     }));
     assert!(
         outcome
@@ -1397,10 +1443,14 @@ fn write_version_3(path: &Path) {
         )
         .unwrap();
     let trash = store
-        .create_local(NodeKind::Directory, ".Trash-1000", ROOT_INODE)
+        .create_local(
+            NodeKind::Directory,
+            &LocalName::new(".Trash-1000"),
+            ROOT_INODE,
+        )
         .unwrap();
     let files = store
-        .create_local(NodeKind::Directory, "files", trash.inode)
+        .create_local(NodeKind::Directory, &LocalName::new("files"), trash.inode)
         .unwrap();
     let apk = store.get_by_file_id(&file_id("apk")).unwrap().unwrap();
     // What version 3 recorded: the folders inside the trash, and the moved file, waiting

@@ -3,10 +3,7 @@
 
 use std::cell::RefCell;
 use std::ffi::OsStr;
-use std::path::{
-    Path,
-    PathBuf,
-};
+use std::path::Path;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -20,6 +17,7 @@ use lokaldrive_login::{
     ClientId,
     ClientSecret,
 };
+use lokaldrive_paths::MountPoint;
 
 use crate::availability::tr;
 use crate::console::log;
@@ -225,8 +223,8 @@ fn connected_as(out: &str) -> Option<String> {
         .map(|email| return email.trim_end_matches('.').to_owned());
 }
 
-fn default_folder() -> PathBuf {
-    return glib::home_dir().join("GoogleDrive");
+fn default_folder() -> MountPoint {
+    return MountPoint::new(glib::home_dir().join("GoogleDrive"));
 }
 
 /// The sign-in failed: answers `true` to try again with the same client, `false` to go back.
@@ -278,9 +276,7 @@ async fn folder_page(
         folder: row,
         writing,
     } = folder_rows();
-    row.set_subtitle(&glib::markup_escape_text(
-        &folder.borrow().display().to_string(),
-    ));
+    row.set_subtitle(&glib::markup_escape_text(&folder.borrow().to_string()));
     writing.set_active(true);
     let group = adw::PreferencesGroup::new();
     group.add(&row);
@@ -297,9 +293,9 @@ async fn folder_page(
             glib::spawn_future_local(async move {
                 match choose_folder(&window).await {
                     None => {}
-                    Some(path) => {
-                        row.set_subtitle(&glib::markup_escape_text(&path.display().to_string()));
-                        folder.replace(path);
+                    Some(mount_point) => {
+                        row.set_subtitle(&glib::markup_escape_text(&mount_point.to_string()));
+                        folder.replace(mount_point);
                     }
                 }
             });
@@ -326,7 +322,7 @@ async fn folder_page(
     )));
     loop {
         clicked(&finish).await;
-        let path = folder.borrow().display().to_string();
+        let path = folder.borrow().to_string();
         let mut args = vec!["setup", "--mount-point", path.as_str()];
         if !writing.is_active() {
             args.push("--read-only");

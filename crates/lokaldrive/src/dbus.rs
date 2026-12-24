@@ -35,6 +35,7 @@ use lokaldrive_core::api::{
     RemoteDrive as _,
 };
 use lokaldrive_core::connectivity::ItemFailure;
+use lokaldrive_core::naming::LocalName;
 use lokaldrive_core::pins::PinKeeper;
 use lokaldrive_core::store::{
     Inode,
@@ -50,6 +51,10 @@ use lokaldrive_core::values::FileId;
 use lokaldrive_exit::OrError as _;
 use lokaldrive_gdrive::files::DriveClient;
 use lokaldrive_gdrive::trash;
+use lokaldrive_paths::{
+    MountPoint,
+    SyncedPath,
+};
 use serde::{
     Deserialize,
     Serialize,
@@ -148,7 +153,7 @@ pub(crate) struct Api {
     pub changed: Arc<Notify>,
     pub keeper: Arc<PinKeeper<DriveClient>>,
     /// The real path, without symbolic links: the mount table and the signals use it.
-    pub mount_point: PathBuf,
+    pub mount_point: MountPoint,
     /// Set after the mount. Before it, `Status` fails: a client would see an empty folder.
     pub mounted: AtomicBool,
     pub quota: Arc<Mutex<Option<Quota>>>,
@@ -297,7 +302,8 @@ impl Daemon {
         return self.proxy.call("ConfirmDeletions", &(count,)).await;
     }
 
-    pub(crate) async fn set_pin(&self, paths: &[String], state: &str) -> zbus::Result<()> {
+    pub(crate) async fn set_pin(&self, paths: &[SyncedPath], state: &str) -> zbus::Result<()> {
+        let paths: Vec<String> = paths.iter().map(ToString::to_string).collect();
         return self.proxy.call("SetPin", &(paths, state)).await;
     }
 
@@ -347,7 +353,7 @@ pub(crate) struct Status {
     /// Absent from an older daemon, which runs until its restart.
     #[serde(default)]
     pub login: Login,
-    pub mount_point: String,
+    pub mount_point: MountPoint,
     pub online: bool,
     pub pending_deletions: u64,
     pub pending_folders: u64,
@@ -438,7 +444,7 @@ pub(crate) async fn connect() -> Result<Daemon, DaemonError> {
 
 /// Makes a path absolute and removes `.`/`..` without following symlinks (inside the mount,
 /// a symlink is a Drive shortcut: pinning it must not pin its target).
-pub(crate) fn normalise(path: &Path) -> Result<String, DaemonError> {
+pub(crate) fn normalise(path: &Path) -> Result<SyncedPath, DaemonError> {
     let absolute = path::absolute(path)
         .map_err(|source| {
             return DaemonError::Path {
@@ -462,6 +468,7 @@ pub(crate) fn normalise(path: &Path) -> Result<String, DaemonError> {
     return out
         .into_os_string()
         .into_string()
+        .map(SyncedPath::new)
         .map_err(|text| return DaemonError::NotUtf8(text.into()));
 }
 
@@ -512,10 +519,15 @@ fn file_ids(ids: &[String]) -> fdo::Result<Vec<FileId>> {
 }
 
 /// The part of `path` under the mount: the real path of the mount, or the path in the config.
-fn inside_mount<'path>(path: &'path Path, real: &Path, typed: &Path) -> Option<&'path Path> {
+fn inside_mount<'path>(
+    path: &'path SyncedPath,
+    real: &MountPoint,
+    typed: &MountPoint,
+) -> Option<&'path Path> {
+    let path = path.as_path();
     return path
-        .strip_prefix(real)
-        .or_else(|_| return path.strip_prefix(typed))
+        .strip_prefix(real.as_path())
+        .or_else(|_| return path.strip_prefix(typed.as_path()))
         .ok();
 }
 
@@ -529,13 +541,12 @@ fn refused_before_mount(mounted: &AtomicBool) -> fdo::Result<()> {
 
 /// Maps an absolute path inside the mount to its inode. A client can give the path through
 /// the mount point as the config writes it, for example through a symbolic link.
-fn resolve(api: &Api, path: &str) -> fdo::Result<Inode> {
-    let relative = match inside_mount(Path::new(path), &api.mount_point, &api.settings.mount_point)
-    {
+fn resolve(api: &Api, path: &SyncedPath) -> fdo::Result<Inode> {
+    let relative = match inside_mount(path, &api.mount_point, &api.settings.mount_point) {
         None => {
             return Err(fdo::Error::InvalidArgs(format!(
                 "{path} is not inside {}",
-                api.mount_point.display()
+                api.mount_point
             )));
         }
         Some(relative) => relative,
@@ -558,7 +569,7 @@ fn resolve(api: &Api, path: &str) -> fdo::Result<Inode> {
                         return fdo::Error::InvalidArgs(format!("{path}: not valid UTF-8"));
                     })
                     .or_error()?;
-                components.push(text);
+                components.push(LocalName::new(text));
             }
         }
     }
@@ -575,7 +586,10 @@ fn resolve(api: &Api, path: &str) -> fdo::Result<Inode> {
 
 /// The inodes of `paths`, in their order (see `resolve`).
 fn resolve_all(api: &Api, paths: &[String]) -> fdo::Result<Vec<Inode>> {
-    return paths.iter().map(|path| return resolve(api, path)).collect();
+    return paths
+        .iter()
+        .map(|path| return resolve(api, &SyncedPath::new(path)))
+        .collect();
 }
 
 fn status_snapshot(api: &Api) -> Result<Status, StateError> {
@@ -597,7 +611,7 @@ fn status_snapshot(api: &Api) -> Result<Status, StateError> {
     return Ok(Status {
         cache_bytes,
         cache_max_bytes: api.settings.downloads.max_bytes(),
-        conflicts: uploads.conflicts,
+        conflicts: uploads.conflicts.iter().map(ToString::to_string).collect(),
         deletions_paused: uploads.deletions_paused,
         evictable_bytes,
         items,
@@ -608,7 +622,7 @@ fn status_snapshot(api: &Api) -> Result<Status, StateError> {
         last_full_sync: last_full_sync.map(unix_secs),
         last_sync: sync.last_sync.map(unix_secs),
         login: sync.login(),
-        mount_point: api.mount_point.display().to_string(),
+        mount_point: api.mount_point.clone(),
         online: api.remote.connectivity().is_online(),
         pending_deletions: pending.deletions,
         pending_folders: pending.folders,
@@ -690,10 +704,14 @@ mod tests {
 
     #[test]
     fn a_path_through_the_typed_mount_point_is_inside_the_mount() {
-        let (real, typed) = (Path::new("/var/home/u/Drive"), Path::new("/home/u/Drive"));
-        let inside = |path: &'static str| return inside_mount(Path::new(path), real, typed);
-        assert_eq!(inside("/var/home/u/Drive/a.txt"), Some(Path::new("a.txt")));
-        assert_eq!(inside("/home/u/Drive/a.txt"), Some(Path::new("a.txt")));
+        let real = MountPoint::new("/var/home/u/Drive");
+        let typed = MountPoint::new("/home/u/Drive");
+        let inside = |path: &str| {
+            return inside_mount(&SyncedPath::new(path), &real, &typed).map(Path::to_path_buf);
+        };
+        let file = Some(PathBuf::from("a.txt"));
+        assert_eq!(inside("/var/home/u/Drive/a.txt"), file);
+        assert_eq!(inside("/home/u/Drive/a.txt"), file);
         assert_eq!(inside("/home/u/Other/a.txt"), None);
     }
 
@@ -720,10 +738,16 @@ mod tests {
 
     #[test]
     fn normalises_without_touching_the_filesystem() {
-        assert_eq!(normalise(Path::new("/a/b/../c/./d")).unwrap(), "/a/c/d");
-        assert_eq!(normalise(Path::new("/../x")).unwrap(), "/x");
+        assert_eq!(
+            normalise(Path::new("/a/b/../c/./d")).unwrap(),
+            SyncedPath::new("/a/c/d")
+        );
+        assert_eq!(
+            normalise(Path::new("/../x")).unwrap(),
+            SyncedPath::new("/x")
+        );
         let relative = normalise(Path::new("x")).unwrap();
-        assert!(relative.starts_with('/') && relative.ends_with("/x"));
+        assert!(relative.as_path().is_absolute() && relative.as_path().ends_with("x"));
     }
 
     #[test]

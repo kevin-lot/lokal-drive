@@ -8,14 +8,13 @@ use std::cell::{
 };
 use std::cmp::Ordering;
 use std::collections::HashSet;
-use std::mem;
-use std::path::{
-    Path,
-    PathBuf,
-};
 use std::rc::{
     Rc,
     Weak,
+};
+use std::{
+    mem,
+    slice,
 };
 
 use adw::prelude::*;
@@ -25,6 +24,10 @@ use gtk::{
     pango,
 };
 use lokaldrive_exit::OrNone as _;
+use lokaldrive_paths::{
+    MountPoint,
+    SyncedPath,
+};
 
 use crate::availability::{
     Availability,
@@ -89,7 +92,7 @@ pub(crate) struct TreeView {
 enum Wanted {
     /// After a start or a stop of the daemon: each state can be different.
     All,
-    Paths(HashSet<PathBuf>),
+    Paths(HashSet<SyncedPath>),
 }
 
 impl Wanted {
@@ -101,7 +104,7 @@ impl Wanted {
         }
     }
 
-    fn contains(&self, path: &Path) -> bool {
+    fn contains(&self, path: &SyncedPath) -> bool {
         match self {
             Self::All => return true,
             Self::Paths(paths) => return paths.contains(path),
@@ -180,7 +183,7 @@ impl Refresher {
                 return wanted.contains(&path).then_some(WantedRow { path, row });
             })
             .collect();
-        let paths: Vec<PathBuf> = wanted_rows
+        let paths: Vec<SyncedPath> = wanted_rows
             .iter()
             .map(|wanted_row| return wanted_row.path.clone())
             .collect();
@@ -229,7 +232,7 @@ struct Row {
     loading: gtk::Box,
     name: gtk::Label,
     /// The item shown; its state arrives later, from a worker thread.
-    path: RefCell<Option<PathBuf>>,
+    path: RefCell<Option<SyncedPath>>,
     size: Cell<u64>,
     /// Set while the box is changed by code rather than by the user.
     updating: Cell<bool>,
@@ -269,7 +272,9 @@ impl Row {
         self.folder
             .set(info.file_type() == gio::FileType::Directory);
         self.size.set(u64::try_from(info.size()).unwrap_or(0));
-        let path = file_of(&info).and_then(|file| return file.path());
+        let path = file_of(&info)
+            .and_then(|file| return file.path())
+            .map(SyncedPath::new);
         if *self.path.borrow() == path {
             return; // the same item: keep its state until the next read
         }
@@ -292,9 +297,8 @@ impl Row {
             #[strong]
             rows,
             async move {
-                let target = path.to_string_lossy().into_owned();
                 // When it works, the daemon signals the new states, also of the children.
-                match daemon.set_kept(kept, vec![target]).await {
+                match daemon.set_kept(kept, slice::from_ref(&path)).await {
                     Err(error) => {
                         toast::show(&error.to_string(), &toasts);
                         rows.request(Wanted::Paths(HashSet::from([path])));
@@ -432,8 +436,8 @@ impl Row {
     }
 
     /// The state read for `path`, unless the row shows another item by now.
-    fn show_availability(&self, availability: Option<Availability>, path: &Path) {
-        if self.path.borrow().as_deref() != Some(path) {
+    fn show_availability(&self, availability: Option<Availability>, path: &SyncedPath) {
+        if self.path.borrow().as_ref() != Some(path) {
             return;
         }
         self.show_state(availability);
@@ -493,7 +497,7 @@ impl Row {
 
 /// A row to read, and the path of its item.
 struct WantedRow {
-    path: PathBuf,
+    path: SyncedPath,
     row: Rc<Row>,
 }
 
@@ -505,9 +509,9 @@ struct Watch {
 }
 
 /// The tree of the folder mounted at `mount`.
-pub(crate) fn view(daemon: &Daemon, mount: &Path, toasts: &adw::ToastOverlay) -> TreeView {
+pub(crate) fn view(daemon: &Daemon, mount: &MountPoint, toasts: &adw::ToastOverlay) -> TreeView {
     let tree = gtk::TreeListModel::new(
-        directory(&gio::File::for_path(mount)),
+        directory(&gio::File::for_path(mount.as_path())),
         false,
         false,
         |item| {
@@ -651,7 +655,7 @@ mod tests {
         assert_eq!(follower.wanted(&status()), Some(Wanted::All));
         assert_eq!(follower.wanted(&status()), None, "only the first status");
         assert_eq!(follower.wanted(&Event::Running(false)), Some(Wanted::All));
-        let path = PathBuf::from("/home/u/Drive/a.txt");
+        let path = SyncedPath::new("/home/u/Drive/a.txt");
         assert_eq!(
             follower.wanted(&Event::States(vec![path.clone()])),
             Some(Wanted::Paths(HashSet::from([path])))
@@ -660,7 +664,7 @@ mod tests {
 
     #[test]
     fn a_signal_reads_its_files_again_and_a_restart_reads_all() {
-        let path = |name: &str| return PathBuf::from(format!("/home/u/Drive/{name}"));
+        let path = |name: &str| return SyncedPath::new(format!("/home/u/Drive/{name}"));
         let mut wanted = Wanted::default();
         assert!(!wanted.contains(&path("a.txt")), "nothing until a change");
         wanted.add(Wanted::Paths(HashSet::from([path("a.txt")])));

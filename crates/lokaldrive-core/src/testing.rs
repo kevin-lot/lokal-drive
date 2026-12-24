@@ -31,9 +31,7 @@ use md5::{
 use tokio::sync::Semaphore;
 
 use crate::api::{
-    self,
     ChangesPage,
-    FOLDER_MIME,
     FolderMove,
     Quota,
     RemoteCause,
@@ -44,10 +42,14 @@ use crate::api::{
     Sink,
 };
 use crate::connectivity::Connectivity;
+use crate::naming::LocalName;
 use crate::values::{
+    DriveName,
+    DriveVersion,
     FileId,
     InvalidValue,
     Md5Sum,
+    MimeType,
     PageToken,
 };
 
@@ -70,7 +72,7 @@ pub struct FakeDrive {
 
 impl FakeDrive {
     pub fn add_folder(&self, name: &str, parent: &FileId) -> FileId {
-        return self.insert(None, FOLDER_MIME, name, parent);
+        return self.insert(None, &MimeType::FOLDER, name, parent);
     }
 
     /// Non-trashed children of a folder, by name.
@@ -96,15 +98,16 @@ impl FakeDrive {
     }
 
     pub fn create_file(&self, content: &[u8], name: &str, parent: &FileId) -> FileId {
-        return self.insert(Some(content), "application/octet-stream", name, parent);
+        return self.insert(Some(content), &MimeType::BINARY, name, parent);
     }
 
     pub fn create_google_doc(&self, name: &str, parent: &FileId) -> FileId {
-        return self.insert(None, "application/vnd.google-apps.document", name, parent);
+        let mime = MimeType::new("application/vnd.google-apps.document");
+        return self.insert(None, &mime, name, parent);
     }
 
     pub fn create_shortcut(&self, name: &str, parent: &FileId, target: &FileId) -> FileId {
-        let id = self.insert(None, api::SHORTCUT_MIME, name, parent);
+        let id = self.insert(None, &MimeType::SHORTCUT, name, parent);
         self.modify(|i| i.shortcut_target = Some(target.to_owned()), &id);
         return id;
     }
@@ -175,7 +178,7 @@ impl FakeDrive {
     }
 
     pub fn rename(&self, id: &FileId, name: &str) {
-        self.modify(|i| name.clone_into(&mut i.name), id);
+        self.modify(|i| i.name = DriveName::new(name), id);
     }
 
     pub fn untrash(&self, id: &FileId) {
@@ -213,12 +216,12 @@ impl FakeDrive {
     fn answer_create_folder(
         &self,
         file_id: &FileId,
-        name: &str,
+        name: &DriveName,
         parent_id: &FileId,
     ) -> Result<RemoteItem, RemoteError> {
         self.check_writable(format!("mkdir:{name}")).or_error()?;
         self.check_free(file_id).or_error()?;
-        self.insert_as(None, file_id, FOLDER_MIME, name, parent_id);
+        self.insert_as(None, file_id, &MimeType::FOLDER, name.as_str(), parent_id);
         return self.written(file_id);
     }
 
@@ -234,7 +237,7 @@ impl FakeDrive {
         &self,
         file_id: &FileId,
         moving: Option<FolderMove<'_>>,
-        name: &str,
+        name: &DriveName,
     ) -> Result<RemoteItem, RemoteError> {
         self.check_writable(format!("meta:{file_id}:{name}"))
             .or_error()?;
@@ -243,7 +246,7 @@ impl FakeDrive {
         }
         self.modify(
             |i| {
-                name.clone_into(&mut i.name);
+                i.name = name.clone();
                 match moving {
                     None => {}
                     Some(folders) => {
@@ -276,7 +279,7 @@ impl FakeDrive {
     fn answer_upload_new(
         &self,
         file_id: &FileId,
-        name: &str,
+        name: &DriveName,
         parent_id: &FileId,
         source: &Path,
     ) -> Result<RemoteItem, RemoteError> {
@@ -285,8 +288,8 @@ impl FakeDrive {
             .map_err(|error| return RemoteError::permanent(error.to_string()))
             .or_error()?;
         self.check_free(file_id).or_error()?;
-        let mime = "application/octet-stream";
-        self.insert_as(Some(&data), file_id, mime, name, parent_id);
+        let mime = MimeType::BINARY;
+        self.insert_as(Some(&data), file_id, &mime, name.as_str(), parent_id);
         return self.written(file_id);
     }
 
@@ -341,7 +344,13 @@ impl FakeDrive {
         return Ok(());
     }
 
-    fn insert(&self, content: Option<&[u8]>, mime: &str, name: &str, parent: &FileId) -> FileId {
+    fn insert(
+        &self,
+        content: Option<&[u8]>,
+        mime: &MimeType,
+        name: &str,
+        parent: &FileId,
+    ) -> FileId {
         let id = self.next_id();
         self.insert_as(content, &id, mime, name, parent);
         return id;
@@ -351,13 +360,13 @@ impl FakeDrive {
         &self,
         content: Option<&[u8]>,
         id: &FileId,
-        mime: &str,
+        mime: &MimeType,
         name: &str,
         parent: &FileId,
     ) {
         let mut state = self.state();
         let seq = state.next_seq();
-        let mut new = item(id.as_str(), mime, name, parent.as_str(), seq);
+        let mut new = item(id.as_str(), mime.as_str(), name, parent.as_str(), seq);
         match content {
             None => {}
             Some(data) => {
@@ -405,7 +414,9 @@ impl FakeDrive {
             Some(entry) => {
                 change(entry);
                 entry.modified = time_of(seq);
-                entry.version = Some(entry.version.unwrap_or(0).saturating_add(1));
+                entry.version = entry
+                    .version
+                    .map(|old| return DriveVersion::new(old.get().saturating_add(1)));
             }
         }
         state.record(id);
@@ -493,7 +504,7 @@ impl RemoteDrive for FakeDrive {
     fn create_folder(
         &self,
         file_id: &FileId,
-        name: &str,
+        name: &DriveName,
         parent_id: &FileId,
     ) -> impl Future<Output = Result<RemoteItem, RemoteError>> + Send {
         return future::ready(self.answer_create_folder(file_id, name, parent_id));
@@ -582,7 +593,7 @@ impl RemoteDrive for FakeDrive {
         &self,
         file_id: &FileId,
         moving: Option<FolderMove<'_>>,
-        name: &str,
+        name: &DriveName,
     ) -> impl Future<Output = Result<RemoteItem, RemoteError>> + Send {
         return future::ready(self.answer_update_metadata(file_id, moving, name));
     }
@@ -598,7 +609,7 @@ impl RemoteDrive for FakeDrive {
     fn upload_new(
         &self,
         file_id: &FileId,
-        name: &str,
+        name: &DriveName,
         parent_id: &FileId,
         source: &Path,
     ) -> impl Future<Output = Result<RemoteItem, RemoteError>> + Send {
@@ -652,15 +663,24 @@ pub fn item(id: &str, mime_type: &str, name: &str, parent: &str, seq: u64) -> Re
         created: time_of(seq),
         id: file_id(id),
         md5: None,
-        mime_type: mime_type.to_owned(),
+        mime_type: MimeType::new(mime_type),
         modified: time_of(seq),
-        name: name.to_owned(),
+        name: DriveName::new(name),
         parents: vec![file_id(parent)],
         shortcut_target: None,
         size: None,
         trashed: false,
-        version: Some(1),
+        version: Some(DriveVersion::new(1)),
     };
+}
+
+/// The components of a path, for `Store::resolve`.
+#[must_use]
+pub fn local_names(texts: &[&str]) -> Vec<LocalName> {
+    return texts
+        .iter()
+        .map(|text| return LocalName::new(*text))
+        .collect();
 }
 
 #[must_use]

@@ -12,6 +12,8 @@ use serde::{
 };
 
 const CLIENT_ID_SUFFIX: &str = ".apps.googleusercontent.com";
+/// 32 bytes in base64url, without padding.
+const PKCE_LENGTH: usize = 43;
 
 /// A text that is not a value of a login. The message does not show the text: it can be a secret.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -22,6 +24,10 @@ pub enum InvalidLoginValue {
     ClientId,
     #[error("the OAuth client secret is empty or malformed")]
     ClientSecret,
+    #[error("the PKCE challenge is malformed")]
+    PkceChallenge,
+    #[error("the PKCE verifier is malformed")]
+    PkceVerifier,
     #[error("the refresh token is empty")]
     RefreshToken,
 }
@@ -134,6 +140,122 @@ impl TryFrom<String> for ClientSecret {
     }
 }
 
+/// The code of Google in the redirect: it gives the tokens, one time.
+#[derive(Clone, PartialEq, Eq)]
+pub struct LoginCode(String);
+
+impl LoginCode {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        return &self.0;
+    }
+
+    pub fn new<T>(text: T) -> Self
+    where
+        T: Into<String>,
+    {
+        return Self(text.into());
+    }
+}
+
+impl Debug for LoginCode {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        return f.write_str("<redacted>");
+    }
+}
+
+/// The random text that proves that a redirect answers our request.
+#[derive(Clone, PartialEq, Eq)]
+pub struct LoginState(String);
+
+impl LoginState {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        return &self.0;
+    }
+
+    pub fn new<T>(text: T) -> Self
+    where
+        T: Into<String>,
+    {
+        return Self(text.into());
+    }
+}
+
+impl Debug for LoginState {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        return f.write_str("<redacted>");
+    }
+}
+
+/// The hash of a [`PkceVerifier`]: Google gets it before the login.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PkceChallenge(String);
+
+impl PkceChallenge {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        return &self.0;
+    }
+
+    /// Checks a text.
+    ///
+    /// # Errors
+    /// Fails when the text is not 32 bytes in base64url.
+    pub fn new(text: &str) -> Result<Self, InvalidLoginValue> {
+        if !is_pkce(text) {
+            return Err(InvalidLoginValue::PkceChallenge);
+        }
+        return Ok(Self(text.to_owned()));
+    }
+}
+
+/// The random text that proves to Google that the same program asks for the tokens.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PkceVerifier(String);
+
+impl PkceVerifier {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        return &self.0;
+    }
+
+    /// Checks a text.
+    ///
+    /// # Errors
+    /// Fails when the text is not 32 bytes in base64url.
+    pub fn new(text: &str) -> Result<Self, InvalidLoginValue> {
+        if !is_pkce(text) {
+            return Err(InvalidLoginValue::PkceVerifier);
+        }
+        return Ok(Self(text.to_owned()));
+    }
+}
+
+impl Debug for PkceVerifier {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        return f.write_str("<redacted>");
+    }
+}
+
+/// The address on this machine where Google sends the browser after the login.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RedirectUri(String);
+
+impl RedirectUri {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        return &self.0;
+    }
+
+    pub fn new<T>(text: T) -> Self
+    where
+        T: Into<String>,
+    {
+        return Self(text.into());
+    }
+}
+
 /// The stored token: it gives the access tokens.
 #[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(try_from = "String")]
@@ -171,9 +293,30 @@ impl TryFrom<String> for RefreshToken {
     }
 }
 
+fn is_pkce(text: &str) -> bool {
+    return text.len() == PKCE_LENGTH
+        && text
+            .bytes()
+            .all(|byte| return byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_challenge_and_a_verifier_are_32_bytes_in_base64url() {
+        let good = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        assert_eq!(PkceChallenge::new(good).unwrap().as_str(), good);
+        assert_eq!(PkceVerifier::new(good).unwrap().as_str(), good);
+        for bad in ["", "short", &"v".repeat(44), &"+".repeat(43)] {
+            assert_eq!(
+                PkceChallenge::new(bad),
+                Err(InvalidLoginValue::PkceChallenge)
+            );
+            assert_eq!(PkceVerifier::new(bad), Err(InvalidLoginValue::PkceVerifier));
+        }
+    }
 
     #[test]
     fn a_client_id_has_a_name_and_the_suffix_of_google() {
@@ -194,9 +337,12 @@ mod tests {
         let shown = [
             format!("{:?}", AccessToken::new("hidden").unwrap()),
             format!("{:?}", ClientSecret::new("hidden").unwrap()),
+            format!("{:?}", LoginCode::new("hidden")),
+            format!("{:?}", LoginState::new("hidden")),
+            format!("{:?}", PkceVerifier::new(&"v".repeat(43)).unwrap()),
             format!("{:?}", RefreshToken::new("hidden").unwrap()),
         ];
-        assert_eq!(shown, ["<redacted>"; 3]);
+        assert_eq!(shown, ["<redacted>"; 6]);
         let error = serde_json::from_str::<ClientSecret>("\"hidden text\"").unwrap_err();
         assert!(!error.to_string().contains("hidden"), "{error}");
     }

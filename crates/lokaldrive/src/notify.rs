@@ -15,6 +15,7 @@ use std::sync::{
 };
 
 use futures_util::StreamExt as _;
+use lokaldrive_core::naming::LocalName;
 use lokaldrive_exit::OrNone as _;
 use serde::Deserialize;
 use tokio::task;
@@ -85,7 +86,7 @@ impl Event {
 /// Sends notifications; failures (no notification server) are only logged.
 pub(crate) struct Notifier {
     /// The notifications with a button, by their id.
-    actions: Arc<Mutex<HashMap<u32, Action>>>,
+    actions: Arc<Mutex<HashMap<NotificationId, Action>>>,
     fr: bool,
     /// The server reads markup in the body (`body-markup`).
     markup: bool,
@@ -133,7 +134,7 @@ impl Notifier {
                 .actions
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .get(&id)
+                .get(&NotificationId(id))
                 .copied()
                 .filter(|action| return action.has(&key));
             match action {
@@ -196,7 +197,12 @@ impl Notifier {
     }
 
     /// Shows a notification; its id, when shown.
-    async fn send_with(&self, actions: &[&str], body: &str, summary: &str) -> Option<u32> {
+    async fn send_with(
+        &self,
+        actions: &[&str],
+        body: &str,
+        summary: &str,
+    ) -> Option<NotificationId> {
         tracing::info!("{summary}: {body}");
         let proxy = self.proxy.as_ref().or_none()?;
         let shown_body = body_text(body, self.markup);
@@ -216,7 +222,7 @@ impl Notifier {
                 tracing::debug!("cannot show a notification: {error}");
                 return None;
             }
-            Ok(id) => return Some(id),
+            Ok(id) => return Some(NotificationId(id)),
         }
     }
 }
@@ -224,7 +230,7 @@ impl Notifier {
 /// What the notifier compares between two checks.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct Snapshot {
-    pub conflicts: Vec<String>,
+    pub conflicts: Vec<LocalName>,
     pub deletions_paused: Option<usize>,
     /// Google revoked the login (7 days in Testing mode, or access removed).
     pub login_expired: bool,
@@ -240,6 +246,10 @@ struct InvokedAction {
     id: u32,
     key: String,
 }
+
+/// The number that the server gives to a shown notification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct NotificationId(u32);
 
 /// Notifications warranted by the change from `before` to `now`.
 #[must_use]
@@ -423,7 +433,7 @@ mod tests {
         assert_eq!(events(&quiet, false, &quiet), []);
 
         let troubled = Snapshot {
-            conflicts: vec!["a (conflict x).txt".into()],
+            conflicts: vec![LocalName::new("a (conflict x).txt")],
             deletions_paused: Some(60),
             login_expired: true,
             pin_failures: 1,
@@ -449,7 +459,10 @@ mod tests {
         assert_eq!(events(&troubled, false, &troubled), []);
 
         let another = Snapshot {
-            conflicts: vec!["b (conflict x).txt".into(), "a (conflict x).txt".into()],
+            conflicts: vec![
+                LocalName::new("b (conflict x).txt"),
+                LocalName::new("a (conflict x).txt"),
+            ],
             ..troubled
         };
         let next = events(&troubled, true, &another);

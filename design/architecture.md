@@ -11,6 +11,7 @@ How Lokal Drive is built, and the rules for new code.
 | `crates/lokaldrive-fs` | The FUSE filesystem, and the replay of the changes of names. |
 | `crates/lokaldrive-exit` | The names of the early exits: `or_error()` on a `Result` and `or_none()` on an `Option`, before each `?`. The other crates use it. |
 | `crates/lokaldrive-login` | The values of a Google login, checked once: the ID and the secret of the client, and the two tokens. The program, the client of Drive and the window use it. |
+| `crates/lokaldrive-paths` | The paths that the daemon and the window share: the mount point, and the path of an item under it. |
 | `crates/lokaldrive` | The program: the daemon (`lokaldrive mount`), the command line, the D-Bus interface, the tray and the notifications. `integrations/filemanager.py` is the extension of Nautilus and Nemo. |
 | `crates/lokaldrive-gui` | The window, in GTK. It reads the folder and calls the daemon on D-Bus. |
 

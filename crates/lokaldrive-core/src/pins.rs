@@ -111,7 +111,7 @@ impl<R: RemoteDrive> PinKeeper<R> {
             tasks.spawn(async move {
                 let _permit = semaphore.acquire_owned().await;
                 let result = downloads.ensure_cached(&node).await;
-                return (node.local_name.unwrap_or(node.name), result);
+                return (node.shown_name(), result);
             });
         }
         while let Some(joined) = tasks.join_next().await {
@@ -257,6 +257,7 @@ mod tests {
     use crate::testing::{
         FakeDrive,
         ROOT_ID,
+        local_names,
     };
 
     struct Fixture {
@@ -273,7 +274,7 @@ mod tests {
                 .store
                 .lock()
                 .unwrap()
-                .resolve(path)
+                .resolve(&local_names(path))
                 .unwrap()
                 .unwrap()
                 .is_cached();
@@ -284,7 +285,7 @@ mod tests {
                 .store
                 .lock()
                 .unwrap()
-                .resolve(path)
+                .resolve(&local_names(path))
                 .unwrap()
                 .unwrap()
                 .inode;
@@ -378,7 +379,7 @@ mod tests {
             .store
             .lock()
             .unwrap()
-            .resolve(path)
+            .resolve(&local_names(path))
             .unwrap()
             .unwrap()
             .pin;
@@ -401,7 +402,7 @@ mod tests {
             .store
             .lock()
             .unwrap()
-            .resolve(&["Documents"])
+            .resolve(&local_names(&["Documents"]))
             .unwrap()
             .unwrap()
             .file_id;
@@ -410,7 +411,7 @@ mod tests {
             .store
             .lock()
             .unwrap()
-            .resolve(&["Documents", "a.txt"])
+            .resolve(&local_names(&["Documents", "a.txt"]))
             .unwrap()
             .unwrap()
             .file_id;

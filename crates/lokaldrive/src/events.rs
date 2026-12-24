@@ -3,10 +3,6 @@
 
 use std::collections::HashMap;
 use std::future;
-use std::path::{
-    Path,
-    PathBuf,
-};
 use std::sync::{
     Arc,
     Mutex,
@@ -14,9 +10,14 @@ use std::sync::{
 };
 use std::time::Duration;
 
+use lokaldrive_core::naming::LocalName;
 use lokaldrive_core::store::{
     Inode,
     Store,
+};
+use lokaldrive_paths::{
+    MountPoint,
+    SyncedPath,
 };
 use tokio::sync::{
     Notify,
@@ -50,7 +51,7 @@ pub(crate) struct Events {
     pub api: InterfaceRef<Api>,
     /// Woken by the store, the uploader, the keeper, the poll and the preferences.
     pub changed: Arc<Notify>,
-    pub mount_point: PathBuf,
+    pub mount_point: MountPoint,
     pub online: watch::Receiver<bool>,
     pub store: Arc<Mutex<Store>>,
     /// For the tray and the notifications.
@@ -90,7 +91,8 @@ impl Events {
         let paths = read_changes(&self.mount_point, shown, &self.store).await;
         let emitter = self.api.signal_emitter();
         for signal in paths.chunks(PATHS_PER_SIGNAL) {
-            match Api::states_changed(emitter, signal.to_vec()).await {
+            let signal = signal.iter().map(ToString::to_string).collect();
+            match Api::states_changed(emitter, signal).await {
                 Err(error) => {
                     tracing::warn!("cannot send StatesChanged: {error}");
                 }
@@ -139,9 +141,9 @@ impl Shown {
     fn changed_paths(
         &mut self,
         inodes: &[Inode],
-        mount_point: &Path,
+        mount_point: &MountPoint,
         store: &Store,
-    ) -> Vec<String> {
+    ) -> Vec<SyncedPath> {
         let mut paths = Vec::new();
         for &inode in inodes {
             let node = match store.get(inode) {
@@ -171,11 +173,11 @@ impl Shown {
                 Ok(None) => continue,
                 Ok(Some(components)) => components,
             };
-            let mut path = mount_point.to_path_buf();
-            path.extend(components);
+            let mut path = mount_point.as_path().to_path_buf();
+            path.extend(components.iter().map(LocalName::as_str));
             match path.into_os_string().into_string() {
                 Err(path) => tracing::debug!("not valid UTF-8: {}", path.display()),
-                Ok(path) => paths.push(path),
+                Ok(path) => paths.push(SyncedPath::new(path)),
             }
         }
         return paths;
@@ -213,7 +215,11 @@ impl StatusClock {
 
 /// The paths of the files of the journal whose state changed. The store is locked for one
 /// chunk at a time: FUSE waits for one chunk at most.
-async fn read_changes(mount_point: &Path, shown: &mut Shown, store: &Mutex<Store>) -> Vec<String> {
+async fn read_changes(
+    mount_point: &MountPoint,
+    shown: &mut Shown,
+    store: &Mutex<Store>,
+) -> Vec<SyncedPath> {
     let lock = || return store.lock().unwrap_or_else(PoisonError::into_inner);
     let inodes = lock().take_changed();
     let mut paths = Vec::new();
@@ -236,7 +242,6 @@ async fn until(due: Option<Instant>) {
 mod tests {
     use std::time::SystemTime;
 
-    use lokaldrive_core::api::FOLDER_MIME;
     use lokaldrive_core::store::Pin;
     use lokaldrive_core::testing::{
         ROOT,
@@ -244,7 +249,10 @@ mod tests {
         file_id,
         item,
     };
-    use lokaldrive_core::values::PageToken;
+    use lokaldrive_core::values::{
+        MimeType,
+        PageToken,
+    };
 
     use super::*;
 
@@ -263,15 +271,15 @@ mod tests {
                 .collect(),
         );
 
-        let paths = shown.changed_paths(&[file], Path::new("/d"), &store);
-        assert_eq!(paths, ["/d/a.txt"]);
+        let paths = shown.changed_paths(&[file], &MountPoint::new("/d"), &store);
+        assert_eq!(paths, [SyncedPath::new("/d/a.txt")]);
         assert_eq!(shown.0.len(), 1, "the old files are forgotten");
     }
 
     #[tokio::test]
     async fn a_large_batch_is_read_in_chunks_and_sent_in_several_signals() {
         let count = CHUNK * 2 + 1;
-        let mut items = vec![item("d", FOLDER_MIME, "Docs", ROOT, 1)];
+        let mut items = vec![item("d", MimeType::FOLDER.as_str(), "Docs", ROOT, 1)];
         items.extend((0..count).map(|index| {
             let id = format!("f{index}");
             return item(&id, "text/plain", &format!("{id}.txt"), "d", 2);
@@ -285,7 +293,7 @@ mod tests {
         store.set_pin(folder, Pin::Pinned).unwrap();
         let store = Mutex::new(store);
 
-        let paths = read_changes(Path::new("/d"), &mut Shown::default(), &store).await;
+        let paths = read_changes(&MountPoint::new("/d"), &mut Shown::default(), &store).await;
         assert_eq!(
             paths.len(),
             count + 1,
@@ -318,7 +326,7 @@ mod tests {
     fn only_the_files_whose_availability_changed_are_sent() {
         let mut store = Store::open_in_memory().unwrap();
         let items = vec![
-            item("d", FOLDER_MIME, "Docs", ROOT, 1),
+            item("d", MimeType::FOLDER.as_str(), "Docs", ROOT, 1),
             item("f", "text/plain", "a.txt", "d", 2),
         ];
         store
@@ -327,13 +335,19 @@ mod tests {
         let inode = |id: &str| return store.get_by_file_id(&file_id(id)).unwrap().unwrap().inode;
         let (folder, file) = (inode("d"), inode("f"));
         store.take_changed();
-        let mount_point = Path::new("/home/u/Drive");
+        let mount_point = &MountPoint::new("/home/u/Drive");
         let mut shown = Shown::default();
 
         store.set_pin(folder, Pin::Pinned).unwrap();
         let mut paths = shown.changed_paths(&store.take_changed(), mount_point, &store);
         paths.sort();
-        assert_eq!(paths, ["/home/u/Drive/Docs", "/home/u/Drive/Docs/a.txt"]);
+        assert_eq!(
+            paths,
+            [
+                SyncedPath::new("/home/u/Drive/Docs"),
+                SyncedPath::new("/home/u/Drive/Docs/a.txt")
+            ]
+        );
 
         store.set_modified(file, SystemTime::now()).unwrap();
         let unchanged = shown.changed_paths(&store.take_changed(), mount_point, &store);
@@ -342,7 +356,7 @@ mod tests {
         let key = store.get(file).unwrap().unwrap().content_key().unwrap();
         store.set_cached(file, &key, 3).unwrap();
         let downloaded = shown.changed_paths(&store.take_changed(), mount_point, &store);
-        assert_eq!(downloaded, ["/home/u/Drive/Docs/a.txt"]);
+        assert_eq!(downloaded, [SyncedPath::new("/home/u/Drive/Docs/a.txt")]);
 
         let gone = Inode::new(9999);
         store.clear_cached(file).unwrap();
@@ -351,7 +365,7 @@ mod tests {
         let remaining = shown.changed_paths(&changed, mount_point, &store);
         assert_eq!(
             remaining,
-            ["/home/u/Drive/Docs/a.txt"],
+            [SyncedPath::new("/home/u/Drive/Docs/a.txt")],
             "a missing file stops nothing"
         );
     }

@@ -5,6 +5,7 @@ futures-util = { default-features = false, version = "0.3" }
 gtk = { features = ["v4_14"], package = "gtk4", version = "0.11" }
 lokaldrive-exit = { path = "../lokaldrive-exit" }
 lokaldrive-login = { path = "../lokaldrive-login" }
+lokaldrive-paths = { path = "../lokaldrive-paths" }
 serde = { features = ["derive"], version = "1" }
 serde_json = "1"
 thiserror = "2"

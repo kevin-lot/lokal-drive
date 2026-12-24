@@ -16,7 +16,7 @@ use std::path::{
 };
 use std::sync::atomic::{
     AtomicBool,
-    AtomicU32,
+    AtomicI32,
     Ordering,
 };
 use std::sync::{
@@ -27,12 +27,14 @@ use std::sync::{
 };
 
 use lokaldrive_core::api::NodeKind;
+use lokaldrive_core::naming::LocalName;
 use lokaldrive_core::store::{
     Inode,
     Node,
     ROOT_INODE,
 };
 use lokaldrive_exit::OrError as _;
+use lokaldrive_paths::MountPoint;
 use nix::fcntl::{
     OFlag,
     open,
@@ -50,6 +52,7 @@ use nix::sys::statfs::{
 };
 use nix::unistd::{
     self,
+    Pid,
     UnlinkatFlags,
     symlinkat,
     unlinkat,
@@ -171,7 +174,7 @@ pub(crate) struct NewItem {
 
 /// A name in a folder, and its path from the root of the mount.
 pub(crate) struct Place {
-    pub name: String,
+    pub name: LocalName,
     pub parent: Inode,
     pub path: PathBuf,
 }
@@ -179,7 +182,7 @@ pub(crate) struct Place {
 impl Place {
     const fn key(&self) -> NameKey<'_> {
         return NameKey {
-            name: self.name.as_str(),
+            name: &self.name,
             parent: self.parent,
         };
     }
@@ -195,13 +198,12 @@ pub(crate) struct Relocation {
 /// The names that the kernel knows, and the changes that wait for their replay.
 #[derive(Default)]
 pub(crate) struct Reveal {
-    /// The unique ID of the mount. The kernel never gives it to another mount, but it can give
-    /// the device number of an old mount to a new mount.
-    mount: OnceLock<u64>,
+    /// Not the device number: the kernel can give that of an old mount to a new mount.
+    mount: OnceLock<MountId>,
     /// One pass at a time: the filesystem must know which thread replays.
     pass: Mutex<()>,
     /// The thread ID of the pass that runs, or 0.
-    revealer: AtomicU32,
+    revealer: AtomicI32,
     state: Mutex<State>,
     /// The daemon stops: no system call through the mount from now on.
     stopped: AtomicBool,
@@ -209,7 +211,7 @@ pub(crate) struct Reveal {
 
 impl Reveal {
     /// The kernel no longer knows `name` in `parent`.
-    pub(crate) fn forget(&self, name: &str, parent: Inode) {
+    pub(crate) fn forget(&self, name: &LocalName, parent: Inode) {
         match self.state().known.get_mut(&parent) {
             None => {}
             Some(listing) => {
@@ -219,7 +221,7 @@ impl Reveal {
     }
 
     /// The old name of a removed or moved item: only the pass sees it, to replay the change.
-    pub(crate) fn ghost(&self, name: &str, parent: Inode) -> Option<Known> {
+    pub(crate) fn ghost(&self, name: &LocalName, parent: Inode) -> Option<Known> {
         return self
             .state()
             .ghosts
@@ -229,7 +231,7 @@ impl Reveal {
     }
 
     /// The pass replayed the change of this old name: it goes away.
-    pub(crate) fn gone(&self, name: &str, parent: Inode) {
+    pub(crate) fn gone(&self, name: &LocalName, parent: Inode) {
         let mut state = self.state();
         match state.ghosts.get_mut(&parent) {
             None => {}
@@ -250,7 +252,7 @@ impl Reveal {
 
     /// Whether the name waits for its replay. Nobody sees it before: a cached entry would stop
     /// the system call through the mount.
-    pub(crate) fn hides(&self, name: &str, parent: Inode) -> bool {
+    pub(crate) fn hides(&self, name: &LocalName, parent: Inode) -> bool {
         return self
             .state()
             .hidden
@@ -259,12 +261,12 @@ impl Reveal {
     }
 
     /// Whether this request comes from the pass that replays.
-    pub(crate) fn is_revealer(&self, pid: u32) -> bool {
-        return pid != 0 && pid == self.revealer.load(Ordering::Acquire);
+    pub(crate) fn is_revealer(&self, pid: Pid) -> bool {
+        return pid.as_raw() != 0 && pid.as_raw() == self.revealer.load(Ordering::Acquire);
     }
 
     /// The names of `parent` that the kernel knows, if it listed `parent`.
-    pub(crate) fn known(&self, parent: Inode) -> Option<BTreeMap<String, Known>> {
+    pub(crate) fn known(&self, parent: Inode) -> Option<BTreeMap<LocalName, Known>> {
         let state = self.state();
         return state.known.get(&parent).map(|listing| {
             return listing
@@ -281,7 +283,7 @@ impl Reveal {
     }
 
     /// The kernel knows `name` in `parent`. Only kept for a folder that the kernel listed.
-    pub(crate) fn learn(&self, known: Known, name: &str, parent: Inode) {
+    pub(crate) fn learn(&self, known: Known, name: &LocalName, parent: Inode) {
         let mut state = self.state();
         let names = match state.known.get_mut(&parent) {
             None => return,
@@ -289,13 +291,13 @@ impl Reveal {
         };
         // Lookups come in bursts: most of them find the same item.
         if names.get(name) != Some(&known) {
-            names.insert(name.to_owned(), known);
+            names.insert(name.clone(), known);
         }
         drop(state);
     }
 
     /// The kernel listed `parent`: it knows these names, and only these.
-    pub(crate) fn listed(&self, names: HashMap<String, Known>, parent: Inode) {
+    pub(crate) fn listed(&self, names: HashMap<LocalName, Known>, parent: Inode) {
         let mut state = self.state();
         state.tick = state.tick.saturating_add(1);
         let tick = state.tick;
@@ -304,7 +306,7 @@ impl Reveal {
     }
 
     /// Keeps the unique ID of the mount: the replay then writes only in this mount.
-    pub(crate) fn mounted(&self, mount_point: &Path) {
+    pub(crate) fn mounted(&self, mount_point: &MountPoint) {
         match fuse_root(mount_point) {
             Err(error) => tracing::warn!("no replay through the mount: {error}"),
             Ok(root) => {
@@ -335,9 +337,9 @@ impl Reveal {
 
     /// Replays each change through the mount: the filesystem answers this thread from the hidden
     /// names and the ghosts, not from Drive. The caller holds [`Self::pass`].
-    pub(crate) fn replay(&self, changes: &[Change], mount_point: &Path) {
-        let tid = u32::try_from(unistd::gettid().as_raw()).unwrap_or(0);
-        self.revealer.store(tid, Ordering::Release);
+    pub(crate) fn replay(&self, changes: &[Change], mount_point: &MountPoint) {
+        let thread = unistd::gettid();
+        self.revealer.store(thread.as_raw(), Ordering::Release);
         for change in changes {
             // A root for each call: an open root keeps the mount busy, and an eject then fails.
             if !self.stopped.load(Ordering::Acquire) {
@@ -369,7 +371,7 @@ impl Reveal {
     }
 
     /// The name is replayed: everybody sees it.
-    pub(crate) fn shown(&self, known: Known, name: &str, parent: Inode) {
+    pub(crate) fn shown(&self, known: Known, name: &LocalName, parent: Inode) {
         let mut state = self.state();
         match state.hidden.get_mut(&parent) {
             None => {}
@@ -383,7 +385,7 @@ impl Reveal {
         match state.known.get_mut(&parent) {
             None => {}
             Some(listing) => {
-                listing.names.insert(name.to_owned(), known);
+                listing.names.insert(name.clone(), known);
             }
         }
     }
@@ -410,7 +412,7 @@ enum Rank {
 /// The root of the mount, and the unique ID of the mount.
 struct FuseRoot {
     folder: OwnedFd,
-    mount: u64,
+    mount: MountId,
 }
 
 /// Two changes whose order matters, by their index.
@@ -421,13 +423,17 @@ struct Link {
 
 /// The names of a folder that the kernel listed, and when.
 struct Listing {
-    names: HashMap<String, Known>,
+    names: HashMap<LocalName, Known>,
     tick: u64,
 }
 
+/// The ID that the kernel gives to a mount, and never to another one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MountId(u64);
+
 #[derive(PartialEq, Eq, Hash)]
 struct NameKey<'name> {
-    name: &'name str,
+    name: &'name LocalName,
     parent: Inode,
 }
 
@@ -441,8 +447,8 @@ struct ReadyStep {
 
 #[derive(Default)]
 struct State {
-    ghosts: HashMap<Inode, HashMap<String, Known>>,
-    hidden: HashMap<Inode, HashSet<String>>,
+    ghosts: HashMap<Inode, HashMap<LocalName, Known>>,
+    hidden: HashMap<Inode, HashSet<LocalName>>,
     known: HashMap<Inode, Listing>,
     /// Counts the listings: the folder with the smallest tick is the oldest.
     tick: u64,
@@ -664,9 +670,9 @@ fn depth(path: &Path) -> usize {
 
 /// The root at `mount_point`, if it is the root of a FUSE filesystem. A kernel before Linux 6.8
 /// gives no unique ID: then there is no replay.
-fn fuse_root(mount_point: &Path) -> nix::Result<FuseRoot> {
+fn fuse_root(mount_point: &MountPoint) -> nix::Result<FuseRoot> {
     let flags = OFlag::O_CLOEXEC | OFlag::O_DIRECTORY | OFlag::O_PATH;
-    let root = open(mount_point, flags, Mode::empty()).or_error()?;
+    let root = open(mount_point.as_path(), flags, Mode::empty()).or_error()?;
     let stats = fstatfs(&root).or_error()?;
     let fuse = stats.filesystem_type() == FUSE_SUPER_MAGIC;
     let unique = StatxFlags::from_bits_retain(STATX_MNT_ID_UNIQUE);
@@ -681,7 +687,7 @@ fn fuse_root(mount_point: &Path) -> nix::Result<FuseRoot> {
     }
     return Ok(FuseRoot {
         folder: root,
-        mount: stat.stx_mnt_id,
+        mount: MountId(stat.stx_mnt_id),
     });
 }
 
@@ -703,7 +709,7 @@ fn next_step(ready: &mut BinaryHeap<Reverse<ReadyStep>>, steps: &[Step]) -> Opti
 
 /// The root of the mount, only while it is this FUSE filesystem. After an unmount, the path
 /// leads to the disk under it, or to another FUSE filesystem: the replay must not write there.
-fn open_mount(mount: Option<u64>, mount_point: &Path) -> nix::Result<OwnedFd> {
+fn open_mount(mount: Option<MountId>, mount_point: &MountPoint) -> nix::Result<OwnedFd> {
     let root = fuse_root(mount_point).or_error()?;
     if mount != Some(root.mount) {
         return Err(nix::Error::ENOTCONN);
@@ -830,18 +836,18 @@ mod tests {
         return changes
             .iter()
             .map(|change| match change {
-                Change::Create(arrival) => return arrival.to.name.clone(),
+                Change::Create(arrival) => return arrival.to.name.to_string(),
                 Change::Move(relocation) => {
                     return format!("{} -> {}", relocation.from.name, relocation.to.name);
                 }
-                Change::Remove(departure) => return departure.from.name.clone(),
+                Change::Remove(departure) => return departure.from.name.to_string(),
             })
             .collect();
     }
 
     fn place(parent: Inode, path: &str) -> Place {
         let path = PathBuf::from(path);
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let name = LocalName::new(path.file_name().unwrap().to_string_lossy());
         return Place { name, parent, path };
     }
 }

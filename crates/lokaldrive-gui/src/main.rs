@@ -15,10 +15,7 @@ mod tree;
 use std::cell::RefCell;
 use std::env;
 use std::future;
-use std::path::{
-    Path,
-    PathBuf,
-};
+use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
 use std::thread;
@@ -39,6 +36,7 @@ use crate::daemon::{
     Status,
     StatusError,
 };
+use crate::sidebar::WindowPage;
 
 const APP_ID: &str = "org.lokaldrive.LokalDrive";
 /// A status slower than this shows "not responding" while the call goes on.
@@ -107,10 +105,10 @@ pub fn spawn_detached(command: &mut Command, what: &str) {
 }
 
 /// Adds a page to the stack and its row on the left.
-fn add_page(icon: &str, name: &str, title: &str, ui: &Ui, widget: &impl IsA<gtk::Widget>) {
+fn add_page(icon: &str, page: WindowPage, title: &str, ui: &Ui, widget: &impl IsA<gtk::Widget>) {
     ui.stack
-        .add_titled_with_icon(widget, Some(name), title, icon);
-    ui.sidebar.add(icon, name, title);
+        .add_titled_with_icon(widget, Some(page.name()), title, icon);
+    ui.sidebar.add(icon, page, title);
 }
 
 /// What the banner shows, when the link to Google needs saying.
@@ -341,15 +339,21 @@ async fn start(ui: Ui) {
     let mut status = running_status(&daemon, &mut events, &ui).await;
     // The tree is rebuilt when the folder moves (preferences, then a restart).
     let drive = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let mut mount = PathBuf::from(&status.mount_point);
+    let mut mount = status.mount_point.clone();
     let mut tree = tree::view(&daemon, &mount, &ui.toasts);
     drive.append(&tree.widget);
     // Pages in the order of the sidebar.
-    add_page("folder-remote-symbolic", "drive", "Drive", &ui, &drive);
+    add_page(
+        "folder-remote-symbolic",
+        WindowPage::Drive,
+        "Drive",
+        &ui,
+        &drive,
+    );
     let prefs = prefs::PrefsPage::new(&daemon, &ui.toasts, &ui.window);
     add_page(
         "preferences-system-symbolic",
-        "preferences",
+        WindowPage::Preferences,
         tr("Preferences", "Préférences"),
         &ui,
         prefs.widget(),
@@ -357,7 +361,7 @@ async fn start(ui: Ui) {
     let page = status::StatusPage::new(&daemon, &ui.toasts);
     add_page(
         "emblem-synchronizing-symbolic",
-        "status",
+        WindowPage::Status,
         tr("Status", "État"),
         &ui,
         page.widget(),
@@ -365,14 +369,14 @@ async fn start(ui: Ui) {
     let trash = trash::TrashPage::new(&daemon, &ui.toasts, &ui.window);
     add_page(
         "user-trash-symbolic",
-        "trash",
+        WindowPage::Trash,
         tr("Trash", "Corbeille"),
         &ui,
         trash.widget(),
     );
     // Read when shown: the trash changes from elsewhere too (drive.google.com).
     ui.stack.connect_visible_child_name_notify(move |stack| {
-        if stack.visible_child_name().as_deref() == Some("trash") {
+        if stack.visible_child_name().as_deref() == Some(WindowPage::Trash.name()) {
             let trash = Rc::clone(&trash);
             glib::spawn_future_local(async move { trash.load().await });
         }
@@ -381,8 +385,8 @@ async fn start(ui: Ui) {
     ui.toolbar.set_content(Some(&ui.stack));
     ui.split.set_show_sidebar(true);
     loop {
-        if Path::new(&status.mount_point) != mount {
-            mount = PathBuf::from(&status.mount_point);
+        if status.mount_point != mount {
+            mount = status.mount_point.clone();
             drive.remove(&tree.widget);
             tree = tree::view(&daemon, &mount, &ui.toasts);
             drive.append(&tree.widget);
@@ -390,7 +394,8 @@ async fn start(ui: Ui) {
         }
         show_status(&status, &ui);
         page.update(&status);
-        ui.sidebar.set_badge(status.attention().count(), "status");
+        ui.sidebar
+            .set_badge(status.attention().count(), WindowPage::Status);
         status = match next_status(&mut events, &mut tree.follower, &ui).await {
             None => return,
             Some(next) => next,

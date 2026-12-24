@@ -49,7 +49,10 @@ use tokio::io::{
     AsyncSeekExt as _,
 };
 use tokio_util::io::ReaderStream;
-use url::Url;
+use url::{
+    Origin,
+    Url,
+};
 
 use crate::files::{
     DriveClient,
@@ -103,9 +106,9 @@ enum Progress<T> {
 /// A session that a failure left open.
 struct OpenSession {
     opened: Instant,
+    session: UploadSession,
     /// The file when the session started. The rest of a changed file does not fit the start.
     snapshot: Snapshot,
-    url: Url,
 }
 
 /// The same request on the same file: the method, the URL, the metadata, the source.
@@ -149,6 +152,27 @@ impl Snapshot {
     }
 }
 
+/// The address of an upload session: a request on it needs no other proof, so it has no `Debug`.
+struct UploadSession(Url);
+
+impl UploadSession {
+    /// Checks the address that Drive gives for a request to `origin`: the token goes with the
+    /// content to the session, so only to the same origin.
+    fn new(origin: &Origin, url: Url) -> Result<Self, RemoteError> {
+        if url.origin() != *origin {
+            return Err(RemoteError::permanent(format!(
+                "upload session on another server: {}",
+                url.host_str().unwrap_or_default()
+            )));
+        }
+        return Ok(Self(url));
+    }
+
+    fn url(&self) -> Url {
+        return self.0.clone();
+    }
+}
+
 /// Sends `source` in one try, on the session that a failure left open or on a new one.
 /// `fields`: the fields of the made file in the answer.
 pub(crate) async fn send<T>(
@@ -172,7 +196,7 @@ where
     // Without an open session, the upload starts a new one, as after an expired session.
     let status = match &open {
         None => Ok(Progress::Expired),
-        Some(open) => session_status(client, snapshot.len, &open.url).await,
+        Some(open) => session_status(client, snapshot.len, &open.session).await,
     };
     let resumed = match (open, status) {
         (_, Ok(Progress::Done(item))) => return Ok(item),
@@ -182,20 +206,20 @@ where
     };
     let (session, offset) = match resumed {
         None => {
-            let url = open_session(client, fields, metadata, method, url)
+            let address = open_session(client, fields, metadata, method, url)
                 .await
                 .or_error()?;
             let session = OpenSession {
                 opened: Instant::now(),
+                session: address,
                 snapshot,
-                url,
             };
             (session, 0)
         }
         Some(resumed) => resumed,
     };
     let len = session.snapshot.len;
-    let result = put_from(client, len, offset, &session.url, source).await;
+    let result = put_from(client, len, offset, &session.session, source).await;
     return settle(client, key, result, session).await;
 }
 
@@ -245,7 +269,7 @@ async fn open_session(
     metadata: &serde_json::Value,
     method: Method,
     url: Url,
-) -> Result<Url, RemoteError> {
+) -> Result<UploadSession, RemoteError> {
     let origin = url.origin();
     let response = client
         .send(
@@ -263,15 +287,7 @@ async fn open_session(
         .and_then(|address| return Url::parse(address).ok())
         .ok_or_else(|| return RemoteError::permanent("upload session without location"))
         .or_error()?;
-    // The token goes with the content to the session: only on the origin of the request
-    // that made it. The address itself is not shown: its `upload_id` is a credential.
-    if location.origin() != origin {
-        return Err(RemoteError::permanent(format!(
-            "upload session on another server: {}",
-            location.host_str().unwrap_or_default()
-        )));
-    }
-    return Ok(location);
+    return UploadSession::new(&origin, location);
 }
 
 /// Reads the answer of Drive to a request on an upload session.
@@ -302,7 +318,7 @@ async fn put_from<T>(
     client: &DriveClient,
     len: u64,
     offset: u64,
-    session: &Url,
+    session: &UploadSession,
     source: &Path,
 ) -> Result<Progress<T>, RemoteError>
 where
@@ -331,7 +347,7 @@ where
                     .body(file_body(file, left));
             },
             Method::PUT,
-            session.clone(),
+            session.url(),
         )
         .await
         .map_err(|error| match error.local_read() {
@@ -361,7 +377,7 @@ fn received_bytes(range: Option<&str>) -> Result<u64, RemoteError> {
 async fn session_status<T>(
     client: &DriveClient,
     len: u64,
-    session: &Url,
+    session: &UploadSession,
 ) -> Result<Progress<T>, RemoteError>
 where
     T: DeserializeOwned,
@@ -374,7 +390,7 @@ where
                     .header(header::CONTENT_RANGE, format!("bytes */{len}"));
             },
             Method::PUT,
-            session.clone(),
+            session.url(),
         )
         .await
         .or_error()?;

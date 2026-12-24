@@ -2,7 +2,8 @@
 fuser = "0.23"
 lokaldrive-core = { path = "../lokaldrive-core" }
 lokaldrive-exit = { path = "../lokaldrive-exit" }
-nix = { features = ["fs", "process"], version = "0.32" }
+lokaldrive-paths = { path = "../lokaldrive-paths" }
+nix = { features = ["fs", "process", "user"], version = "0.32" }
 rustix = { features = ["fs"], version = "1" }
 tempfile = "3"
 thiserror = "2"

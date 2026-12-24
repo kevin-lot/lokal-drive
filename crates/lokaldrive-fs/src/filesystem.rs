@@ -11,9 +11,13 @@ use std::fmt::Display;
 use std::fs::{
     self,
     File,
+    Metadata,
     OpenOptions,
 };
-use std::os::unix::fs::FileExt as _;
+use std::os::unix::fs::{
+    FileExt as _,
+    MetadataExt as _,
+};
 use std::path::{
     Path,
     PathBuf,
@@ -81,7 +85,10 @@ use lokaldrive_core::cache::{
     Edit,
     Reader,
 };
-use lokaldrive_core::naming;
+use lokaldrive_core::naming::{
+    self,
+    LocalName,
+};
 use lokaldrive_core::pins::PinError;
 use lokaldrive_core::store::{
     ApplyOutcome,
@@ -98,6 +105,12 @@ use lokaldrive_core::values::ContentKey;
 use lokaldrive_exit::{
     OrError as _,
     OrNone as _,
+};
+use lokaldrive_paths::MountPoint;
+use nix::unistd::{
+    Gid,
+    Pid,
+    Uid,
 };
 
 use crate::reveal::{
@@ -142,17 +155,16 @@ pub trait Hooks: Send + Sync + 'static {
 
 #[derive(Debug, Clone)]
 pub struct FsOptions {
-    pub gid: u32,
     /// Where the filesystem is mounted: the daemon shows the new items through this path.
-    pub mount_point: PathBuf,
+    pub mount_point: MountPoint,
+    /// Reported for every file: the mounting user.
+    pub owner: Owner,
     /// Thumbnailers may download online-only files up to this size; larger ones are refused,
     /// so browsing a folder of videos does not fetch them all.
     pub thumbnail_max_bytes: Arc<AtomicU64>,
     /// How long the kernel may cache entries and attributes. Safe to keep long: every remote
     /// change is invalidated explicitly.
     pub ttl: Duration,
-    /// Owner reported for every file (the mounting user).
-    pub uid: u32,
     /// Local changes allowed (and sent to Drive); otherwise every write fails with `EROFS`.
     pub writable: bool,
 }
@@ -172,7 +184,7 @@ impl<R: RemoteDrive> Invalidator<R> {
         for invalidation in &outcome.invalidations {
             let result = match invalidation {
                 Invalidation::Entry { name, parent } => {
-                    notifier.inval_entry(ino_of(*parent), OsStr::new(name))
+                    notifier.inval_entry(ino_of(*parent), OsStr::new(name.as_str()))
                 }
                 Invalidation::Inode(inode) => {
                     self.shared.served().remove(inode);
@@ -256,10 +268,10 @@ impl<R: RemoteDrive> Invalidator<R> {
                 (Some(known), Ok(children)) => (known, children),
                 _ => continue,
             };
-            let current: BTreeMap<String, NewItem> = children
+            let current: BTreeMap<LocalName, NewItem> = children
                 .into_iter()
                 .filter_map(|node| return self.shared.new_item(node))
-                .map(|item| return (item.node.local_name.clone().unwrap_or_default(), item))
+                .filter_map(|item| return Some((item.node.local_name.clone().or_none()?, item)))
                 .collect();
             for (name, was) in &known {
                 if current.get(name).map(|item| return item.node.inode) != Some(was.inode) {
@@ -322,7 +334,7 @@ impl<R: RemoteDrive> Invalidator<R> {
     /// `name` in `parent`, with its path from the root of the mount.
     fn place(
         &self,
-        name: String,
+        name: LocalName,
         parent: Inode,
         paths: &mut HashMap<Inode, Option<PathBuf>>,
     ) -> Option<Place> {
@@ -333,11 +345,11 @@ impl<R: RemoteDrive> Invalidator<R> {
                     .ok()
                     .flatten()
                     .or_none()?;
-                return Some(path.iter().collect::<PathBuf>());
+                return Some(path.iter().map(LocalName::as_str).collect::<PathBuf>());
             })
             .clone()
             .or_none()?;
-        let path = folder.join(&name);
+        let path = folder.join(name.as_str());
         return Some(Place { name, parent, path });
     }
 }
@@ -351,7 +363,7 @@ impl<R> Clone for Invalidator<R> {
 }
 
 pub struct LokalFs<R> {
-    handles: Mutex<HashMap<u64, Arc<OpenFile>>>,
+    handles: Mutex<HashMap<FileHandle, Arc<OpenFile>>>,
     hooks: Arc<dyn Hooks>,
     /// Times shown for the root, which has none on Drive.
     mounted_at: SystemTime,
@@ -421,7 +433,7 @@ impl<R: RemoteDrive> LokalFs<R> {
             crtime: self.mounted_at,
             ctime: self.mounted_at,
             flags: 0,
-            gid: self.options.gid,
+            gid: self.options.owner.gid.as_raw(),
             ino: ino_of(inode),
             kind,
             mtime: self.mounted_at,
@@ -429,7 +441,7 @@ impl<R: RemoteDrive> LokalFs<R> {
             perm,
             rdev: 0,
             size: 0,
-            uid: self.options.uid,
+            uid: self.options.owner.uid.as_raw(),
         };
     }
 
@@ -455,19 +467,19 @@ impl<R: RemoteDrive> LokalFs<R> {
 
     /// The visible child `name` of `parent`.
     fn child(&self, name: &OsStr, parent: INodeNo) -> Result<Node, Errno> {
-        let name = name.to_str().ok_or(Errno::ENOENT).or_error()?;
-        if self.shared.reveal.hides(name, inode_of(parent)) {
+        let name = local_name(name).ok_or(Errno::ENOENT).or_error()?;
+        if self.shared.reveal.hides(&name, inode_of(parent)) {
             return Err(Errno::ENOENT);
         }
-        return self.find(name, inode_of(parent));
+        return self.find(&name, inode_of(parent));
     }
 
     /// Makes an empty file, in the store and on the disk.
     fn create_file(&self, name: &OsStr, parent: INodeNo) -> Result<CreatedFile, Errno> {
         self.writable().or_error()?;
-        let name = name.to_str().ok_or(Errno::EINVAL).or_error()?;
+        let name = local_name(name).ok_or(Errno::EINVAL).or_error()?;
         let node = locked(&self.shared.store, |store| {
-            return store.create_local(NodeKind::File, name, inode_of(parent));
+            return store.create_local(NodeKind::File, &name, inode_of(parent));
         })
         .errno()
         .or_error()?;
@@ -484,9 +496,9 @@ impl<R: RemoteDrive> LokalFs<R> {
 
     fn create_folder(&self, name: &OsStr, parent: INodeNo) -> Result<Node, Errno> {
         self.writable().or_error()?;
-        let name = name.to_str().ok_or(Errno::EINVAL).or_error()?;
+        let name = local_name(name).ok_or(Errno::EINVAL).or_error()?;
         return locked(&self.shared.store, |store| {
-            return store.create_local(NodeKind::Directory, name, inode_of(parent));
+            return store.create_local(NodeKind::Directory, &name, inode_of(parent));
         })
         .errno();
     }
@@ -566,7 +578,7 @@ impl<R: RemoteDrive> LokalFs<R> {
             return Err(Errno::EINVAL);
         }
         let src = self.child(name, parent).or_error()?;
-        let newname = newname.to_str().ok_or(Errno::EINVAL).or_error()?;
+        let new_local = local_name(newname).ok_or(Errno::EINVAL).or_error()?;
         if src.kind == NodeKind::Directory {
             // A folder cannot move inside itself.
             let inside = locked(&self.shared.store, |store| {
@@ -578,12 +590,12 @@ impl<R: RemoteDrive> LokalFs<R> {
             }
         }
         self.settle_before_trash(newparent, &src).or_error()?;
-        let to_backup = src.kind == NodeKind::File && naming::is_ignored(newname);
+        let to_backup = src.kind == NodeKind::File && naming::is_ignored(&new_local);
         if to_backup {
             // The copy stays here when a new file takes its place on Drive.
             self.prepare_local(false, &src).or_error()?;
         }
-        let dst = match self.child(OsStr::new(newname), newparent) {
+        let dst = match self.child(newname, newparent) {
             Err(Errno::ENOENT) => None,
             Err(error) => return Err(error),
             Ok(dst) => Some(dst),
@@ -591,7 +603,7 @@ impl<R: RemoteDrive> LokalFs<R> {
         match dst {
             None => {
                 locked(&self.shared.store, |store| {
-                    return store.rename_local(src.inode, newname, inode_of(newparent));
+                    return store.rename_local(src.inode, &new_local, inode_of(newparent));
                 })
                 .errno()
                 .or_error()?;
@@ -600,10 +612,10 @@ impl<R: RemoteDrive> LokalFs<R> {
             Some(_) if flags.contains(RenameFlags::RENAME_NOREPLACE) => return Err(Errno::EEXIST),
             // The old backup copy goes away. Its Drive file is not that of `src`.
             Some(dst) if to_backup && dst.kind == NodeKind::File => {
-                self.replace_entry(&dst, newname, newparent, &src)
+                self.replace_entry(&dst, &new_local, newparent, &src)
                     .or_error()?;
             }
-            Some(dst) => self.replace(&dst, newname, newparent, &src).or_error()?,
+            Some(dst) => self.replace(&dst, &new_local, newparent, &src).or_error()?,
         }
         self.local_changed(src.inode);
         return Ok(());
@@ -676,7 +688,7 @@ impl<R: RemoteDrive> LokalFs<R> {
 
     /// The visible node `name` in `parent`. The callers apply the reveal rules, each with its
     /// own errno.
-    fn find(&self, name: &str, parent: Inode) -> Result<Node, Errno> {
+    fn find(&self, name: &LocalName, parent: Inode) -> Result<Node, Errno> {
         let found = locked(&self.shared.store, |store| {
             return store.lookup(name, parent);
         })
@@ -690,11 +702,11 @@ impl<R: RemoteDrive> LokalFs<R> {
     /// The attributes of an old name, for the replay only: it removes or moves the name.
     fn ghost(&self, name: &OsStr, parent: INodeNo, req: &Request) -> Option<FileAttr> {
         let reveal = &self.shared.reveal;
-        if !reveal.is_revealer(req.pid()) {
+        if !reveal.is_revealer(caller(req)) {
             return None;
         }
         let known = reveal
-            .ghost(name.to_str().or_none()?, inode_of(parent))
+            .ghost(&local_name(name).or_none()?, inode_of(parent))
             .or_none()?;
         let node = locked(&self.shared.store, |store| return store.get(known.inode))
             .ok()
@@ -708,25 +720,30 @@ impl<R: RemoteDrive> LokalFs<R> {
 
     /// The open file `fh`. The lock of the table ends here, before any work on the file.
     fn handle(&self, fh: FileHandle) -> Option<Arc<OpenFile>> {
-        return self.handles().get(&fh.0).cloned();
+        return self.handles().get(&fh).cloned();
     }
 
-    fn handles(&self) -> MutexGuard<'_, HashMap<u64, Arc<OpenFile>>> {
+    fn handles(&self) -> MutexGuard<'_, HashMap<FileHandle, Arc<OpenFile>>> {
         return self.handles.lock().unwrap_or_else(PoisonError::into_inner);
     }
 
     fn hidden(&self, node: &Node) -> bool {
         let parent = node.parent_inode.unwrap_or(ROOT_INODE);
-        let name = node.local_name.as_deref().unwrap_or_default();
-        return self.shared.reveal.hides(name, parent);
+        return node
+            .local_name
+            .as_ref()
+            .is_some_and(|name| return self.shared.reveal.hides(name, parent));
     }
 
     /// The kernel knows `node` in `parent`.
     fn learn(&self, node: &Node, parent: INodeNo) {
-        let name = node.local_name.as_deref().unwrap_or_default();
-        self.shared
-            .reveal
-            .learn(Known::of(node), name, inode_of(parent));
+        match &node.local_name {
+            None => {}
+            Some(name) => self
+                .shared
+                .reveal
+                .learn(Known::of(node), name, inode_of(parent)),
+        }
     }
 
     /// The kernel listed `dir`: the new items of `dir` can be revealed from now on.
@@ -737,9 +754,9 @@ impl<R: RemoteDrive> LokalFs<R> {
         let names = entries
             .iter()
             .filter(|entry| return entry.offset > 2)
-            .map(|entry| {
-                let name = entry.node.local_name.clone().unwrap_or_default();
-                return (name, Known::of(&entry.node));
+            .filter_map(|entry| {
+                let name = entry.node.local_name.clone().or_none()?;
+                return Some((name, Known::of(&entry.node)));
             })
             .collect();
         self.shared.reveal.listed(names, inode_of(dir));
@@ -816,7 +833,7 @@ impl<R: RemoteDrive> LokalFs<R> {
                 });
             }
             Err(error) => {
-                tracing::warn!(file = node.name, "cannot open: {error}");
+                tracing::warn!(file = node.name.as_str(), "cannot open: {error}");
                 return Err(Errno::EIO);
             }
         }
@@ -852,7 +869,7 @@ impl<R: RemoteDrive> LokalFs<R> {
 
     /// Opens the item for the process `pid`. An indexer does not start a download, and a
     /// thumbnailer starts one only for a small file.
-    fn open_to_read(&self, ino: INodeNo, pid: u32) -> Result<Opened, Errno> {
+    fn open_to_read(&self, ino: INodeNo, pid: Pid) -> Result<Opened, Errno> {
         let node = self.node(ino).or_error()?;
         let remote_only =
             node.kind == NodeKind::File && !node.is_cached() && !node.has_local_content();
@@ -865,7 +882,10 @@ impl<R: RemoteDrive> LokalFs<R> {
                 None => false,
             };
             if refused {
-                tracing::debug!(file = node.name, "not downloaded for a background reader");
+                tracing::debug!(
+                    file = node.name.as_str(),
+                    "not downloaded for a background reader"
+                );
                 return Err(Errno::EACCES);
             }
         }
@@ -897,7 +917,10 @@ impl<R: RemoteDrive> LokalFs<R> {
             .downloads
             .ensure_cached_blocking(node)
             .map_err(|error| {
-                tracing::warn!(file = node.name, "cannot fetch before writing: {error}");
+                tracing::warn!(
+                    file = node.name.as_str(),
+                    "cannot fetch before writing: {error}"
+                );
                 return Errno::EIO;
             })
             .or_error()?;
@@ -998,8 +1021,8 @@ impl<R: RemoteDrive> LokalFs<R> {
         });
     }
 
-    fn register(&self, file: OpenFile) -> u64 {
-        let fh = self.next_fh.fetch_add(1, Ordering::Relaxed);
+    fn register(&self, file: OpenFile) -> FileHandle {
+        let fh = FileHandle(self.next_fh.fetch_add(1, Ordering::Relaxed));
         self.handles().insert(fh, Arc::new(file));
         self.shared.used();
         return fh;
@@ -1014,9 +1037,9 @@ impl<R: RemoteDrive> LokalFs<R> {
         req: &Request,
     ) -> Result<(), Errno> {
         let reveal = &self.shared.reveal;
-        let text = name.to_string_lossy();
+        let text = LocalName::new(name.to_string_lossy());
         // The replay of a removal on Drive never changes Drive.
-        if reveal.is_revealer(req.pid()) {
+        if reveal.is_revealer(caller(req)) {
             reveal
                 .ghost(&text, inode_of(parent))
                 .ok_or(Errno::ENOENT)
@@ -1034,7 +1057,7 @@ impl<R: RemoteDrive> LokalFs<R> {
     fn replace(
         &self,
         dst: &Node,
-        newname: &str,
+        newname: &LocalName,
         newparent: INodeNo,
         src: &Node,
     ) -> Result<(), Errno> {
@@ -1065,7 +1088,7 @@ impl<R: RemoteDrive> LokalFs<R> {
     fn replace_entry(
         &self,
         dst: &Node,
-        newname: &str,
+        newname: &LocalName,
         newparent: INodeNo,
         src: &Node,
     ) -> Result<(), Errno> {
@@ -1092,7 +1115,8 @@ impl<R: RemoteDrive> LokalFs<R> {
         parent: INodeNo,
     ) -> Result<(), Errno> {
         let reveal = &self.shared.reveal;
-        let (name, newname) = (name.to_string_lossy(), newname.to_string_lossy());
+        let name = LocalName::new(name.to_string_lossy());
+        let newname = LocalName::new(newname.to_string_lossy());
         if !reveal.hides(&newname, inode_of(newparent)) {
             return Err(Errno::EEXIST);
         }
@@ -1115,17 +1139,17 @@ impl<R: RemoteDrive> LokalFs<R> {
 
     /// The hidden item that the replay creates. Any other name fails: Drive does not change.
     fn revealed_node(&self, kind: FileType, name: &OsStr, parent: INodeNo) -> Result<Node, Errno> {
-        let name = name.to_str().ok_or(Errno::ENOENT).or_error()?;
+        let name = local_name(name).ok_or(Errno::ENOENT).or_error()?;
         let reveal = &self.shared.reveal;
-        if !reveal.hides(name, inode_of(parent)) {
+        if !reveal.hides(&name, inode_of(parent)) {
             return Err(Errno::EEXIST);
         }
-        let node = self.find(name, inode_of(parent)).or_error()?;
+        let node = self.find(&name, inode_of(parent)).or_error()?;
         // The kernel refuses an item of another kind than the system call asked for.
         if self.attr(&node).kind != kind {
             return Err(Errno::EEXIST);
         }
-        reveal.shown(Known::of(&node), name, inode_of(parent));
+        reveal.shown(Known::of(&node), &name, inode_of(parent));
         return Ok(node);
     }
 
@@ -1283,7 +1307,7 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
                     &self.ttl(&node),
                     &attr,
                     fuser::Generation(0),
-                    FileHandle(fh),
+                    fh,
                     FopenFlags::empty(),
                 );
                 self.learn(&node, parent);
@@ -1441,7 +1465,7 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         _security_contexts: &[fuser::SecurityContext<'_>],
         reply: ReplyEntry,
     ) {
-        if self.shared.reveal.is_revealer(req.pid()) {
+        if self.shared.reveal.is_revealer(caller(req)) {
             return self.revealed(FileType::Directory, name, parent, reply);
         }
         let created = self.create_folder(name, parent);
@@ -1468,7 +1492,7 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         _security_contexts: &[fuser::SecurityContext<'_>],
         reply: ReplyEntry,
     ) {
-        if self.shared.reveal.is_revealer(req.pid()) {
+        if self.shared.reveal.is_revealer(caller(req)) {
             return self.revealed(FileType::RegularFile, name, parent, reply);
         }
         reply.error(Errno::EPERM);
@@ -1489,15 +1513,15 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
                 .and_then(|node| return self.open_for_write(&node, flags.0 & O_TRUNC != 0));
             match opened {
                 Err(error) => reply.error(error),
-                Ok(file) => reply.opened(FileHandle(self.register(file)), FopenFlags::empty()),
+                Ok(file) => reply.opened(self.register(file), FopenFlags::empty()),
             }
             return;
         }
-        let opened = self.open_to_read(ino, req.pid());
+        let opened = self.open_to_read(ino, caller(req));
         match opened {
             Err(error) => reply.error(error),
             Ok(Opened { file, flags: cache }) => {
-                reply.opened(FileHandle(self.register(file)), cache);
+                reply.opened(self.register(file), cache);
             }
         }
     }
@@ -1599,7 +1623,7 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         _flush: bool,
         reply: ReplyEmpty,
     ) {
-        let handle = self.handles().remove(&fh.0);
+        let handle = self.handles().remove(&fh);
         self.shared.used();
         match handle.as_deref() {
             None | Some(OpenFile::Downloading(_) | OpenFile::Local(_) | OpenFile::Memory(_)) => {}
@@ -1628,14 +1652,14 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         _owner: Option<fuser::Owner>,
         reply: ReplyEmpty,
     ) {
-        if self.shared.reveal.is_revealer(req.pid()) {
+        if self.shared.reveal.is_revealer(caller(req)) {
             return reply_empty(reply, self.replayed_move(name, newname, newparent, parent));
         }
         let renamed = self.do_rename(flags, name, newname, newparent, parent);
         if renamed.is_ok() {
             self.shared
                 .reveal
-                .forget(&name.to_string_lossy(), inode_of(parent));
+                .forget(&LocalName::new(name.to_string_lossy()), inode_of(parent));
             match self.child(newname, newparent) {
                 Err(_) => {}
                 Ok(node) => {
@@ -1721,7 +1745,7 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         _security_contexts: &[fuser::SecurityContext<'_>],
         reply: ReplyEntry,
     ) {
-        if self.shared.reveal.is_revealer(req.pid()) {
+        if self.shared.reveal.is_revealer(caller(req)) {
             return self.revealed(FileType::Symlink, link_name, parent, reply);
         }
         // Drive shortcuts point to items, not paths.
@@ -1764,6 +1788,23 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
             (Ok(()), Err(_)) => reply.error(Errno::EOVERFLOW),
             (Err(error), _) => reply.error(error),
         }
+    }
+}
+
+/// The user and the group of a file.
+#[derive(Debug, Clone, Copy)]
+pub struct Owner {
+    pub gid: Gid,
+    pub uid: Uid,
+}
+
+impl Owner {
+    #[must_use]
+    pub fn of(metadata: &Metadata) -> Self {
+        return Self {
+            gid: Gid::from_raw(metadata.gid()),
+            uid: Uid::from_raw(metadata.uid()),
+        };
     }
 }
 
@@ -1847,7 +1888,7 @@ impl DirEntry {
         match self.offset {
             1 => return ".",
             2 => return "..",
-            _ => return self.node.local_name.as_deref().unwrap_or_default(),
+            _ => return self.node.local_name.as_ref().map_or("", LocalName::as_str),
         }
     }
 }
@@ -1904,7 +1945,7 @@ struct Opened {
 struct Shared<R> {
     downloads: Arc<Downloads<R>>,
     last_use: Mutex<Instant>,
-    mount_point: PathBuf,
+    mount_point: MountPoint,
     quota: Mutex<Option<Quota>>,
     reveal: Reveal,
     /// Content key last served for each inode: reopening identical content keeps the kernel
@@ -1991,7 +2032,7 @@ pub(crate) fn window(bytes: &[u8], offset: u64, size: u32) -> &[u8] {
 
 /// Classifies the process behind a request. Reads the program name from the command line:
 /// `comm` is truncated to 15 bytes.
-fn background_reader(pid: u32) -> Option<BackgroundReader> {
+fn background_reader(pid: Pid) -> Option<BackgroundReader> {
     let cmdline = fs::read(format!("/proc/{pid}/cmdline")).ok().or_none()?;
     let program = cmdline
         .split(|byte| return *byte == 0)
@@ -2010,6 +2051,11 @@ const fn cache_flags(unchanged: bool) -> FopenFlags {
         return FopenFlags::FOPEN_KEEP_CACHE;
     }
     return FopenFlags::empty();
+}
+
+/// The thread that made the request.
+fn caller(req: &Request) -> Pid {
+    return Pid::from_raw(i32::try_from(req.pid()).unwrap_or(0));
 }
 
 fn classify_program(program: &str) -> Option<BackgroundReader> {
@@ -2081,6 +2127,11 @@ fn link_between(shortcut: &Node, store: &Store) -> Option<String> {
         .map(|(from, to)| return relative_path(&from, &to));
 }
 
+/// `None` when the name is not UTF-8: no item has it.
+fn local_name(name: &OsStr) -> Option<LocalName> {
+    return name.to_str().map(LocalName::new);
+}
+
 fn moment(time: TimeOrNow) -> SystemTime {
     match time {
         TimeOrNow::Now => return SystemTime::now(),
@@ -2118,7 +2169,7 @@ fn read_at(file: &File, offset: u64, size: u32) -> io::Result<Vec<u8>> {
 }
 
 /// `to` relative to the directory `from` (both as components from the root).
-fn relative_path(from: &[String], to: &[String]) -> String {
+fn relative_path(from: &[LocalName], to: &[LocalName]) -> String {
     let common = from
         .iter()
         .zip(to)
@@ -2128,7 +2179,7 @@ fn relative_path(from: &[String], to: &[String]) -> String {
         .iter()
         .skip(common)
         .map(|_| return "..")
-        .chain(to.iter().skip(common).map(String::as_str))
+        .chain(to.iter().skip(common).map(LocalName::as_str))
         .collect();
     if parts.is_empty() {
         return ".".to_owned();
@@ -2178,6 +2229,9 @@ fn whole_blocks(bytes: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use lokaldrive_core::naming::LocalName;
+    use lokaldrive_core::testing::local_names;
+
     use super::{
         relative_path,
         window,
@@ -2220,8 +2274,8 @@ mod tests {
         }
     }
 
-    fn components(parts: &[&str]) -> Vec<String> {
-        return parts.iter().map(|part| return (*part).to_owned()).collect();
+    fn components(parts: &[&str]) -> Vec<LocalName> {
+        return local_names(parts);
     }
 
     #[test]
