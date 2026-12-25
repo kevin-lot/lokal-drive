@@ -77,7 +77,9 @@ If not, use a form of the table.
 In Rust, clippy finds each call when it has these settings:
 
 - In `Cargo.toml`, in `[workspace.lints.clippy]` or `[lints.clippy]`:
-  `expect_used = "deny"` and `unwrap_used = "deny"`.
+  `expect_used = "deny"` and `unwrap_used = "forbid"`. A project
+  without `#[tokio::test]` can set `expect_used = "forbid"` too: this macro turns
+  the lint off in its own code.
 - In `clippy.toml`: `allow-expect-in-tests = true` and
   `allow-unwrap-in-tests = true`.
 
@@ -86,10 +88,10 @@ In Rust, clippy finds each call when it has these settings:
 Dart and Kotlin have no exception.
 
 In Rust, a test can call `unwrap()` and `expect()`: a test fails with a panic.
-Code that must stop at once can use `#[expect(clippy::unwrap_used)]`, with the
-reason on the line above. To turn the check of the settings off, write
-`no-forced-value` in `HARDENING_SKIP`, in the `[env]` of `mise.toml`, with a
-reason on the line above.
+Do not turn these lints off in the code with `#[allow]` or `#[expect]`.
+
+To turn the check of the settings off, write `no-forced-value` in
+`HARDENING_SKIP`, in the `[env]` of `mise.toml`, with a reason on the line above.
 
 ## When in doubt
 
