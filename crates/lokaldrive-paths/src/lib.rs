@@ -40,12 +40,6 @@ impl Display for MountPoint {
     }
 }
 
-impl From<MountPoint> for String {
-    fn from(mount_point: MountPoint) -> Self {
-        return mount_point.to_string();
-    }
-}
-
 impl From<String> for MountPoint {
     fn from(text: String) -> Self {
         return Self::new(text);
@@ -73,6 +67,12 @@ impl SyncedPath {
 impl Display for SyncedPath {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         return self.0.display().fmt(f);
+    }
+}
+
+impl From<MountPoint> for String {
+    fn from(mount_point: MountPoint) -> Self {
+        return mount_point.to_string();
     }
 }
 
