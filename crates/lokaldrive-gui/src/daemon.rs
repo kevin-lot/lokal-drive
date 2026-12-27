@@ -178,9 +178,9 @@ impl Daemon {
     }
 
     /// Irreversible: confirmed by the user first.
-    pub(crate) async fn delete_forever(&self, ids: Vec<String>) -> Result<(), CallError> {
+    pub(crate) async fn delete_forever(&self, ids: &[TrashId]) -> Result<(), CallError> {
         return self
-            .call("DeleteForever", Some(&(ids,).to_variant()), None, 60_000)
+            .call("DeleteForever", Some(&ids_variant(ids)), None, 60_000)
             .await
             .map(drop);
     }
@@ -250,9 +250,9 @@ impl Daemon {
         }
     }
 
-    pub(crate) async fn restore(&self, ids: Vec<String>) -> Result<(), CallError> {
+    pub(crate) async fn restore(&self, ids: &[TrashId]) -> Result<(), CallError> {
         return self
-            .call("Restore", Some(&(ids,).to_variant()), None, 60_000)
+            .call("Restore", Some(&ids_variant(ids)), None, 60_000)
             .await
             .map(drop);
     }
@@ -467,11 +467,15 @@ impl Status {
     }
 }
 
+/// The ID of an item of the Drive trash. The window only sends it back: the daemon checks it.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub(crate) struct TrashId(String);
+
 /// An item of the Drive trash, as the daemon's `Trash` gives it.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub(crate) struct TrashItem {
     pub folder: bool,
-    pub id: String,
+    pub id: TrashId,
     /// RFC 3339.
     #[serde(default)]
     pub modified_time: Option<String>,
@@ -538,6 +542,12 @@ where
         Some(reply) => reply,
     };
     return serde_json::from_str(&reply.json).map_err(CallError::Decode);
+}
+
+/// The IDs as the only parameter of a method.
+fn ids_variant(ids: &[TrashId]) -> glib::Variant {
+    let texts: Vec<&str> = ids.iter().map(|id| return id.0.as_str()).collect();
+    return (texts,).to_variant();
 }
 
 /// `NameOwnerChanged`: an empty owner means that the daemon left.
@@ -633,6 +643,13 @@ mod tests {
         let stopped = StatusError::from_call(gone);
         assert!(matches!(stopped, StatusError::Stopped(_)), "{stopped}");
         assert_eq!(stopped.to_string(), "The name is not activatable");
+    }
+
+    #[test]
+    fn ids_go_to_the_daemon_as_one_list_of_texts() {
+        let sent = ids_variant(&[TrashId("a".to_owned()), TrashId("b".to_owned())]);
+        assert_eq!(sent, (vec!["a", "b"],).to_variant());
+        assert_eq!(sent.type_().as_str(), "(as)");
     }
 
     #[test]

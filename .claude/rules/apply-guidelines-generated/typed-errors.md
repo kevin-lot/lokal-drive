@@ -244,7 +244,8 @@ For another case, write the reason in a comment above the function. In Dart, the
 `ignore` comment has the name of the rule: `hardening/catch_only_exception`,
 `hardening/no_ignored_result` or `hardening/throw_only_error`. In Kotlin,
 `@Suppress` has it: `hardening:catch_only_exception`,
-`hardening:no_kotlin_result` or `hardening:no_throw`.
+`hardening:no_kotlin_result` or `hardening:no_throw`. In Rust, write `// order-check: keep` on the line
+above the type.
 
 ## When in doubt
 

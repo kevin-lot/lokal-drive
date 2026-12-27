@@ -39,6 +39,7 @@ use url::Url;
 
 use crate::files::{
     DriveClient,
+    DriveId,
     TextNumber,
 };
 use crate::listing::{
@@ -75,7 +76,7 @@ const NEW_IDS: &str = "100";
 struct ApiChange {
     change_type: Option<String>,
     file: Option<ApiItem>,
-    file_id: Option<String>,
+    file_id: Option<DriveId>,
     #[serde(default)]
     removed: bool,
 }
@@ -84,13 +85,13 @@ struct ApiChange {
 #[serde(rename_all = "camelCase")]
 struct ApiItem {
     created_time: Option<String>,
-    id: String,
+    id: DriveId,
     md5_checksum: Option<String>,
     mime_type: String,
     modified_time: Option<String>,
     name: String,
     #[serde(default)]
-    parents: Vec<String>,
+    parents: Vec<DriveId>,
     shortcut_details: Option<ShortcutDetails>,
     size: Option<TextNumber>,
     #[serde(default)]
@@ -112,7 +113,7 @@ struct ChangeList {
 
 #[derive(Debug, Deserialize)]
 struct IdList {
-    ids: Vec<String>,
+    ids: Vec<DriveId>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -126,7 +127,7 @@ struct ItemList {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ShortcutDetails {
-    target_id: Option<String>,
+    target_id: Option<DriveId>,
 }
 
 impl RemoteDrive for DriveClient {
@@ -282,7 +283,7 @@ impl RemoteDrive for DriveClient {
             *ids = list
                 .ids
                 .iter()
-                .map(|id| return FileId::new(id))
+                .map(DriveId::check)
                 .collect::<Result<_, _>>()
                 .or_error()?;
         }
@@ -378,13 +379,13 @@ impl RemoteDrive for DriveClient {
     async fn root_id(&self) -> Result<FileId, RemoteError> {
         #[derive(Deserialize)]
         struct Root {
-            id: String,
+            id: DriveId,
         }
         let root: Root = self
             .get_json("files/root", &[param("fields", "id")])
             .await
             .or_error()?;
-        return FileId::new(&root.id).map_err(Into::into);
+        return root.id.check().map_err(Into::into);
     }
 
     async fn start_page_token(&self) -> Result<PageToken, RemoteError> {
@@ -509,7 +510,7 @@ impl TryFrom<ApiItem> for RemoteItem {
     fn try_from(api: ApiItem) -> Result<Self, InvalidValue> {
         return Ok(Self {
             created: parse_time(api.created_time.as_deref()),
-            id: FileId::new(&api.id).or_error()?,
+            id: api.id.check().or_error()?,
             md5: api
                 .md5_checksum
                 .map(|sum| return Md5Sum::new(&sum))
@@ -521,13 +522,13 @@ impl TryFrom<ApiItem> for RemoteItem {
             parents: api
                 .parents
                 .iter()
-                .map(|id| return FileId::new(id))
+                .map(DriveId::check)
                 .collect::<Result<_, _>>()
                 .or_error()?,
             shortcut_target: api
                 .shortcut_details
                 .and_then(|shortcut| return shortcut.target_id)
-                .map(|id| return FileId::new(&id))
+                .map(|id| return id.check())
                 .transpose()
                 .or_error()?,
             size: api.size.map(|size| return size.0),
@@ -600,8 +601,7 @@ fn remote_change(change: ApiChange) -> Option<RemoteChange> {
             return or_left_out(file.try_into()).map(RemoteChange::Changed);
         }
         (_, _, Some(id)) => {
-            return or_left_out(FileId::new(&id))
-                .map(|file_id| return RemoteChange::Removed { file_id });
+            return or_left_out(id.check()).map(|file_id| return RemoteChange::Removed { file_id });
         }
         _ => return None,
     }

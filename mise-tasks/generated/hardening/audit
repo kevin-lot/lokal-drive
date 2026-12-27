@@ -40,7 +40,7 @@ main() {
   options+=(--recursive)
   excluded="$(mise config get --file mise.toml env.HARDENING_AUDIT_EXCLUDE 2>/dev/null || true)"
   # read splits on spaces but does not expand a glob: osv-scanner gets each pattern as it is.
-  read -r -a folders <<<"${excluded}"
+  read -a folders -r <<<"${excluded}"
   for folder in "${folders[@]}"; do
     options+=("--x-exclude=${folder}")
   done

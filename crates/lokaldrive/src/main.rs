@@ -486,14 +486,10 @@ fn local_changes(status: &dbus::Status) -> Option<String> {
 }
 
 async fn login(
-    client_id: Option<String>,
+    client_id: Option<ClientId>,
     client_secret: Option<String>,
 ) -> Result<(), CommandError> {
     // Trimmed: a pasted value often ends with a new line.
-    let client_id = client_id
-        .map(|text| return ClientId::new(text.trim()))
-        .transpose()
-        .or_error()?;
     let client_secret = client_secret
         .map(|text| return ClientSecret::new(text.trim()))
         .transpose()

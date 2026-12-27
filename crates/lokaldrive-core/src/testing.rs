@@ -658,10 +658,10 @@ pub fn file_id(text: &str) -> FileId {
 
 /// Builds a remote item with deterministic timestamps derived from `seq`.
 #[must_use]
-pub fn item(id: &str, mime_type: &str, name: &str, parent: &str, seq: u64) -> RemoteItem {
+pub fn item(id_text: &str, mime_type: &str, name: &str, parent: &str, seq: u64) -> RemoteItem {
     return RemoteItem {
         created: time_of(seq),
-        id: file_id(id),
+        id: file_id(id_text),
         md5: None,
         mime_type: MimeType::new(mime_type),
         modified: time_of(seq),

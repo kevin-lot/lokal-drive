@@ -64,7 +64,7 @@ struct DesktopTrash {
 
 struct ModelItem {
     created: u64,
-    id: String,
+    id: FileId,
     name: usize,
     parent: usize,
 }
@@ -383,11 +383,11 @@ fn check_invariants(
     before: &BTreeMap<Inode, Placed>,
     model: &[ModelItem],
     store: &Store,
-    touched: Option<&str>,
+    touched: Option<&FileId>,
 ) -> Result<(), TestCaseError> {
     let after = snapshot(store);
     let touched_inode = touched
-        .and_then(|id| return known(id, store))
+        .and_then(|id| return known(id.as_str(), store))
         .map(|n| return n.inode);
 
     // Unique names per directory.
@@ -406,11 +406,11 @@ fn check_invariants(
         model.len().saturating_add(FOLDERS)
     );
     for expected in model {
-        let found = known(&expected.id, store);
+        let found = known(expected.id.as_str(), store);
         prop_assert!(found.is_some(), "missing {}", expected.id);
-        let item = node(&expected.id, store);
+        let item = node(expected.id.as_str(), store);
         prop_assert_eq!(item.name.as_str(), NAMES[expected.name]);
-        let parent = node(&folder_id(expected.parent), store);
+        let parent = node(folder_id(expected.parent).as_str(), store);
         prop_assert_eq!(item.parent_inode, Some(parent.inode));
     }
 
@@ -747,19 +747,19 @@ proptest! {
     }
 }
 
-fn file(id: &str, name: &str, parent: &str, seq: u64) -> RemoteItem {
-    return item(id, PDF, name, parent, seq);
+fn file(id_text: &str, name: &str, parent: &str, seq: u64) -> RemoteItem {
+    return item(id_text, PDF, name, parent, seq);
 }
 
-fn folder(id: &str, name: &str, parent: &str, seq: u64) -> RemoteItem {
-    return item(id, MimeType::FOLDER.as_str(), name, parent, seq);
+fn folder(id_text: &str, name: &str, parent: &str, seq: u64) -> RemoteItem {
+    return item(id_text, MimeType::FOLDER.as_str(), name, parent, seq);
 }
 
-fn folder_id(index: usize) -> String {
+fn folder_id(index: usize) -> FileId {
     if index == 0 {
-        return ROOT.to_owned();
+        return ROOT_ID.clone();
     }
-    return format!("folder{index}");
+    return file_id(&format!("folder{index}"));
 }
 
 #[test]
@@ -832,8 +832,8 @@ fn items_outside_my_drive_are_ignored() {
     assert!(store.get_by_file_id(&file_id("shared")).unwrap().is_none());
 }
 
-fn known(id: &str, store: &Store) -> Option<Node> {
-    return store.get_by_file_id(&file_id(id)).unwrap();
+fn known(id_text: &str, store: &Store) -> Option<Node> {
+    return store.get_by_file_id(&file_id(id_text)).unwrap();
 }
 
 fn listing(parent: Inode, store: &Store) -> Vec<String> {
@@ -856,8 +856,8 @@ fn loaded(items: Vec<RemoteItem>) -> Store {
     return store;
 }
 
-fn local_name(id: &str, store: &Store) -> Option<String> {
-    let n = store.get_by_file_id(&file_id(id)).unwrap().or_none()?;
+fn local_name(id_text: &str, store: &Store) -> Option<String> {
+    let n = store.get_by_file_id(&file_id(id_text)).unwrap().or_none()?;
     return n.local_name.map(|name| return name.to_string());
 }
 
@@ -900,7 +900,7 @@ proptest! {
             let before = snapshot(&store);
             let (change, touched) = match op {
                 Op::Create { name, parent } => {
-                    let model_item = ModelItem { id: format!("file{seq}"), parent, name, created: seq };
+                    let model_item = ModelItem { id: file_id(&format!("file{seq}")), parent, name, created: seq };
                     let change = RemoteChange::Changed(to_remote(&model_item));
                     let id = model_item.id.clone();
                     model.push(model_item);
@@ -921,11 +921,11 @@ proptest! {
                 }
                 Op::Delete { target } => {
                     let model_item = model.remove(slot(model.len(), target));
-                    (RemoteChange::Removed { file_id: file_id(&model_item.id) }, None)
+                    (RemoteChange::Removed { file_id: model_item.id }, None)
                 }
             };
             store.apply_changes(&[change], &PageToken::at(seq)).unwrap();
-            check_invariants(&before, &model, &store, touched.as_deref()).or_error()?;
+            check_invariants(&before, &model, &store, touched.as_ref()).or_error()?;
         }
 
         // Persistence: reopening yields exactly the same names.
@@ -936,8 +936,8 @@ proptest! {
     }
 }
 
-fn node(file_id: &str, store: &Store) -> Node {
-    return known(file_id, store).unwrap();
+fn node(id_text: &str, store: &Store) -> Node {
+    return known(id_text, store).unwrap();
 }
 
 #[test]
@@ -1408,9 +1408,9 @@ fn the_text_of_an_unknown_pin_gives_the_possible_values() {
 
 fn to_remote(model_item: &ModelItem) -> RemoteItem {
     return file(
-        &model_item.id,
+        model_item.id.as_str(),
         NAMES[model_item.name],
-        &folder_id(model_item.parent),
+        folder_id(model_item.parent).as_str(),
         model_item.created,
     );
 }

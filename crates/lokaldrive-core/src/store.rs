@@ -743,9 +743,8 @@ impl Store {
         return Ok(outcome);
     }
 
-    /// Records the result of the creation or the upload of `item` on Drive, with the content of
-    /// `sent_inode`. An atomic save can give the Drive ID to another node during the request.
-    /// If the content changed after `written_at`, it stays dirty for the next upload.
+    /// Records that Drive has the content of `sent_inode`; a change after `written_at` stays dirty.
+    /// An atomic save can give the Drive ID to another node during the request.
     ///
     /// # Errors
     /// Fails when the database gives an error.

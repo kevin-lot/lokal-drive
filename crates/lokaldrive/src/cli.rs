@@ -9,9 +9,11 @@ use clap::{
     Arg,
     ArgAction,
     ArgMatches,
+    Id,
     value_parser,
 };
 use lokaldrive_exit::OrError as _;
+use lokaldrive_login::ClientId;
 use lokaldrive_paths::MountPoint;
 
 use crate::VERSION;
@@ -101,7 +103,7 @@ pub(crate) enum Command {
         no_start: bool,
     },
     Login {
-        client_id: Option<String>,
+        client_id: Option<ClientId>,
     },
     Logout,
     Ls {
@@ -196,7 +198,10 @@ where
                     .map(MountPoint::new),
             });
         }
-        "open" => return required(&mut args, "file").map(|file| return Command::Open { file }),
+        "open" => {
+            return required(&mut args, &Id::from("file"))
+                .map(|file| return Command::Open { file });
+        }
         "pin" => {
             return Ok(Command::Pin {
                 paths: paths(&mut args),
@@ -205,7 +210,7 @@ where
         "resume" => return Ok(Command::Resume),
         "setup" => {
             let read_only = args.get_flag("read_only");
-            return required(&mut args, "mount_point").map(|mount_point| {
+            return required(&mut args, &Id::from("mount_point")).map(|mount_point| {
                 return Command::Setup {
                     mount_point: MountPoint::new(mount_point),
                     read_only,
@@ -235,13 +240,13 @@ fn arguments(name: &str) -> Vec<Arg> {
         "account" => {
             return vec![flag(
                 "Machine-readable output, for the window",
-                "json",
+                Id::from("json"),
                 "json",
             )];
         }
         "free" | "pin" | "unpin" => {
             return vec![
-                path("paths", "PATHS")
+                path(Id::from("paths"), "PATHS")
                     .action(ArgAction::Append)
                     .num_args(1..)
                     .required(true),
@@ -250,7 +255,7 @@ fn arguments(name: &str) -> Vec<Arg> {
         "install" => {
             return vec![flag(
                 "Write the files without enabling or starting the service",
-                "no_start",
+                Id::from("no_start"),
                 "no-start",
             )];
         }
@@ -264,12 +269,14 @@ fn arguments(name: &str) -> Vec<Arg> {
                          from the command line",
                     )
                     .long("client-id")
-                    .value_name("CLIENT_ID"),
+                    .value_name("CLIENT_ID")
+                    // Trimmed: a pasted value often ends with a new line.
+                    .value_parser(|text: &str| return ClientId::new(text.trim())),
             ];
         }
         "ls" => {
             return vec![
-                flag("Show size and modification time", "long", "long").short('l'),
+                flag("Show size and modification time", Id::from("long"), "long").short('l'),
                 Arg::new("path")
                     .default_value("/")
                     .help("Path from the root of My Drive")
@@ -278,16 +285,16 @@ fn arguments(name: &str) -> Vec<Arg> {
         }
         "mount" => {
             return vec![
-                path("mount_point", "MOUNT_POINT")
+                path(Id::from("mount_point"), "MOUNT_POINT")
                     .help("Overrides `mount_point` from the configuration file"),
             ];
         }
-        "open" => return vec![path("file", "FILE").required(true)],
+        "open" => return vec![path(Id::from("file"), "FILE").required(true)],
         "resume" => {
             return vec![
                 flag(
                     "Confirms that the pending deletions are intended",
-                    "confirm",
+                    Id::from("confirm"),
                     "confirm",
                 )
                 .required(true),
@@ -295,13 +302,13 @@ fn arguments(name: &str) -> Vec<Arg> {
         }
         "setup" => {
             return vec![
-                path("mount_point", "MOUNT_POINT")
+                path(Id::from("mount_point"), "MOUNT_POINT")
                     .help("Where My Drive appears: an empty or new folder")
                     .long("mount-point")
                     .required(true),
                 flag(
                     "Accept no local change (nothing is sent to Drive)",
-                    "read_only",
+                    Id::from("read_only"),
                     "read-only",
                 ),
             ];
@@ -309,7 +316,7 @@ fn arguments(name: &str) -> Vec<Arg> {
         "start" => {
             return vec![flag(
                 "Then open the folder in the file manager",
-                "open",
+                Id::from("open"),
                 "open",
             )];
         }
@@ -330,14 +337,14 @@ fn definition() -> clap::Command {
 }
 
 /// An option without a value.
-fn flag(help: &'static str, id: &'static str, long: &'static str) -> Arg {
+fn flag(help: &'static str, id: Id, long: &'static str) -> Arg {
     return Arg::new(id)
         .action(ArgAction::SetTrue)
         .help(help)
         .long(long);
 }
 
-fn path(id: &'static str, value_name: &'static str) -> Arg {
+fn path(id: Id, value_name: &'static str) -> Arg {
     return Arg::new(id)
         .value_name(value_name)
         .value_parser(value_parser!(PathBuf));
@@ -348,9 +355,9 @@ fn paths(args: &mut ArgMatches) -> Vec<PathBuf> {
 }
 
 /// The path `id`. clap refuses the command line without it, before this.
-fn required(args: &mut ArgMatches, id: &str) -> Result<PathBuf, clap::Error> {
+fn required(args: &mut ArgMatches, id: &Id) -> Result<PathBuf, clap::Error> {
     return args
-        .remove_one(id)
+        .remove_one(id.as_str())
         .ok_or_else(|| return clap::Error::new(ErrorKind::MissingRequiredArgument));
 }
 
@@ -405,14 +412,25 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_client_id_is_trimmed_and_checked() {
+        let id = "123-abc.apps.googleusercontent.com";
+        let pasted = format!(" {id}\n");
+        let login = parse_from(["lokaldrive", "login", "--client-id", &pasted]).unwrap();
+        assert!(matches!(
+            login,
+            Command::Login { client_id } if client_id == ClientId::new(id).ok()
+        ));
+        let refused = parse_from(["lokaldrive", "login", "--client-id", "id"]).unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::ValueValidation);
+        assert_eq!(refused.exit_code(), 2_i32);
+        assert!(refused.to_string().contains("--client-id"), "{refused}");
+    }
+
     /// Other users of the computer can read a process's command line (`ps`).
     #[test]
     fn the_client_secret_is_never_taken_from_the_command_line() {
         parse_from(["lokaldrive", "login", "--client-secret", "s"]).unwrap_err();
-        let login = parse_from(["lokaldrive", "login", "--client-id", "id"]).unwrap();
-        assert!(matches!(
-            login,
-            Command::Login { client_id } if client_id.as_deref() == Some("id")
-        ));
+        parse_from(["lokaldrive", "login"]).unwrap();
     }
 }

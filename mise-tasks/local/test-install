@@ -55,6 +55,8 @@ check_install() {
   check "desktop files" desktop-file-validate /usr/share/applications/lokaldrive-open.desktop \
     /usr/share/applications/org.lokaldrive.LokalDrive.desktop
   check "systemd user service" systemd-analyze verify /usr/lib/systemd/user/lokaldrive.service
+  # `python3` has no long form of `-m`.
+  # options-check: keep
   check "file manager extensions" python3 -m py_compile \
     /usr/share/nautilus-python/extensions/lokaldrive.py \
     /usr/share/nemo-python/extensions/lokaldrive.py
