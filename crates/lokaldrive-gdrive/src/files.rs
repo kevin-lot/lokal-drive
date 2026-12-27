@@ -580,12 +580,22 @@ impl TryFrom<ListedFile> for DriveFile {
 
     fn try_from(file: ListedFile) -> Result<Self, InvalidValue> {
         return Ok(Self {
-            id: FileId::new(&file.id).or_error()?,
+            id: file.id.check().or_error()?,
             mime_type: MimeType::new(file.mime_type),
             modified_time: file.modified_time,
             name: DriveName::new(file.name),
             size: file.size.map(|size| return size.0),
         });
+    }
+}
+
+/// An ID as Drive writes it, not checked: a wrong one must not refuse the other items of the answer.
+#[derive(Debug, Deserialize)]
+pub(crate) struct DriveId(String);
+
+impl DriveId {
+    pub(crate) fn check(&self) -> Result<FileId, InvalidValue> {
+        return FileId::new(&self.0);
     }
 }
 
@@ -637,7 +647,7 @@ struct KeptToken {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ListedFile {
-    id: String,
+    id: DriveId,
     mime_type: String,
     modified_time: Option<String>,
     name: String,
@@ -837,8 +847,8 @@ mod tests {
         assert!(matches!(err, DriveError::Api(failure) if failure.status == 403));
     }
 
-    fn file(id: &str, mime: &str, name: &str) -> serde_json::Value {
-        return serde_json::json!({ "id": id, "name": name, "mimeType": mime });
+    fn file(id_text: &str, mime: &str, name: &str) -> serde_json::Value {
+        return serde_json::json!({ "id": id_text, "name": name, "mimeType": mime });
     }
 
     #[tokio::test]

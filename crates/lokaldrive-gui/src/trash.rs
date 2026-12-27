@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::slice;
 
 use adw::prelude::*;
 use gtk::glib;
@@ -109,7 +110,7 @@ impl TrashPage {
         {
             return;
         }
-        match self.daemon.delete_forever(vec![item.id.clone()]).await {
+        match self.daemon.delete_forever(slice::from_ref(&item.id)).await {
             Err(error) => {
                 toast::show(&error.to_string(), &self.toasts);
             }
@@ -145,7 +146,7 @@ impl TrashPage {
     }
 
     async fn restore(self: &Rc<Self>, item: &TrashItem) {
-        match self.daemon.restore(vec![item.id.clone()]).await {
+        match self.daemon.restore(slice::from_ref(&item.id)).await {
             Err(error) => toast::show(&error.to_string(), &self.toasts),
             Ok(()) => toast::show(
                 &format!(
@@ -295,7 +296,7 @@ mod tests {
     fn item(folder: bool, size: Option<u64>, time: Option<&str>) -> TrashItem {
         return TrashItem {
             folder,
-            id: "x".to_owned(),
+            id: serde_json::from_value("x".into()).unwrap(),
             modified_time: None,
             name: "x".to_owned(),
             owned: true,

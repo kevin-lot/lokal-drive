@@ -22,6 +22,7 @@ use serde::{
 
 use crate::files::{
     DriveClient,
+    DriveId,
     TextNumber,
 };
 use crate::{
@@ -54,7 +55,7 @@ impl TryFrom<Entry> for TrashedItem {
     fn try_from(entry: Entry) -> Result<Self, InvalidValue> {
         return Ok(Self {
             folder: entry.mime_type == MimeType::FOLDER.as_str(),
-            id: FileId::new(&entry.id).or_error()?,
+            id: entry.id.check().or_error()?,
             modified_time: entry.modified_time,
             name: DriveName::new(entry.name),
             owned: entry.owned_by_me,
@@ -69,7 +70,7 @@ impl TryFrom<Entry> for TrashedItem {
 struct Entry {
     #[serde(default)]
     explicitly_trashed: bool,
-    id: String,
+    id: DriveId,
     mime_type: String,
     modified_time: Option<String>,
     name: String,

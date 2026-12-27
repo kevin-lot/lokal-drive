@@ -58,9 +58,9 @@ struct NewClient {
 
 impl NewClient {
     /// The client of the two pasted texts, when they look like a Google desktop client.
-    fn pasted(id: &str, secret: &str) -> Option<Self> {
-        let id = ClientId::new(id.trim()).ok();
-        let secret = ClientSecret::new(secret.trim()).ok();
+    fn pasted(id_text: &str, secret_text: &str) -> Option<Self> {
+        let id = ClientId::new(id_text.trim()).ok();
+        let secret = ClientSecret::new(secret_text.trim()).ok();
         return id
             .zip(secret)
             .map(|(id, secret)| return Self { id, secret });

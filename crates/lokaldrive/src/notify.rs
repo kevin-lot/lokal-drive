@@ -134,7 +134,7 @@ impl Notifier {
                 .actions
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .get(&NotificationId(id))
+                .get(&id)
                 .copied()
                 .filter(|action| return action.has(&key));
             match action {
@@ -243,12 +243,12 @@ pub(crate) struct Snapshot {
 /// A click on the button of a notification. The order of the fields is the one of D-Bus.
 #[derive(Deserialize, Type)]
 struct InvokedAction {
-    id: u32,
+    id: NotificationId,
     key: String,
 }
 
 /// The number that the server gives to a shown notification.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Type)]
 struct NotificationId(u32);
 
 /// Notifications warranted by the change from `before` to `now`.
@@ -405,7 +405,7 @@ mod tests {
             .build(&(7_u32, "login"))
             .unwrap();
         let click: InvokedAction = signal.body().deserialize().unwrap();
-        assert_eq!(click.id, 7);
+        assert_eq!(click.id, NotificationId(7));
         assert_eq!(click.key, "login");
     }
 

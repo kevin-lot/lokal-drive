@@ -38,7 +38,7 @@ use crate::daemon::{
 };
 use crate::sidebar::WindowPage;
 
-const APP_ID: &str = "org.lokaldrive.LokalDrive";
+const APP_ID: AppId = AppId("org.lokaldrive.LokalDrive");
 /// A status slower than this shows "not responding" while the call goes on.
 const STATUS_SLOW: Duration = Duration::from_secs(3);
 /// Shown under the sidebar's title: the version of the release, else 0.0.0 (`LOKALDRIVE_BUILD`,
@@ -47,6 +47,9 @@ const VERSION: &str = match option_env!("LOKALDRIVE_BUILD") {
     None => env!("CARGO_PKG_VERSION"),
     Some(build) => build,
 };
+
+/// The ID of an app for the desktop.
+struct AppId(&'static str);
 
 #[derive(Debug, PartialEq, Eq)]
 struct BannerText {
@@ -255,7 +258,7 @@ fn failed_page() -> FailedPage {
 }
 
 fn main() -> glib::ExitCode {
-    let app = adw::Application::builder().application_id(APP_ID).build();
+    let app = adw::Application::builder().application_id(APP_ID.0).build();
     app.connect_activate(|app| {
         match app.active_window() {
             None => {}
