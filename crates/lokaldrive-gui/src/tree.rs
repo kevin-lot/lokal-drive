@@ -1,6 +1,5 @@
-//! The whole Drive as a tree, with a "Keep on this device" box for each item.
-//! Rows read their state from extended attributes off the main loop: a busy daemon is slow.
-//! They read it again when the daemon signals a change of their file.
+//! The whole Drive as a tree, with a "Keep on this device" box for each item. The rows read their
+//! state from extended attributes off the main loop: a busy daemon is slow.
 
 use std::cell::{
     Cell,

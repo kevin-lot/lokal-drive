@@ -1,6 +1,5 @@
-//! Keeps the pinned content on this device.
-//! The keeper downloads each missing pinned file: after a pin, after a change, and after the
-//! failures as `Connectivity::wait_for_retry` tells.
+//! Keeps the pinned content on this device: downloads each missing pinned file after a pin, after
+//! a change, and after the failures as `Connectivity::wait_for_retry` tells.
 
 use std::sync::{
     Arc,

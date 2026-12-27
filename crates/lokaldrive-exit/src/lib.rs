@@ -19,8 +19,6 @@ pub trait OrError: Sized {
     /// assert!(double("no number").is_err());
     /// ```
     ///
-    /// An `Option` does not compile:
-    ///
     /// ```compile_fail,E0599
     /// use lokaldrive_exit::OrError as _;
     ///
@@ -47,8 +45,6 @@ pub trait OrNone: Sized {
     /// assert_eq!(double_first(&[21, 1]), Some(42));
     /// assert_eq!(double_first(&[]), None);
     /// ```
-    ///
-    /// A `Result` does not compile:
     ///
     /// ```compile_fail,E0599
     /// use std::num::ParseIntError;
