@@ -49,6 +49,9 @@ Format the scripts with shfmt. Fix the findings of shellcheck and the place of
 
 - Keep a short option when the tool has no long form on all the target
   systems, for example `awk -v`, or `rm -f` and `mkdir -p` for BSD.
+- Keep the order of the options when it has a meaning, for example `git rev-parse` and `find`.
+- For another option that must stay, write `# options-check: keep` above the command, with the reason
+  on the line above.
 - A file that a tool writes: a mark `GENERATED` in its first 10 lines, or
   the Gradle wrapper `gradlew`.
 - A shellcheck finding: write `# shellcheck disable=SC<number>` with a

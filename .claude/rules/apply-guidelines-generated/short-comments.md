@@ -27,7 +27,8 @@ explanation to the docs or to the commit message.
 
 ## Exceptions
 
-Code blocks in a comment and the `ignore` comments of Dart do not count. A review checks "why, not what",
+Code blocks in a comment and the `ignore` comments of Dart do not count. In Rust, each section that
+clippy asks for has its own 2 lines: `# Errors`, `# Panics` and `# Safety`. A review checks "why, not what",
 English and ASD-STE100.
 
 ## When in doubt

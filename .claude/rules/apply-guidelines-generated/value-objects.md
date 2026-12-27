@@ -114,7 +114,7 @@ The type costs almost nothing when the program runs:
 
 ## Fix
 
-Look for the names that end with `Id` or `_id`, for the aliases of a number or
+Look for the names `id`, and for those that end with `Id` or `_id`, for the aliases of a number or
 of a text, and for the values that the code checks in more than one place. Write
 the type, then follow the errors of the compiler.
 
@@ -141,6 +141,10 @@ its `new` gives `Self`, not a `Result`.
 - An identifier that a library already gives with its own type, for example
   `git2::Oid`.
 - A language without a type of this kind, for example shell.
+
+For an identifier that must keep a general type, write the reason in a comment, and below it the
+mark of the language: `// ignore: hardening/typed_identifier` in Dart,
+`@Suppress("hardening:typed_identifier")` in Kotlin, `// order-check: keep` in Rust.
 
 ## When in doubt
 
