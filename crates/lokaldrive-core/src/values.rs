@@ -2,21 +2,17 @@
 //! another. A type checks its text once, where the program reads it.
 
 use std::borrow::Cow;
-use std::fmt::{
-    self,
-    Display,
-    Formatter,
-};
+use std::fmt;
+use std::fmt::Display;
+use std::fmt::Formatter;
 
 use lokaldrive_exit::OrError as _;
 use rusqlite::ToSql;
-use rusqlite::types::{
-    Assign,
-    FromSql,
-    FromSqlError,
-    FromSqlResult,
-    ValueRef,
-};
+use rusqlite::types::Assign;
+use rusqlite::types::FromSql;
+use rusqlite::types::FromSqlError;
+use rusqlite::types::FromSqlResult;
+use rusqlite::types::ValueRef;
 
 const GOOGLE_APPS_PREFIX: &str = "application/vnd.google-apps.";
 /// The start of the ID of an item that Drive does not have yet.
@@ -328,10 +324,8 @@ impl FromSql for PageToken {
 
 #[cfg(test)]
 mod tests {
-    use md5::{
-        Digest as _,
-        Md5,
-    };
+    use md5::Digest as _;
+    use md5::Md5;
 
     use super::*;
 

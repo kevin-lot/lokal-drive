@@ -1,39 +1,29 @@
 //! The icon in the system tray (`StatusNotifierItem`). GNOME shows it with `AppIndicator`.
 //! The daemon owns it because the daemon always runs: a click opens the window.
 
+use std::env;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::{
-    Arc,
-    Mutex,
-    PoisonError,
-};
-use std::{
-    env,
-    thread,
-};
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
+use std::thread;
 
 use ksni::TrayMethods as _;
 use lokaldrive_core::api::RemoteDrive as _;
 use lokaldrive_core::pins::PinKeeper;
-use lokaldrive_core::store::{
-    Store,
-    locked,
-};
+use lokaldrive_core::store::Store;
+use lokaldrive_core::store::locked;
 use lokaldrive_core::upload::Uploader;
 use lokaldrive_gdrive::files::DriveClient;
 use lokaldrive_paths::MountPoint;
 use tokio::sync::watch;
 
-use crate::dbus::{
-    self,
-    Login,
-    SyncState,
-};
-use crate::notify::{
-    french,
-    pick,
-};
+use crate::dbus;
+use crate::dbus::Login;
+use crate::dbus::SyncState;
+use crate::notify::french;
+use crate::notify::pick;
 
 /// What the tray reads, after each change.
 pub(crate) struct Sources {

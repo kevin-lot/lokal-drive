@@ -1,24 +1,16 @@
 //! User configuration (`~/.config/lokaldrive/config.toml`) and XDG paths.
 
-use std::io::{
-    self,
-    ErrorKind,
-};
-use std::path::{
-    Path,
-    PathBuf,
-};
+use std::env;
+use std::fs;
+use std::io;
+use std::io::ErrorKind;
+use std::iter;
+use std::path::Path;
+use std::path::PathBuf;
 use std::time::Duration;
-use std::{
-    env,
-    fs,
-    iter,
-};
 
-use lokaldrive_exit::{
-    OrError as _,
-    OrNone as _,
-};
+use lokaldrive_exit::OrError as _;
+use lokaldrive_exit::OrNone as _;
 use lokaldrive_paths::MountPoint;
 use serde::Deserialize;
 use toml::de::Error as TomlError;

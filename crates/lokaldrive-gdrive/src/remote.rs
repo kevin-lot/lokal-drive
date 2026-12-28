@@ -2,60 +2,46 @@
 
 use std::io;
 use std::path::Path;
-use std::time::{
-    SystemTime,
-    UNIX_EPOCH,
-};
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
 
-use lokaldrive_core::api::{
-    ChangesPage,
-    FolderMove,
-    Quota,
-    RemoteCause,
-    RemoteChange,
-    RemoteDrive,
-    RemoteError,
-    RemoteItem,
-    Sink,
-};
+use lokaldrive_core::api::ChangesPage;
+use lokaldrive_core::api::FolderMove;
+use lokaldrive_core::api::Quota;
+use lokaldrive_core::api::RemoteCause;
+use lokaldrive_core::api::RemoteChange;
+use lokaldrive_core::api::RemoteDrive;
+use lokaldrive_core::api::RemoteError;
+use lokaldrive_core::api::RemoteItem;
+use lokaldrive_core::api::Sink;
 use lokaldrive_core::connectivity::Connectivity;
-use lokaldrive_core::values::{
-    DriveName,
-    DriveVersion,
-    FileId,
-    InvalidValue,
-    Md5Sum,
-    MimeType,
-    PageToken,
-};
+use lokaldrive_core::values::DriveName;
+use lokaldrive_core::values::DriveVersion;
+use lokaldrive_core::values::FileId;
+use lokaldrive_core::values::InvalidValue;
+use lokaldrive_core::values::Md5Sum;
+use lokaldrive_core::values::MimeType;
+use lokaldrive_core::values::PageToken;
 use lokaldrive_exit::OrError as _;
-use reqwest::{
-    Method,
-    header,
-};
+use reqwest::Method;
+use reqwest::header;
 use serde::Deserialize;
 use tokio::fs;
 use url::Url;
 
-use crate::files::{
-    DriveClient,
-    DriveId,
-    TextNumber,
-};
-use crate::listing::{
-    Page,
-    Window,
-};
-use crate::{
-    DriveError,
-    Reach,
-    auth,
-    listing,
-    next_page,
-    or_left_out,
-    param,
-    resumable,
-};
+use crate::DriveError;
+use crate::Reach;
+use crate::auth;
+use crate::files::DriveClient;
+use crate::files::DriveId;
+use crate::files::TextNumber;
+use crate::listing;
+use crate::listing::Page;
+use crate::listing::Window;
+use crate::next_page;
+use crate::or_left_out;
+use crate::param;
+use crate::resumable;
 
 /// Fields the sync engine needs for every item.
 const ITEM_FIELDS: &str = "id,name,mimeType,parents,size,modifiedTime,createdTime,md5Checksum,\
@@ -677,20 +663,14 @@ fn window_filter(window: &Window) -> String {
 mod tests {
     use std::fs;
 
-    use lokaldrive_core::testing::{
-        file_id,
-        md5_sum,
-    };
-    use wiremock::matchers::{
-        method,
-        path,
-        query_param,
-    };
-    use wiremock::{
-        Mock,
-        MockServer,
-        ResponseTemplate,
-    };
+    use lokaldrive_core::testing::file_id;
+    use lokaldrive_core::testing::md5_sum;
+    use wiremock::Mock;
+    use wiremock::MockServer;
+    use wiremock::ResponseTemplate;
+    use wiremock::matchers::method;
+    use wiremock::matchers::path;
+    use wiremock::matchers::query_param;
 
     use super::*;
     use crate::testing::client;
@@ -1156,10 +1136,8 @@ mod tests {
 
     #[tokio::test]
     async fn uploads_new_files_through_a_resumable_session() {
-        use wiremock::matchers::{
-            body_bytes,
-            body_json,
-        };
+        use wiremock::matchers::body_bytes;
+        use wiremock::matchers::body_json;
         let server = MockServer::start().await;
         let drive = client(&server).await;
         let session = format!("{}/session/1", server.uri());

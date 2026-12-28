@@ -2,81 +2,53 @@
 //! The uploader sends a state, not a log of operations: ten saves of a file are one upload.
 
 use std::collections::HashMap;
-use std::fs::{
-    self,
-    File,
-};
-use std::io::{
-    self,
-    Read as _,
-};
+use std::fs;
+use std::fs::File;
+use std::io;
+use std::io::Read as _;
 use std::path::Path;
-use std::sync::atomic::{
-    AtomicUsize,
-    Ordering,
-};
-use std::sync::{
-    Arc,
-    Mutex,
-    MutexGuard,
-    PoisonError,
-};
-use std::time::{
-    Duration,
-    SystemTime,
-};
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+use std::sync::PoisonError;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use std::time::SystemTime;
 
-use futures_util::stream::{
-    self,
-    StreamExt as _,
-};
+use futures_util::stream;
+use futures_util::stream::StreamExt as _;
 use lokaldrive_exit::OrError as _;
-use md5::{
-    Digest as _,
-    Md5,
-};
-use tokio::sync::{
-    Notify,
-    Semaphore,
-    SemaphorePermit,
-};
-use tokio::{
-    task,
-    time,
-};
+use md5::Digest as _;
+use md5::Md5;
+use tokio::sync::Notify;
+use tokio::sync::Semaphore;
+use tokio::sync::SemaphorePermit;
+use tokio::task;
+use tokio::time;
 
-use crate::api::{
-    FolderMove,
-    RemoteCause,
-    RemoteChange,
-    RemoteDrive,
-    RemoteError,
-    RemoteItem,
-};
+use crate::api::FolderMove;
+use crate::api::RemoteCause;
+use crate::api::RemoteChange;
+use crate::api::RemoteDrive;
+use crate::api::RemoteError;
+use crate::api::RemoteItem;
 use crate::cache::Downloads;
-use crate::connectivity::{
-    ItemFailure,
-    PassFailures,
-    Resume,
-    RetryDelay,
-};
-use crate::naming::{
-    self,
-    LocalName,
-};
-use crate::store::{
-    ApplyOutcome,
-    Inode,
-    Node,
-    StateError,
-    Store,
-    WriteTime,
-    locked,
-};
-use crate::values::{
-    FileId,
-    Md5Sum,
-};
+use crate::connectivity::ItemFailure;
+use crate::connectivity::PassFailures;
+use crate::connectivity::Resume;
+use crate::connectivity::RetryDelay;
+use crate::naming;
+use crate::naming::LocalName;
+use crate::store::ApplyOutcome;
+use crate::store::Inode;
+use crate::store::Node;
+use crate::store::StateError;
+use crate::store::Store;
+use crate::store::WriteTime;
+use crate::store::locked;
+use crate::values::FileId;
+use crate::values::Md5Sum;
 
 /// Failures and conflicts kept for `status`.
 const MAX_REPORTED: usize = 20;

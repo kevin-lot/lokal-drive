@@ -1,74 +1,50 @@
 //! Content cache: downloads on demand, readable during the download, with LRU eviction.
 //! A download writes a `.part` file, checks its md5, then renames it: open readers keep the inode.
 
-use std::collections::{
-    HashMap,
-    HashSet,
-};
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::fmt::Display;
-use std::fs::{
-    self,
-    File,
-    OpenOptions,
-};
-use std::io::{
-    self,
-    Write as _,
-};
+use std::fs;
+use std::fs::File;
+use std::fs::OpenOptions;
+use std::io;
+use std::io::Write as _;
 use std::ops::Deref;
-use std::path::{
-    Path,
-    PathBuf,
-};
-use std::sync::atomic::{
-    AtomicBool,
-    AtomicU64,
-    AtomicUsize,
-    Ordering,
-};
-use std::sync::{
-    Arc,
-    Mutex,
-    MutexGuard,
-    PoisonError,
-    Weak,
-};
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+use std::sync::PoisonError;
+use std::sync::Weak;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use lokaldrive_exit::OrError as _;
-use md5::{
-    Digest as _,
-    Md5,
-};
+use md5::Digest as _;
+use md5::Md5;
 use tokio::runtime::Handle;
+use tokio::sync::Notify;
 #[cfg(test)]
 use tokio::sync::Semaphore;
-use tokio::sync::{
-    Notify,
-    watch,
-};
+use tokio::sync::watch;
 use tokio::time;
 
-use crate::api::{
-    RemoteCause,
-    RemoteDrive,
-    RemoteError,
-};
-use crate::connectivity::{
-    Connectivity,
-    after,
-};
-use crate::store::{
-    Inode,
-    Node,
-    StateError,
-    Store,
-    locked,
-};
-use crate::values::{
-    ContentKey,
-    Md5Sum,
-};
+use crate::api::RemoteCause;
+use crate::api::RemoteDrive;
+use crate::api::RemoteError;
+use crate::connectivity::Connectivity;
+use crate::connectivity::after;
+use crate::store::Inode;
+use crate::store::Node;
+use crate::store::StateError;
+use crate::store::Store;
+use crate::store::locked;
+use crate::values::ContentKey;
+use crate::values::Md5Sum;
 
 /// How long a download survives without readers (thumbnailers open and close files quickly).
 pub const DEFAULT_CANCEL_GRACE: Duration = Duration::from_secs(10);
@@ -903,15 +879,11 @@ mod tests {
     use super::*;
     use crate::naming::LocalName;
     use crate::store::ROOT_INODE;
-    use crate::sync::{
-        initial_load,
-        poll_changes,
-    };
-    use crate::testing::{
-        FakeDrive,
-        ROOT_ID,
-        md5_sum,
-    };
+    use crate::sync::initial_load;
+    use crate::sync::poll_changes;
+    use crate::testing::FakeDrive;
+    use crate::testing::ROOT_ID;
+    use crate::testing::md5_sum;
     struct Fixture {
         dir: tempfile::TempDir,
         downloads: Arc<Downloads<FakeDrive>>,

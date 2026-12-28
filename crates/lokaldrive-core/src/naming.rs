@@ -1,19 +1,15 @@
 //! Local names in the filesystem: a view of the Drive name, which they never change.
 //! This module has the pure rules. The store has the rules that need a state.
 
-use std::fmt::{
-    self,
-    Display,
-    Formatter,
-};
+use std::fmt;
+use std::fmt::Display;
+use std::fmt::Formatter;
 
 use rusqlite::ToSql;
-use rusqlite::types::{
-    Assign,
-    FromSql,
-    FromSqlResult,
-    ValueRef,
-};
+use rusqlite::types::Assign;
+use rusqlite::types::FromSql;
+use rusqlite::types::FromSqlResult;
+use rusqlite::types::ValueRef;
 
 use crate::values::DriveName;
 

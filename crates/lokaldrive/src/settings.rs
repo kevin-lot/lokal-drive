@@ -2,50 +2,34 @@
 //! Limits and intervals apply at once. The folder and the writing need a restart, for a new mount.
 
 use std::fs;
-use std::io::{
-    self,
-    ErrorKind,
-};
+use std::io;
+use std::io::ErrorKind;
 use std::num::TryFromIntError;
-use std::path::{
-    Path,
-    PathBuf,
-};
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{
-    AtomicU64,
-    Ordering,
-};
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 
-use lokaldrive_core::cache::{
-    ContentError,
-    Downloads,
-};
+use lokaldrive_core::cache::ContentError;
+use lokaldrive_core::cache::Downloads;
 use lokaldrive_core::upload::Uploader;
 use lokaldrive_exit::OrError as _;
 use lokaldrive_gdrive::files::DriveClient;
 use lokaldrive_paths::MountPoint;
-use serde::{
-    Deserialize,
-    Serialize,
-};
-use toml_edit::{
-    DocumentMut,
-    Item,
-    TableLike,
-    value,
-};
+use serde::Deserialize;
+use serde::Serialize;
+use toml_edit::DocumentMut;
+use toml_edit::Item;
+use toml_edit::TableLike;
+use toml_edit::value;
 
-use crate::config::{
-    self,
-    Config,
-    ConfigError,
-};
+use crate::config;
+use crate::config::Config;
+use crate::config::ConfigError;
 use crate::console;
-use crate::install::{
-    self,
-    InstallError,
-};
+use crate::install;
+use crate::install::InstallError;
 
 /// Why the preferences cannot be read or saved.
 #[derive(Debug, thiserror::Error)]

@@ -3,27 +3,21 @@
 
 use std::collections::HashMap;
 use std::env;
-use std::process::{
-    Child,
-    Command,
-    Stdio,
-};
-use std::sync::{
-    Arc,
-    Mutex,
-    PoisonError,
-};
+use std::process::Child;
+use std::process::Command;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 
 use futures_util::StreamExt as _;
 use lokaldrive_core::naming::LocalName;
 use lokaldrive_exit::OrNone as _;
 use serde::Deserialize;
 use tokio::task;
-use zbus::{
-    Proxy,
-    Type,
-    Variant,
-};
+use zbus::Proxy;
+use zbus::Type;
+use zbus::Variant;
 
 use crate::upgrade;
 

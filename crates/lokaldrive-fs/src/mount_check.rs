@@ -2,37 +2,29 @@
 //! It mounts a filesystem with one file, reads the file through the kernel, then unmounts.
 
 use std::ffi::OsStr;
-use std::time::{
-    Duration,
-    SystemTime,
-};
-use std::{
-    fs,
-    io,
-};
+use std::fs;
+use std::io;
+use std::time::Duration;
+use std::time::SystemTime;
 
-use fuser::{
-    Config,
-    Errno,
-    FileAttr,
-    FileHandle,
-    FileType,
-    Filesystem,
-    INodeNo,
-    LockOwner,
-    MountOption,
-    OpenFlags,
-    ReplyAttr,
-    ReplyData,
-    ReplyEntry,
-    Request,
-};
+use fuser::Config;
+use fuser::Errno;
+use fuser::FileAttr;
+use fuser::FileHandle;
+use fuser::FileType;
+use fuser::Filesystem;
+use fuser::INodeNo;
+use fuser::LockOwner;
+use fuser::MountOption;
+use fuser::OpenFlags;
+use fuser::ReplyAttr;
+use fuser::ReplyData;
+use fuser::ReplyEntry;
+use fuser::Request;
 use lokaldrive_exit::OrError as _;
 
-use crate::filesystem::{
-    self,
-    Owner,
-};
+use crate::filesystem;
+use crate::filesystem::Owner;
 
 const FILE_INO: INodeNo = INodeNo(2);
 const FILE_NAME: &str = "check";

@@ -1,128 +1,82 @@
 //! `lokaldrive mount`: the daemon.
 
 use std::fs;
-use std::io::{
-    self,
-    ErrorKind,
-};
-use std::path::{
-    Path,
-    PathBuf,
-};
+use std::io;
+use std::io::ErrorKind;
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{
-    AtomicBool,
-    AtomicU64,
-    Ordering,
-};
-use std::sync::{
-    Arc,
-    Mutex,
-    PoisonError,
-};
-use std::time::{
-    Duration,
-    Instant,
-    SystemTime,
-};
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use std::time::Instant;
+use std::time::SystemTime;
 
-use lokaldrive_core::api::{
-    Quota,
-    RemoteDrive as _,
-};
+use lokaldrive_core::api::Quota;
+use lokaldrive_core::api::RemoteDrive as _;
 use lokaldrive_core::cache::Downloads;
-use lokaldrive_core::pins::{
-    PinError,
-    PinKeeper,
-};
-use lokaldrive_core::store::{
-    ApplyOutcome,
-    Inode,
-    Pin,
-    StateError,
-    Store,
-    locked,
-};
-use lokaldrive_core::sync::{
-    PullError,
-    full_resync,
-    initial_load,
-    poll_changes,
-};
-use lokaldrive_core::upload::{
-    Uploader,
-    UploaderConfig,
-    device_name,
-};
-use lokaldrive_exit::{
-    OrError as _,
-    OrNone as _,
-};
-use lokaldrive_fs::filesystem::{
-    FsOptions,
-    Hooks,
-    Invalidator,
-    LokalFs,
-    Owner,
-};
-use lokaldrive_fs::unmount::{
-    self,
-    Unmounted,
-};
+use lokaldrive_core::pins::PinError;
+use lokaldrive_core::pins::PinKeeper;
+use lokaldrive_core::store::ApplyOutcome;
+use lokaldrive_core::store::Inode;
+use lokaldrive_core::store::Pin;
+use lokaldrive_core::store::StateError;
+use lokaldrive_core::store::Store;
+use lokaldrive_core::store::locked;
+use lokaldrive_core::sync::PullError;
+use lokaldrive_core::sync::full_resync;
+use lokaldrive_core::sync::initial_load;
+use lokaldrive_core::sync::poll_changes;
+use lokaldrive_core::upload::Uploader;
+use lokaldrive_core::upload::UploaderConfig;
+use lokaldrive_core::upload::device_name;
+use lokaldrive_exit::OrError as _;
+use lokaldrive_exit::OrNone as _;
+use lokaldrive_fs::filesystem::FsOptions;
+use lokaldrive_fs::filesystem::Hooks;
+use lokaldrive_fs::filesystem::Invalidator;
+use lokaldrive_fs::filesystem::LokalFs;
+use lokaldrive_fs::filesystem::Owner;
+use lokaldrive_fs::unmount;
+use lokaldrive_fs::unmount::Unmounted;
 use lokaldrive_gdrive::files::DriveClient;
 use lokaldrive_paths::MountPoint;
 use tokio::runtime::Handle;
-use tokio::signal::unix::{
-    Signal,
-    SignalKind,
-    signal,
-};
-use tokio::sync::{
-    Notify,
-    watch,
-};
-use tokio::task::{
-    AbortHandle,
-    JoinError,
-    JoinHandle,
-};
-use tokio::{
-    task,
-    time,
-};
-use zbus::fdo::{
-    RequestNameFlags,
-    RequestNameReply,
-};
+use tokio::signal::unix::Signal;
+use tokio::signal::unix::SignalKind;
+use tokio::signal::unix::signal;
+use tokio::sync::Notify;
+use tokio::sync::watch;
+use tokio::task;
+use tokio::task::AbortHandle;
+use tokio::task::JoinError;
+use tokio::task::JoinHandle;
+use tokio::time;
+use zbus::fdo::RequestNameFlags;
+use zbus::fdo::RequestNameReply;
 use zbus::object_server::InterfaceRef;
 
-use crate::config::{
-    self,
-    Config,
-    ConfigError,
-};
+use crate::config;
+use crate::config::Config;
+use crate::config::ConfigError;
 use crate::console;
-use crate::dbus::{
-    self,
-    Api,
-    Login,
-    SyncFailure,
-    SyncState,
-};
+use crate::dbus;
+use crate::dbus::Api;
+use crate::dbus::Login;
+use crate::dbus::SyncFailure;
+use crate::dbus::SyncState;
 use crate::events::Events;
 use crate::install::InstallError;
-use crate::notify::{
-    Notifier,
-    Snapshot,
-};
-use crate::upgrade::{
-    self,
-    Upgrade,
-};
-use crate::{
-    settings,
-    tray,
-};
+use crate::notify::Notifier;
+use crate::notify::Snapshot;
+use crate::settings;
+use crate::tray;
+use crate::upgrade;
+use crate::upgrade::Upgrade;
 
 const ENOTCONN: i32 = 107;
 /// After a full resync that failed, the changes are polled, and the next full resync waits
@@ -1325,16 +1279,12 @@ mod tests {
 
     #[test]
     fn the_first_listing_is_not_sent_to_the_clients() {
-        use lokaldrive_core::testing::{
-            ROOT,
-            ROOT_ID,
-            file_id,
-            item,
-        };
-        use lokaldrive_core::values::{
-            MimeType,
-            PageToken,
-        };
+        use lokaldrive_core::testing::ROOT;
+        use lokaldrive_core::testing::ROOT_ID;
+        use lokaldrive_core::testing::file_id;
+        use lokaldrive_core::testing::item;
+        use lokaldrive_core::values::MimeType;
+        use lokaldrive_core::values::PageToken;
 
         let mut store = Store::open_in_memory().unwrap();
         let items = vec![item("d", MimeType::FOLDER.as_str(), "Docs", ROOT, 1)];

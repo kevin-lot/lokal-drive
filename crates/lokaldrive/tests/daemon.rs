@@ -4,59 +4,39 @@
 // In a test module: clippy.toml then allows `expect()` and `unwrap()` in the helpers too.
 #[cfg(test)]
 mod tests {
+    use std::env;
+    use std::fs;
     use std::fs::Permissions;
-    use std::io::{
-        self,
-        BufRead as _,
-        BufReader,
-        Write as _,
-    };
-    use std::os::unix::fs::{
-        PermissionsExt as _,
-        symlink,
-    };
-    use std::path::{
-        Path,
-        PathBuf,
-    };
-    use std::process::{
-        Child,
-        Command,
-        ExitStatus,
-        Output,
-        Stdio,
-    };
+    use std::io;
+    use std::io::BufRead as _;
+    use std::io::BufReader;
+    use std::io::Write as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
+    use std::path::PathBuf;
+    use std::process::Child;
+    use std::process::Command;
+    use std::process::ExitStatus;
+    use std::process::Output;
+    use std::process::Stdio;
     use std::sync::mpsc;
-    use std::time::{
-        Duration,
-        Instant,
-    };
-    use std::{
-        env,
-        fs,
-        thread,
-    };
+    use std::thread;
+    use std::time::Duration;
+    use std::time::Instant;
 
     use futures_util::StreamExt as _;
     use tokio::runtime::Handle;
-    use tokio::{
-        task,
-        time,
-    };
-    use wiremock::matchers::{
-        method,
-        path,
-        query_param,
-    };
-    use wiremock::{
-        Mock,
-        MockServer,
-        ResponseTemplate,
-    };
-    use zbus::message::{
-        Body,
-        Type,
-    };
+    use tokio::task;
+    use tokio::time;
+    use wiremock::Mock;
+    use wiremock::MockServer;
+    use wiremock::ResponseTemplate;
+    use wiremock::matchers::method;
+    use wiremock::matchers::path;
+    use wiremock::matchers::query_param;
+    use zbus::message::Body;
+    use zbus::message::Type;
 
     const ROOT: &str = "root-id";
 

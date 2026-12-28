@@ -1,19 +1,13 @@
 //! The paths that the daemon and the window share.
 
-use std::fmt::{
-    self,
-    Display,
-    Formatter,
-};
-use std::path::{
-    Path,
-    PathBuf,
-};
+use std::fmt;
+use std::fmt::Display;
+use std::fmt::Formatter;
+use std::path::Path;
+use std::path::PathBuf;
 
-use serde::{
-    Deserialize,
-    Serialize,
-};
+use serde::Deserialize;
+use serde::Serialize;
 
 /// The folder of this computer that shows the Drive.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]

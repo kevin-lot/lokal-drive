@@ -3,37 +3,25 @@
 
 use std::collections::HashMap;
 use std::future;
-use std::sync::{
-    Arc,
-    Mutex,
-    PoisonError,
-};
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::time::Duration;
 
 use lokaldrive_core::naming::LocalName;
-use lokaldrive_core::store::{
-    Inode,
-    Store,
-};
-use lokaldrive_paths::{
-    MountPoint,
-    SyncedPath,
-};
-use tokio::sync::{
-    Notify,
-    watch,
-};
+use lokaldrive_core::store::Inode;
+use lokaldrive_core::store::Store;
+use lokaldrive_paths::MountPoint;
+use lokaldrive_paths::SyncedPath;
+use tokio::sync::Notify;
+use tokio::sync::watch;
 use tokio::task;
-use tokio::time::{
-    self,
-    Instant,
-};
+use tokio::time;
+use tokio::time::Instant;
 use zbus::object_server::InterfaceRef;
 
-use crate::dbus::{
-    self,
-    Api,
-};
+use crate::dbus;
+use crate::dbus::Api;
 
 /// The changes of this period make one signal: a pin of a large folder writes many rows.
 const BATCH: Duration = Duration::from_millis(500);
@@ -243,16 +231,12 @@ mod tests {
     use std::time::SystemTime;
 
     use lokaldrive_core::store::Pin;
-    use lokaldrive_core::testing::{
-        ROOT,
-        ROOT_ID,
-        file_id,
-        item,
-    };
-    use lokaldrive_core::values::{
-        MimeType,
-        PageToken,
-    };
+    use lokaldrive_core::testing::ROOT;
+    use lokaldrive_core::testing::ROOT_ID;
+    use lokaldrive_core::testing::file_id;
+    use lokaldrive_core::testing::item;
+    use lokaldrive_core::values::MimeType;
+    use lokaldrive_core::values::PageToken;
 
     use super::*;
 

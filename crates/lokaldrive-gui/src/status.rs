@@ -1,31 +1,23 @@
 //! The "Status" tab: what needs attention (conflicts, held-back deletions, failures), the
 //! state of the synchronisation, and the space used.
 
-use std::cell::{
-    Cell,
-    RefCell,
-};
+use std::cell::Cell;
+use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::{
-    SystemTime,
-    UNIX_EPOCH,
-};
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
 
 use adw::prelude::*;
 use gtk::glib;
 
-use crate::availability::{
-    either,
-    french,
-    tr,
-};
-use crate::daemon::{
-    Attention,
-    Daemon,
-    FailedItem,
-    Login,
-    Status,
-};
+use crate::availability::either;
+use crate::availability::french;
+use crate::availability::tr;
+use crate::daemon::Attention;
+use crate::daemon::Daemon;
+use crate::daemon::FailedItem;
+use crate::daemon::Login;
+use crate::daemon::Status;
 use crate::toast;
 
 /// "2 min ago" changes with time only: the daemon sends a status when something changes.

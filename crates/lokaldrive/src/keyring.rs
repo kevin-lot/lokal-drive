@@ -3,31 +3,23 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{
-    AtomicBool,
-    Ordering,
-};
-use std::sync::{
-    Arc,
-    Mutex,
-    PoisonError,
-};
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use futures_util::StreamExt as _;
 use lokaldrive_exit::OrError as _;
 use lokaldrive_gdrive::DriveError;
-use lokaldrive_gdrive::credentials::{
-    CredentialStore,
-    KEYRING_SERVICE,
-    StoredLogin,
-};
+use lokaldrive_gdrive::credentials::CredentialStore;
+use lokaldrive_gdrive::credentials::KEYRING_SERVICE;
+use lokaldrive_gdrive::credentials::StoredLogin;
 use lokaldrive_gdrive::files::CredentialSource;
 use serde::Deserialize;
 use tokio::runtime::Handle;
-use zbus::{
-    OwnedObjectPath,
-    Type,
-};
+use zbus::OwnedObjectPath;
+use zbus::Type;
 
 /// Shown while the user has not unlocked the keyring.
 const LOCKED: &str = "the keyring is locked: unlock it to use the Google login";
@@ -180,11 +172,9 @@ async fn locked_logins() -> zbus::Result<Vec<OwnedObjectPath>> {
 #[cfg(test)]
 mod tests {
     use lokaldrive_gdrive::auth::ClientCredentials;
-    use lokaldrive_login::{
-        ClientId,
-        ClientSecret,
-        RefreshToken,
-    };
+    use lokaldrive_login::ClientId;
+    use lokaldrive_login::ClientSecret;
+    use lokaldrive_login::RefreshToken;
 
     use super::*;
 

@@ -2,66 +2,46 @@
 //! through the mount, and the kernel sends the event: see decision 0004.
 
 use std::cmp::Reverse;
-use std::collections::{
-    BTreeMap,
-    BinaryHeap,
-    HashMap,
-    HashSet,
-};
+use std::collections::BTreeMap;
+use std::collections::BinaryHeap;
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::mem;
 use std::os::fd::OwnedFd;
-use std::path::{
-    Path,
-    PathBuf,
-};
-use std::sync::atomic::{
-    AtomicBool,
-    AtomicI32,
-    Ordering,
-};
-use std::sync::{
-    Mutex,
-    MutexGuard,
-    OnceLock,
-    PoisonError,
-};
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+use std::sync::OnceLock;
+use std::sync::PoisonError;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicI32;
+use std::sync::atomic::Ordering;
 
 use lokaldrive_core::api::NodeKind;
 use lokaldrive_core::naming::LocalName;
-use lokaldrive_core::store::{
-    Inode,
-    Node,
-    ROOT_INODE,
-};
+use lokaldrive_core::store::Inode;
+use lokaldrive_core::store::Node;
+use lokaldrive_core::store::ROOT_INODE;
 use lokaldrive_exit::OrError as _;
 use lokaldrive_paths::MountPoint;
-use nix::fcntl::{
-    OFlag,
-    open,
-    renameat,
-};
-use nix::sys::stat::{
-    Mode,
-    SFlag,
-    mkdirat,
-    mknodat,
-};
-use nix::sys::statfs::{
-    FUSE_SUPER_MAGIC,
-    fstatfs,
-};
-use nix::unistd::{
-    self,
-    Pid,
-    UnlinkatFlags,
-    symlinkat,
-    unlinkat,
-};
-use rustix::fs::{
-    AtFlags,
-    StatxFlags,
-    statx,
-};
+use nix::fcntl::OFlag;
+use nix::fcntl::open;
+use nix::fcntl::renameat;
+use nix::sys::stat::Mode;
+use nix::sys::stat::SFlag;
+use nix::sys::stat::mkdirat;
+use nix::sys::stat::mknodat;
+use nix::sys::statfs::FUSE_SUPER_MAGIC;
+use nix::sys::statfs::fstatfs;
+use nix::unistd;
+use nix::unistd::Pid;
+use nix::unistd::UnlinkatFlags;
+use nix::unistd::symlinkat;
+use nix::unistd::unlinkat;
+use rustix::fs::AtFlags;
+use rustix::fs::StatxFlags;
+use rustix::fs::statx;
 
 /// The folders whose names are kept. Above, the folder listed first is forgotten.
 const KNOWN_FOLDERS_MAX: usize = 1000;

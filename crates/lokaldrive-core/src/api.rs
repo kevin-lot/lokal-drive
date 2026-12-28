@@ -6,16 +6,14 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use crate::connectivity::Connectivity;
-use crate::values::{
-    ContentKey,
-    DriveName,
-    DriveVersion,
-    FileId,
-    InvalidValue,
-    Md5Sum,
-    MimeType,
-    PageToken,
-};
+use crate::values::ContentKey;
+use crate::values::DriveName;
+use crate::values::DriveVersion;
+use crate::values::FileId;
+use crate::values::InvalidValue;
+use crate::values::Md5Sum;
+use crate::values::MimeType;
+use crate::values::PageToken;
 
 /// Receives downloaded bytes in order.
 pub type Sink<'sink> = &'sink mut (dyn FnMut(&[u8]) -> io::Result<()> + Send);

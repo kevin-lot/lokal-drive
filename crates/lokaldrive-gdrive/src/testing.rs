@@ -1,25 +1,17 @@
 //! Test helpers shared by the modules of the crate: a client on a local mock of Google.
 
-use lokaldrive_login::{
-    ClientId,
-    ClientSecret,
-    RefreshToken,
-};
+use lokaldrive_login::ClientId;
+use lokaldrive_login::ClientSecret;
+use lokaldrive_login::RefreshToken;
 use url::Url;
-use wiremock::matchers::{
-    method,
-    path,
-};
-use wiremock::{
-    Mock,
-    MockServer,
-    ResponseTemplate,
-};
+use wiremock::Mock;
+use wiremock::MockServer;
+use wiremock::ResponseTemplate;
+use wiremock::matchers::method;
+use wiremock::matchers::path;
 
-use crate::auth::{
-    ClientCredentials,
-    OAuthEndpoints,
-};
+use crate::auth::ClientCredentials;
+use crate::auth::OAuthEndpoints;
 use crate::credentials::StoredLogin;
 use crate::files::DriveClient;
 

@@ -4,27 +4,21 @@ use std::collections::HashSet;
 use std::sync::Mutex;
 use std::time::Instant;
 
-use futures_util::stream::{
-    self,
-    StreamExt as _,
-    TryStreamExt as _,
-};
+use futures_util::stream;
+use futures_util::stream::StreamExt as _;
+use futures_util::stream::TryStreamExt as _;
 use lokaldrive_exit::OrError as _;
 
-use crate::api::{
-    RemoteCause,
-    RemoteChange,
-    RemoteDrive,
-    RemoteError,
-    RemoteItem,
-};
-use crate::store::{
-    ApplyOutcome,
-    ResyncDifferences,
-    StateError,
-    Store,
-    locked,
-};
+use crate::api::RemoteCause;
+use crate::api::RemoteChange;
+use crate::api::RemoteDrive;
+use crate::api::RemoteError;
+use crate::api::RemoteItem;
+use crate::store::ApplyOutcome;
+use crate::store::ResyncDifferences;
+use crate::store::StateError;
+use crate::store::Store;
+use crate::store::locked;
 use crate::values::FileId;
 
 /// Items read at the same time to check the differences of a full resync.
@@ -241,24 +235,18 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{
-        MutexGuard,
-        PoisonError,
-    };
+    use std::sync::MutexGuard;
+    use std::sync::PoisonError;
 
     use super::*;
     use crate::naming::LocalName;
-    use crate::store::{
-        Inode,
-        Invalidation,
-        ROOT_INODE,
-    };
-    use crate::testing::{
-        self,
-        FakeDrive,
-        ROOT_ID,
-        file_id,
-    };
+    use crate::store::Inode;
+    use crate::store::Invalidation;
+    use crate::store::ROOT_INODE;
+    use crate::testing;
+    use crate::testing::FakeDrive;
+    use crate::testing::ROOT_ID;
+    use crate::testing::file_id;
     use crate::values::PageToken;
 
     #[tokio::test]

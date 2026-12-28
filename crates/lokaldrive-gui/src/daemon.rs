@@ -5,24 +5,16 @@ use std::collections::HashMap;
 
 use futures_channel::mpsc;
 use futures_util::StreamExt as _;
+use gtk::gio;
+use gtk::glib;
 use gtk::prelude::*;
-use gtk::{
-    gio,
-    glib,
-};
-use lokaldrive_exit::{
-    OrError as _,
-    OrNone as _,
-};
-use lokaldrive_paths::{
-    MountPoint,
-    SyncedPath,
-};
+use lokaldrive_exit::OrError as _;
+use lokaldrive_exit::OrNone as _;
+use lokaldrive_paths::MountPoint;
+use lokaldrive_paths::SyncedPath;
+use serde::Deserialize;
+use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde::{
-    Deserialize,
-    Serialize,
-};
 
 use crate::console::log;
 

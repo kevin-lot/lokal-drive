@@ -1,110 +1,76 @@
 //! End-to-end tests: a real FUSE mount on the in-memory Drive.
 //! They need `/dev/fuse` and `fusermount3`: run `cargo test -- --include-ignored`.
 
-use std::fs::{
-    self,
-    DirBuilder,
-};
-use std::io::{
-    self,
-    ErrorKind,
-    Read as _,
-    Write as _,
-};
-use std::os::unix::fs::{
-    FileExt as _,
-    MetadataExt as _,
-    OpenOptionsExt as _,
-    symlink,
-};
-use std::path::{
-    Path,
-    PathBuf,
-};
+use std::fs;
+use std::fs::DirBuilder;
+use std::io;
+use std::io::ErrorKind;
+use std::io::Read as _;
+use std::io::Write as _;
+use std::os::unix::fs::FileExt as _;
+use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::os::unix::fs::symlink;
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{
-    AtomicU64,
-    AtomicUsize,
-    Ordering,
-};
-use std::sync::{
-    Arc,
-    Mutex,
-};
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 use std::thread;
-use std::time::{
-    Duration,
-    Instant,
-    UNIX_EPOCH,
-};
+use std::time::Duration;
+use std::time::Instant;
+use std::time::UNIX_EPOCH;
 
-use fuser::{
-    BackgroundSession,
-    Config,
-    MountOption,
-    Notifier,
-};
-use lokaldrive_core::api::{
-    Quota,
-    RemoteItem,
-};
+use fuser::BackgroundSession;
+use fuser::Config;
+use fuser::MountOption;
+use fuser::Notifier;
+use lokaldrive_core::api::Quota;
+use lokaldrive_core::api::RemoteItem;
 use lokaldrive_core::cache::Downloads;
 use lokaldrive_core::naming::LocalName;
 use lokaldrive_core::pins::PinError;
-use lokaldrive_core::store::{
-    Inode,
-    Pin,
-    ROOT_INODE,
-    Store,
-    locked,
-};
-use lokaldrive_core::sync::{
-    initial_load,
-    poll_changes,
-};
-use lokaldrive_core::testing::{
-    FakeDrive,
-    ROOT_ID,
-    file_id,
-    local_names,
-};
-use lokaldrive_core::upload::{
-    Uploader,
-    UploaderConfig,
-};
+use lokaldrive_core::store::Inode;
+use lokaldrive_core::store::Pin;
+use lokaldrive_core::store::ROOT_INODE;
+use lokaldrive_core::store::Store;
+use lokaldrive_core::store::locked;
+use lokaldrive_core::sync::initial_load;
+use lokaldrive_core::sync::poll_changes;
+use lokaldrive_core::testing::FakeDrive;
+use lokaldrive_core::testing::ROOT_ID;
+use lokaldrive_core::testing::file_id;
+use lokaldrive_core::testing::local_names;
+use lokaldrive_core::upload::Uploader;
+use lokaldrive_core::upload::UploaderConfig;
 use lokaldrive_core::values::FileId;
 use lokaldrive_paths::MountPoint;
 use nix::fcntl::OFlag;
-use nix::sys::inotify::{
-    AddWatchFlags,
-    InitFlags,
-    Inotify,
-};
+use nix::sys::inotify::AddWatchFlags;
+use nix::sys::inotify::InitFlags;
+use nix::sys::inotify::Inotify;
 use tokio::runtime;
 use tokio::runtime::Runtime;
 use tokio::sync::Semaphore;
 
-use crate::filesystem::{
-    FsOptions,
-    Hooks,
-    Invalidator,
-    LokalFs,
-    Owner,
-};
-use crate::reveal::{
-    Arrival,
-    Change,
-    Departure,
-    Known,
-    NewItem,
-    Place,
-    Relocation,
-};
-use crate::unmount::{
-    self,
-    Unmounted,
-    unmount,
-};
+use crate::filesystem::FsOptions;
+use crate::filesystem::Hooks;
+use crate::filesystem::Invalidator;
+use crate::filesystem::LokalFs;
+use crate::filesystem::Owner;
+use crate::reveal::Arrival;
+use crate::reveal::Change;
+use crate::reveal::Departure;
+use crate::reveal::Known;
+use crate::reveal::NewItem;
+use crate::reveal::Place;
+use crate::reveal::Relocation;
+use crate::unmount;
+use crate::unmount::Unmounted;
+use crate::unmount::unmount;
 
 const DIRECT_ROUNDS: u32 = 20;
 

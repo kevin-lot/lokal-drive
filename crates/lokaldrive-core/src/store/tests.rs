@@ -1,29 +1,23 @@
-use std::collections::{
-    BTreeMap,
-    HashSet,
-};
+use std::collections::BTreeMap;
+use std::collections::HashSet;
+use std::env;
+use std::fs;
+use std::iter;
 use std::sync::mpsc;
+use std::thread;
 use std::time::Duration;
-use std::{
-    env,
-    fs,
-    iter,
-    thread,
-};
 
 use futures_util::FutureExt as _;
 use proptest::prelude::*;
 
 use super::*;
 use crate::naming::derives_from;
-use crate::testing::{
-    ROOT,
-    ROOT_ID,
-    file_id,
-    item,
-    local_names,
-    md5_sum,
-};
+use crate::testing::ROOT;
+use crate::testing::ROOT_ID;
+use crate::testing::file_id;
+use crate::testing::item;
+use crate::testing::local_names;
+use crate::testing::md5_sum;
 
 // Names and folders of the property tests of the naming rules.
 const FOLDERS: usize = 3; // root + 2 fixed folders

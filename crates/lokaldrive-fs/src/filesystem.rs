@@ -1,129 +1,97 @@
 //! The Lokal Drive filesystem. Metadata comes from the store, so browsing never uses the network.
 //! Speed comes from the kernel caches: long TTLs, `READDIRPLUS` and `FOPEN_KEEP_CACHE`.
 
-use std::collections::{
-    BTreeMap,
-    HashMap,
-    HashSet,
-};
+use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fmt::Display;
-use std::fs::{
-    self,
-    File,
-    Metadata,
-    OpenOptions,
-};
-use std::os::unix::fs::{
-    FileExt as _,
-    MetadataExt as _,
-};
-use std::path::{
-    Path,
-    PathBuf,
-};
-use std::sync::atomic::{
-    AtomicBool,
-    AtomicU64,
-    Ordering,
-};
-use std::sync::{
-    Arc,
-    Mutex,
-    MutexGuard,
-    PoisonError,
-};
-use std::time::{
-    Duration,
-    Instant,
-    SystemTime,
-};
-use std::{
-    io,
-    str,
-};
+use std::fs;
+use std::fs::File;
+use std::fs::Metadata;
+use std::fs::OpenOptions;
+use std::io;
+use std::os::unix::fs::FileExt as _;
+use std::os::unix::fs::MetadataExt as _;
+use std::path::Path;
+use std::path::PathBuf;
+use std::str;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+use std::sync::PoisonError;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use std::time::Instant;
+use std::time::SystemTime;
 
-use fuser::{
-    Errno,
-    FileAttr,
-    FileHandle,
-    FileType,
-    Filesystem,
-    FopenFlags,
-    INodeNo,
-    InitFlags,
-    KernelConfig,
-    LockOwner,
-    Notifier,
-    OpenAccMode,
-    OpenFlags,
-    RenameFlags,
-    ReplyAttr,
-    ReplyCreate,
-    ReplyData,
-    ReplyDirectory,
-    ReplyDirectoryPlus,
-    ReplyEmpty,
-    ReplyEntry,
-    ReplyOpen,
-    ReplyStatfs,
-    ReplyWrite,
-    ReplyXattr,
-    Request,
-    TimeOrNow,
-    WriteFlags,
-};
-use lokaldrive_core::api::{
-    NodeKind,
-    Quota,
-    RemoteDrive,
-    google_doc_content,
-};
-use lokaldrive_core::cache::{
-    Content,
-    Downloads,
-    Edit,
-    Reader,
-};
-use lokaldrive_core::naming::{
-    self,
-    LocalName,
-};
+use fuser::Errno;
+use fuser::FileAttr;
+use fuser::FileHandle;
+use fuser::FileType;
+use fuser::Filesystem;
+use fuser::FopenFlags;
+use fuser::INodeNo;
+use fuser::InitFlags;
+use fuser::KernelConfig;
+use fuser::LockOwner;
+use fuser::Notifier;
+use fuser::OpenAccMode;
+use fuser::OpenFlags;
+use fuser::RenameFlags;
+use fuser::ReplyAttr;
+use fuser::ReplyCreate;
+use fuser::ReplyData;
+use fuser::ReplyDirectory;
+use fuser::ReplyDirectoryPlus;
+use fuser::ReplyEmpty;
+use fuser::ReplyEntry;
+use fuser::ReplyOpen;
+use fuser::ReplyStatfs;
+use fuser::ReplyWrite;
+use fuser::ReplyXattr;
+use fuser::Request;
+use fuser::TimeOrNow;
+use fuser::WriteFlags;
+use lokaldrive_core::api::NodeKind;
+use lokaldrive_core::api::Quota;
+use lokaldrive_core::api::RemoteDrive;
+use lokaldrive_core::api::google_doc_content;
+use lokaldrive_core::cache::Content;
+use lokaldrive_core::cache::Downloads;
+use lokaldrive_core::cache::Edit;
+use lokaldrive_core::cache::Reader;
+use lokaldrive_core::naming;
+use lokaldrive_core::naming::LocalName;
 use lokaldrive_core::pins::PinError;
-use lokaldrive_core::store::{
-    ApplyOutcome,
-    Inode,
-    Invalidation,
-    Node,
-    Pin,
-    ROOT_INODE,
-    StateError,
-    Store,
-    locked,
-};
+use lokaldrive_core::store::ApplyOutcome;
+use lokaldrive_core::store::Inode;
+use lokaldrive_core::store::Invalidation;
+use lokaldrive_core::store::Node;
+use lokaldrive_core::store::Pin;
+use lokaldrive_core::store::ROOT_INODE;
+use lokaldrive_core::store::StateError;
+use lokaldrive_core::store::Store;
+use lokaldrive_core::store::locked;
 use lokaldrive_core::values::ContentKey;
-use lokaldrive_exit::{
-    OrError as _,
-    OrNone as _,
-};
+use lokaldrive_exit::OrError as _;
+use lokaldrive_exit::OrNone as _;
 use lokaldrive_paths::MountPoint;
-use nix::unistd::{
-    Gid,
-    Pid,
-    Uid,
-};
+use nix::unistd::Gid;
+use nix::unistd::Pid;
+use nix::unistd::Uid;
 
-use crate::reveal::{
-    self,
-    Arrival,
-    Change,
-    Departure,
-    Known,
-    NewItem,
-    Place,
-    Relocation,
-    Reveal,
-};
+use crate::reveal;
+use crate::reveal::Arrival;
+use crate::reveal::Change;
+use crate::reveal::Departure;
+use crate::reveal::Known;
+use crate::reveal::NewItem;
+use crate::reveal::Place;
+use crate::reveal::Relocation;
+use crate::reveal::Reveal;
 
 /// Explicit pin setting: `inherit`, `pinned` or `online-only`.
 pub const XATTR_PIN: &str = "user.lokaldrive.pin";
@@ -2232,17 +2200,13 @@ mod tests {
     use lokaldrive_core::naming::LocalName;
     use lokaldrive_core::testing::local_names;
 
-    use super::{
-        relative_path,
-        window,
-    };
+    use super::relative_path;
+    use super::window;
 
     #[test]
     fn background_readers_are_recognised() {
-        use super::{
-            BackgroundReader,
-            classify_program,
-        };
+        use super::BackgroundReader;
+        use super::classify_program;
         for program in [
             "gdk-pixbuf-thumbnailer",
             "totem-video-thumbnailer",

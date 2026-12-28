@@ -4,14 +4,12 @@ use std::env;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use clap::Arg;
+use clap::ArgAction;
+use clap::ArgMatches;
+use clap::Id;
 use clap::error::ErrorKind;
-use clap::{
-    Arg,
-    ArgAction,
-    ArgMatches,
-    Id,
-    value_parser,
-};
+use clap::value_parser;
 use lokaldrive_exit::OrError as _;
 use lokaldrive_login::ClientId;
 use lokaldrive_paths::MountPoint;

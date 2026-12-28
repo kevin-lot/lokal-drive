@@ -1,52 +1,36 @@
 //! Restarts the daemon after an upgrade of its program, when nothing uses the folder.
 //! The reasons are in `design/decision/0008-restart-after-an-upgrade.md`.
 
+use std::env;
 use std::ffi::OsString;
+use std::fs;
 use std::future;
-use std::os::unix::ffi::{
-    OsStrExt as _,
-    OsStringExt as _,
-};
+use std::io;
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::fs::MetadataExt as _;
-use std::path::{
-    Path,
-    PathBuf,
-};
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{
-    AtomicBool,
-    Ordering,
-};
-use std::time::{
-    Duration,
-    Instant,
-};
-use std::{
-    env,
-    fs,
-    io,
-};
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use std::time::Instant;
 
 use lokaldrive_core::upload::Uploader;
 use lokaldrive_exit::OrError as _;
 use lokaldrive_fs::filesystem::Invalidator;
-use lokaldrive_fs::unmount::{
-    self,
-    InUseError,
-};
+use lokaldrive_fs::unmount;
+use lokaldrive_fs::unmount::InUseError;
 use lokaldrive_gdrive::files::DriveClient;
 use lokaldrive_paths::MountPoint;
 use tokio::sync::Notify;
-use tokio::{
-    task,
-    time,
-};
+use tokio::task;
+use tokio::time;
 
-use crate::install::{
-    InstallError,
-    UNIT_NAME,
-    systemctl,
-};
+use crate::install::InstallError;
+use crate::install::UNIT_NAME;
+use crate::install::systemctl;
 
 /// Time between two checks.
 const CHECK: Duration = Duration::from_mins(1);

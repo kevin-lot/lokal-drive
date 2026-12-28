@@ -1,30 +1,20 @@
 //! `lokaldrive install` and `uninstall`: the systemd user unit, the handler of Google Docs links,
 //! and the file manager extensions. All goes under the home of the user: no root access is needed.
 
+use std::env;
 use std::ffi::OsStr;
-use std::io::{
-    self,
-    ErrorKind,
-};
-use std::path::{
-    Path,
-    PathBuf,
-};
+use std::fs;
+use std::io;
+use std::io::ErrorKind;
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::Command;
-use std::{
-    env,
-    fs,
-};
 
-use lokaldrive_exit::{
-    OrError as _,
-    OrNone as _,
-};
+use lokaldrive_exit::OrError as _;
+use lokaldrive_exit::OrNone as _;
 
-use crate::config::{
-    self,
-    ConfigError,
-};
+use crate::config;
+use crate::config::ConfigError;
 
 /// The window, installed next to `lokaldrive`.
 pub(crate) const GUI_PROGRAM: &str = "lokaldrive-gui";
@@ -673,10 +663,8 @@ fn update_desktop_databases(layout: &Layout) {
 mod tests {
     use std::str;
 
-    use lokaldrive_core::{
-        api,
-        testing,
-    };
+    use lokaldrive_core::api;
+    use lokaldrive_core::testing;
 
     use super::*;
 
