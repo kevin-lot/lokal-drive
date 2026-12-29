@@ -1,43 +1,27 @@
 //! Stores the OAuth client and the refresh token.
 //! A `0600` JSON file in the config directory comes first, when it exists. Then the Secret Service.
 
-use std::fmt::{
-    Debug,
-    Formatter,
-};
-use std::fs::{
-    self,
-    OpenOptions,
-};
-use std::io::{
-    ErrorKind,
-    Write as _,
-};
-use std::os::unix::fs::{
-    DirBuilderExt as _,
-    OpenOptionsExt as _,
-    PermissionsExt as _,
-};
-use std::path::{
-    Path,
-    PathBuf,
-};
+use std::fmt;
+use std::fmt::Debug;
+use std::fmt::Formatter;
+use std::fs;
+use std::fs::OpenOptions;
+use std::io::ErrorKind;
+use std::io::Write as _;
+use std::os::unix::fs::DirBuilderExt as _;
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::{
-    fmt,
-    thread,
-};
+use std::thread;
 
-use keyring_core::{
-    CredentialStore as KeyringBackend,
-    Entry,
-};
+use keyring_core::CredentialStore as KeyringBackend;
+use keyring_core::Entry;
 use lokaldrive_exit::OrError as _;
 use lokaldrive_login::RefreshToken;
-use serde::{
-    Deserialize,
-    Serialize,
-};
+use serde::Deserialize;
+use serde::Serialize;
 
 use crate::DriveError;
 use crate::auth::ClientCredentials;

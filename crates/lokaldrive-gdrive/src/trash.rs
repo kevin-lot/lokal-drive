@@ -5,32 +5,24 @@ use std::cmp::Reverse;
 
 use std::fmt::Display;
 
-use lokaldrive_core::values::{
-    DriveName,
-    FileId,
-    InvalidValue,
-    MimeType,
-    PageToken,
-};
+use lokaldrive_core::values::DriveName;
+use lokaldrive_core::values::FileId;
+use lokaldrive_core::values::InvalidValue;
+use lokaldrive_core::values::MimeType;
+use lokaldrive_core::values::PageToken;
 use lokaldrive_exit::OrError as _;
 use reqwest::Method;
-use serde::{
-    Deserialize,
-    Serialize,
-    Serializer,
-};
+use serde::Deserialize;
+use serde::Serialize;
+use serde::Serializer;
 
-use crate::files::{
-    DriveClient,
-    DriveId,
-    TextNumber,
-};
-use crate::{
-    DriveError,
-    next_page,
-    or_left_out,
-    param,
-};
+use crate::DriveError;
+use crate::files::DriveClient;
+use crate::files::DriveId;
+use crate::files::TextNumber;
+use crate::next_page;
+use crate::or_left_out;
+use crate::param;
 
 /// An item in the Drive trash.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -203,17 +195,13 @@ where
 #[cfg(test)]
 mod tests {
     use lokaldrive_core::testing::file_id;
-    use wiremock::matchers::{
-        body_json,
-        method,
-        path,
-        query_param,
-    };
-    use wiremock::{
-        Mock,
-        MockServer,
-        ResponseTemplate,
-    };
+    use wiremock::Mock;
+    use wiremock::MockServer;
+    use wiremock::ResponseTemplate;
+    use wiremock::matchers::body_json;
+    use wiremock::matchers::method;
+    use wiremock::matchers::path;
+    use wiremock::matchers::query_param;
 
     use super::*;
     use crate::testing::client;

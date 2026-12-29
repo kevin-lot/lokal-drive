@@ -6,43 +6,31 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use lokaldrive_exit::OrError as _;
-use lokaldrive_login::{
-    AccessToken,
-    ClientId,
-    ClientSecret,
-    LoginCode,
-    LoginState,
-    PkceChallenge,
-    PkceVerifier,
-    RedirectUri,
-    RefreshToken,
-};
+use lokaldrive_login::AccessToken;
+use lokaldrive_login::ClientId;
+use lokaldrive_login::ClientSecret;
+use lokaldrive_login::LoginCode;
+use lokaldrive_login::LoginState;
+use lokaldrive_login::PkceChallenge;
+use lokaldrive_login::PkceVerifier;
+use lokaldrive_login::RedirectUri;
+use lokaldrive_login::RefreshToken;
 use reqwest::StatusCode;
-use serde::{
-    Deserialize,
-    Serialize,
-};
-use sha2::{
-    Digest as _,
-    Sha256,
-};
-use tokio::io::{
-    AsyncReadExt as _,
-    AsyncWriteExt as _,
-};
-use tokio::net::{
-    TcpListener,
-    TcpStream,
-};
+use serde::Deserialize;
+use serde::Serialize;
+use sha2::Digest as _;
+use sha2::Sha256;
+use tokio::io::AsyncReadExt as _;
+use tokio::io::AsyncWriteExt as _;
+use tokio::net::TcpListener;
+use tokio::net::TcpStream;
 use tokio::time;
 use url::Url;
 
-use crate::{
-    ApiFailure,
-    DriveError,
-    Param,
-    param,
-};
+use crate::ApiFailure;
+use crate::DriveError;
+use crate::Param;
+use crate::param;
 
 /// Full Drive access: required to see files created by other applications.
 pub const DRIVE_SCOPE: &str = "https://www.googleapis.com/auth/drive";
@@ -432,16 +420,12 @@ mod tests {
 
     use lokaldrive_core::api::RemoteError;
     use tokio::net::TcpStream;
-    use wiremock::matchers::{
-        body_string_contains,
-        method,
-        path,
-    };
-    use wiremock::{
-        Mock,
-        MockServer,
-        ResponseTemplate,
-    };
+    use wiremock::Mock;
+    use wiremock::MockServer;
+    use wiremock::ResponseTemplate;
+    use wiremock::matchers::body_string_contains;
+    use wiremock::matchers::method;
+    use wiremock::matchers::path;
 
     use super::*;
     use crate::testing;

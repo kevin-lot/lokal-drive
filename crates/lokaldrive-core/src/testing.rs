@@ -2,56 +2,44 @@
 
 // The trait is async; the fake answers immediately.
 
-use std::collections::{
-    BTreeMap,
-    BTreeSet,
-};
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::fs;
 use std::future;
 use std::num::ParseIntError;
 use std::path::Path;
-use std::sync::{
-    Arc,
-    LazyLock,
-    Mutex,
-    MutexGuard,
-    PoisonError,
-};
-use std::time::{
-    Duration,
-    SystemTime,
-    UNIX_EPOCH,
-};
+use std::sync::Arc;
+use std::sync::LazyLock;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+use std::sync::PoisonError;
+use std::time::Duration;
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
 
 use lokaldrive_exit::OrError as _;
-use md5::{
-    Digest as _,
-    Md5,
-};
+use md5::Digest as _;
+use md5::Md5;
 use tokio::sync::Semaphore;
 
-use crate::api::{
-    ChangesPage,
-    FolderMove,
-    Quota,
-    RemoteCause,
-    RemoteChange,
-    RemoteDrive,
-    RemoteError,
-    RemoteItem,
-    Sink,
-};
+use crate::api::ChangesPage;
+use crate::api::FolderMove;
+use crate::api::Quota;
+use crate::api::RemoteCause;
+use crate::api::RemoteChange;
+use crate::api::RemoteDrive;
+use crate::api::RemoteError;
+use crate::api::RemoteItem;
+use crate::api::Sink;
 use crate::connectivity::Connectivity;
 use crate::naming::LocalName;
-use crate::values::{
-    DriveName,
-    DriveVersion,
-    FileId,
-    InvalidValue,
-    Md5Sum,
-    MimeType,
-    PageToken,
-};
+use crate::values::DriveName;
+use crate::values::DriveVersion;
+use crate::values::FileId;
+use crate::values::InvalidValue;
+use crate::values::Md5Sum;
+use crate::values::MimeType;
+use crate::values::PageToken;
 
 /// The text of [`ROOT_ID`].
 pub const ROOT: &str = "root-id";

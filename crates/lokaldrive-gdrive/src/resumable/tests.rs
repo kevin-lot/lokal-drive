@@ -1,26 +1,18 @@
 use std::fs;
-use std::sync::{
-    Arc,
-    Mutex,
-};
+use std::sync::Arc;
+use std::sync::Mutex;
 
 use lokaldrive_exit::OrNone as _;
 use tokio::io::AsyncWriteExt as _;
-use tokio::net::{
-    TcpListener,
-    TcpStream,
-};
-use wiremock::matchers::{
-    body_bytes,
-    header,
-    method,
-    path,
-};
-use wiremock::{
-    Mock,
-    MockServer,
-    ResponseTemplate,
-};
+use tokio::net::TcpListener;
+use tokio::net::TcpStream;
+use wiremock::Mock;
+use wiremock::MockServer;
+use wiremock::ResponseTemplate;
+use wiremock::matchers::body_bytes;
+use wiremock::matchers::header;
+use wiremock::matchers::method;
+use wiremock::matchers::path;
 
 use super::*;
 use crate::testing::client;

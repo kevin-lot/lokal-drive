@@ -4,20 +4,16 @@
 use std::cell::RefCell;
 use std::ops::RangeInclusive;
 use std::process::Command;
-use std::rc::{
-    Rc,
-    Weak,
-};
+use std::rc::Rc;
+use std::rc::Weak;
 
 use adw::prelude::*;
 use gtk::glib;
 use lokaldrive_paths::MountPoint;
 
 use crate::availability::tr;
-use crate::daemon::{
-    Daemon,
-    Prefs,
-};
+use crate::daemon::Daemon;
+use crate::daemon::Prefs;
 use crate::spawn_detached;
 use crate::toast;
 

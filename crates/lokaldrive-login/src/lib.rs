@@ -1,15 +1,11 @@
 //! The values of a Google login. Each one checks its text once, and a secret never shows it.
 
 use std::fmt;
-use std::fmt::{
-    Debug,
-    Formatter,
-};
+use std::fmt::Debug;
+use std::fmt::Formatter;
 
-use serde::{
-    Deserialize,
-    Serialize,
-};
+use serde::Deserialize;
+use serde::Serialize;
 
 const CLIENT_ID_SUFFIX: &str = ".apps.googleusercontent.com";
 /// 32 bytes in base64url, without padding.

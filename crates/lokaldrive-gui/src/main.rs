@@ -28,14 +28,12 @@ use lokaldrive_exit::OrNone as _;
 
 use crate::availability::tr;
 use crate::console::log;
-use crate::daemon::{
-    Daemon,
-    Event,
-    Events,
-    Login,
-    Status,
-    StatusError,
-};
+use crate::daemon::Daemon;
+use crate::daemon::Event;
+use crate::daemon::Events;
+use crate::daemon::Login;
+use crate::daemon::Status;
+use crate::daemon::StatusError;
 use crate::sidebar::WindowPage;
 
 const APP_ID: AppId = AppId("org.lokaldrive.LokalDrive");

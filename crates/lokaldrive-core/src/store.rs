@@ -2,70 +2,52 @@
 //! A node without a known parent is detached: it has no local name, and it stays hidden.
 
 use std::cell::RefCell;
-use std::collections::{
-    BTreeSet,
-    HashMap,
-    HashSet,
-    VecDeque,
-};
-use std::fmt::{
-    self,
-    Display,
-    Formatter,
-};
+use std::collections::BTreeSet;
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::collections::VecDeque;
+use std::fmt;
+use std::fmt::Display;
+use std::fmt::Formatter;
 use std::mem;
 use std::ops::Deref;
 use std::path::Path;
 use std::str::FromStr;
-use std::sync::{
-    Arc,
-    Mutex,
-    PoisonError,
-};
-use std::time::{
-    Duration,
-    SystemTime,
-    UNIX_EPOCH,
-};
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
+use std::time::Duration;
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
 
-use lokaldrive_exit::{
-    OrError as _,
-    OrNone as _,
-};
-use rusqlite::types::{
-    Assign,
-    FromSql,
-    FromSqlResult,
-    ValueRef,
-};
-use rusqlite::{
-    Connection,
-    OptionalExtension as _,
-    Params,
-    Row,
-    ToSql,
-    params,
-};
+use lokaldrive_exit::OrError as _;
+use lokaldrive_exit::OrNone as _;
+use rusqlite::Connection;
+use rusqlite::OptionalExtension as _;
+use rusqlite::Params;
+use rusqlite::Row;
+use rusqlite::ToSql;
+use rusqlite::params;
+use rusqlite::types::Assign;
+use rusqlite::types::FromSql;
+use rusqlite::types::FromSqlResult;
+use rusqlite::types::ValueRef;
 use tokio::sync::Notify;
 
-use crate::api::{
-    NodeKind,
-    RemoteChange,
-    RemoteItem,
-    google_doc_content,
-    google_doc_extension,
-};
+use crate::api::NodeKind;
+use crate::api::RemoteChange;
+use crate::api::RemoteItem;
+use crate::api::google_doc_content;
+use crate::api::google_doc_extension;
 use crate::naming;
 use crate::naming::LocalName;
-use crate::values::{
-    ContentKey,
-    DriveName,
-    DriveVersion,
-    FileId,
-    Md5Sum,
-    MimeType,
-    PageToken,
-};
+use crate::values::ContentKey;
+use crate::values::DriveName;
+use crate::values::DriveVersion;
+use crate::values::FileId;
+use crate::values::Md5Sum;
+use crate::values::MimeType;
+use crate::values::PageToken;
 
 pub const ROOT_INODE: Inode = Inode(1);
 

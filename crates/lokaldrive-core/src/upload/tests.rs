@@ -1,8 +1,6 @@
+use std::fs;
+use std::slice;
 use std::time::SystemTime;
-use std::{
-    fs,
-    slice,
-};
 
 use futures_util::FutureExt as _;
 use tokio::runtime::Handle;
@@ -12,25 +10,19 @@ use tokio::time::Instant;
 use super::*;
 use crate::api::NodeKind;
 use crate::connectivity::after;
-use crate::store::{
-    Inode,
-    Node,
-    PendingStats,
-    ROOT_INODE,
-    StateError,
-};
-use crate::sync::{
-    self,
-    initial_load,
-    poll_changes,
-};
-use crate::testing::{
-    self,
-    FakeDrive,
-    ROOT_ID,
-    file_id,
-    local_names,
-};
+use crate::store::Inode;
+use crate::store::Node;
+use crate::store::PendingStats;
+use crate::store::ROOT_INODE;
+use crate::store::StateError;
+use crate::sync;
+use crate::sync::initial_load;
+use crate::sync::poll_changes;
+use crate::testing;
+use crate::testing::FakeDrive;
+use crate::testing::ROOT_ID;
+use crate::testing::file_id;
+use crate::testing::local_names;
 use crate::values::DriveName;
 
 struct Fixture {

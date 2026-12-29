@@ -1,20 +1,14 @@
 //! Whether Drive can be reached, in one place for the whole daemon.
 //! The remote sets it after each request. The uploader, the keeper and the poll wait on it.
 
+use std::future;
+use std::mem;
 use std::time::Duration;
-use std::{
-    future,
-    mem,
-};
 
-use tokio::sync::{
-    Notify,
-    watch,
-};
-use tokio::time::{
-    self,
-    Instant,
-};
+use tokio::sync::Notify;
+use tokio::sync::watch;
+use tokio::time;
+use tokio::time::Instant;
 
 use crate::api::RemoteError;
 

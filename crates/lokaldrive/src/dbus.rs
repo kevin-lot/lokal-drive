@@ -4,74 +4,52 @@
 #[cfg(debug_assertions)]
 use std::env;
 use std::fmt::Display;
-use std::io::{
-    self,
-    ErrorKind,
-};
-use std::path::{
-    self,
-    Component,
-    Path,
-    PathBuf,
-};
-use std::sync::atomic::{
-    AtomicBool,
-    Ordering,
-};
-use std::sync::{
-    Arc,
-    Mutex,
-    PoisonError,
-};
-use std::time::{
-    Duration,
-    SystemTime,
-    UNIX_EPOCH,
-};
+use std::io;
+use std::io::ErrorKind;
+use std::path;
+use std::path::Component;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
 
-use lokaldrive_core::api::{
-    Quota,
-    RemoteCause,
-    RemoteDrive as _,
-};
+use lokaldrive_core::api::Quota;
+use lokaldrive_core::api::RemoteCause;
+use lokaldrive_core::api::RemoteDrive as _;
 use lokaldrive_core::connectivity::ItemFailure;
 use lokaldrive_core::naming::LocalName;
 use lokaldrive_core::pins::PinKeeper;
-use lokaldrive_core::store::{
-    Inode,
-    PendingStats,
-    Pin,
-    StateError,
-    Store,
-    UnknownPinError,
-    locked,
-};
+use lokaldrive_core::store::Inode;
+use lokaldrive_core::store::PendingStats;
+use lokaldrive_core::store::Pin;
+use lokaldrive_core::store::StateError;
+use lokaldrive_core::store::Store;
+use lokaldrive_core::store::UnknownPinError;
+use lokaldrive_core::store::locked;
 use lokaldrive_core::upload::Uploader;
 use lokaldrive_core::values::FileId;
 use lokaldrive_exit::OrError as _;
 use lokaldrive_gdrive::files::DriveClient;
 use lokaldrive_gdrive::trash;
-use lokaldrive_paths::{
-    MountPoint,
-    SyncedPath,
-};
-use serde::{
-    Deserialize,
-    Serialize,
-};
+use lokaldrive_paths::MountPoint;
+use lokaldrive_paths::SyncedPath;
+use serde::Deserialize;
+use serde::Serialize;
 use tokio::sync::Notify;
 use tokio::task;
+use zbus::DBusError as _;
+use zbus::fdo;
+use zbus::interface;
 use zbus::object_server::SignalEmitter;
-use zbus::{
-    DBusError as _,
-    fdo,
-    interface,
-};
 
-use crate::settings::{
-    Live,
-    Prefs,
-};
+use crate::settings::Live;
+use crate::settings::Prefs;
 
 pub(crate) const BUS_NAME: &str = "org.lokaldrive.Daemon";
 pub(crate) const OBJECT_PATH: &str = "/org/lokaldrive/Daemon";

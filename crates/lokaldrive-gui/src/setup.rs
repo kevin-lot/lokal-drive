@@ -8,25 +8,19 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use futures_channel::oneshot;
-use gtk::{
-    gio,
-    glib,
-};
+use gtk::gio;
+use gtk::glib;
 use lokaldrive_exit::OrError as _;
-use lokaldrive_login::{
-    ClientId,
-    ClientSecret,
-};
+use lokaldrive_login::ClientId;
+use lokaldrive_login::ClientSecret;
 use lokaldrive_paths::MountPoint;
 
 use crate::availability::tr;
 use crate::console::log;
 use crate::lokaldrive_program;
-use crate::prefs::{
-    FolderRows,
-    choose_folder,
-    folder_rows,
-};
+use crate::prefs::FolderRows;
+use crate::prefs::choose_folder;
+use crate::prefs::folder_rows;
 use crate::toast;
 
 const CONSOLE_URL: &str = "https://console.cloud.google.com/apis/credentials";

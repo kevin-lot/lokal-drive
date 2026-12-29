@@ -17,66 +17,44 @@ mod tray;
 mod upgrade;
 
 use std::env;
-use std::io::{
-    self,
-    IsTerminal as _,
-};
-use std::path::{
-    self,
-    PathBuf,
-};
-use std::process::{
-    self,
-    ExitCode,
-    Stdio,
-};
+use std::io;
+use std::io::IsTerminal as _;
+use std::path;
+use std::path::PathBuf;
+use std::process;
+use std::process::ExitCode;
+use std::process::Stdio;
 use std::time::SystemTime;
 
 use lokaldrive_exit::OrError as _;
-use lokaldrive_fs::mount_check::{
-    self,
-    CheckError,
-};
+use lokaldrive_fs::mount_check;
+use lokaldrive_fs::mount_check::CheckError;
 use lokaldrive_gdrive::DriveError;
-use lokaldrive_gdrive::auth::{
-    self,
-    ClientCredentials,
-    OAuthEndpoints,
-    Pkce,
-};
-use lokaldrive_gdrive::credentials::{
-    CredentialStore,
-    StoredLogin,
-};
-use lokaldrive_gdrive::files::{
-    DriveClient,
-    DriveFile,
-};
-use lokaldrive_login::{
-    ClientId,
-    ClientSecret,
-    InvalidLoginValue,
-    LoginCode,
-    RedirectUri,
-};
+use lokaldrive_gdrive::auth;
+use lokaldrive_gdrive::auth::ClientCredentials;
+use lokaldrive_gdrive::auth::OAuthEndpoints;
+use lokaldrive_gdrive::auth::Pkce;
+use lokaldrive_gdrive::credentials::CredentialStore;
+use lokaldrive_gdrive::credentials::StoredLogin;
+use lokaldrive_gdrive::files::DriveClient;
+use lokaldrive_gdrive::files::DriveFile;
+use lokaldrive_login::ClientId;
+use lokaldrive_login::ClientSecret;
+use lokaldrive_login::InvalidLoginValue;
+use lokaldrive_login::LoginCode;
+use lokaldrive_login::RedirectUri;
 use lokaldrive_paths::MountPoint;
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
-use tokio::task::{
-    self,
-    JoinError,
-};
-use tokio::time::{
-    self,
-    error::Elapsed,
-};
+use tokio::task;
+use tokio::task::JoinError;
+use tokio::time;
+use tokio::time::error::Elapsed;
 
 use crate::cli::Command;
 use crate::config::ConfigError;
-use crate::dbus::{
-    DaemonError,
-    FailedItem,
-};
+use crate::dbus::DaemonError;
+use crate::dbus::FailedItem;
 use crate::install::InstallError;
 use crate::mount::MountError;
 use crate::settings::SettingsError;
@@ -916,10 +894,8 @@ mod tests {
     use std::fs;
 
     use lokaldrive_core::testing::file_id;
-    use lokaldrive_core::values::{
-        DriveName,
-        MimeType,
-    };
+    use lokaldrive_core::values::DriveName;
+    use lokaldrive_core::values::MimeType;
 
     use super::*;
 

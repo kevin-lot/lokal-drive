@@ -10,36 +10,22 @@ paths: ["**/*.rs"]
 
 Level HARD_STYLE: obey this rule. Only the native configuration of the project can turn it off, with a reason.
 
-The layout is that of `cargo fmt`, with one difference: a `use` that imports 2
-items or more has one item on each line, also when it is short. `self` and a
-nested list count as items. A `use` of one item stays on its line.
-
-```rust
-// Not good
-use std::path::{Path, PathBuf};
-
-// Good
-use std::path::{
-    Path,
-    PathBuf,
-};
-use std::fs;
-```
+The layout is that of `cargo fmt`, with one `use` for each name: see
+[one-import.md](one-import.md).
 
 ## Reason
 
-A new import changes one line in the diff. In a list on one line, the reader
-must compare the whole line to find it.
+One layout for all the code: a diff shows only real changes.
 
 ## Fix
 
 ```bash
-cargo fmt --all -- --config imports_layout=Vertical
+cargo fmt --all -- --config imports_granularity=Item
 ```
 
 - Give the option on the command line. A stable Rust ignores it in
   `rustfmt.toml`.
-- `cargo fmt` without this option puts the lists on one line again.
+- `cargo fmt` without this option does not split a list of names.
 
 ## Exceptions
 

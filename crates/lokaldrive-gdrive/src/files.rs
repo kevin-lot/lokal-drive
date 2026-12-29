@@ -1,54 +1,40 @@
 //! Minimal Google Drive v3 client: token management, retries and folder listing.
 
 use std::sync::Arc;
-use std::time::{
-    Duration,
-    Instant,
-};
+use std::time::Duration;
+use std::time::Instant;
 
 use lokaldrive_core::connectivity::Connectivity;
-use lokaldrive_core::values::{
-    DriveName,
-    FileId,
-    InvalidValue,
-    MimeType,
-    PageToken,
-};
-use lokaldrive_exit::{
-    OrError as _,
-    OrNone as _,
-};
+use lokaldrive_core::values::DriveName;
+use lokaldrive_core::values::FileId;
+use lokaldrive_core::values::InvalidValue;
+use lokaldrive_core::values::MimeType;
+use lokaldrive_core::values::PageToken;
+use lokaldrive_exit::OrError as _;
+use lokaldrive_exit::OrNone as _;
 use lokaldrive_login::AccessToken;
 use reqwest::header;
+use serde::Deserialize;
+use serde::Deserializer;
+use serde::de;
 use serde::de::DeserializeOwned;
-use serde::{
-    Deserialize,
-    Deserializer,
-    de,
-};
 use tokio::sync::Mutex;
-use tokio::{
-    task,
-    time,
-};
+use tokio::task;
+use tokio::time;
 use url::Url;
 
-use crate::auth::{
-    self,
-    OAuthEndpoints,
-};
+use crate::ApiFailure;
+use crate::DriveError;
+use crate::Duplicates;
+use crate::Param;
+use crate::Reach;
+use crate::auth;
+use crate::auth::OAuthEndpoints;
 use crate::credentials::StoredLogin;
+use crate::next_page;
+use crate::or_left_out;
+use crate::param;
 use crate::resumable::Sessions;
-use crate::{
-    ApiFailure,
-    DriveError,
-    Duplicates,
-    Param,
-    Reach,
-    next_page,
-    or_left_out,
-    param,
-};
 
 /// Reads the stored credentials again (blocking), so a new `lokaldrive login` is picked up
 /// without restarting the daemon.
@@ -712,30 +698,22 @@ async fn read_source(source: &CredentialSource) -> Result<Option<StoredLogin>, D
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{
-        AtomicBool,
-        Ordering,
-    };
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
 
-    use wiremock::matchers::{
-        body_string_contains,
-        header,
-        method,
-        path,
-        query_param,
-        query_param_is_missing,
-    };
-    use wiremock::{
-        Mock,
-        MockServer,
-        ResponseTemplate,
-    };
+    use wiremock::Mock;
+    use wiremock::MockServer;
+    use wiremock::ResponseTemplate;
+    use wiremock::matchers::body_string_contains;
+    use wiremock::matchers::header;
+    use wiremock::matchers::method;
+    use wiremock::matchers::path;
+    use wiremock::matchers::query_param;
+    use wiremock::matchers::query_param_is_missing;
 
     use super::*;
-    use crate::testing::{
-        self,
-        credentials,
-    };
+    use crate::testing;
+    use crate::testing::credentials;
 
     #[tokio::test]
     async fn a_new_login_is_picked_up_after_google_revokes_the_old_one() {

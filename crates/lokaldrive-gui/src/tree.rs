@@ -1,41 +1,27 @@
 //! The whole Drive as a tree, with a "Keep on this device" box for each item. The rows read their
 //! state from extended attributes off the main loop: a busy daemon is slow.
 
-use std::cell::{
-    Cell,
-    RefCell,
-};
+use std::cell::Cell;
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::HashSet;
-use std::rc::{
-    Rc,
-    Weak,
-};
-use std::{
-    mem,
-    slice,
-};
+use std::mem;
+use std::rc::Rc;
+use std::rc::Weak;
+use std::slice;
 
 use adw::prelude::*;
-use gtk::{
-    gio,
-    glib,
-    pango,
-};
+use gtk::gio;
+use gtk::glib;
+use gtk::pango;
 use lokaldrive_exit::OrNone as _;
-use lokaldrive_paths::{
-    MountPoint,
-    SyncedPath,
-};
+use lokaldrive_paths::MountPoint;
+use lokaldrive_paths::SyncedPath;
 
-use crate::availability::{
-    Availability,
-    tr,
-};
-use crate::daemon::{
-    Daemon,
-    Event,
-};
+use crate::availability::Availability;
+use crate::availability::tr;
+use crate::daemon::Daemon;
+use crate::daemon::Event;
 use crate::toast;
 
 const ATTRIBUTES: &str = "standard::name,standard::display-name,standard::symbolic-icon,\
