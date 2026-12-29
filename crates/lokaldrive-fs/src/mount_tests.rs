@@ -7,6 +7,7 @@ use std::io;
 use std::io::ErrorKind;
 use std::io::Read as _;
 use std::io::Write as _;
+use std::os::fd::AsFd as _;
 use std::os::unix::fs::FileExt as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::fs::OpenOptionsExt as _;
@@ -30,10 +31,13 @@ use fuser::MountOption;
 use fuser::Notifier;
 use lokaldrive_core::api::Quota;
 use lokaldrive_core::api::RemoteItem;
+use lokaldrive_core::cache::Content;
 use lokaldrive_core::cache::Downloads;
+use lokaldrive_core::cache::Reader;
 use lokaldrive_core::naming::LocalName;
 use lokaldrive_core::pins::PinError;
 use lokaldrive_core::store::Inode;
+use lokaldrive_core::store::Node;
 use lokaldrive_core::store::Pin;
 use lokaldrive_core::store::ROOT_INODE;
 use lokaldrive_core::store::Store;
@@ -49,12 +53,16 @@ use lokaldrive_core::upload::UploaderConfig;
 use lokaldrive_core::values::FileId;
 use lokaldrive_paths::MountPoint;
 use nix::fcntl::OFlag;
+use nix::poll::PollFd;
+use nix::poll::PollFlags;
+use nix::poll::poll;
 use nix::sys::inotify::AddWatchFlags;
 use nix::sys::inotify::InitFlags;
 use nix::sys::inotify::Inotify;
 use tokio::runtime;
 use tokio::runtime::Runtime;
 use tokio::sync::Semaphore;
+use tokio::time;
 
 use crate::filesystem::FsOptions;
 use crate::filesystem::Hooks;
@@ -73,6 +81,10 @@ use crate::unmount::Unmounted;
 use crate::unmount::unmount;
 
 const DIRECT_ROUNDS: u32 = 20;
+/// The kernel sends the events at once: this wait ends only in a test that fails.
+const EVENT_WAIT: u16 = 10_000;
+/// The same for a use of the folder.
+const USE_WAIT: Duration = Duration::from_secs(10);
 
 struct Mounted {
     dir: tempfile::TempDir,
@@ -100,6 +112,15 @@ impl Mounted {
 
     fn new(drive: FakeDrive) -> Self {
         return Self::with_mode(drive, false);
+    }
+
+    /// The item at the top of the folder.
+    fn node(&self, name: &str) -> Node {
+        return locked(&self.store, |store| {
+            return store.resolve(&local_names(&[name]));
+        })
+        .unwrap()
+        .unwrap();
     }
 
     /// A mount at `mount_point`, or at a new folder.
@@ -214,6 +235,17 @@ impl Mounted {
         self.invalidator.apply(&self.notifier, &outcome);
     }
 
+    /// The download that runs for an item at the top of the folder.
+    fn transfer(&self, name: &str) -> Reader {
+        return match self.downloads.open(&self.node(name)).unwrap() {
+            Content::Downloading { file, transfer } => {
+                drop(file);
+                transfer
+            }
+            Content::Local(_) => panic!("{name}: no download runs"),
+        };
+    }
+
     fn with_mode(drive: FakeDrive, writable: bool) -> Self {
         return Self::on(drive, None, writable);
     }
@@ -313,13 +345,12 @@ fn a_download_still_running_lands_in_the_desktop_trash() {
     let open = fs::File::open(mounted.path("notes.txt")).unwrap();
 
     fs::create_dir_all(mounted.path(".Trash-1000/files")).unwrap();
-    let release = {
-        let gate = Arc::clone(&gate);
-        thread::spawn(move || {
-            thread::sleep(Duration::from_millis(300));
-            gate.add_permits(64);
-        })
-    };
+    let transfer = mounted.transfer("notes.txt");
+    let release = thread::spawn(move || {
+        // The rest comes only when the move waits for it.
+        assert!(transfer.wait_awaited());
+        gate.add_permits(64);
+    });
     fs::rename(
         mounted.path("notes.txt"),
         mounted.path(".Trash-1000/files/notes.txt"),
@@ -760,6 +791,7 @@ fn a_truncation_by_path_wins_over_a_running_download() {
     drive.create_file(b"old content from Drive", "notes.txt", &ROOT_ID);
     let mounted = Mounted::writable(drive);
     let reader = fs::File::open(mounted.path("notes.txt")).unwrap();
+    let transfer = mounted.transfer("notes.txt");
     // The standard library has no truncate(2); Python's os.truncate calls it with a path.
     let truncated = Command::new("python3")
         .arg("-I")
@@ -776,23 +808,16 @@ fn a_truncation_by_path_wins_over_a_running_download() {
         .unwrap();
     gate.add_permits(64);
     // The download ends: its part file goes away.
+    transfer.wait_until(u64::MAX).unwrap();
     let blobs = mounted.dir.path().join("blobs");
-    let downloading = || {
-        return fs::read_dir(&blobs).unwrap().any(|entry| {
-            return entry
-                .unwrap()
-                .path()
-                .extension()
-                .is_some_and(|extension| return extension == "part");
-        });
-    };
-    for _ in 0_u32..200 {
-        if !downloading() {
-            break;
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    assert!(!downloading());
+    let has_part = fs::read_dir(blobs).unwrap().any(|entry| {
+        return entry
+            .unwrap()
+            .path()
+            .extension()
+            .is_some_and(|extension| return extension == "part");
+    });
+    assert!(!has_part);
     // The end of the download did not replace the new content.
     assert_eq!(read(&mounted.path("notes.txt")), b"new");
     drop(reader);
@@ -1072,8 +1097,13 @@ fn name_event(kind: &'static str, name: &str) -> NameEvent {
 /// The first `count` name events of `inotify`, sorted: what a folder watcher sees.
 fn name_events(count: usize, inotify: &Inotify) -> Vec<NameEvent> {
     let mut seen = Vec::new();
-    for _ in 0_u32..100 {
-        for event in inotify.read_events().unwrap_or_default() {
+    while seen.len() < count {
+        let mut watched = [PollFd::new(inotify.as_fd(), PollFlags::POLLIN)];
+        // No event in time: the caller shows what is missing.
+        if poll(&mut watched, EVENT_WAIT).unwrap() == 0_i32 {
+            break;
+        }
+        for event in inotify.read_events().unwrap() {
             let kind = [
                 (AddWatchFlags::IN_CREATE, "create"),
                 (AddWatchFlags::IN_DELETE, "delete"),
@@ -1089,10 +1119,6 @@ fn name_events(count: usize, inotify: &Inotify) -> Vec<NameEvent> {
                 }
             }
         }
-        if seen.len() >= count {
-            break;
-        }
-        thread::sleep(Duration::from_millis(10));
     }
     seen.sort();
     return seen;
@@ -1134,18 +1160,11 @@ fn pin_state_is_exposed_as_xattrs() {
     );
 
     read(&mounted.path("b.txt"));
-    let mut cached = false;
-    for _ in 0_u32..100 {
-        if get("b.txt", "user.lokaldrive.state") == "cached" {
-            cached = true;
-            break;
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    assert!(
-        cached,
-        "b.txt should be reported as cached after a full read"
-    );
+    // The reader has its bytes before the end of the download.
+    mounted
+        .downloads
+        .settle_blocking(&[mounted.node("b.txt").inode]);
+    assert_eq!(get("b.txt", "user.lokaldrive.state"), "cached");
 
     let mut names: Vec<_> = xattr::list(mounted.path("b.txt"))
         .unwrap()
@@ -1422,16 +1441,13 @@ fn the_last_use_follows_the_files_and_the_changes() {
     let drive = FakeDrive::default();
     drive.create_file(b"hello", "notes.txt", &ROOT_ID);
     let mounted = Mounted::writable(drive);
-    let mut before = mounted.invalidator.last_use();
+    let mut last_use = mounted.invalidator.uses();
     let mut used = |what: &str| {
         // The release of a file comes after its close.
-        let start = Instant::now();
-        while mounted.invalidator.last_use() <= before {
-            assert!(start.elapsed() < Duration::from_secs(10), "{what}");
-            thread::sleep(Duration::from_millis(20));
-        }
-        thread::sleep(Duration::from_millis(100));
-        before = mounted.invalidator.last_use();
+        let use_seen = mounted
+            .runtime
+            .block_on(async { return time::timeout(USE_WAIT, last_use.changed()).await });
+        assert!(use_seen.is_ok(), "{what}");
     };
 
     assert_eq!(mounted.ls(""), ["notes.txt"]);

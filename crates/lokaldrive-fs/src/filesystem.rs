@@ -82,6 +82,7 @@ use lokaldrive_paths::MountPoint;
 use nix::unistd::Gid;
 use nix::unistd::Pid;
 use nix::unistd::Uid;
+use tokio::sync::watch;
 
 use crate::reveal;
 use crate::reveal::Arrival;
@@ -179,7 +180,7 @@ impl<R: RemoteDrive> Invalidator<R> {
     /// scan can list for minutes and open no file.
     #[must_use = "it only reads the time of the last use"]
     pub fn last_use(&self) -> Instant {
-        return *self.shared.last_use();
+        return *self.shared.last_use.borrow();
     }
 
     /// Call it after the mount, before a change from Drive: the replay then writes only in this
@@ -208,6 +209,12 @@ impl<R: RemoteDrive> Invalidator<R> {
     /// the unmount: the pass keeps the mount busy.
     pub fn stop(&self) {
         self.shared.reveal.stop();
+    }
+
+    /// Tells of each new [`Self::last_use`].
+    #[cfg(test)]
+    pub(crate) fn uses(&self) -> watch::Receiver<Instant> {
+        return self.shared.last_use.subscribe();
     }
 
     /// The changes of names in the folders that the kernel listed: a program may watch them.
@@ -363,7 +370,7 @@ impl<R: RemoteDrive> LokalFs<R> {
             options,
             shared: Arc::new(Shared {
                 downloads,
-                last_use: Mutex::new(Instant::now()),
+                last_use: watch::Sender::new(Instant::now()),
                 mount_point,
                 quota: Mutex::default(),
                 reveal: Reveal::default(),
@@ -1912,7 +1919,7 @@ struct Opened {
 /// State shared between the filesystem and the change poller.
 struct Shared<R> {
     downloads: Arc<Downloads<R>>,
-    last_use: Mutex<Instant>,
+    last_use: watch::Sender<Instant>,
     mount_point: MountPoint,
     quota: Mutex<Option<Quota>>,
     reveal: Reveal,
@@ -1923,10 +1930,6 @@ struct Shared<R> {
 }
 
 impl<R> Shared<R> {
-    fn last_use(&self) -> MutexGuard<'_, Instant> {
-        return self.last_use.lock().unwrap_or_else(PoisonError::into_inner);
-    }
-
     /// Relative path from a shortcut to its target, if the target is in My Drive.
     fn link_target(&self, shortcut: &Node) -> Option<String> {
         return locked(&self.store, |store| return link_between(shortcut, store));
@@ -1946,7 +1949,7 @@ impl<R> Shared<R> {
     }
 
     fn used(&self) {
-        *self.last_use() = Instant::now();
+        self.last_use.send_replace(Instant::now());
     }
 
     /// A visible node (shortcuts only when their target is in the visible tree).

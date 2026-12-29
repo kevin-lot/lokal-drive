@@ -592,6 +592,8 @@ impl<R: RemoteDrive> Downloads<R> {
             .or_error()?;
         let (tx, rx) = watch::channel(Progress::Running(0));
         let transfer = Arc::new(Transfer {
+            #[cfg(any(test, feature = "testing"))]
+            awaited: watch::Sender::new(false),
             cancel: Notify::new(),
             cancel_grace: self.cancel_grace,
             content_key: key,
@@ -673,6 +675,9 @@ impl Drop for Reader {
 /// A download that readers can wait on.
 #[derive(Debug)]
 pub struct Transfer {
+    /// Something waits for the end of the download.
+    #[cfg(any(test, feature = "testing"))]
+    awaited: watch::Sender<bool>,
     cancel: Notify,
     cancel_grace: Duration,
     content_key: ContentKey,
@@ -692,6 +697,18 @@ impl Transfer {
     #[must_use = "it only reads the progress"]
     pub fn progress(&self) -> Progress {
         return self.progress.borrow().clone();
+    }
+
+    /// Blocks until something waits for the end of the download. False when it never comes.
+    /// Call it only from a thread outside the async runtime.
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use = "false tells that nothing waits"]
+    pub fn wait_awaited(&self) -> bool {
+        let mut awaited = self.awaited.subscribe();
+        return self
+            .handle
+            .block_on(awaited.wait_for(|is_awaited| return *is_awaited))
+            .is_ok();
     }
 
     /// Blocks until bytes `[0, end)` are on disk, or until the download ends.
@@ -720,6 +737,8 @@ impl Transfer {
     /// Waits for the end of the download.
     async fn finished(&self) -> Result<(), RemoteError> {
         let mut rx = self.progress.clone();
+        #[cfg(any(test, feature = "testing"))]
+        self.awaited.send_replace(true);
         let state = rx
             .wait_for(|progress| return !matches!(progress, Progress::Running(_)))
             .await

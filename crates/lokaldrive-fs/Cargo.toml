@@ -7,13 +7,13 @@ nix = { features = ["fs", "process", "user"], version = "0.32" }
 rustix = { features = ["fs"], version = "1" }
 tempfile = "3"
 thiserror = "2"
-tokio = { features = ["rt"], version = "1" }
+tokio = { features = ["rt", "sync"], version = "1" }
 tracing = "0.1"
 
 [dev-dependencies]
 fuser = "0.23"
 lokaldrive-core = { features = ["testing"], path = "../lokaldrive-core" }
-nix = { features = ["inotify"], version = "0.32" }
+nix = { features = ["inotify", "poll"], version = "0.32" }
 tokio = { features = ["rt-multi-thread", "time"], version = "1" }
 xattr = "1"
 
