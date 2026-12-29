@@ -156,7 +156,9 @@ const SCHEMA_5: &str = "ALTER TABLE nodes ADD COLUMN trashed_from TEXT;
                      WHERE trashed_from IS NOT NULL;";
 /// The uploads without an answer.
 const SCHEMA_6: &str = "ALTER TABLE nodes ADD COLUMN sent_md5 TEXT;";
-const SCHEMA_VERSION: i64 = 6;
+/// The number of the last write.
+const SCHEMA_7: &str = "ALTER TABLE nodes ADD COLUMN write_number INTEGER NOT NULL DEFAULT 0;";
+const SCHEMA_VERSION: i64 = 7;
 /// SQL prefix: the table `sub` holds the inode `?1` and every inode below it.
 const SUBTREE: &str = "WITH RECURSIVE sub(inode) AS (SELECT ?1 UNION ALL \
      SELECT n.inode FROM nodes n JOIN sub ON n.parent_inode = sub.inode)";
@@ -743,7 +745,7 @@ impl Store {
         return Ok(outcome);
     }
 
-    /// Records that Drive has the content of `sent_inode`; a change after `written_at` stays dirty.
+    /// Records that Drive has the content of `sent_inode`; a write after `write_number` stays dirty.
     /// An atomic save can give the Drive ID to another node during the request.
     ///
     /// # Errors
@@ -752,23 +754,23 @@ impl Store {
         &mut self,
         sent_inode: Inode,
         item: &RemoteItem,
-        written_at: Option<WriteTime>,
+        write_number: Option<WriteNumber>,
     ) -> Result<(), StateError> {
         let tx = self.conn.transaction().or_error()?;
         let db = Db::new(&tx, &self.journal);
         let found = tx
             .query_row(
-                "SELECT inode, last_write, name, parent_file_id, kind, ignored FROM nodes \
+                "SELECT inode, name, parent_file_id, kind, ignored, write_number FROM nodes \
                  WHERE file_id = ?1",
                 [&item.id],
                 |row| {
                     return Ok(SentNode {
-                        ignored: row.get(5).or_error()?,
+                        ignored: row.get(4).or_error()?,
                         inode: row.get(0).or_error()?,
-                        kind: row.get(4).or_error()?,
-                        last_write: row.get(1).or_error()?,
-                        name: row.get(2).or_error()?,
-                        parent_file_id: row.get(3).or_error()?,
+                        kind: row.get(3).or_error()?,
+                        name: row.get(1).or_error()?,
+                        parent_file_id: row.get(2).or_error()?,
+                        write_number: row.get(5).or_error()?,
                     });
                 },
             )
@@ -778,9 +780,9 @@ impl Store {
             ignored,
             inode,
             kind,
-            last_write,
             name,
             parent_file_id,
+            write_number: last_number,
         } = match found {
             // Deleted while the request was in flight: its tombstone waits.
             None => return Ok(()),
@@ -789,7 +791,8 @@ impl Store {
         let is_file = NodeKind::from_db(kind) == NodeKind::File;
         let key = item.content_key();
         // A backup copy keeps its content here.
-        let still_dirty = is_file && (ignored || inode != sent_inode || last_write != written_at);
+        let still_dirty =
+            is_file && (ignored || inode != sent_inode || Some(last_number) != write_number);
         // Renamed or moved locally while the request was in flight.
         let meta_changed = name != item.name || parent_file_id.as_ref() != item.parents.first();
         db.write_nodes(
@@ -886,23 +889,6 @@ impl Store {
             .map_err(Into::into);
     }
 
-    /// Time of the last local write, to detect writes during an upload.
-    ///
-    /// # Errors
-    /// Fails when the database cannot be read.
-    pub fn last_write(&self, inode: Inode) -> Result<Option<WriteTime>, StateError> {
-        let found = self
-            .conn
-            .query_row(
-                "SELECT last_write FROM nodes WHERE inode = ?1",
-                [inode],
-                |row| return row.get(0),
-            )
-            .optional()
-            .or_error()?;
-        return Ok(found.flatten());
-    }
-
     /// Loads the full listing of My Drive, and the position where the change log starts.
     /// The oldest item keeps the plain name, so the duplicate names are always the same.
     ///
@@ -942,6 +928,7 @@ impl Store {
             .db()
             .write_nodes(
                 "UPDATE nodes SET size = ?2, modified_ns = ?3, last_write = ?4, \
+             write_number = write_number + 1, \
              base_key = CASE WHEN dirty_content = 0 AND local_only = 0 \
                              THEN COALESCE(cached_key, md5, 'v' || version) ELSE base_key END, \
              dirty_content = 1 WHERE inode = ?1 AND kind = ?5",
@@ -1230,7 +1217,8 @@ impl Store {
                  (SELECT file_id FROM nodes WHERE inode = ?3), \
              name = ?4, local_name = ?5, base_name = ?6, mime_type = ?7, md5 = ?8, version = ?9, \
              created_ns = ?10, pin = ?11, local_only = ?12, dirty_meta = ?13, base_key = ?14, \
-             ignored = ?15, dirty_content = 1, last_write = ?16, sent_md5 = ?17 \
+             ignored = ?15, dirty_content = 1, last_write = ?16, sent_md5 = ?17, \
+             write_number = write_number + 1 \
              WHERE inode = ?1",
             params![
                 source,
@@ -1561,6 +1549,22 @@ impl Store {
         return Ok(());
     }
 
+    /// The number of the last write of `inode`, to detect a write during an upload.
+    ///
+    /// # Errors
+    /// Fails when the database cannot be read.
+    pub fn write_number(&self, inode: Inode) -> Result<Option<WriteNumber>, StateError> {
+        return self
+            .conn
+            .query_row(
+                "SELECT write_number FROM nodes WHERE inode = ?1",
+                [inode],
+                |row| return row.get(0),
+            )
+            .optional()
+            .map_err(Into::into);
+    }
+
     const fn db(&self) -> Db<'_> {
         return Db::new(&self.conn, &self.journal);
     }
@@ -1622,8 +1626,25 @@ pub struct Tombstone {
 #[error("unknown pin state {0:?} (expected inherit, pinned or online-only)")]
 pub struct UnknownPinError(pub String);
 
-/// When the user last wrote a file, in milliseconds. It identifies the write: another time tells of
-/// a write during an upload.
+/// The number of the last write of a node: another number tells of a write during an upload.
+/// A time cannot tell it: two writes can have the same one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WriteNumber(u64);
+
+impl WriteNumber {
+    #[cfg(test)]
+    pub(crate) const fn new(number: u64) -> Self {
+        return Self(number);
+    }
+}
+
+impl FromSql for WriteNumber {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        return u64::column_result(value).map(Self);
+    }
+}
+
+/// When the user last wrote a file, in milliseconds. An upload waits until this time is old enough.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct WriteTime(i64);
 
@@ -1828,9 +1849,9 @@ struct SentNode {
     ignored: bool,
     inode: Inode,
     kind: i64,
-    last_write: Option<WriteTime>,
     name: DriveName,
     parent_file_id: Option<FileId>,
+    write_number: WriteNumber,
 }
 
 struct SubtreeNode {
@@ -3112,6 +3133,7 @@ fn upgrade_schema(conn: &Connection, journal: &Journal) -> Result<(), StateError
         (3, SCHEMA_3),
         (5, SCHEMA_5),
         (6, SCHEMA_6),
+        (7, SCHEMA_7),
     ] {
         if version < target {
             tx.execute_batch(step).or_error()?;
