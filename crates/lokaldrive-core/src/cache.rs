@@ -903,6 +903,10 @@ mod tests {
     use crate::testing::FakeDrive;
     use crate::testing::ROOT_ID;
     use crate::testing::md5_sum;
+
+    /// A wait gets this long only in a test that fails.
+    const LIMIT: Duration = Duration::from_secs(10);
+
     struct Fixture {
         dir: tempfile::TempDir,
         downloads: Arc<Downloads<FakeDrive>>,
@@ -981,6 +985,17 @@ mod tests {
                 thread::sleep(Duration::from_millis(5));
             }
             panic!("{name} never became cached");
+        }
+
+        /// Waits until the download of `name` made room in the cache: its last step.
+        fn wait_evicted(&self, name: &str) {
+            let transfer = self.transfers.lock().unwrap().get(name).cloned().unwrap();
+            let mut progress = transfer.progress.clone();
+            // The task of the download holds the sender: it goes away with the task.
+            let ended = self.runtime.block_on(async {
+                return time::timeout(LIMIT, progress.wait_for(|_| return false)).await;
+            });
+            assert!(ended.unwrap().is_err(), "{name}: the task is over");
         }
     }
 
@@ -1314,12 +1329,12 @@ mod tests {
             ],
             20,
         );
-        for name in ["a", "b", "c"] {
+        // Not the order of the inodes: only the time of the last use gives it.
+        for name in ["c", "b", "a"] {
             fixture.read_all(name);
             fixture.wait_done(name);
-            // Distinct access times for a deterministic LRU order.
-            thread::sleep(Duration::from_millis(1100));
         }
+        fixture.wait_evicted("a");
         let cached = |name: &str| {
             let inode = fixture.node(name).inode;
             return fixture
@@ -1331,15 +1346,15 @@ mod tests {
                 .unwrap()
                 .is_cached();
         };
-        assert!(!cached("a"), "oldest entry evicted");
-        assert!(cached("b") && cached("c"));
+        assert!(!cached("c"), "oldest entry evicted");
+        assert!(cached("a") && cached("b"));
         assert!(fixture.store.lock().unwrap().cache_usage().unwrap() <= 20);
         assert!(
             !fixture
                 .dir
                 .path()
                 .join("blobs")
-                .join(fixture.node("a").inode.to_string())
+                .join(fixture.node("c").inode.to_string())
                 .exists()
         );
     }
