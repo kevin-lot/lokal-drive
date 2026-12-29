@@ -39,7 +39,7 @@ const MAX_EXTENSION_BYTES: usize = 16;
 pub struct LocalName(String);
 
 impl LocalName {
-    #[must_use]
+    #[must_use = "it only gives the text of the name"]
     pub fn as_str(&self) -> &str {
         return &self.0;
     }
@@ -78,7 +78,7 @@ struct NameParts<'name> {
 
 /// The local name of a Drive item when no other item has it.
 /// `extension` is added to the items shown as link files, for example Google Docs.
-#[must_use]
+#[must_use = "it only builds the name, and renames nothing"]
 pub fn base_name(drive_name: &DriveName, extension: Option<&str>) -> LocalName {
     let escaped: String = match drive_name.as_str() {
         "" => "_".to_owned(),
@@ -96,7 +96,7 @@ pub fn base_name(drive_name: &DriveName, extension: Option<&str>) -> LocalName {
 }
 
 /// Whether `local` is `base` itself or one of its suffixed variants.
-#[must_use]
+#[must_use = "it only compares the two names"]
 pub fn derives_from(base: &LocalName, local: &LocalName) -> bool {
     if local == base {
         return true;
@@ -127,7 +127,7 @@ pub fn derives_from(base: &LocalName, local: &LocalName) -> bool {
 }
 
 /// The Drive name for a name typed locally: the inverse of [`base_name`]'s escaping.
-#[must_use]
+#[must_use = "it only builds the name, and renames nothing"]
 pub fn drive_name(local_name: &LocalName) -> DriveName {
     match local_name.as_str() {
         "\u{2024}" => return DriveName::new("."),
@@ -156,7 +156,7 @@ where
 }
 
 /// Files created by editors and desktops that must never reach Drive.
-#[must_use]
+#[must_use = "the caller must keep an ignored file out of Drive"]
 pub fn is_ignored(name: &LocalName) -> bool {
     const PREFIXES: &[&str] = &[".~lock.", ".goutputstream-", ".Trash-", ".#"];
     const SUFFIXES: &[&str] = &["~", ".swp", ".swo", ".swx", ".part", ".crdownload"];
@@ -171,13 +171,13 @@ pub fn is_ignored(name: &LocalName) -> bool {
 }
 
 /// `name` with a ` (label)` inserted before its extension (conflict copies).
-#[must_use]
+#[must_use = "it only builds the name, and renames nothing"]
 pub fn with_label(label: &str, name: &LocalName) -> LocalName {
     return fit(name.as_str(), &format!(" ({label})"));
 }
 
 /// `base` with a ` (n)` disambiguation suffix inserted before its extension.
-#[must_use]
+#[must_use = "it only builds the name, and renames nothing"]
 pub fn with_suffix(base: &LocalName, n: u32) -> LocalName {
     return fit(base.as_str(), &format!(" ({n})"));
 }

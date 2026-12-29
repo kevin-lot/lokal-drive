@@ -139,7 +139,7 @@ pub(crate) struct Attention {
 
 impl Attention {
     /// Number of things to look at.
-    #[must_use]
+    #[must_use = "it only counts the items"]
     pub(crate) fn count(&self) -> usize {
         return self
             .conflicts
@@ -191,7 +191,7 @@ impl Daemon {
     }
 
     /// Follows the daemon from now on. Subscribe first, then read the state: no change is lost.
-    #[must_use]
+    #[must_use = "the changes come only through this value"]
     pub(crate) fn events(&self) -> Events {
         let (sender, receiver) = mpsc::unbounded();
         let subscriptions = SIGNALS
@@ -447,7 +447,7 @@ pub(crate) struct Status {
 }
 
 impl Status {
-    #[must_use]
+    #[must_use = "it only copies the items to look at"]
     pub(crate) fn attention(&self) -> Attention {
         return Attention {
             conflicts: self.conflicts.clone(),
@@ -457,7 +457,7 @@ impl Status {
         };
     }
 
-    #[must_use]
+    #[must_use = "it only adds the numbers"]
     pub(crate) const fn pending(&self) -> u64 {
         return self
             .pending_uploads

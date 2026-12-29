@@ -183,7 +183,7 @@ pub enum Pin {
 }
 
 impl Pin {
-    #[must_use]
+    #[must_use = "it only gives the text of the setting"]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Inherit => return "inherit",
@@ -279,12 +279,12 @@ pub struct CachedEntry {
 pub struct Inode(u64);
 
 impl Inode {
-    #[must_use]
+    #[must_use = "it only gives the number of the inode"]
     pub const fn get(self) -> u64 {
         return self.0;
     }
 
-    #[must_use]
+    #[must_use = "it only wraps the number"]
     pub const fn new(number: u64) -> Self {
         return Self(number);
     }
@@ -356,7 +356,7 @@ pub struct Node {
 impl Node {
     /// Where the content is: `cached`, `online`, `pinned` or `pinned-pending`. The filesystem
     /// gives it as an extended attribute, and the daemon sends its changes.
-    #[must_use]
+    #[must_use = "it only reads the state of the node"]
     pub fn availability(&self) -> &'static str {
         let local = match self.kind {
             NodeKind::File => self.is_cached(),
@@ -372,25 +372,25 @@ impl Node {
     }
 
     /// Name this node would get without collision.
-    #[must_use]
+    #[must_use = "it only builds the name, and renames nothing"]
     pub fn base_name(&self) -> LocalName {
         return base_name_for(self.kind, &self.mime_type, &self.name);
     }
 
     /// Identifies a content version: the md5 when Drive provides one, else the version.
-    #[must_use]
+    #[must_use = "it only builds the key, and reads no content"]
     pub fn content_key(&self) -> Option<ContentKey> {
         return ContentKey::of(self.md5, self.version);
     }
 
     /// The authoritative content is the local copy (new or modified locally).
-    #[must_use]
+    #[must_use = "a local content that is not on Drive can be lost"]
     pub fn has_local_content(&self) -> bool {
         return self.kind == NodeKind::File && (self.edits.local_only || self.edits.dirty_content);
     }
 
     /// The cached copy exists and matches the current remote content.
-    #[must_use]
+    #[must_use = "the caller must download a content that is not cached"]
     pub fn is_cached(&self) -> bool {
         return self.cached_key.is_some() && self.cached_key == self.content_key();
     }
@@ -1629,13 +1629,13 @@ pub struct WriteTime(i64);
 
 impl WriteTime {
     /// The write at `time`.
-    #[must_use]
+    #[must_use = "it only converts the time, and writes nothing"]
     pub fn of(time: SystemTime) -> Self {
         return Self(to_ns(time).saturating_div(1_000_000));
     }
 
     /// The time of the write. `None` before 1970.
-    #[must_use]
+    #[must_use = "it only converts the time"]
     pub fn time(self) -> Option<SystemTime> {
         let millis = u64::try_from(self.0).ok().or_none()?;
         return UNIX_EPOCH.checked_add(Duration::from_millis(millis));

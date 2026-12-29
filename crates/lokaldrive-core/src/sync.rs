@@ -40,12 +40,12 @@ pub enum PullError {
 
 impl PullError {
     /// Worth retrying at the next poll.
-    #[must_use]
+    #[must_use = "it tells if a new try is worth it"]
     pub const fn is_transient(&self) -> bool {
         return matches!(self, Self::Remote(error) if error.transient);
     }
 
-    #[must_use]
+    #[must_use = "it only reads the cause of the error"]
     pub const fn remote_cause(&self) -> RemoteCause {
         match self {
             Self::Remote(error) => return error.cause,

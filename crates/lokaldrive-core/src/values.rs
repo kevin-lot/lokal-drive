@@ -27,7 +27,7 @@ const LOCAL_ID_PREFIX: &str = "local-";
 pub struct ContentKey(String);
 
 impl ContentKey {
-    #[must_use]
+    #[must_use = "it only builds the key"]
     pub fn of(md5: Option<Md5Sum>, version: Option<DriveVersion>) -> Option<Self> {
         return md5
             .map(|sum| return Self(sum.to_string()))
@@ -59,7 +59,7 @@ impl ToSql for ContentKey {
 pub struct DriveName(String);
 
 impl DriveName {
-    #[must_use]
+    #[must_use = "it only gives the text of the name"]
     pub fn as_str(&self) -> &str {
         return &self.0;
     }
@@ -95,12 +95,12 @@ impl ToSql for DriveName {
 pub struct DriveVersion(i64);
 
 impl DriveVersion {
-    #[must_use]
+    #[must_use = "it only gives the number of the version"]
     pub const fn get(self) -> i64 {
         return self.0;
     }
 
-    #[must_use]
+    #[must_use = "it only wraps the number"]
     pub const fn new(number: i64) -> Self {
         return Self(number);
     }
@@ -129,13 +129,13 @@ impl ToSql for DriveVersion {
 pub struct FileId(String);
 
 impl FileId {
-    #[must_use]
+    #[must_use = "it only gives the text of the ID"]
     pub fn as_str(&self) -> &str {
         return &self.0;
     }
 
     /// Whether Drive can have an item with this ID: its creation started, with or without an answer.
-    #[must_use]
+    #[must_use = "Drive does not know an ID that is only local"]
     pub fn is_on_drive(&self) -> bool {
         return !self.0.starts_with(LOCAL_ID_PREFIX);
     }
@@ -196,7 +196,7 @@ pub struct InvalidValue {
 pub struct Md5Sum(u128);
 
 impl Md5Sum {
-    #[must_use]
+    #[must_use = "it only converts the bytes"]
     pub fn from_bytes(digest: [u8; 16]) -> Self {
         return Self(
             digest
@@ -254,13 +254,13 @@ impl MimeType {
     pub const FOLDER: Self = Self(Cow::Borrowed("application/vnd.google-apps.folder"));
     pub const SHORTCUT: Self = Self(Cow::Borrowed("application/vnd.google-apps.shortcut"));
 
-    #[must_use]
+    #[must_use = "it only gives the text of the type"]
     pub fn as_str(&self) -> &str {
         return &self.0;
     }
 
     /// The kind of a Google document (`document`, `spreadsheet`…), also `folder` and `shortcut`.
-    #[must_use]
+    #[must_use = "it only reads the kind in the type"]
     pub fn google_kind(&self) -> Option<&str> {
         return self.0.strip_prefix(GOOGLE_APPS_PREFIX);
     }
@@ -290,7 +290,7 @@ impl ToSql for MimeType {
 pub struct PageToken(String);
 
 impl PageToken {
-    #[must_use]
+    #[must_use = "it only gives the text of the token"]
     pub fn as_str(&self) -> &str {
         return &self.0;
     }

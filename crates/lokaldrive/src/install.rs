@@ -222,7 +222,7 @@ struct FileManager {
 }
 
 /// Desktop entry that opens a link file in the browser.
-#[must_use]
+#[must_use = "it only builds the text: the caller must write the file"]
 pub(crate) fn desktop_entry(bin: &Path) -> String {
     return format!(
         "[Desktop Entry]\n\
@@ -279,7 +279,7 @@ pub(crate) fn install(layout: &Layout, options: &Options) -> Result<Report, Inst
 
 /// Applications menu entry: opens the window, which starts the service if it is stopped
 /// (e.g. after an eject).
-#[must_use]
+#[must_use = "it only builds the text: the caller must write the file"]
 pub(crate) fn launcher_entry(gui: &Path) -> String {
     return format!(
         "[Desktop Entry]\n\
@@ -299,7 +299,7 @@ pub(crate) fn launcher_entry(gui: &Path) -> String {
 }
 
 /// MIME type for Google Docs link files (`*.gdoc`…).
-#[must_use]
+#[must_use = "it only builds the text: the caller must write the file"]
 pub(crate) fn mime_package() -> String {
     let globs: String = LINK_EXTENSIONS
         .iter()
@@ -414,7 +414,7 @@ pub(crate) fn uninstall(layout: &Layout, options: &Options) -> Result<Report, In
 
 /// The systemd user unit. Its restarts are in
 /// `design/decision/0009-restarts-after-a-failure.md`.
-#[must_use]
+#[must_use = "it only builds the text: the caller must write the file"]
 pub(crate) fn unit_file(bin: &Path) -> String {
     return format!(
         "[Unit]\n\

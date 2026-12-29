@@ -126,13 +126,13 @@ pub struct Downloads<R> {
 
 impl<R: RemoteDrive> Downloads<R> {
     /// Path of the local content of `inode`. An inode never changes and is never used again.
-    #[must_use]
+    #[must_use = "it only builds the path, and does not touch the file"]
     pub fn blob_path(&self, inode: Inode) -> PathBuf {
         return self.dir.join(inode.to_string());
     }
 
     /// Whether Drive can be reached, as the remote of the downloads found.
-    #[must_use]
+    #[must_use = "it only gives the state of the connection"]
     pub fn connectivity(&self) -> &Connectivity {
         return self.remote.connectivity();
     }
@@ -152,7 +152,7 @@ impl<R: RemoteDrive> Downloads<R> {
     }
 
     /// Bytes already written by the download behind `transfer`.
-    #[must_use]
+    #[must_use = "it only reads the progress of the download"]
     pub fn downloaded(transfer: &Transfer) -> Option<u64> {
         match transfer.progress() {
             Progress::Done | Progress::Failed(_) => return None,
@@ -178,7 +178,7 @@ impl<R: RemoteDrive> Downloads<R> {
 
     /// Keeps the content of `inode` while the returned value lives: a file open for writing.
     /// Before the first write, the eviction could delete the content under the open file.
-    #[must_use]
+    #[must_use = "the eviction can delete the content as soon as this value is dropped"]
     pub fn edit(&self, inode: Inode) -> Edit {
         self.editors.opened(inode);
         return Edit {
@@ -289,7 +289,7 @@ impl<R: RemoteDrive> Downloads<R> {
     }
 
     /// Budget of evictable content.
-    #[must_use]
+    #[must_use = "it only reads the budget"]
     pub fn max_bytes(&self) -> u64 {
         return self.max_bytes.load(Ordering::Relaxed);
     }
@@ -428,7 +428,7 @@ impl<R: RemoteDrive> Downloads<R> {
     }
 
     /// Overrides how long a download survives without readers.
-    #[must_use]
+    #[must_use = "the delay applies only to the returned value"]
     pub const fn with_cancel_grace(mut self, grace: Duration) -> Self {
         self.cancel_grace = grace;
         return self;
@@ -713,7 +713,7 @@ pub struct Transfer {
 }
 
 impl Transfer {
-    #[must_use]
+    #[must_use = "it only reads the progress"]
     pub fn progress(&self) -> Progress {
         return self.progress.borrow().clone();
     }

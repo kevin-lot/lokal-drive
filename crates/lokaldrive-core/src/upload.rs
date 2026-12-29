@@ -195,7 +195,7 @@ impl<R: RemoteDrive> Uploader<R> {
     }
 
     /// Stops the uploads until `resume`. Does nothing and gives `false` when a pass runs.
-    #[must_use]
+    #[must_use = "`false` means that the uploads are not stopped"]
     pub fn pause(&self) -> bool {
         return self
             .passing
@@ -204,7 +204,7 @@ impl<R: RemoteDrive> Uploader<R> {
             .is_ok();
     }
 
-    #[must_use]
+    #[must_use = "it only reads the last report"]
     pub fn report(&self) -> PassReport {
         return self
             .report
@@ -761,7 +761,7 @@ struct LocalSum {
 }
 
 /// Name of this machine, for conflict copies.
-#[must_use]
+#[must_use = "it only reads the name of the machine"]
 pub fn device_name() -> String {
     return fs::read_to_string("/proc/sys/kernel/hostname")
         .ok()

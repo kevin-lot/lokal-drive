@@ -252,7 +252,7 @@ struct InvokedAction {
 struct NotificationId(u32);
 
 /// Notifications warranted by the change from `before` to `now`.
-#[must_use]
+#[must_use = "it shows nothing: the caller must send the notifications"]
 pub(crate) fn events(before: &Snapshot, fr: bool, now: &Snapshot) -> Vec<Event> {
     let text = |en: &str, fr_text: &str| return pick(en, fr, fr_text).to_owned();
     let mut out = Vec::new();
