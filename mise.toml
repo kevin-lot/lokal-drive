@@ -9,4 +9,4 @@ FEDORA_RELEASES = "44 45"
 [tools]
 # The RustSec advisories of the crates in Cargo.lock (mise run local:audit).
 cargo-audit = "0.23.0"
-rust = { components = "clippy,rustfmt", profile = "minimal", version = "1.100.1" }
+rust = { components = "clippy,rustfmt", profile = "minimal", version = "1.101.0" }

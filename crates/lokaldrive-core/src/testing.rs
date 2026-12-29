@@ -199,7 +199,7 @@ impl FakeDrive {
     }
 
     /// A drive whose downloads come in chunks of `chunk_size` bytes, each after a permit of `gate`.
-    #[must_use]
+    #[must_use = "the test needs the drive that it builds"]
     pub fn with_gate(gate: Arc<Semaphore>, chunk_size: usize) -> Self {
         return Self {
             chunk_gate: Some(gate),
@@ -649,7 +649,7 @@ impl State {
 ///
 /// # Panics
 /// When `text` is not an ID: it is a bug of the test.
-#[must_use]
+#[must_use = "the test needs the ID that it builds"]
 pub fn file_id(text: &str) -> FileId {
     let id = FileId::new(text);
     assert_eq!(id.as_ref().err(), None, "bad ID in a test");
@@ -657,7 +657,7 @@ pub fn file_id(text: &str) -> FileId {
 }
 
 /// Builds a remote item with deterministic timestamps derived from `seq`.
-#[must_use]
+#[must_use = "the test needs the item that it builds"]
 pub fn item(id_text: &str, mime_type: &str, name: &str, parent: &str, seq: u64) -> RemoteItem {
     return RemoteItem {
         created: time_of(seq),
@@ -675,7 +675,7 @@ pub fn item(id_text: &str, mime_type: &str, name: &str, parent: &str, seq: u64) 
 }
 
 /// The components of a path, for `Store::resolve`.
-#[must_use]
+#[must_use = "the test needs the names that it builds"]
 pub fn local_names(texts: &[&str]) -> Vec<LocalName> {
     return texts
         .iter()
@@ -683,7 +683,7 @@ pub fn local_names(texts: &[&str]) -> Vec<LocalName> {
         .collect();
 }
 
-#[must_use]
+#[must_use = "the test needs the sum that it calculates"]
 pub fn md5_sum(data: &[u8]) -> Md5Sum {
     return Md5Sum::from_bytes(Md5::digest(data).into());
 }

@@ -142,7 +142,7 @@ struct OAuthErrorBody {
 }
 
 /// Builds the consent URL the user opens in a browser.
-#[must_use]
+#[must_use = "it only builds the URL: the caller must open it"]
 pub fn authorize_url(
     client: &ClientCredentials,
     endpoints: &OAuthEndpoints,

@@ -23,7 +23,7 @@ pub(crate) enum Availability {
 }
 
 impl Availability {
-    #[must_use]
+    #[must_use = "it only converts the text of the state"]
     pub(crate) fn from_state(state: &str) -> Self {
         match state {
             "cached" => return Self::Cached,
@@ -34,12 +34,12 @@ impl Availability {
     }
 
     /// Whether the "Keep on this device" box is checked.
-    #[must_use]
+    #[must_use = "it only reads the state of the box"]
     pub(crate) const fn kept(self) -> bool {
         return matches!(self, Self::Downloading | Self::Pinned);
     }
 
-    #[must_use]
+    #[must_use = "it only gives the text to show"]
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Cached => {
@@ -55,7 +55,7 @@ impl Availability {
     }
 
     /// `None` outside the mount, or when the daemon is gone.
-    #[must_use]
+    #[must_use = "it only reads the state of the file"]
     pub(crate) fn read(path: &SyncedPath) -> Option<Self> {
         let value = match xattr::get(path.as_path(), XATTR_STATE) {
             Err(_) | Ok(None) => return None,

@@ -589,6 +589,26 @@ fn desktop_trash(store: &mut Store) -> DesktopTrash {
 
 /// The signals of the daemon come from the journal: each write to the nodes must be in it.
 #[test]
+fn each_write_has_its_own_number_also_at_the_same_time() {
+    let mut store = loaded(vec![file("a", "a.txt", ROOT, 1)]);
+    let target = store.get_by_file_id(&file_id("a")).unwrap().unwrap().inode;
+    let source = store
+        .create_local(NodeKind::File, &LocalName::new("a.tmp"), ROOT_INODE)
+        .unwrap()
+        .inode;
+    let now = SystemTime::now();
+    let mut numbers = vec![store.write_number(source).unwrap()];
+    for size in [1, 2] {
+        store.local_write(source, now, size).unwrap();
+        numbers.push(store.write_number(source).unwrap());
+    }
+    store.replace_content(source, target).unwrap();
+    numbers.push(store.write_number(source).unwrap());
+    assert_eq!(numbers, [0, 1, 2, 3].map(|n| return Some(WriteNumber(n))));
+    assert_eq!(store.write_number(target).unwrap(), None);
+}
+
+#[test]
 fn each_write_to_the_nodes_is_in_the_journal() {
     let mut store = loaded(vec![
         folder("d", "D", ROOT, 1),
@@ -1464,6 +1484,7 @@ fn write_version_3(path: &Path) {
              DROP INDEX nodes_trashed_from;
              ALTER TABLE nodes DROP COLUMN trashed_from;
              ALTER TABLE nodes DROP COLUMN sent_md5;
+             ALTER TABLE nodes DROP COLUMN write_number;
              PRAGMA user_version = 3;",
             files = files.inode,
             files_id = files.file_id,

@@ -2,7 +2,6 @@ use std::time::SystemTime;
 use std::{
     fs,
     slice,
-    thread,
 };
 
 use futures_util::FutureExt as _;
@@ -299,20 +298,20 @@ async fn a_failed_upload_reads_the_file_again_only_after_a_change() {
     let blob = fixture.downloads.blob_path(file_a.inode);
     let first = fixture
         .uploader
-        .local_md5(&file_a, written(1))
+        .local_md5(&file_a, Some(WriteNumber::new(1)))
         .await
         .unwrap();
     assert_eq!(first, testing::md5_sum(b"v2"));
     fs::write(&blob, b"v3").unwrap();
     let same = fixture
         .uploader
-        .local_md5(&file_a, written(1))
+        .local_md5(&file_a, Some(WriteNumber::new(1)))
         .await
         .unwrap();
     assert_eq!(same, first, "not read again");
     let changed = fixture
         .uploader
-        .local_md5(&file_a, written(2))
+        .local_md5(&file_a, Some(WriteNumber::new(2)))
         .await
         .unwrap();
     assert_eq!(changed, testing::md5_sum(b"v3"));
@@ -597,8 +596,8 @@ async fn a_save_during_an_upload_makes_no_conflict() {
     let docs = fixture.inode(&["Documents"]);
     let file_a = fixture.node(&["Documents", "a.txt"]);
     fixture.write(b"v2", file_a.inode);
-    let written_at = locked(&fixture.store, |store| {
-        return store.last_write(file_a.inode).unwrap();
+    let write_number = locked(&fixture.store, |store| {
+        return store.write_number(file_a.inode).unwrap();
     });
     // The upload of `v2` runs, and an editor saves `v3` with a temporary file.
     fixture.drive.update_content(b"v2", &file_a.file_id);
@@ -608,7 +607,7 @@ async fn a_save_during_an_upload_makes_no_conflict() {
     locked(&fixture.store, |store| {
         store.replace_content(temp, file_a.inode).unwrap();
         store
-            .finish_upload(file_a.inode, &sent, written_at)
+            .finish_upload(file_a.inode, &sent, write_number)
             .unwrap();
     });
 
@@ -630,12 +629,12 @@ async fn a_save_with_a_backup_copy_during_an_upload_makes_no_conflict() {
     let id = fixture.node(&["Documents", "n.txt"]).file_id;
     let sent = fixture.drive.item(&id).unwrap();
     locked(&fixture.store, |store| {
-        let written_at = store.last_write(first).unwrap();
+        let write_number = store.write_number(first).unwrap();
         store
             .rename_local(first, &LocalName::new("n.txt~"), docs)
             .unwrap();
         // The answer comes between the two steps of the save.
-        store.finish_upload(first, &sent, written_at).unwrap();
+        store.finish_upload(first, &sent, write_number).unwrap();
     });
     let second = fixture.create(NodeKind::File, "n.txt", docs);
     fixture.write(b"v2", second);
@@ -1309,8 +1308,7 @@ async fn writes_during_an_upload_trigger_another_one() {
     let docs = fixture.inode(&["Documents"]);
     let new = fixture.create(NodeKind::File, "n.txt", docs);
     fixture.write(b"first", new);
-    let stale = fixture.store.lock().unwrap().last_write(new).unwrap();
-    thread::sleep(Duration::from_millis(5));
+    let stale = fixture.store.lock().unwrap().write_number(new).unwrap();
     fixture.write(b"second", new);
     // Simulate an upload that started before the second write.
     let local_id = fixture.node(&["Documents", "n.txt"]).file_id;
@@ -1337,10 +1335,4 @@ async fn writes_during_an_upload_trigger_another_one() {
         "written again since: upload again"
     );
     assert!(!node.edits.local_only);
-}
-
-/// The write at `millis` milliseconds after 1970.
-fn written(millis: u64) -> Option<WriteTime> {
-    let time = SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(millis));
-    return time.map(WriteTime::of);
 }
