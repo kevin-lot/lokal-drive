@@ -21,6 +21,8 @@ mod tests {
     use std::process::Output;
     use std::process::Stdio;
     use std::sync::mpsc;
+    use std::sync::mpsc::Receiver;
+    use std::sync::mpsc::RecvTimeoutError;
     use std::thread;
     use std::time::Duration;
     use std::time::Instant;
@@ -38,6 +40,8 @@ mod tests {
     use zbus::message::Body;
     use zbus::message::Type;
 
+    /// A wait for the daemon gets this long only in a test that fails.
+    const LIMIT: Duration = Duration::from_secs(30);
     const ROOT: &str = "root-id";
 
     struct DaemonSignal {
@@ -151,28 +155,27 @@ mod tests {
         let path = env::var("PATH").unwrap();
 
         let _unmount = Unmount(mount_point.clone());
+        let mut signals = daemon_signals(&address).await;
         let daemon = lokaldrive_at(&program, &address, &google.uri(), &home)
             .arg("mount")
             .arg(&mount_point)
             .env("LOKALDRIVE_TEST_UPGRADE_MS", "200")
             .env("PATH", format!("{}:{path}", bin.display()))
+            .env("RUST_LOG", "lokaldrive=debug")
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap();
         let mut daemon = Process(daemon);
+        let log = log_lines(&mut daemon);
+        wait_for_mount(&mount_point, &mut signals).await;
         task::block_in_place(|| {
-            let waits = Duration::from_secs(2);
-            wait_for(&mut daemon, || return mounted(&mount_point), "the mount");
-            thread::sleep(waits);
-            assert!(mounted(&mount_point), "no upgrade, no restart");
-
             // A package manager writes the new file, then renames it. A file stays open.
             let open = fs::File::open(mount_point.join("hello.txt")).unwrap();
             let new = bin.join("lokaldrive;new");
             fs::copy(&program, &new).unwrap();
             fs::rename(&new, &program).unwrap();
-            thread::sleep(waits);
+            wait_for_line(&log, "the restart waits: cannot unmount the folder");
             assert!(daemon.0.try_wait().unwrap().is_none(), "a file is open");
             assert!(mounted(&mount_point), "a file is open");
             assert!(!calls.exists(), "a file is open");
@@ -243,6 +246,19 @@ mod tests {
             mock.mount(&google).await;
         }
         return google;
+    }
+
+    /// The lines that the daemon writes on its error output.
+    fn log_lines(daemon: &mut Process) -> Receiver<String> {
+        let output = BufReader::new(daemon.0.stderr.take().unwrap());
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            for line in output.lines() {
+                // The test no longer listens: the output is still read, or the daemon blocks.
+                sender.send(line.unwrap()).unwrap_or_default();
+            }
+        });
+        return receiver;
     }
 
     /// `lokaldrive` with the test's home, bus and Google.
@@ -392,15 +408,9 @@ mod tests {
             .spawn()
             .unwrap();
         let mut daemon = Process(daemon);
+        wait_for_mount(&mount_point, &mut signals).await;
         task::block_in_place(|| {
-            wait_for(&mut daemon, || return mounted(&mount_point), "the mount");
             let runtime = Handle::current();
-            let first = runtime.block_on(next_signal(&mut signals));
-            assert_eq!(
-                first.member, "StatusChanged",
-                "the first signal says that the folder is ready"
-            );
-
             // The folder serves Drive's content.
             let content = fs::read_to_string(mount_point.join("hello.txt")).unwrap();
             assert_eq!(content, "hello");
@@ -450,37 +460,44 @@ mod tests {
         });
     }
 
-    /// Waits for `done`, failing with the daemon's output if it exits or takes too long.
-    fn wait_for(daemon: &mut Process, done: impl Fn() -> bool, what: &str) {
-        let start = Instant::now();
-        while !done() {
-            match daemon.0.try_wait().unwrap() {
-                None => {}
-                Some(status) => {
-                    panic!("the daemon exited ({status}) before {what}");
+    /// Waits for the end of the daemon. One that does not stop is killed, and the test fails.
+    fn wait_for_exit(daemon: &mut Process) -> ExitStatus {
+        let pid = daemon.0.id().to_string();
+        let (running, ended) = mpsc::channel::<()>();
+        return thread::scope(|scope| {
+            let killer = scope.spawn(move || {
+                let late = ended.recv_timeout(LIMIT) == Err(RecvTimeoutError::Timeout);
+                if late {
+                    Command::new("kill").args(["-KILL", &pid]).status().unwrap();
                 }
+                return late;
+            });
+            let exit = daemon.0.wait().unwrap();
+            drop(running);
+            assert!(!killer.join().unwrap(), "the daemon did not stop");
+            return exit;
+        });
+    }
+
+    /// Waits for a line of the log of the daemon that contains `part`.
+    fn wait_for_line(log: &Receiver<String>, part: &str) {
+        let start = Instant::now();
+        loop {
+            let left = LIMIT.saturating_sub(start.elapsed());
+            let line = log
+                .recv_timeout(left)
+                .unwrap_or_else(|error| panic!("no log line with {part:?}: {error}"));
+            if line.contains(part) {
+                return;
             }
-            assert!(
-                start.elapsed() < Duration::from_secs(30),
-                "timed out waiting for {what}"
-            );
-            thread::sleep(Duration::from_millis(100));
         }
     }
 
-    fn wait_for_exit(daemon: &mut Process) -> ExitStatus {
-        let start = Instant::now();
-        loop {
-            match daemon.0.try_wait().unwrap() {
-                None => {}
-                Some(exit) => return exit,
-            }
-            assert!(
-                start.elapsed() < Duration::from_secs(30),
-                "the daemon did not stop"
-            );
-            thread::sleep(Duration::from_millis(100));
-        }
+    /// The first signal of the daemon says that the folder is ready.
+    async fn wait_for_mount(mount_point: &Path, signals: &mut zbus::MessageStream) {
+        let first = next_signal(signals).await;
+        assert_eq!(first.member, "StatusChanged");
+        assert!(mounted(mount_point), "the folder is ready");
     }
 
     /// Waits for `StatesChanged` with `hello` and a status with one kept file.
