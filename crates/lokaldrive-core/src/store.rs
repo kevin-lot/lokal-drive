@@ -796,7 +796,7 @@ impl Store {
                 meta_changed,
                 key,
                 is_file,
-                now_secs(),
+                now_ns(),
             ],
         )
         .or_error()?;
@@ -1354,7 +1354,7 @@ impl Store {
             .write_nodes(
                 "UPDATE nodes SET cached_key = ?2, cached_size = ?3, last_access = ?4 \
                  WHERE inode = ?1",
-                params![inode, key, size, now_secs()],
+                params![inode, key, size, now_ns()],
             )
             .or_error()?;
         return Ok(());
@@ -1525,7 +1525,7 @@ impl Store {
         self.conn
             .execute(
                 "UPDATE nodes SET last_access = ?2 WHERE inode = ?1 AND cached_key IS NOT NULL",
-                params![inode, now_secs()],
+                params![inode, now_ns()],
             )
             .or_error()?;
         return Ok(());
@@ -2606,8 +2606,13 @@ fn node_from_row(row: &Row<'_>) -> rusqlite::Result<Node> {
     });
 }
 
+/// The time of a last use. In seconds, two files opened together would have the same one.
+fn now_ns() -> i64 {
+    return to_ns(SystemTime::now());
+}
+
 fn now_secs() -> i64 {
-    return to_ns(SystemTime::now()).saturating_div(1_000_000_000);
+    return now_ns().saturating_div(1_000_000_000);
 }
 
 /// The items reachable from the root and not in the trash, parents first.

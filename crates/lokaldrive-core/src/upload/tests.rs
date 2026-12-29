@@ -5,11 +5,9 @@ use std::time::SystemTime;
 use futures_util::FutureExt as _;
 use tokio::runtime::Handle;
 use tokio::time;
-use tokio::time::Instant;
 
 use super::*;
 use crate::api::NodeKind;
-use crate::connectivity::after;
 use crate::store::Inode;
 use crate::store::Node;
 use crate::store::PendingStats;
@@ -24,6 +22,9 @@ use crate::testing::ROOT_ID;
 use crate::testing::file_id;
 use crate::testing::local_names;
 use crate::values::DriveName;
+
+/// Longer than the wait after a lost network (10 s): it ends only in a test that fails.
+const LIMIT: Duration = Duration::from_secs(30);
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -973,19 +974,6 @@ async fn edits_on_both_sides_produce_a_conflict_copy() {
     assert_eq!(names.len(), 2);
 }
 
-/// Waits until `check` holds, for 30 s at most: longer than the wait after a lost network (10 s).
-async fn eventually<F>(check: F)
-where
-    F: Fn() -> bool,
-{
-    let deadline = after(Duration::from_secs(30));
-    while !check() {
-        assert!(Instant::now() < deadline, "still not true after 30 s");
-        time::sleep(Duration::from_millis(10)).await;
-    }
-    return;
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn files_being_written_wait_for_the_idle_delay() {
     let mut fixture = fixture().await;
@@ -1274,8 +1262,9 @@ async fn the_return_of_the_network_sends_the_waiting_changes() {
     let new = fixture.create(NodeKind::File, "offline.txt", docs);
     fixture.write(b"written offline", new);
     fixture.drive.fail_uploads(true);
+    let changed = Arc::new(Notify::new());
     let uploader = Arc::new(Uploader::new(
-        Arc::default(),
+        Arc::clone(&changed),
         UploaderConfig {
             device: "laptop".to_owned(),
             idle: Duration::ZERO,
@@ -1286,11 +1275,18 @@ async fn the_return_of_the_network_sends_the_waiting_changes() {
         Arc::clone(&fixture.store),
     ));
     let running = tokio::spawn(Arc::clone(&uploader).run(|_| {}));
-    eventually(|| return !fixture.drive.connectivity().is_online()).await;
+    // The end of the first pass: it could not send the file.
+    time::timeout(LIMIT, changed.notified()).await.unwrap();
+    assert!(!fixture.drive.connectivity().is_online());
     assert_eq!(fixture.pending().uploads, 1);
-    // At once, or after `LOST_RETRY` when the network returns before the end of the pass.
+    // At once, or after `LOST_RETRY` when the network returns before the uploader waits for it.
     fixture.drive.fail_uploads(false);
-    eventually(|| return fixture.pending().uploads == 0).await;
+    let sent = async {
+        while fixture.pending().uploads > 0 {
+            changed.notified().await;
+        }
+    };
+    time::timeout(LIMIT, sent).await.unwrap();
     running.abort();
 }
 
