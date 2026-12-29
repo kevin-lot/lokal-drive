@@ -49,7 +49,7 @@ impl CredentialStore {
     }
 
     /// Human-readable location, for status output.
-    #[must_use]
+    #[must_use = "it only builds the text to show"]
     pub fn describe(&self) -> String {
         match self {
             Self::File(path) => return path.display().to_string(),

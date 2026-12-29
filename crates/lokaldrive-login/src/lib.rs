@@ -34,7 +34,7 @@ pub enum InvalidLoginValue {
 pub struct AccessToken(String);
 
 impl AccessToken {
-    #[must_use]
+    #[must_use = "it only gives the text of the access token"]
     pub fn as_str(&self) -> &str {
         return &self.0;
     }
@@ -71,7 +71,7 @@ impl TryFrom<String> for AccessToken {
 pub struct ClientId(String);
 
 impl ClientId {
-    #[must_use]
+    #[must_use = "it only gives the text of the client ID"]
     pub fn as_str(&self) -> &str {
         return &self.0;
     }
@@ -105,7 +105,7 @@ impl TryFrom<String> for ClientId {
 pub struct ClientSecret(String);
 
 impl ClientSecret {
-    #[must_use]
+    #[must_use = "it only gives the text of the client secret"]
     pub fn as_str(&self) -> &str {
         return &self.0;
     }
@@ -141,7 +141,7 @@ impl TryFrom<String> for ClientSecret {
 pub struct LoginCode(String);
 
 impl LoginCode {
-    #[must_use]
+    #[must_use = "it only gives the text of the login code"]
     pub fn as_str(&self) -> &str {
         return &self.0;
     }
@@ -165,7 +165,7 @@ impl Debug for LoginCode {
 pub struct LoginState(String);
 
 impl LoginState {
-    #[must_use]
+    #[must_use = "it only gives the text of the state"]
     pub fn as_str(&self) -> &str {
         return &self.0;
     }
@@ -189,7 +189,7 @@ impl Debug for LoginState {
 pub struct PkceChallenge(String);
 
 impl PkceChallenge {
-    #[must_use]
+    #[must_use = "it only gives the text of the challenge"]
     pub fn as_str(&self) -> &str {
         return &self.0;
     }
@@ -211,7 +211,7 @@ impl PkceChallenge {
 pub struct PkceVerifier(String);
 
 impl PkceVerifier {
-    #[must_use]
+    #[must_use = "it only gives the text of the verifier"]
     pub fn as_str(&self) -> &str {
         return &self.0;
     }
@@ -239,7 +239,7 @@ impl Debug for PkceVerifier {
 pub struct RedirectUri(String);
 
 impl RedirectUri {
-    #[must_use]
+    #[must_use = "it only gives the text of the URI"]
     pub fn as_str(&self) -> &str {
         return &self.0;
     }
@@ -258,7 +258,7 @@ impl RedirectUri {
 pub struct RefreshToken(String);
 
 impl RefreshToken {
-    #[must_use]
+    #[must_use = "it only gives the text of the refresh token"]
     pub fn as_str(&self) -> &str {
         return &self.0;
     }

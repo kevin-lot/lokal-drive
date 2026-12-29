@@ -137,7 +137,7 @@ pub(crate) struct Known {
 }
 
 impl Known {
-    #[must_use]
+    #[must_use = "it only copies the inode and the kind of the node"]
     pub(crate) const fn of(node: &Node) -> Self {
         return Self {
             inode: node.inode,

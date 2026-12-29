@@ -77,7 +77,7 @@ struct Ui {
 }
 
 /// `lokaldrive` next to this program, or from `PATH`.
-#[must_use]
+#[must_use = "it only finds the program, and does not start it"]
 pub fn lokaldrive_program() -> PathBuf {
     return env::current_exe()
         .ok()

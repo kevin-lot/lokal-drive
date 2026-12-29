@@ -114,7 +114,7 @@ impl DriveClient {
     }
 
     /// [`Self::from_source`] with other URLs than Google's, for tests.
-    #[must_use]
+    #[must_use = "the client does nothing before its first request"]
     pub fn from_source_with_endpoints(
         api_base: Url,
         endpoints: OAuthEndpoints,
@@ -234,7 +234,7 @@ impl DriveClient {
 
     /// When Google revokes the login, reads the credentials again from `source`: once the user
     /// signed in again, the client resumes on its own.
-    #[must_use]
+    #[must_use = "only the returned client reads the credentials again"]
     pub fn reload_credentials_from(mut self, source: CredentialSource) -> Self {
         self.reload = Some(source);
         return self;
@@ -391,7 +391,7 @@ impl DriveClient {
     }
 
     /// Overrides Google's URLs, for tests.
-    #[must_use]
+    #[must_use = "the client does nothing before its first request"]
     pub fn with_endpoints(
         api_base: Url,
         credentials: StoredLogin,
@@ -549,13 +549,13 @@ pub struct DriveFile {
 }
 
 impl DriveFile {
-    #[must_use]
+    #[must_use = "a folder has no content to download"]
     pub fn is_folder(&self) -> bool {
         return self.mime_type == MimeType::FOLDER;
     }
 
     /// Google Docs/Sheets/Slides… have no binary content.
-    #[must_use]
+    #[must_use = "a Google document has no content to download"]
     pub fn is_google_app(&self) -> bool {
         return self.mime_type.google_kind().is_some() && !self.is_folder();
     }

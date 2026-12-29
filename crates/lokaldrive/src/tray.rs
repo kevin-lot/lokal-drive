@@ -50,7 +50,7 @@ pub(crate) struct State {
 
 impl State {
     /// One line for the menu and the tooltip.
-    #[must_use]
+    #[must_use = "it only builds the text to show"]
     pub(crate) fn summary(&self, fr: bool) -> String {
         if self.login_expired {
             return pick(

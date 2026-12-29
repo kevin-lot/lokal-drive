@@ -63,7 +63,7 @@ pub struct Connectivity {
 }
 
 impl Connectivity {
-    #[must_use]
+    #[must_use = "it only reads the state of the connection"]
     pub fn is_online(&self) -> bool {
         return *self.online.borrow();
     }
@@ -97,7 +97,7 @@ impl Connectivity {
     }
 
     /// Follows the changes of the state, for the status that the daemon shows.
-    #[must_use]
+    #[must_use = "the changes come only through this receiver"]
     pub fn subscribe(&self) -> watch::Receiver<bool> {
         return self.online.subscribe();
     }

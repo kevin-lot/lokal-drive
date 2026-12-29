@@ -15,7 +15,7 @@ use serde::Serialize;
 pub struct MountPoint(PathBuf);
 
 impl MountPoint {
-    #[must_use]
+    #[must_use = "it only gives the path of the mount point"]
     pub fn as_path(&self) -> &Path {
         return &self.0;
     }
@@ -45,7 +45,7 @@ impl From<String> for MountPoint {
 pub struct SyncedPath(PathBuf);
 
 impl SyncedPath {
-    #[must_use]
+    #[must_use = "it only gives the path of the item"]
     pub fn as_path(&self) -> &Path {
         return &self.0;
     }

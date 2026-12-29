@@ -132,7 +132,7 @@ impl<R: RemoteDrive> PinKeeper<R> {
         return self.publish(report);
     }
 
-    #[must_use]
+    #[must_use = "it only reads the last report"]
     pub fn report(&self) -> KeeperReport {
         return self
             .report
@@ -204,7 +204,7 @@ impl<R: RemoteDrive> PinKeeper<R> {
 
 /// The setting that stops keeping an item: remove its own pin.
 /// If its folder is kept too, only "free up space" stops it.
-#[must_use]
+#[must_use = "it only gives the setting: the caller must store it"]
 pub fn released(own: Pin, parent_kept: bool) -> Pin {
     if own == Pin::Pinned && !parent_kept {
         return Pin::Inherit;

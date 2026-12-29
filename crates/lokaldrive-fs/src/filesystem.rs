@@ -177,7 +177,7 @@ impl<R: RemoteDrive> Invalidator<R> {
 
     /// The last time that a program opened, listed, closed or changed something in the folder. A
     /// scan can list for minutes and open no file.
-    #[must_use]
+    #[must_use = "it only reads the time of the last use"]
     pub fn last_use(&self) -> Instant {
         return *self.shared.last_use();
     }
@@ -341,7 +341,7 @@ pub struct LokalFs<R> {
 }
 
 impl<R: RemoteDrive> LokalFs<R> {
-    #[must_use]
+    #[must_use = "it invalidates nothing: the returned value does"]
     pub fn invalidator(&self) -> Invalidator<R> {
         return Invalidator {
             shared: Arc::clone(&self.shared),
@@ -1767,7 +1767,7 @@ pub struct Owner {
 }
 
 impl Owner {
-    #[must_use]
+    #[must_use = "it only reads the owner, and does not change the file"]
     pub fn of(metadata: &Metadata) -> Self {
         return Self {
             gid: Gid::from_raw(metadata.gid()),

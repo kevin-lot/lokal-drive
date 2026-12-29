@@ -83,6 +83,6 @@ unsafe_code = "forbid"
 [workspace.package]
 edition = "2024"
 license = "GPL-3.0-or-later"
-rust-version = "1.100"
+rust-version = "1.101"
 # Not the version: the release gives it to the builds in RELEASE_VERSION (`mise run local:package`).
 version = "0.0.0"

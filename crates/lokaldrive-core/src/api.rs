@@ -121,7 +121,7 @@ impl NodeKind {
         }
     }
 
-    #[must_use]
+    #[must_use = "the kind tells how to show the item"]
     pub fn from_mime(mime_type: &MimeType) -> Self {
         match mime_type.google_kind() {
             None => return Self::File,
@@ -274,14 +274,14 @@ impl RemoteItem {
         return ContentKey::of(self.md5, self.version);
     }
 
-    #[must_use]
+    #[must_use = "the kind tells how to show the item"]
     pub fn kind(&self) -> NodeKind {
         return NodeKind::from_mime(&self.mime_type);
     }
 }
 
 /// Content of the link file exposing a Google Docs item.
-#[must_use]
+#[must_use = "the caller writes this content in the link file"]
 pub fn google_doc_content(file_id: &FileId) -> Vec<u8> {
     return format!(
         "{{\"url\": \"https://drive.google.com/open?id={file_id}\", \"doc_id\": \"{file_id}\"}}\n"
@@ -290,7 +290,7 @@ pub fn google_doc_content(file_id: &FileId) -> Vec<u8> {
 }
 
 /// Extension of the link file exposing a Google Docs item.
-#[must_use]
+#[must_use = "the caller adds this extension to the name"]
 pub fn google_doc_extension(mime_type: &MimeType) -> &'static str {
     match mime_type.google_kind() {
         Some("document") => return ".gdoc",
