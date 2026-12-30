@@ -3,7 +3,7 @@
 [env]
 # The Fedora releases that get RPMs (`mise run local:package rpm`): only the latest one. Change it
 # at each Fedora release, with the matrices of package and of test-install in
-# .github/workflows/ci.yml.
+# .github/workflows/ci.yml, the image in packaging/container/build-image.sh and doc/manual.md.
 FEDORA_RELEASES = "45"
 
 [tools]
