@@ -4,7 +4,7 @@ This manual tells how to install, start, use and configure Lokal Drive.
 
 ## Install
 
-Fedora (the releases that Fedora supports):
+Fedora 45:
 
 ```bash
 sudo dnf config-manager addrepo --from-repofile=https://kevin-lot.github.io/lokal-drive/lokaldrive.repo

@@ -174,9 +174,6 @@ jobs:
         include:
           - format: deb
             name: deb
-          - fedora: 44
-            format: rpm
-            name: rpm-44
           - fedora: 45
             format: rpm
             name: rpm-45
@@ -287,9 +284,6 @@ jobs:
             setup: |
               apt-get --quiet=2 update
               apt-get --quiet=2 install --yes ca-certificates curl
-          - distro: fedora-44
-            image: registry.fedoraproject.org/fedora:44@sha256:d317f1db22b7782036867979e7333f58c81d46a3d9a5ca8e07812118b3373709 # 2026-12-03
-            setup: dnf --assumeyes --quiet install curl
           - distro: fedora-45
             image: registry.fedoraproject.org/fedora:45@sha256:e61010c2e5b14f0805903f20f7f91d336c1a9fd9ecd064b9bc0821a4f2e968e3 # 2026-12-03
             setup: dnf --assumeyes --quiet install curl

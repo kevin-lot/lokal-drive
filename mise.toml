@@ -1,10 +1,10 @@
 # Tool versions for this project and the CI. Tasks: `mise tasks` (scripts in mise-tasks/).
 # No Python: the extension uses the Python of the file manager. The CI tests each distribution.
 [env]
-# The Fedora releases that get RPMs (`mise run local:package rpm`): the supported ones. Change it at
-# each Fedora release, with the matrices of package and of test-install in
+# The Fedora releases that get RPMs (`mise run local:package rpm`): only the latest one. Change it
+# at each Fedora release, with the matrices of package and of test-install in
 # .github/workflows/ci.yml.
-FEDORA_RELEASES = "44 45"
+FEDORA_RELEASES = "45"
 
 [tools]
 # The RustSec advisories of the crates in Cargo.lock (mise run local:audit).
