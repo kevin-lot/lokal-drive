@@ -56,9 +56,11 @@ where
     let mut items: HashMap<FileId, RemoteItem> = HashMap::new();
     let mut in_flight = FuturesUnordered::new();
     loop {
-        while in_flight.len() < parallel
-            && let Some(window) = queue.pop_front()
-        {
+        while in_flight.len() < parallel {
+            let window = match queue.pop_front() {
+                None => break,
+                Some(window) => window,
+            };
             let page = fetch(window.clone());
             in_flight.push(async move { return (window, page.await) });
         }
