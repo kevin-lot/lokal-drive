@@ -10,8 +10,8 @@ paths: ["**/*.rs"]
 
 Level HARD_STYLE: obey this rule. Only the native configuration of the project can turn it off, with a reason.
 
-The layout is that of `cargo fmt`, with one `use` for each name: see
-[one-import.md](one-import.md).
+The layout is that of `cargo fmt`. When the project has the rule
+[one-import.md](one-import.md), each name also has its own `use`.
 
 ## Reason
 
@@ -23,6 +23,7 @@ One layout for all the code: a diff shows only real changes.
 cargo fmt --all -- --config imports_granularity=Item
 ```
 
+- Without the rule `one-import`, run `cargo fmt --all` with no option.
 - Give the option on the command line. A stable Rust ignores it in
   `rustfmt.toml`.
 - `cargo fmt` without this option does not split a list of names.

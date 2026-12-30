@@ -30,8 +30,9 @@ Be careful with these items. A move can change the behaviour:
   the order of a comparison. The file of the language tells which ones you
   can sort.
 - The named arguments of a call. The program runs the arguments in the
-  order of the text. Sort them only when no value runs code. The positional
-  arguments keep their order.
+  order of the text. Sort them only when no value runs code. In Dart, sort
+  all the calls: a value that changes something goes out of the call first.
+  The positional arguments keep their order.
 
 Each language has its own order, in the rule `order-<language>`: Dart,
 Kotlin and Rust. A project has only the rules of its languages.

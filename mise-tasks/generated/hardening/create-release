@@ -37,6 +37,7 @@ is_published() {
 }
 
 # The argument is the output tag of generated:hardening:create-tag: only that task chooses the tag.
+# hardening-rule: github-actions-ci
 main() {
   local file latest=false tag="${1:-}" tag_commit
   local -a files=()

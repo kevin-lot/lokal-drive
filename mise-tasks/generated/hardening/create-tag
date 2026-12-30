@@ -68,6 +68,7 @@ release_level() {
   echo patch
 }
 
+# hardening-rule: github-actions-ci
 main() {
   local tag
   require_ci
