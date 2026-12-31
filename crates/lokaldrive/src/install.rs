@@ -79,7 +79,15 @@ const FILE_MANAGER_EXTENSION: &str = include_str!("../integrations/filemanager.p
 /// Named after the window's application id, so the desktop shows the window under this entry.
 const LAUNCHER_FILE: &str = "org.lokaldrive.LokalDrive.desktop";
 const LINK_EXTENSIONS: &[&str] = &[
-    "gdoc", "gsheet", "gslides", "gdraw", "gform", "gjam", "gmap", "gsite", "glink",
+    "gdoc",
+    "gsheet",
+    "gslides",
+    "gdraw",
+    "gform",
+    "gjam",
+    "gmap",
+    "gsite",
+    "glink",
 ];
 
 const MIME_TYPE: &str = "application/x-lokaldrive-link";
@@ -108,10 +116,7 @@ pub(crate) enum InstallError {
     #[error("cannot remove {}: {source}", .path.display())]
     Remove { path: PathBuf, source: io::Error },
     #[error("cannot run {program}: {source}")]
-    Run {
-        program: &'static str,
-        source: io::Error,
-    },
+    Run { program: &'static str, source: io::Error },
     #[error("cannot set the permissions of {}: {source}", .path.display())]
     SetMode { path: PathBuf, source: io::Error },
     /// The arguments of the command that failed.
@@ -139,9 +144,10 @@ impl Layout {
     pub(crate) fn from_env() -> Result<Self, InstallError> {
         let home = config::home().or_error()?;
         let xdg = |var: &str, fallback: &str| {
-            return env::var_os(var)
-                .filter(|value| return !value.is_empty())
-                .map_or_else(|| return home.join(fallback), PathBuf::from);
+            return env::var_os(var).filter(|value| return !value.is_empty()).map_or_else(
+                || return home.join(fallback),
+                PathBuf::from,
+            );
         };
         let config = xdg("XDG_CONFIG_HOME", ".config");
         let data = xdg("XDG_DATA_HOME", ".local/share");
@@ -156,11 +162,17 @@ impl Layout {
         });
     }
 
-    fn emblem(&self, file: &str) -> PathBuf {
+    fn emblem(
+        &self,
+        file: &str,
+    ) -> PathBuf {
         return self.data.join("icons/hicolor/scalable/emblems").join(file);
     }
 
-    fn extension(&self, host: &str) -> PathBuf {
+    fn extension(
+        &self,
+        host: &str,
+    ) -> PathBuf {
         return self
             .data
             .join(format!("{host}-python/extensions"))
@@ -181,9 +193,7 @@ pub(crate) struct Options {
 impl Options {
     /// The window next to the running program.
     pub(crate) fn gui_beside_this_program() -> Result<PathBuf, InstallError> {
-        let exe = env::current_exe()
-            .map_err(InstallError::Program)
-            .or_error()?;
+        let exe = env::current_exe().map_err(InstallError::Program).or_error()?;
         return Ok(exe.with_file_name(GUI_PROGRAM));
     }
 }
@@ -229,17 +239,24 @@ pub(crate) fn desktop_entry(bin: &Path) -> String {
     );
 }
 
-pub(crate) fn install(layout: &Layout, options: &Options) -> Result<Report, InstallError> {
+pub(crate) fn install(
+    layout: &Layout,
+    options: &Options,
+) -> Result<Report, InstallError> {
     if packaged() {
         return install_packaged(layout, options);
     }
     let mut report = Report::default();
 
-    let current = env::current_exe()
-        .map_err(InstallError::Program)
-        .or_error()?;
+    let current = env::current_exe().map_err(InstallError::Program).or_error()?;
     if options.copy_binary {
-        copy_programs(&current, &options.gui_source, layout, &mut report).or_error()?;
+        copy_programs(
+            &current,
+            &options.gui_source,
+            layout,
+            &mut report,
+        )
+        .or_error()?;
     }
     let bin_dir = layout.bin.parent().unwrap_or_else(|| return Path::new("/"));
     if !path_contains(bin_dir) {
@@ -249,10 +266,16 @@ pub(crate) fn install(layout: &Layout, options: &Options) -> Result<Report, Inst
         ));
     }
 
-    write_atomic(unit_file(&layout.bin).as_bytes(), 0o644, &layout.unit).or_error()?;
-    report
-        .done
-        .push(format!("systemd unit {}", layout.unit.display()));
+    write_atomic(
+        unit_file(&layout.bin).as_bytes(),
+        0o644,
+        &layout.unit,
+    )
+    .or_error()?;
+    report.done.push(format!(
+        "systemd unit {}",
+        layout.unit.display()
+    ));
 
     install_entries(layout, &mut report).or_error()?;
     install_extensions(layout, &mut report).or_error()?;
@@ -353,16 +376,18 @@ pub(crate) fn systemctl(args: &[&str]) -> Result<(), InstallError> {
 }
 
 /// Removes what `install` added. The configuration, local state and cache are kept.
-pub(crate) fn uninstall(layout: &Layout, options: &Options) -> Result<Report, InstallError> {
+pub(crate) fn uninstall(
+    layout: &Layout,
+    options: &Options,
+) -> Result<Report, InstallError> {
     let mut report = Report::default();
     if packaged() {
         if options.systemctl {
             systemctl(&["disable", "--now", UNIT_NAME]).or_error()?;
         }
-        report.done.push(
-            "service stopped and disabled for this user; remove the package to uninstall"
-                .to_owned(),
-        );
+        report
+            .done
+            .push("service stopped and disabled for this user; remove the package to uninstall".to_owned());
         return Ok(report);
     }
     if options.systemctl && layout.unit.exists() {
@@ -370,9 +395,7 @@ pub(crate) fn uninstall(layout: &Layout, options: &Options) -> Result<Report, In
         systemctl(&["disable", "--now", UNIT_NAME]).or_error()?;
         report.done.push("service stopped and disabled".to_owned());
     }
-    let emblems = EMBLEMS
-        .iter()
-        .map(|emblem| return layout.emblem(emblem.file));
+    let emblems = EMBLEMS.iter().map(|emblem| return layout.emblem(emblem.file));
     for path in [
         layout.unit.clone(),
         layout.applications.join(DESKTOP_FILE),
@@ -435,7 +458,11 @@ pub(crate) fn unit_file(bin: &Path) -> String {
 }
 
 /// Writes through a temporary file so a crash never leaves a half-written file.
-pub(crate) fn write_atomic(data: &[u8], mode: u32, path: &Path) -> Result<(), InstallError> {
+pub(crate) fn write_atomic(
+    data: &[u8],
+    mode: u32,
+    path: &Path,
+) -> Result<(), InstallError> {
     use std::os::unix::fs::PermissionsExt as _;
     let dir = path.parent().ok_or(InstallError::NoParent).or_error()?;
     fs::create_dir_all(dir)
@@ -488,7 +515,9 @@ fn copy_programs(
     report: &mut Report,
 ) -> Result<(), InstallError> {
     if !gui_source.is_file() {
-        return Err(InstallError::GuiMissing(gui_source.to_path_buf()));
+        return Err(InstallError::GuiMissing(
+            gui_source.to_path_buf(),
+        ));
     }
     for (source, target) in [(current, &layout.bin), (gui_source, &layout.gui)] {
         if source == target {
@@ -503,17 +532,24 @@ fn copy_programs(
             })
             .or_error()?;
         write_atomic(&program, 0o755, target).or_error()?;
-        report
-            .done
-            .push(format!("program copied to {}", target.display()));
+        report.done.push(format!(
+            "program copied to {}",
+            target.display()
+        ));
     }
     return Ok(());
 }
 
 /// The applications menu, and the program that opens the Google Docs links.
-fn install_entries(layout: &Layout, report: &mut Report) -> Result<(), InstallError> {
+fn install_entries(
+    layout: &Layout,
+    report: &mut Report,
+) -> Result<(), InstallError> {
     for (path, text) in [
-        (layout.mime.join("packages/lokaldrive.xml"), mime_package()),
+        (
+            layout.mime.join("packages/lokaldrive.xml"),
+            mime_package(),
+        ),
         (
             layout.applications.join(DESKTOP_FILE),
             desktop_entry(&layout.bin),
@@ -531,11 +567,7 @@ fn install_entries(layout: &Layout, report: &mut Report) -> Result<(), InstallEr
         .push("\"Lokal Drive\" in the applications menu (opens the window)".to_owned());
     update_desktop_databases(layout);
     run_optional(
-        &[
-            "default".as_ref(),
-            DESKTOP_FILE.as_ref(),
-            MIME_TYPE.as_ref(),
-        ],
+        &["default".as_ref(), DESKTOP_FILE.as_ref(), MIME_TYPE.as_ref()],
         "xdg-mime",
     );
     report
@@ -545,9 +577,17 @@ fn install_entries(layout: &Layout, report: &mut Report) -> Result<(), InstallEr
 }
 
 /// The emblems, and the extension of each file manager of this computer.
-fn install_extensions(layout: &Layout, report: &mut Report) -> Result<(), InstallError> {
+fn install_extensions(
+    layout: &Layout,
+    report: &mut Report,
+) -> Result<(), InstallError> {
     for Emblem { file, svg } in EMBLEMS {
-        write_atomic(svg.as_bytes(), 0o644, &layout.emblem(file)).or_error()?;
+        write_atomic(
+            svg.as_bytes(),
+            0o644,
+            &layout.emblem(file),
+        )
+        .or_error()?;
     }
     for manager in FILE_MANAGERS {
         if !command_exists(manager.program) {
@@ -578,7 +618,10 @@ fn install_extensions(layout: &Layout, report: &mut Report) -> Result<(), Instal
 }
 
 /// Package installation: the files are system-wide, only the per-user service is left.
-fn install_packaged(layout: &Layout, options: &Options) -> Result<Report, InstallError> {
+fn install_packaged(
+    layout: &Layout,
+    options: &Options,
+) -> Result<Report, InstallError> {
     let mut report = Report::default();
     if layout.unit.exists() {
         // An earlier installation in the home directory overrides the package's unit.
@@ -590,9 +633,9 @@ fn install_packaged(layout: &Layout, options: &Options) -> Result<Report, Instal
         ));
     }
     if !options.systemctl {
-        report.done.push(
-            "installed by a package: files are in place, `lokaldrive install` starts it".to_owned(),
-        );
+        report
+            .done
+            .push("installed by a package: files are in place, `lokaldrive install` starts it".to_owned());
         return Ok(report);
     }
     systemctl(&["enable", "--now", UNIT_NAME]).or_error()?;
@@ -609,22 +652,17 @@ fn link_url(text: &str) -> Option<String> {
         url: String,
     }
     let link: Link = serde_json::from_str(text).ok().or_none()?;
-    return link
-        .url
-        .starts_with("https://drive.google.com/")
-        .then_some(link.url);
+    return link.url.starts_with("https://drive.google.com/").then_some(link.url);
 }
 
 /// Whether this program comes from a package: files are then system-wide and only the
 /// per-user step (enabling the service) is left.
 fn packaged() -> bool {
-    return Path::new(SYSTEM_UNIT).exists()
-        && env::current_exe().is_ok_and(|exe| return exe == Path::new(SYSTEM_BIN));
+    return Path::new(SYSTEM_UNIT).exists() && env::current_exe().is_ok_and(|exe| return exe == Path::new(SYSTEM_BIN));
 }
 
 fn path_contains(dir: &Path) -> bool {
-    return env::var_os("PATH")
-        .is_some_and(|paths| return env::split_paths(&paths).any(|path| return path == dir));
+    return env::var_os("PATH").is_some_and(|paths| return env::split_paths(&paths).any(|path| return path == dir));
 }
 
 /// Whether `path` was there.
@@ -642,7 +680,10 @@ fn remove_if_present(path: &Path) -> Result<bool, InstallError> {
 }
 
 /// Runs a desktop integration helper if present; its absence or failure is not fatal.
-fn run_optional(args: &[&OsStr], program: &str) {
+fn run_optional(
+    args: &[&OsStr],
+    program: &str,
+) {
     match Command::new(program).args(args).status() {
         Err(error) => tracing::debug!("{program} not available: {error}"),
         Ok(status) if status.success() => {}
@@ -652,7 +693,10 @@ fn run_optional(args: &[&OsStr], program: &str) {
 
 /// Makes the desktop read the MIME types and the desktop entries again.
 fn update_desktop_databases(layout: &Layout) {
-    run_optional(&[layout.mime.as_os_str()], "update-mime-database");
+    run_optional(
+        &[layout.mime.as_os_str()],
+        "update-mime-database",
+    );
     run_optional(
         &[layout.applications.as_os_str()],
         "update-desktop-database",
@@ -679,17 +723,26 @@ mod tests {
             systemctl: false,
         };
         let missing = install(&layout, &options).unwrap_err().to_string();
-        assert!(missing.contains("cargo build --release"), "{missing}");
+        assert!(
+            missing.contains("cargo build --release"),
+            "{missing}"
+        );
 
         write_atomic(b"window", 0o755, &built).unwrap();
         let old_launcher = layout.applications.join(OLD_LAUNCHER_FILE);
         write_atomic(b"[Desktop Entry]", 0o644, &old_launcher).unwrap();
         let report = install(&layout, &options).unwrap();
         assert!(layout.bin.is_file() && layout.unit.is_file());
-        assert_eq!(fs::read(&layout.gui).unwrap(), b"window");
+        assert_eq!(
+            fs::read(&layout.gui).unwrap(),
+            b"window"
+        );
         assert!(layout.applications.join(DESKTOP_FILE).is_file());
         let launcher = fs::read_to_string(layout.applications.join(LAUNCHER_FILE)).unwrap();
-        assert!(launcher.contains(&format!("Exec={}\n", layout.gui.display())));
+        assert!(launcher.contains(&format!(
+            "Exec={}\n",
+            layout.gui.display()
+        )));
         assert!(
             !old_launcher.exists(),
             "the launcher of older versions is replaced"
@@ -697,17 +750,26 @@ mod tests {
         assert!(layout.mime.join("packages/lokaldrive.xml").is_file());
         let kept = layout.emblem("emblem-lokaldrive-kept.svg");
         assert!(kept.ends_with("share/icons/hicolor/scalable/emblems/emblem-lokaldrive-kept.svg"));
-        assert!(kept.is_file(), "emblems are installed with the extension");
+        assert!(
+            kept.is_file(),
+            "emblems are installed with the extension"
+        );
         assert_ne!(report.done, Vec::<String>::new());
         let unit = fs::read_to_string(&layout.unit).unwrap();
-        assert!(unit.contains(&format!("ExecStart={} mount", layout.bin.display())));
+        assert!(unit.contains(&format!(
+            "ExecStart={} mount",
+            layout.bin.display()
+        )));
 
         uninstall(&layout, &options).unwrap();
         assert!(!layout.unit.exists());
         assert!(!layout.applications.join(DESKTOP_FILE).exists());
         assert!(!layout.applications.join(LAUNCHER_FILE).exists());
         assert!(!kept.exists());
-        assert!(layout.bin.exists(), "the program is kept");
+        assert!(
+            layout.bin.exists(),
+            "the program is kept"
+        );
     }
 
     fn layout(root: &Path) -> Layout {
@@ -725,8 +787,14 @@ mod tests {
     fn link_files_only_open_google_urls() {
         let content = api::google_doc_content(&testing::file_id("abc"));
         let url = link_url(str::from_utf8(&content).unwrap()).unwrap();
-        assert_eq!(url, "https://drive.google.com/open?id=abc");
-        assert_eq!(link_url(r#"{"url": "https://evil.example/x"}"#), None);
+        assert_eq!(
+            url,
+            "https://drive.google.com/open?id=abc"
+        );
+        assert_eq!(
+            link_url(r#"{"url": "https://evil.example/x"}"#),
+            None
+        );
         assert_eq!(link_url("not json"), None);
     }
 
@@ -737,8 +805,7 @@ mod tests {
         let layout = layout(dir.path());
         assert_eq!(
             layout.extension("nemo"),
-            dir.path()
-                .join("share/nemo-python/extensions/lokaldrive.py")
+            dir.path().join("share/nemo-python/extensions/lokaldrive.py")
         );
     }
 
@@ -754,9 +821,8 @@ mod tests {
         );
         let spec = fs::read_to_string(root.join("packaging/rpm/lokaldrive.spec")).unwrap();
         assert!(
-            spec.lines().any(|line| return line
-                .split_whitespace()
-                .eq(["Version:", "%{lokaldrive_version}"])),
+            spec.lines()
+                .any(|line| return line.split_whitespace().eq(["Version:", "%{lokaldrive_version}"])),
             "the spec's Version does not come from the build"
         );
         let deb = fs::read_to_string(root.join("crates/lokaldrive/Cargo.toml")).unwrap();
@@ -801,13 +867,16 @@ mod tests {
                 "the deb does not ship doc/{file}"
             );
         }
-        let guide = SETUP_GUIDE
-            .strip_prefix("/usr/share/doc/lokaldrive/")
-            .unwrap();
-        assert!(root.join(guide).is_file(), "no {guide} in the sources");
+        let guide = SETUP_GUIDE.strip_prefix("/usr/share/doc/lokaldrive/").unwrap();
+        assert!(
+            root.join(guide).is_file(),
+            "no {guide} in the sources"
+        );
         let window = fs::read_to_string(root.join("crates/lokaldrive-gui/src/setup.rs")).unwrap();
         assert!(
-            window.contains(&format!("const GUIDE: &str = \"{SETUP_GUIDE}\";")),
+            window.contains(&format!(
+                "const GUIDE: &str = \"{SETUP_GUIDE}\";"
+            )),
             "the window points to another guide"
         );
     }
@@ -831,8 +900,12 @@ mod tests {
                 fs::create_dir_all(&dir).unwrap();
                 fs::write(&path, &content).unwrap();
             }
-            let actual = fs::read_to_string(&path)
-                .unwrap_or_else(|_| panic!("missing {}: run UPDATE_PACKAGING=1", path.display()));
+            let actual = fs::read_to_string(&path).unwrap_or_else(|_| {
+                panic!(
+                    "missing {}: run UPDATE_PACKAGING=1",
+                    path.display()
+                )
+            });
             assert_eq!(
                 actual,
                 content,
@@ -853,12 +926,18 @@ mod tests {
         }
         test_git(dir.path(), &["init", "--quiet"]);
         test_git(dir.path(), &["add", "--all"]);
-        test_git(dir.path(), &["commit", "--message", "first", "--quiet"]);
+        test_git(
+            dir.path(),
+            &["commit", "--message", "first", "--quiet"],
+        );
         return dir;
     }
 
     /// Runs `git args` in `dir`, as a test user that does not sign.
-    fn test_git(dir: &Path, args: &[&str]) {
+    fn test_git(
+        dir: &Path,
+        args: &[&str],
+    ) {
         let status = without_git_variables(&mut Command::new("git"))
             .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
             .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
@@ -927,20 +1006,28 @@ mod tests {
             return String::from_utf8(output.stderr).unwrap();
         };
         let valid = stderr("1.3.0");
-        assert!(valid.contains("links the docs of v1.3.0\n"), "{valid}");
+        assert!(
+            valid.contains("links the docs of v1.3.0\n"),
+            "{valid}"
+        );
         for release in ["v1.3.0", "1.3.08"] {
             let refused = stderr(release);
             assert!(
                 refused.contains("is not <major>.<minor>.<patch>"),
                 "{refused}"
             );
-            assert!(!refused.contains("links the docs"), "{refused}");
+            assert!(
+                !refused.contains("links the docs"),
+                "{refused}"
+            );
         }
     }
 
     #[test]
     fn the_unit_notifies_systemd_and_restarts_on_failure() {
-        let unit = unit_file(Path::new("/home/u/.local/bin/lokaldrive"));
+        let unit = unit_file(Path::new(
+            "/home/u/.local/bin/lokaldrive",
+        ));
         assert!(unit.contains("Type=notify\n"));
         assert!(unit.contains("ExecStart=/home/u/.local/bin/lokaldrive mount\n"));
         assert!(unit.contains("Restart=on-failure\n"));
@@ -969,7 +1056,10 @@ mod tests {
             command.arg(dir.path().join("mise-tasks/local/version"));
             command.env_remove("CI").env_remove("RELEASE_VERSION");
             // Git does not look for a repository above the throwaway folder.
-            command.env("GIT_CEILING_DIRECTORIES", dir.path().parent().unwrap());
+            command.env(
+                "GIT_CEILING_DIRECTORIES",
+                dir.path().parent().unwrap(),
+            );
             if ci {
                 command.env("CI", "true");
             }
@@ -987,7 +1077,11 @@ mod tests {
             git(&["commit", "--allow-empty", "--message", message, "--quiet"]);
         };
         assert_eq!(version(false, ""), None, "no git");
-        assert_eq!(version(false, "1.3.0"), None, "no git, a release");
+        assert_eq!(
+            version(false, "1.3.0"),
+            None,
+            "no git, a release"
+        );
         git(&["init", "--quiet"]);
         assert_eq!(version(false, ""), None, "no commit");
         commit("first");
@@ -997,10 +1091,22 @@ mod tests {
 
         git(&["tag", "--annotate", "--message", "1.2.3", "v1.2.3"]);
         let untagged = version(true, "").unwrap();
-        assert!(untagged.starts_with("0.0.0-1.2.g"), "a tag: {untagged}");
-        assert_eq!(version(true, "1.3.0").unwrap(), "1.3.0-1");
-        assert_eq!(version(true, "1.10.0").unwrap(), "1.10.0-1");
-        assert_eq!(version(true, "0.0.0").unwrap(), "0.0.0-1");
+        assert!(
+            untagged.starts_with("0.0.0-1.2.g"),
+            "a tag: {untagged}"
+        );
+        assert_eq!(
+            version(true, "1.3.0").unwrap(),
+            "1.3.0-1"
+        );
+        assert_eq!(
+            version(true, "1.10.0").unwrap(),
+            "1.10.0-1"
+        );
+        assert_eq!(
+            version(true, "0.0.0").unwrap(),
+            "0.0.0-1"
+        );
         for release in [
             "v1.3.0",
             "1.3.0-rc1",
@@ -1011,36 +1117,39 @@ mod tests {
             "1.03.0",
             "1.3.08",
         ] {
-            assert_eq!(version(true, release), None, "RELEASE_VERSION={release}");
+            assert_eq!(
+                version(true, release),
+                None,
+                "RELEASE_VERSION={release}"
+            );
         }
 
         fs::write(dir.path().join("new.txt"), "change").unwrap();
         let dirty = version(false, "").unwrap();
         let (_, time) = dirty.split_once(".dirty.").unwrap();
-        assert_eq!(time.len(), 12, "{dirty}: one number, YYYYMMDDhhmm");
-        assert!(time.starts_with("20") && time.bytes().all(|byte| return byte.is_ascii_digit()));
-        assert!(
-            version(false, "1.3.0")
-                .unwrap()
-                .starts_with("1.3.0-1.dirty.")
+        assert_eq!(
+            time.len(),
+            12,
+            "{dirty}: one number, YYYYMMDDhhmm"
         );
+        assert!(time.starts_with("20") && time.bytes().all(|byte| return byte.is_ascii_digit()));
+        assert!(version(false, "1.3.0").unwrap().starts_with("1.3.0-1.dirty."));
         assert_eq!(
             version(true, ""),
             None,
             "the CI refuses uncommitted changes"
         );
-        assert_eq!(version(true, "1.3.0"), None, "a release too");
+        assert_eq!(
+            version(true, "1.3.0"),
+            None,
+            "a release too"
+        );
     }
 
     /// Removes the variables that point git to another repository, as in a git hook: the tests
     /// must not change the repository of the project.
     fn without_git_variables(command: &mut Command) -> &mut Command {
-        for name in [
-            "GIT_COMMON_DIR",
-            "GIT_DIR",
-            "GIT_INDEX_FILE",
-            "GIT_WORK_TREE",
-        ] {
+        for name in ["GIT_COMMON_DIR", "GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE"] {
             command.env_remove(name);
         }
         return command;

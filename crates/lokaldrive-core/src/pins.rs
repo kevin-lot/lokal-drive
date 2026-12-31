@@ -79,7 +79,9 @@ impl<R: RemoteDrive> PinKeeper<R> {
             last_pass: Some(SystemTime::now()),
             ..KeeperReport::default()
         };
-        let missing = match locked(&self.store, |store| return store.pinned_missing()) {
+        let missing = match locked(&self.store, |store| {
+            return store.pinned_missing();
+        }) {
             Err(error) => {
                 tracing::error!("cannot list pinned files: {error}");
                 // A failure: the next pass comes after the retry delay, not only on a wake-up.
@@ -90,7 +92,10 @@ impl<R: RemoteDrive> PinKeeper<R> {
             Ok(missing) => missing,
         };
         if !missing.is_empty() {
-            tracing::info!(files = missing.len(), "downloading pinned files");
+            tracing::info!(
+                files = missing.len(),
+                "downloading pinned files"
+            );
         }
         let semaphore = Arc::new(Semaphore::new(self.concurrency));
         let mut tasks = JoinSet::new();
@@ -134,11 +139,7 @@ impl<R: RemoteDrive> PinKeeper<R> {
 
     #[must_use = "it only reads the last report"]
     pub fn report(&self) -> KeeperReport {
-        return self
-            .report
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        return self.report.lock().unwrap_or_else(PoisonError::into_inner).clone();
     }
 
     /// Runs passes forever: on every wake-up, and after failures when a new try can work.
@@ -157,11 +158,18 @@ impl<R: RemoteDrive> PinKeeper<R> {
     ///
     /// # Errors
     /// Fails when the item is unknown, or as [`Self::set_pin`] does.
-    pub fn set_kept(&self, inode: Inode, kept: bool) -> Result<(), PinError> {
+    pub fn set_kept(
+        &self,
+        inode: Inode,
+        kept: bool,
+    ) -> Result<(), PinError> {
         if kept {
             return self.set_pin(inode, Pin::Pinned);
         }
-        let pin = locked(&self.store, |store| return released_pin(inode, store)).or_error()?;
+        let pin = locked(&self.store, |store| {
+            return released_pin(inode, store);
+        })
+        .or_error()?;
         return self.set_pin(inode, pin);
     }
 
@@ -171,8 +179,15 @@ impl<R: RemoteDrive> PinKeeper<R> {
     /// # Errors
     /// Fails when the item is not visible, when the store gives an error, or when a content cannot
     /// be deleted from the disk.
-    pub fn set_pin(&self, inode: Inode, pin: Pin) -> Result<(), PinError> {
-        locked(&self.store, |store| return store.set_pin(inode, pin)).or_error()?;
+    pub fn set_pin(
+        &self,
+        inode: Inode,
+        pin: Pin,
+    ) -> Result<(), PinError> {
+        locked(&self.store, |store| {
+            return store.set_pin(inode, pin);
+        })
+        .or_error()?;
         match pin {
             Pin::Inherit => self.downloads.evict(None).or_error()?,
             Pin::OnlineOnly => self.downloads.free(inode).or_error()?,
@@ -188,7 +203,10 @@ impl<R: RemoteDrive> PinKeeper<R> {
     }
 
     /// Keeps `report` for `status` and for the next wait, and returns it.
-    fn publish(&self, mut report: KeeperReport) -> KeeperReport {
+    fn publish(
+        &self,
+        mut report: KeeperReport,
+    ) -> KeeperReport {
         // The downloads run in parallel: without a sort, the same failures differ at each pass.
         report.failures.sort();
         let mut kept = self.report.lock().unwrap_or_else(PoisonError::into_inner);
@@ -205,7 +223,10 @@ impl<R: RemoteDrive> PinKeeper<R> {
 /// The setting that stops keeping an item: remove its own pin.
 /// If its folder is kept too, only "free up space" stops it.
 #[must_use = "it only gives the setting: the caller must store it"]
-pub fn released(own: Pin, parent_kept: bool) -> Pin {
+pub fn released(
+    own: Pin,
+    parent_kept: bool,
+) -> Pin {
     if own == Pin::Pinned && !parent_kept {
         return Pin::Inherit;
     }
@@ -213,7 +234,10 @@ pub fn released(own: Pin, parent_kept: bool) -> Pin {
 }
 
 /// Whether the folder of `node` is kept on this device.
-fn is_parent_kept(node: &Node, store: &Store) -> Result<bool, StateError> {
+fn is_parent_kept(
+    node: &Node,
+    store: &Store,
+) -> Result<bool, StateError> {
     match node.parent_inode {
         None => return Ok(false),
         Some(parent_inode) => {
@@ -224,7 +248,10 @@ fn is_parent_kept(node: &Node, store: &Store) -> Result<bool, StateError> {
 }
 
 /// The pin of `inode` that stops keeping it (see [`released`]).
-fn released_pin(inode: Inode, store: &Store) -> Result<Pin, StateError> {
+fn released_pin(
+    inode: Inode,
+    store: &Store,
+) -> Result<Pin, StateError> {
     let found = store.get(inode).or_error()?;
     let node = found.ok_or(StateError::UnknownNode(inode)).or_error()?;
     let parent_kept = is_parent_kept(&node, store).or_error()?;
@@ -254,7 +281,10 @@ mod tests {
     }
 
     impl Fixture {
-        fn cached(&self, path: &[&str]) -> bool {
+        fn cached(
+            &self,
+            path: &[&str],
+        ) -> bool {
             return self
                 .store
                 .lock()
@@ -265,7 +295,10 @@ mod tests {
                 .is_cached();
         }
 
-        fn inode(&self, path: &[&str]) -> Inode {
+        fn inode(
+            &self,
+            path: &[&str],
+        ) -> Inode {
             return self
                 .store
                 .lock()
@@ -293,7 +326,10 @@ mod tests {
         fixture.drive.fail_downloads(true);
         fixture
             .keeper
-            .set_pin(fixture.inode(&["Documents"]), Pin::Pinned)
+            .set_pin(
+                fixture.inode(&["Documents"]),
+                Pin::Pinned,
+            )
             .unwrap();
         let report = fixture.keeper.pass().await;
         assert_eq!(report.downloaded, 0);
@@ -303,10 +339,16 @@ mod tests {
         let woken = || return fixture.changed.notified().now_or_never().is_some();
         assert!(woken(), "new failures are shown");
         fixture.keeper.pass().await;
-        assert!(!woken(), "the same failures: nothing new to show");
+        assert!(
+            !woken(),
+            "the same failures: nothing new to show"
+        );
 
         fixture.drive.fail_downloads(false);
-        assert_eq!(fixture.keeper.pass().await.downloaded, 2);
+        assert_eq!(
+            fixture.keeper.pass().await.downloaded,
+            2
+        );
         assert!(woken(), "the failures are gone");
     }
 
@@ -316,7 +358,9 @@ mod tests {
         drive.create_file(b"aaaa", "a.txt", &docs);
         drive.create_file(b"bbbb", "b.txt", &docs);
         drive.create_file(b"other", "other.txt", &ROOT_ID);
-        let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+        let store = Arc::new(Mutex::new(
+            Store::open_in_memory().unwrap(),
+        ));
         initial_load(&*drive, &store).await.unwrap();
         let dir = tempfile::tempdir().unwrap();
         let downloads = Arc::new(
@@ -330,7 +374,12 @@ mod tests {
             .unwrap(),
         );
         let changed = Arc::new(Notify::new());
-        let keeper = PinKeeper::new(Arc::clone(&changed), 2, downloads, Arc::clone(&store));
+        let keeper = PinKeeper::new(
+            Arc::clone(&changed),
+            2,
+            downloads,
+            Arc::clone(&store),
+        );
         return Fixture {
             changed,
             dir,
@@ -359,7 +408,10 @@ mod tests {
         );
     }
 
-    fn pin_of(fixture: &Fixture, path: &[&str]) -> Pin {
+    fn pin_of(
+        fixture: &Fixture,
+        path: &[&str],
+    ) -> Pin {
         return fixture
             .store
             .lock()
@@ -375,12 +427,18 @@ mod tests {
         let fixture = fixture().await;
         fixture
             .keeper
-            .set_pin(fixture.inode(&["Documents"]), Pin::Pinned)
+            .set_pin(
+                fixture.inode(&["Documents"]),
+                Pin::Pinned,
+            )
             .unwrap();
         let report = fixture.keeper.pass().await;
         assert_eq!(report.downloaded, 2);
         assert!(fixture.cached(&["Documents", "a.txt"]) && fixture.cached(&["Documents", "b.txt"]));
-        assert!(!fixture.cached(&["other.txt"]), "outside the pinned folder");
+        assert!(
+            !fixture.cached(&["other.txt"]),
+            "outside the pinned folder"
+        );
 
         // A new file and an edit in the pinned folder are fetched by the next pass.
         let docs_id = fixture
@@ -403,7 +461,10 @@ mod tests {
         fixture.drive.update_content(b"a2", &a_id);
         poll_changes(&*fixture.drive, &fixture.store).await.unwrap();
         assert!(!fixture.cached(&["Documents", "a.txt"]));
-        assert_eq!(fixture.keeper.pass().await.downloaded, 2);
+        assert_eq!(
+            fixture.keeper.pass().await.downloaded,
+            2
+        );
         assert!(fixture.cached(&["Documents", "a.txt"]) && fixture.cached(&["Documents", "c.txt"]));
 
         // Nothing left to do.
@@ -422,19 +483,37 @@ mod tests {
         let docs = fixture.inode(&["Documents"]);
         let file = fixture.inode(&["Documents", "a.txt"]);
         fixture.keeper.set_kept(docs, true).unwrap();
-        assert_eq!(pin_of(&fixture, &["Documents"]), Pin::Pinned);
+        assert_eq!(
+            pin_of(&fixture, &["Documents"]),
+            Pin::Pinned
+        );
         // Inside the kept folder: unchecking frees the file.
         fixture.keeper.set_kept(file, false).unwrap();
-        assert_eq!(pin_of(&fixture, &["Documents", "a.txt"]), Pin::OnlineOnly);
+        assert_eq!(
+            pin_of(&fixture, &["Documents", "a.txt"]),
+            Pin::OnlineOnly
+        );
         // The folder itself: back to following its parent.
         fixture.keeper.set_kept(docs, false).unwrap();
-        assert_eq!(pin_of(&fixture, &["Documents"]), Pin::Inherit);
+        assert_eq!(
+            pin_of(&fixture, &["Documents"]),
+            Pin::Inherit
+        );
     }
 
     #[test]
     fn unchecking_follows_the_folder_again_unless_the_folder_is_kept() {
-        assert_eq!(released(Pin::Pinned, false), Pin::Inherit);
-        assert_eq!(released(Pin::Pinned, true), Pin::OnlineOnly);
-        assert_eq!(released(Pin::Inherit, true), Pin::OnlineOnly);
+        assert_eq!(
+            released(Pin::Pinned, false),
+            Pin::Inherit
+        );
+        assert_eq!(
+            released(Pin::Pinned, true),
+            Pin::OnlineOnly
+        );
+        assert_eq!(
+            released(Pin::Inherit, true),
+            Pin::OnlineOnly
+        );
     }
 }

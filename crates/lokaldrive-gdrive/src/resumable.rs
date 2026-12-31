@@ -49,19 +49,22 @@ pub(crate) struct Sessions {
 
 impl Sessions {
     /// Keeps `session` for the next try, and forgets the sessions that Drive dropped.
-    fn keep(&self, key: SessionKey, session: OpenSession) {
+    fn keep(
+        &self,
+        key: SessionKey,
+        session: OpenSession,
+    ) {
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
         open.retain(|_, kept| return kept.opened.elapsed() < SESSION_LIFETIME);
         open.insert(key, session);
     }
 
     /// Takes the session of `key` out, if a failure left one.
-    fn take(&self, key: &SessionKey) -> Option<OpenSession> {
-        return self
-            .open
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(key);
+    fn take(
+        &self,
+        key: &SessionKey,
+    ) -> Option<OpenSession> {
+        return self.open.lock().unwrap_or_else(PoisonError::into_inner).remove(key);
     }
 }
 
@@ -93,7 +96,12 @@ struct SessionKey {
 }
 
 impl SessionKey {
-    fn new(metadata: &serde_json::Value, method: &Method, source: &Path, url: &Url) -> Self {
+    fn new(
+        metadata: &serde_json::Value,
+        method: &Method,
+        source: &Path,
+        url: &Url,
+    ) -> Self {
         return Self {
             request: format!("{method} {url} {metadata}"),
             source: source.to_owned(),
@@ -132,7 +140,10 @@ struct UploadSession(Url);
 impl UploadSession {
     /// Checks the address that Drive gives for a request to `origin`: the token goes with the
     /// content to the session, so only to the same origin.
-    fn new(origin: &Origin, url: Url) -> Result<Self, RemoteError> {
+    fn new(
+        origin: &Origin,
+        url: Url,
+    ) -> Result<Self, RemoteError> {
         if url.origin() != *origin {
             return Err(RemoteError::permanent(format!(
                 "upload session on another server: {}",
@@ -180,9 +191,7 @@ where
     };
     let (session, offset) = match resumed {
         None => {
-            let address = open_session(client, fields, metadata, method, url)
-                .await
-                .or_error()?;
+            let address = open_session(client, fields, metadata, method, url).await.or_error()?;
             let session = OpenSession {
                 opened: Instant::now(),
                 session: address,
@@ -193,13 +202,23 @@ where
         Some(resumed) => resumed,
     };
     let len = session.snapshot.len;
-    let result = put_from(client, len, offset, &session.session, source).await;
+    let result = put_from(
+        client,
+        len,
+        offset,
+        &session.session,
+        source,
+    )
+    .await;
     return settle(client, key, result, session).await;
 }
 
 /// The next `len` bytes of `file`. A read error, or a file shorter than `len`, is a
 /// [`LocalRead`]: an error of the file, not of the network.
-fn file_body(file: File, len: u64) -> reqwest::Body {
+fn file_body(
+    file: File,
+    len: u64,
+) -> reqwest::Body {
     let sent = Arc::new(AtomicU64::new(0));
     let counted = Arc::clone(&sent);
     let content = ReaderStream::new(file.take(len)).map(move |chunk| {
@@ -228,9 +247,15 @@ fn file_body(file: File, len: u64) -> reqwest::Body {
 
 /// A file that is gone or shorter is worth a new try: the uploader then finds out what
 /// happened to it.
-fn io(error: &io::Error, source: &Path) -> RemoteError {
+fn io(
+    error: &io::Error,
+    source: &Path,
+) -> RemoteError {
     let message = format!("{}: {error}", source.display());
-    if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::UnexpectedEof) {
+    if matches!(
+        error.kind(),
+        ErrorKind::NotFound | ErrorKind::UnexpectedEof
+    ) {
         return RemoteError::transient(message);
     }
     return RemoteError::permanent(message);
@@ -298,7 +323,10 @@ async fn put_from<T>(
 where
     T: DeserializeOwned,
 {
-    let (last, left) = match (len.checked_sub(1), len.checked_sub(offset)) {
+    let (last, left) = match (
+        len.checked_sub(1),
+        len.checked_sub(offset),
+    ) {
         (Some(last), Some(left)) if left > 0 => (last, left),
         // Nothing left to send: the status query also closes the session.
         _ => return session_status(client, len, session).await,
@@ -343,7 +371,9 @@ fn received_bytes(range: Option<&str>) -> Result<u64, RemoteError> {
         .and_then(|last| return last.parse::<u64>().ok())
         .and_then(|last| return last.checked_add(1))
         .ok_or_else(|| {
-            return RemoteError::permanent(format!("upload session: unexpected range {range:?}"));
+            return RemoteError::permanent(format!(
+                "upload session: unexpected range {range:?}"
+            ));
         });
 }
 
@@ -359,9 +389,10 @@ where
     let response = client
         .send_once(
             |request| {
-                return request
-                    .header(header::CONTENT_LENGTH, 0)
-                    .header(header::CONTENT_RANGE, format!("bytes */{len}"));
+                return request.header(header::CONTENT_LENGTH, 0).header(
+                    header::CONTENT_RANGE,
+                    format!("bytes */{len}"),
+                );
             },
             Method::PUT,
             session.url(),
@@ -381,7 +412,11 @@ async fn settle<T>(
     let error = match result {
         Ok(Progress::Done(item)) => return Ok(item),
         // The uploader tries again later, with a new session.
-        Ok(Progress::Expired) => return Err(RemoteError::transient("upload session expired")),
+        Ok(Progress::Expired) => {
+            return Err(RemoteError::transient(
+                "upload session expired",
+            ));
+        }
         Ok(Progress::Received(received)) => RemoteError::transient(format!(
             "upload stopped after {received} of {} bytes",
             session.snapshot.len

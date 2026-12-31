@@ -95,12 +95,7 @@ impl DriveError {
             // The answer came, but it cannot be read.
             Self::Http(error) if error.is_decode() => return Some(Reach::Answer),
             // No answer, or the connection stopped during the answer.
-            Self::Http(error)
-                if error.is_body()
-                    || error.is_connect()
-                    || error.is_request()
-                    || error.is_timeout() =>
-            {
+            Self::Http(error) if error.is_body() || error.is_connect() || error.is_request() || error.is_timeout() => {
                 return Some(Reach::NoAnswer);
             }
             Self::Ambiguous(_)
@@ -172,7 +167,10 @@ pub(crate) struct Param<'text> {
 
 impl Serialize for Param<'_> {
     /// A pair: `serde_urlencoded` takes no other form.
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    fn serialize<S>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
     {
@@ -202,7 +200,10 @@ pub(crate) fn or_left_out<T>(item: Result<T, InvalidValue>) -> Option<T> {
         .ok();
 }
 
-pub(crate) const fn param<'text>(name: &'static str, value: &'text str) -> Param<'text> {
+pub(crate) const fn param<'text>(
+    name: &'static str,
+    value: &'text str,
+) -> Param<'text> {
     return Param { name, value };
 }
 
@@ -223,17 +224,20 @@ fn cause_text(cause: &(dyn StdError + 'static)) -> String {
 
 /// `read_timeout` limits each wait for data, not the whole request: a large download or
 /// upload lasts as long as data comes, and a silent server fails.
-fn client_with(read_timeout: Duration, version: &str) -> Result<reqwest::Client, DriveError> {
+fn client_with(
+    read_timeout: Duration,
+    version: &str,
+) -> Result<reqwest::Client, DriveError> {
     return reqwest::Client::builder()
         .user_agent(format!("lokaldrive/{version}"))
         .connect_timeout(Duration::from_secs(8))
         .read_timeout(read_timeout)
-        .redirect(Policy::custom(|attempt| {
-            match redirect_refusal(attempt.url(), attempt.previous()) {
+        .redirect(Policy::custom(
+            |attempt| match redirect_refusal(attempt.url(), attempt.previous()) {
                 None => return attempt.follow(),
                 Some(reason) => return attempt.error(reason),
-            }
-        }))
+            },
+        ))
         .build()
         .map_err(Into::into);
 }
@@ -253,13 +257,14 @@ fn http_text(error: &reqwest::Error) -> String {
 
 /// Why a redirect to `next` is refused: `https` to `http` sends the content in clear text.
 /// More than 10 redirects is refused too, as in the default policy of reqwest.
-fn redirect_refusal(next: &url::Url, previous: &[url::Url]) -> Option<&'static str> {
+fn redirect_refusal(
+    next: &url::Url,
+    previous: &[url::Url],
+) -> Option<&'static str> {
     if previous.len() >= 10 {
         return Some("too many redirects");
     }
-    let from_https = previous
-        .last()
-        .is_some_and(|url| return url.scheme() == "https");
+    let from_https = previous.last().is_some_and(|url| return url.scheme() == "https");
     if from_https && next.scheme() != "https" {
         return Some("redirect from https to http refused");
     }
@@ -325,12 +330,18 @@ mod tests {
         );
         // Local test servers have no TLS.
         assert_eq!(
-            redirect_refusal(&url("http://127.0.0.1:1/b"), &[url("http://127.0.0.1:1/a")]),
+            redirect_refusal(
+                &url("http://127.0.0.1:1/b"),
+                &[url("http://127.0.0.1:1/a")]
+            ),
             None
         );
         let ten = vec![secure; 10];
         assert_eq!(
-            redirect_refusal(&url("https://www.googleapis.com/y"), &ten),
+            redirect_refusal(
+                &url("https://www.googleapis.com/y"),
+                &ten
+            ),
             Some("too many redirects")
         );
     }
@@ -355,12 +366,14 @@ mod tests {
     #[tokio::test]
     async fn http_errors_do_not_show_the_query_of_the_url() {
         // The URI of a resumable upload session is enough to upload to it, without the token.
-        let url =
-            "http://127.0.0.1:1/upload/drive/v3/files/x?uploadType=resumable&upload_id=SECRET";
+        let url = "http://127.0.0.1:1/upload/drive/v3/files/x?uploadType=resumable&upload_id=SECRET";
         let error = reqwest::Client::new().get(url).send().await.unwrap_err();
         let shown = DriveError::from(error).to_string();
         assert!(!shown.contains("SECRET"), "{shown}");
-        assert!(shown.contains("/upload/drive/v3/files/x"), "{shown}");
+        assert!(
+            shown.contains("/upload/drive/v3/files/x"),
+            "{shown}"
+        );
     }
 
     #[tokio::test]
@@ -383,11 +396,17 @@ mod tests {
             .bytes()
             .await;
         let late = DriveError::from(cut.unwrap_err()).to_string();
-        assert!(late.ends_with(": operation timed out"), "{late}");
+        assert!(
+            late.ends_with(": operation timed out"),
+            "{late}"
+        );
     }
 
     /// A local server that sends `chunks` bytes, one every `gap`, after the headers.
-    async fn slow_server(chunks: usize, gap: Duration) -> String {
+    async fn slow_server(
+        chunks: usize,
+        gap: Duration,
+    ) -> String {
         use tokio::io::AsyncReadExt as _;
         use tokio::io::AsyncWriteExt as _;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -395,7 +414,10 @@ mod tests {
         tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut request = [0_u8; 1024];
-            assert_ne!(stream.read(&mut request).await.unwrap(), 0);
+            assert_ne!(
+                stream.read(&mut request).await.unwrap(),
+                0
+            );
             let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {chunks}\r\n\r\n");
             stream.write_all(head.as_bytes()).await.unwrap();
             for _ in 0..chunks {

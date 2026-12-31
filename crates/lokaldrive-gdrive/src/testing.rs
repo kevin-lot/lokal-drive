@@ -17,10 +17,7 @@ use crate::files::DriveClient;
 
 /// The Drive API of `server`.
 pub(crate) fn api_base(server: &MockServer) -> Url {
-    return Url::parse(&server.uri())
-        .unwrap()
-        .join("/drive/v3/")
-        .unwrap();
+    return Url::parse(&server.uri()).unwrap().join("/drive/v3/").unwrap();
 }
 
 /// A client of `server`, whose token endpoint gives the access token `at`.
@@ -62,9 +59,11 @@ pub(crate) fn endpoints(server: &MockServer) -> OAuthEndpoints {
 pub(crate) async fn mount_token(server: &MockServer) {
     Mock::given(method("POST"))
         .and(path("/token"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "access_token": "at", "expires_in": 3599_i32
-        })))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "at", "expires_in": 3599_i32
+            })),
+        )
         .mount(server)
         .await;
 }

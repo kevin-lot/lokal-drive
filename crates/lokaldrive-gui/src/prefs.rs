@@ -137,7 +137,11 @@ impl PrefsPage {
         return &self.root;
     }
 
-    fn connect(self: &Rc<Self>, choose: &gtk::Button, window: &adw::ApplicationWindow) {
+    fn connect(
+        self: &Rc<Self>,
+        choose: &gtk::Button,
+        window: &adw::ApplicationWindow,
+    ) {
         let edited = Rc::downgrade(self);
         let changed = move || match edited.upgrade() {
             None => {}
@@ -148,24 +152,20 @@ impl PrefsPage {
         let cache_changed = changed.clone();
         self.cache.connect_value_notify(move |_| cache_changed());
         let thumbnails_changed = changed.clone();
-        self.thumbnails
-            .connect_value_notify(move |_| thumbnails_changed());
+        self.thumbnails.connect_value_notify(move |_| thumbnails_changed());
         let max_delete_changed = changed.clone();
-        self.max_delete
-            .connect_value_notify(move |_| max_delete_changed());
+        self.max_delete.connect_value_notify(move |_| max_delete_changed());
         let interval_changed = changed.clone();
-        self.interval
-            .connect_selected_notify(move |_| interval_changed());
+        self.interval.connect_selected_notify(move |_| interval_changed());
         self.writing.connect_active_notify(move |_| changed());
 
         let applied = Rc::downgrade(self);
-        self.apply
-            .connect_clicked(move |_| match applied.upgrade() {
-                None => {}
-                Some(page) => {
-                    glib::spawn_future_local(async move { page.save().await });
-                }
-            });
+        self.apply.connect_clicked(move |_| match applied.upgrade() {
+            None => {}
+            Some(page) => {
+                glib::spawn_future_local(async move { page.save().await });
+            }
+        });
         self.restart.connect_button_clicked(|banner| {
             banner.set_revealed(false);
             restart_service();
@@ -192,14 +192,20 @@ impl PrefsPage {
         ));
     }
 
-    fn fill(&self, prefs: &Prefs) {
+    fn fill(
+        &self,
+        prefs: &Prefs,
+    ) {
         // Whole numbers, as the rows show them: a row rounds its value when it loses the focus.
-        self.cache
-            .set_value(from_bytes(prefs.cache_max_bytes, GB).round());
+        self.cache.set_value(from_bytes(prefs.cache_max_bytes, GB).round());
         self.thumbnails
             .set_value(from_bytes(prefs.thumbnail_max_bytes, MB).round());
-        self.interval
-            .set_selected(u32::try_from(closest_interval(prefs.poll_interval_secs)).unwrap_or(0));
+        self.interval.set_selected(
+            u32::try_from(closest_interval(
+                prefs.poll_interval_secs,
+            ))
+            .unwrap_or(0),
+        );
         self.max_delete.set_value(to_float(prefs.max_delete));
         self.set_folder(prefs.mount_point.clone());
         self.writing.set_active(!prefs.read_only);
@@ -235,22 +241,26 @@ impl PrefsPage {
                 self.update_apply();
             }
             Ok(restart) => {
-                self.loaded.replace(Some(Loaded {
-                    saved: prefs,
-                    shown,
-                }));
+                self.loaded.replace(Some(Loaded { saved: prefs, shown }));
                 self.restart.set_revealed(restart);
                 toast::show(
-                    tr("Preferences saved", "Préférences enregistrées"),
+                    tr(
+                        "Preferences saved",
+                        "Préférences enregistrées",
+                    ),
                     &self.toasts,
                 );
             }
         }
     }
 
-    fn set_folder(&self, mount_point: MountPoint) {
-        self.folder
-            .set_subtitle(&glib::markup_escape_text(&mount_point.to_string()));
+    fn set_folder(
+        &self,
+        mount_point: MountPoint,
+    ) {
+        self.folder.set_subtitle(&glib::markup_escape_text(
+            &mount_point.to_string(),
+        ));
         self.mount_point.replace(mount_point);
     }
 
@@ -283,7 +293,10 @@ struct Loaded {
 
 impl Loaded {
     /// The preferences to save: a value that the user did not change stays as it is saved.
-    fn edited(&self, form: Prefs) -> Prefs {
+    fn edited(
+        &self,
+        form: Prefs,
+    ) -> Prefs {
         let (saved, shown) = (&self.saved, &self.shown);
         return Prefs {
             cache_max_bytes: kept(
@@ -291,7 +304,11 @@ impl Loaded {
                 saved.cache_max_bytes,
                 &shown.cache_max_bytes,
             ),
-            max_delete: kept(form.max_delete, saved.max_delete, &shown.max_delete),
+            max_delete: kept(
+                form.max_delete,
+                saved.max_delete,
+                &shown.max_delete,
+            ),
             mount_point: kept(
                 form.mount_point,
                 saved.mount_point.clone(),
@@ -373,7 +390,10 @@ fn device_group() -> DeviceGroup {
             "Files opened recently; the oldest go first. Kept files do not count.",
             "Fichiers ouverts récemment ; les plus anciens partent en premier. Les fichiers gardés ne comptent pas.",
         ),
-        tr("Temporary copies (GB)", "Copies temporaires (Go)"),
+        tr(
+            "Temporary copies (GB)",
+            "Copies temporaires (Go)",
+        ),
     );
     let thumbnails = spin_row(
         0.0_f64..=10_000.0_f64,
@@ -413,7 +433,10 @@ fn folder_group() -> FolderGroup {
     return FolderGroup { group, rows };
 }
 
-fn from_bytes(bytes: u64, unit: f64) -> f64 {
+fn from_bytes(
+    bytes: u64,
+    unit: f64,
+) -> f64 {
     return to_float(bytes) / unit;
 }
 
@@ -426,7 +449,11 @@ fn interval_label(secs: u64) -> String {
 }
 
 /// `form`, or `saved` when the form still shows the value that it had at the start.
-fn kept<T>(form: T, saved: T, shown: &T) -> T
+fn kept<T>(
+    form: T,
+    saved: T,
+    shown: &T,
+) -> T
 where
     T: PartialEq,
 {
@@ -445,7 +472,11 @@ fn restart_service() {
 }
 
 /// A number entry with steps of 1 (10 with Page Up/Down).
-fn spin_row(range: RangeInclusive<f64>, subtitle: &str, title: &str) -> adw::SpinRow {
+fn spin_row(
+    range: RangeInclusive<f64>,
+    subtitle: &str,
+    title: &str,
+) -> adw::SpinRow {
     return adw::SpinRow::builder()
         .title(title)
         .subtitle(subtitle)
@@ -462,10 +493,7 @@ fn spin_row(range: RangeInclusive<f64>, subtitle: &str, title: &str) -> adw::Spi
 
 /// "Sync": how often Drive is checked, and the safety limit on deletions.
 fn sync_group() -> SyncGroup {
-    let labels: Vec<String> = INTERVALS
-        .iter()
-        .map(|secs| return interval_label(*secs))
-        .collect();
+    let labels: Vec<String> = INTERVALS.iter().map(|secs| return interval_label(*secs)).collect();
     let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
     let interval = adw::ComboRow::builder()
         .title(tr(
@@ -498,7 +526,10 @@ fn sync_group() -> SyncGroup {
 }
 
 /// The nearest whole number of bytes. Out of range, it stops at 0 or at the largest size.
-fn to_bytes(unit: f64, value: f64) -> u64 {
+fn to_bytes(
+    unit: f64,
+    value: f64,
+) -> u64 {
     // The text of a whole number is exact. `abs` removes the sign of `-0`, that `parse` refuses.
     let bytes = (value * unit).round().max(0.0).abs();
     return format!("{bytes:.0}").parse().unwrap_or(u64::MAX);
@@ -536,7 +567,11 @@ mod tests {
             saved: saved.clone(),
             shown: shown.clone(),
         };
-        assert_eq!(loaded.edited(shown.clone()), saved, "nothing to apply");
+        assert_eq!(
+            loaded.edited(shown.clone()),
+            saved,
+            "nothing to apply"
+        );
 
         let form = Prefs {
             max_delete: 80,
@@ -563,7 +598,10 @@ mod tests {
     #[test]
     fn large_numbers_round_to_the_nearest_float() {
         assert_eq!(to_float(0).to_bits(), 0.0_f64.to_bits());
-        assert_eq!(to_float(100_000).to_bits(), 100_000.0_f64.to_bits());
+        assert_eq!(
+            to_float(100_000).to_bits(),
+            100_000.0_f64.to_bits()
+        );
         assert_eq!(
             to_float(10_000_000_000).to_bits(),
             10_000_000_000.0_f64.to_bits()
@@ -574,7 +612,10 @@ mod tests {
             9_007_199_254_740_992.0_f64.to_bits()
         );
         // 2^64.
-        assert_eq!(to_float(u64::MAX).to_bits(), 0x43f0_0000_0000_0000);
+        assert_eq!(
+            to_float(u64::MAX).to_bits(),
+            0x43f0_0000_0000_0000
+        );
     }
 
     #[test]
@@ -590,7 +631,10 @@ mod tests {
 
     #[test]
     fn sizes_round_trip_through_the_form_units() {
-        assert_eq!(to_bytes(GB, from_bytes(10_000_000_000, GB)), 10_000_000_000);
+        assert_eq!(
+            to_bytes(GB, from_bytes(10_000_000_000, GB)),
+            10_000_000_000
+        );
         assert_eq!(to_bytes(MB, 2.5), 2_500_000);
         assert_eq!(to_bytes(MB, 0.0), 0);
     }

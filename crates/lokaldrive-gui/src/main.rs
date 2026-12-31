@@ -95,7 +95,10 @@ pub fn run_lokaldrive(command: &str) {
 }
 
 /// Runs `command` in the background; `what` names it in the error message.
-pub fn spawn_detached(command: &mut Command, what: &str) {
+pub fn spawn_detached(
+    command: &mut Command,
+    what: &str,
+) {
     match command.spawn() {
         Err(error) => log(&format!("cannot {what}: {error}")),
         // The command can run long (`start` waits for the mount): a thread reaps it.
@@ -106,9 +109,14 @@ pub fn spawn_detached(command: &mut Command, what: &str) {
 }
 
 /// Adds a page to the stack and its row on the left.
-fn add_page(icon: &str, page: WindowPage, title: &str, ui: &Ui, widget: &impl IsA<gtk::Widget>) {
-    ui.stack
-        .add_titled_with_icon(widget, Some(page.name()), title, icon);
+fn add_page(
+    icon: &str,
+    page: WindowPage,
+    title: &str,
+    ui: &Ui,
+    widget: &impl IsA<gtk::Widget>,
+) {
+    ui.stack.add_titled_with_icon(widget, Some(page.name()), title, icon);
     ui.sidebar.add(icon, page, title);
 }
 
@@ -164,7 +172,10 @@ fn build_window(app: &adw::Application) {
     let side = adw::ToolbarView::new();
     side.add_top_bar(
         &adw::HeaderBar::builder()
-            .title_widget(&adw::WindowTitle::new("Lokal Drive", VERSION))
+            .title_widget(&adw::WindowTitle::new(
+                "Lokal Drive",
+                VERSION,
+            ))
             .show_end_title_buttons(false)
             .build(),
     );
@@ -269,7 +280,11 @@ fn main() -> glib::ExitCode {
 
 /// The daemon's next status, from its signals. Says meanwhile when it stops, and gives each
 /// event to the tree. `None` once the window is closed or the bus is gone.
-async fn next_status(events: &mut Events, tree: &mut tree::Follower, ui: &Ui) -> Option<Status> {
+async fn next_status(
+    events: &mut Events,
+    tree: &mut tree::Follower,
+    ui: &Ui,
+) -> Option<Status> {
     loop {
         let event = events.next().await.or_none()?;
         // Closed.
@@ -281,13 +296,19 @@ async fn next_status(events: &mut Events, tree: &mut tree::Follower, ui: &Ui) ->
             Event::Failed | Event::States(_) => {}
             Event::Running(false) => show_banner(
                 None,
-                tr("Lokal Drive is stopped", "Lokal Drive est arrêté"),
+                tr(
+                    "Lokal Drive is stopped",
+                    "Lokal Drive est arrêté",
+                ),
                 ui,
             ),
             // A new daemon mounts after it takes its name: its first status comes after the mount.
             Event::Running(true) => show_banner(
                 None,
-                tr("Lokal Drive is starting…", "Lokal Drive démarre…"),
+                tr(
+                    "Lokal Drive is starting…",
+                    "Lokal Drive démarre…",
+                ),
                 ui,
             ),
             Event::Status(status) => return Some(*status),
@@ -296,7 +317,11 @@ async fn next_status(events: &mut Events, tree: &mut tree::Follower, ui: &Ui) ->
 }
 
 /// The daemon's status, after starting it (and the first-start assistant) when needed.
-async fn running_status(daemon: &Daemon, events: &mut Events, ui: &Ui) -> Status {
+async fn running_status(
+    daemon: &Daemon,
+    events: &mut Events,
+    ui: &Ui,
+) -> Status {
     match status_or_silence(daemon, ui).await {
         Err(_) => {}
         Ok(status) => return status,
@@ -308,13 +333,20 @@ async fn running_status(daemon: &Daemon, events: &mut Events, ui: &Ui) -> Status
     return start_daemon(daemon, events, ui).await;
 }
 
-fn show_banner(button: Option<&str>, title: &str, ui: &Ui) {
+fn show_banner(
+    button: Option<&str>,
+    title: &str,
+    ui: &Ui,
+) {
     ui.banner.set_title(title);
     ui.banner.set_button_label(button);
     ui.banner.set_revealed(true);
 }
 
-fn show_status(status: &Status, ui: &Ui) {
+fn show_status(
+    status: &Status,
+    ui: &Ui,
+) {
     match banner(status) {
         None => ui.banner.set_revealed(false),
         Some(BannerText { button, title }) => show_banner(button, title, ui),
@@ -325,8 +357,7 @@ fn show_status(status: &Status, ui: &Ui) {
 async fn start(ui: Ui) {
     let daemon = match Daemon::connect().await {
         Err(error) => {
-            ui.toolbar
-                .set_content(Some(&error_page(&error.to_string())));
+            ui.toolbar.set_content(Some(&error_page(&error.to_string())));
             return;
         }
         Ok(daemon) => daemon,
@@ -395,8 +426,10 @@ async fn start(ui: Ui) {
         }
         show_status(&status, &ui);
         page.update(&status);
-        ui.sidebar
-            .set_badge(status.attention().count(), WindowPage::Status);
+        ui.sidebar.set_badge(
+            status.attention().count(),
+            WindowPage::Status,
+        );
         status = match next_status(&mut events, &mut tree.follower, &ui).await {
             None => return,
             Some(next) => next,
@@ -406,7 +439,11 @@ async fn start(ui: Ui) {
 
 /// Opening the window means wanting Lokal Drive: starts the service (stopped, or ejected
 /// from the file manager) and waits for it, offering to retry when it fails.
-async fn start_daemon(daemon: &Daemon, events: &mut Events, ui: &Ui) -> Status {
+async fn start_daemon(
+    daemon: &Daemon,
+    events: &mut Events,
+    ui: &Ui,
+) -> Status {
     // Only while the window starts the service: systemd then sends the signals of all units.
     daemon.follow_service(true).await;
     loop {
@@ -439,7 +476,10 @@ fn starting_page() -> adw::StatusPage {
         .build();
     return adw::StatusPage::builder()
         .icon_name("folder-remote-symbolic")
-        .title(tr("Starting Lokal Drive…", "Démarrage de Lokal Drive…"))
+        .title(tr(
+            "Starting Lokal Drive…",
+            "Démarrage de Lokal Drive…",
+        ))
         .description(tr(
             "The first start lists the whole Drive: about a minute for 100 000 items.",
             "Le premier démarrage liste tout le Drive : environ une minute pour 100 000 éléments.",
@@ -449,7 +489,10 @@ fn starting_page() -> adw::StatusPage {
 }
 
 /// The daemon's status, showing "not responding" when it takes a while.
-async fn status_or_silence(daemon: &Daemon, ui: &Ui) -> Result<Status, StatusError> {
+async fn status_or_silence(
+    daemon: &Daemon,
+    ui: &Ui,
+) -> Result<Status, StatusError> {
     let call = daemon.status();
     let mut call = std::pin::pin!(call);
     match glib::future_with_timeout(STATUS_SLOW, call.as_mut()).await {
@@ -468,7 +511,10 @@ async fn status_or_silence(daemon: &Daemon, ui: &Ui) -> Result<Status, StatusErr
 }
 
 /// The status of the started daemon, or `None` when systemd says that the start failed.
-async fn wait_for_start(daemon: &Daemon, events: &mut Events) -> Option<Status> {
+async fn wait_for_start(
+    daemon: &Daemon,
+    events: &mut Events,
+) -> Option<Status> {
     // The daemon can be on the bus before the subscription.
     match daemon.status().await {
         Err(_) => {}
@@ -507,10 +553,16 @@ mod tests {
     #[test]
     fn no_banner_while_all_is_well() {
         assert_eq!(banner(&status(None, true)), None);
-        assert_eq!(banner(&status(Some("quota exceeded"), true)), None);
+        assert_eq!(
+            banner(&status(Some("quota exceeded"), true)),
+            None
+        );
     }
 
-    fn status(last_error: Option<&str>, online: bool) -> Status {
+    fn status(
+        last_error: Option<&str>,
+        online: bool,
+    ) -> Status {
         return Status {
             last_error: last_error.map(str::to_owned),
             online,
@@ -527,6 +579,9 @@ mod tests {
         };
         let waiting = banner(&keyring).unwrap();
         assert_ne!(waiting.title, offline.title);
-        assert_eq!((waiting.button, offline.button), (None, None));
+        assert_eq!(
+            (waiting.button, offline.button),
+            (None, None)
+        );
     }
 }

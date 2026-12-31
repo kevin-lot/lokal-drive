@@ -52,12 +52,13 @@ struct NewClient {
 
 impl NewClient {
     /// The client of the two pasted texts, when they look like a Google desktop client.
-    fn pasted(id_text: &str, secret_text: &str) -> Option<Self> {
+    fn pasted(
+        id_text: &str,
+        secret_text: &str,
+    ) -> Option<Self> {
         let id = ClientId::new(id_text.trim()).ok();
         let secret = ClientSecret::new(secret_text.trim()).ok();
-        return id
-            .zip(secret)
-            .map(|(id, secret)| return Self { id, secret });
+        return id.zip(secret).map(|(id, secret)| return Self { id, secret });
     }
 }
 
@@ -70,9 +71,7 @@ pub(crate) async fn logged_in() -> bool {
             return serde_json::from_str::<serde_json::Value>(&out)
                 .ok()
                 .and_then(|account| {
-                    return account
-                        .get("logged_in")
-                        .and_then(serde_json::Value::as_bool);
+                    return account.get("logged_in").and_then(serde_json::Value::as_bool);
                 })
                 .unwrap_or(true);
         }
@@ -105,7 +104,10 @@ pub(crate) async fn run(
 pub(crate) async fn sign_in_again(toasts: &adw::ToastOverlay) {
     match lokaldrive(&["login"], &[]).await {
         Err(error) => {
-            let failed = tr("The sign-in did not work", "La connexion n'a pas abouti");
+            let failed = tr(
+                "The sign-in did not work",
+                "La connexion n'a pas abouti",
+            );
             toast::show(&format!("{failed}: {error}"), toasts);
         }
         // The daemon uses the new login at its next check, and the banner goes away.
@@ -150,10 +152,7 @@ async fn client_page(toolbar: &adw::ToolbarView) -> NewClient {
         ))
         .build();
     console.connect_clicked(|_| open_uri(CONSOLE_URL));
-    let links = gtk::Box::builder()
-        .spacing(12)
-        .halign(gtk::Align::Center)
-        .build();
+    let links = gtk::Box::builder().spacing(12).halign(gtk::Align::Center).build();
     links.append(&console);
     if Path::new(GUIDE).exists() {
         let guide = gtk::Button::builder()
@@ -188,7 +187,10 @@ async fn client_page(toolbar: &adw::ToolbarView) -> NewClient {
              collez ses deux valeurs.",
         ),
         "dialog-password-symbolic",
-        tr("Connect your Google Drive", "Connectez votre Google Drive"),
+        tr(
+            "Connect your Google Drive",
+            "Connectez votre Google Drive",
+        ),
     )));
     loop {
         clicked(&next).await;
@@ -222,23 +224,29 @@ fn default_folder() -> MountPoint {
 }
 
 /// The sign-in failed: answers `true` to try again with the same client, `false` to go back.
-async fn failed_sign_in(error: &SetupError, toolbar: &adw::ToolbarView) -> bool {
+async fn failed_sign_in(
+    error: &SetupError,
+    toolbar: &adw::ToolbarView,
+) -> bool {
     let again = suggested(tr("Try again", "Réessayer"));
     let back = gtk::Button::builder()
-        .label(tr("Change the client", "Changer de client"))
+        .label(tr(
+            "Change the client",
+            "Changer de client",
+        ))
         .css_classes(["pill"])
         .build();
-    let buttons = gtk::Box::builder()
-        .spacing(12)
-        .halign(gtk::Align::Center)
-        .build();
+    let buttons = gtk::Box::builder().spacing(12).halign(gtk::Align::Center).build();
     buttons.append(&back);
     buttons.append(&again);
     toolbar.set_content(Some(&page(
         &buttons,
         &error.to_string(),
         "dialog-warning-symbolic",
-        tr("The sign-in did not work", "La connexion n'a pas abouti"),
+        tr(
+            "The sign-in did not work",
+            "La connexion n'a pas abouti",
+        ),
     )));
     let (sender, receiver) = oneshot::channel();
     let sender = Rc::new(RefCell::new(Some(sender)));
@@ -270,7 +278,9 @@ async fn folder_page(
         folder: row,
         writing,
     } = folder_rows();
-    row.set_subtitle(&glib::markup_escape_text(&folder.borrow().to_string()));
+    row.set_subtitle(&glib::markup_escape_text(
+        &folder.borrow().to_string(),
+    ));
     writing.set_active(true);
     let group = adw::PreferencesGroup::new();
     group.add(&row);
@@ -288,14 +298,19 @@ async fn folder_page(
                 match choose_folder(&window).await {
                     None => {}
                     Some(mount_point) => {
-                        row.set_subtitle(&glib::markup_escape_text(&mount_point.to_string()));
+                        row.set_subtitle(&glib::markup_escape_text(
+                            &mount_point.to_string(),
+                        ));
                         folder.replace(mount_point);
                     }
                 }
             });
         }
     ));
-    let finish = suggested(tr("Start Lokal Drive", "Démarrer Lokal Drive"));
+    let finish = suggested(tr(
+        "Start Lokal Drive",
+        "Démarrer Lokal Drive",
+    ));
     let content = column(&[group.upcast_ref(), finish.upcast_ref()]);
     let description = format!(
         "{} {}",
@@ -338,26 +353,30 @@ fn last_error_line(err: &str) -> String {
         .rev()
         .find(|line| return !line.trim().is_empty())
         .map_or_else(
-            || return tr("Lokal Drive failed", "Lokal Drive a échoué").to_owned(),
+            || {
+                return tr(
+                    "Lokal Drive failed",
+                    "Lokal Drive a échoué",
+                )
+                .to_owned();
+            },
             |line| return line.trim().trim_start_matches("error: ").to_owned(),
         );
 }
 
 /// Runs `lokaldrive` with `args` and extra environment; its output.
-async fn lokaldrive(args: &[&str], env: &[EnvVar<'_>]) -> Result<String, SetupError> {
-    let launcher = gio::SubprocessLauncher::new(
-        gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_PIPE,
-    );
+async fn lokaldrive(
+    args: &[&str],
+    env: &[EnvVar<'_>],
+) -> Result<String, SetupError> {
+    let launcher = gio::SubprocessLauncher::new(gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_PIPE);
     for EnvVar { name, value } in env {
         launcher.setenv(name, value, true);
     }
     let program = lokaldrive_program();
     let mut command: Vec<&OsStr> = vec![program.as_os_str()];
     command.extend(args.iter().map(OsStr::new));
-    let process = launcher
-        .spawn(&command)
-        .map_err(SetupError::Start)
-        .or_error()?;
+    let process = launcher.spawn(&command).map_err(SetupError::Start).or_error()?;
     let (out, err) = process
         .communicate_utf8_future(None)
         .await
@@ -365,20 +384,26 @@ async fn lokaldrive(args: &[&str], env: &[EnvVar<'_>]) -> Result<String, SetupEr
         .or_error()?;
     if !process.is_successful() {
         let err = err.map_or_default(|text| return text.to_string());
-        return Err(SetupError::Program(last_error_line(&err)));
+        return Err(SetupError::Program(last_error_line(
+            &err,
+        )));
     }
     return Ok(out.map_or_default(|text| return text.to_string()));
 }
 
 fn open_uri(uri: &str) {
-    gtk::UriLauncher::new(uri).launch(gtk::Window::NONE, gio::Cancellable::NONE, |result| {
-        match result {
+    gtk::UriLauncher::new(uri).launch(
+        gtk::Window::NONE,
+        gio::Cancellable::NONE,
+        |result| match result {
             Err(error) => {
-                log(&format!("cannot open the link: {error}"));
+                log(&format!(
+                    "cannot open the link: {error}"
+                ));
             }
             Ok(()) => {}
-        }
-    });
+        },
+    );
 }
 
 fn page(
@@ -396,7 +421,10 @@ fn page(
 }
 
 /// Step 2: `lokaldrive login` opens the browser; answers the account's address.
-async fn sign_in(client: &NewClient, toolbar: &adw::ToolbarView) -> Result<String, SetupError> {
+async fn sign_in(
+    client: &NewClient,
+    toolbar: &adw::ToolbarView,
+) -> Result<String, SetupError> {
     let spinner = gtk::Spinner::builder()
         .spinning(true)
         .width_request(32)
@@ -439,9 +467,16 @@ async fn sign_in(client: &NewClient, toolbar: &adw::ToolbarView) -> Result<Strin
 /// "Connected as me@example.com.", or without the address when it is unknown.
 fn signed_in(email: &str) -> String {
     if email.is_empty() {
-        return tr("Connected to Google.", "Connecté à Google.").to_owned();
+        return tr(
+            "Connected to Google.",
+            "Connecté à Google.",
+        )
+        .to_owned();
     }
-    return format!("{} {email}.", tr("Connected as", "Connecté en tant que"));
+    return format!(
+        "{} {email}.",
+        tr("Connected as", "Connecté en tant que")
+    );
 }
 
 fn suggested(label: &str) -> gtk::Button {
@@ -466,10 +501,22 @@ mod tests {
 
     #[test]
     fn only_desktop_client_ids_are_accepted() {
-        let client = NewClient::pasted(" 123-abc.apps.googleusercontent.com\n", "GOCSPX-x\r\n");
-        assert_eq!(client.unwrap().secret.as_str(), "GOCSPX-x");
+        let client = NewClient::pasted(
+            " 123-abc.apps.googleusercontent.com\n",
+            "GOCSPX-x\r\n",
+        );
+        assert_eq!(
+            client.unwrap().secret.as_str(),
+            "GOCSPX-x"
+        );
         assert!(NewClient::pasted("123-abc", "GOCSPX-x").is_none());
-        assert!(NewClient::pasted("123-abc.apps.googleusercontent.com", " ").is_none());
+        assert!(
+            NewClient::pasted(
+                "123-abc.apps.googleusercontent.com",
+                " "
+            )
+            .is_none()
+        );
         assert!(NewClient::pasted(".apps.googleusercontent.com", "x").is_none());
     }
 
@@ -477,7 +524,10 @@ mod tests {
     fn the_account_comes_from_the_login_output() {
         let out = "Open this URL to authorize Lokal Drive:\n\n  https://x\n\n\
                    Connected as me@example.com. Credentials stored in the system keyring.\n";
-        assert_eq!(connected_as(out).as_deref(), Some("me@example.com"));
+        assert_eq!(
+            connected_as(out).as_deref(),
+            Some("me@example.com")
+        );
         assert_eq!(connected_as("nothing"), None);
     }
 }

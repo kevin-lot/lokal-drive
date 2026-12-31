@@ -192,7 +192,11 @@ impl Hooks for DaemonHooks {
         }
     }
 
-    fn set_pin(&self, inode: Inode, pin: Pin) -> Result<(), PinError> {
+    fn set_pin(
+        &self,
+        inode: Inode,
+        pin: Pin,
+    ) -> Result<(), PinError> {
         return self.keeper.set_pin(inode, pin);
     }
 }
@@ -350,10 +354,7 @@ impl Parts {
             .await
             .map_err(MountError::Publish)
             .or_error()?;
-        return server
-            .interface(dbus::OBJECT_PATH)
-            .await
-            .map_err(MountError::Publish);
+        return server.interface(dbus::OBJECT_PATH).await.map_err(MountError::Publish);
     }
 
     /// The tasks that follow the changes: the D-Bus signals, the notifications and the tray.
@@ -409,7 +410,11 @@ impl Parts {
         let mut tasks = vec![tokio::spawn(Arc::clone(&self.keeper).run()).abort_handle()];
         tasks.extend(spawn_watchdog().map(|task| return task.abort_handle()));
         tasks.extend(self.uploader.as_ref().map(|uploader| {
-            return spawn_uploader(invalidator.clone(), notifier.clone(), uploader);
+            return spawn_uploader(
+                invalidator.clone(),
+                notifier.clone(),
+                uploader,
+            );
         }));
         return tasks;
     }
@@ -423,16 +428,9 @@ struct StopSignals {
 
 impl StopSignals {
     fn new() -> Result<Self, MountError> {
-        let interrupt = signal(SignalKind::interrupt())
-            .map_err(MountError::Signal)
-            .or_error()?;
-        let terminate = signal(SignalKind::terminate())
-            .map_err(MountError::Signal)
-            .or_error()?;
-        return Ok(Self {
-            interrupt,
-            terminate,
-        });
+        let interrupt = signal(SignalKind::interrupt()).map_err(MountError::Signal).or_error()?;
+        let terminate = signal(SignalKind::terminate()).map_err(MountError::Signal).or_error()?;
+        return Ok(Self { interrupt, terminate });
     }
 
     async fn wait(&mut self) {
@@ -477,8 +475,15 @@ pub(crate) async fn run(
     let remote = Arc::new(client);
     let store = open_state(&remote).await.or_error()?;
     let parts = Parts::new(&config, remote, store).or_error()?;
-    let settings =
-        Arc::new(live_settings(&config, config_path, typed_mount_point, &parts).or_error()?);
+    let settings = Arc::new(
+        live_settings(
+            &config,
+            config_path,
+            typed_mount_point,
+            &parts,
+        )
+        .or_error()?,
+    );
     let poll_interval_secs = Arc::clone(&settings.poll_interval_secs);
     let thumbnail_max_bytes = Arc::clone(&settings.thumbnail_max_bytes);
     // Before the mount: the file managers can act on the folder as soon as they see it.
@@ -486,7 +491,11 @@ pub(crate) async fn run(
 
     let writable = !config.read_only;
     let fs = parts
-        .filesystem(&mount_point, thumbnail_max_bytes, writable)
+        .filesystem(
+            &mount_point,
+            thumbnail_max_bytes,
+            writable,
+        )
         .or_error()?;
     let invalidator = fs.invalidator();
     // Before the mount: a signal that kills the process would leave a dead mount.
@@ -579,7 +588,10 @@ async fn claim_bus_name() -> Result<zbus::Connection, MountError> {
         .map_err(MountError::NoSessionBus)
         .or_error()?;
     match bus
-        .request_name_with_flags(dbus::BUS_NAME, RequestNameFlags::DO_NOT_QUEUE)
+        .request_name_with_flags(
+            dbus::BUS_NAME,
+            RequestNameFlags::DO_NOT_QUEUE,
+        )
         .await
     {
         Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => return Ok(bus),
@@ -618,9 +630,7 @@ async fn fetch_changes(
     tracing::info!("full resync");
     match full_resync(&*ctx.remote, &ctx.store).await {
         Err(error) => {
-            tracing::warn!(
-                "full resync failed, the changes are polled; next try in an hour: {error}"
-            );
+            tracing::warn!("full resync failed, the changes are polled; next try in an hour: {error}");
             *resync_failed_at = Some(Instant::now());
             return poll_changes(&*ctx.remote, &ctx.store).await;
         }
@@ -633,7 +643,10 @@ async fn fetch_changes(
 
 /// Lists the whole Drive: minutes on a large one, so systemd's start timeout is pushed back
 /// meanwhile.
-async fn first_listing(remote: &DriveClient, store: &Mutex<Store>) -> Result<(), MountError> {
+async fn first_listing(
+    remote: &DriveClient,
+    store: &Mutex<Store>,
+) -> Result<(), MountError> {
     console::line("First start: listing My Drive (this can take a while)…");
     let started = Instant::now();
     let keepalive = tokio::spawn(async move {
@@ -656,7 +669,10 @@ async fn first_listing(remote: &DriveClient, store: &Mutex<Store>) -> Result<(),
 }
 
 /// Sends the writes of `store` to the events task, from now on.
-fn follow_changes(changed: &Arc<Notify>, store: &Mutex<Store>) {
+fn follow_changes(
+    changed: &Arc<Notify>,
+    store: &Mutex<Store>,
+) {
     let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
     // The first listing comes before the mount: no client shows these files.
     store.take_changed();
@@ -675,14 +691,15 @@ fn full_resync_due(
         return false;
     }
     return last.is_none_or(|last| {
-        return now
-            .duration_since(last)
-            .is_ok_and(|age| return age >= interval);
+        return now.duration_since(last).is_ok_and(|age| return age >= interval);
     });
 }
 
 /// Whether `mountinfo` lists `path` as a FUSE mount point.
-fn is_mounted(mountinfo: &str, path: &MountPoint) -> bool {
+fn is_mounted(
+    mountinfo: &str,
+    path: &MountPoint,
+) -> bool {
     return mount_type(mountinfo, path).is_some_and(|kind| return kind.starts_with("fuse"));
 }
 
@@ -697,7 +714,10 @@ async fn join(session: fuser::BackgroundSession) -> Result<(), MountError> {
 
 /// Whether `path` is still a Lokal Drive mount. The caller holds the D-Bus name, so a dead daemon
 /// left it. The mount table decides: the root can still answer `stat` from the kernel cache.
-fn left_by_dead_daemon(mountinfo: &str, path: &MountPoint) -> bool {
+fn left_by_dead_daemon(
+    mountinfo: &str,
+    path: &MountPoint,
+) -> bool {
     return mount_type(mountinfo, path) == Some(LOKALDRIVE_FS_TYPE);
 }
 
@@ -765,7 +785,10 @@ fn mount(
 }
 
 /// The filesystem type mounted at `path`, per `mountinfo` (the last mount wins).
-fn mount_type<'table>(mountinfo: &'table str, path: &MountPoint) -> Option<&'table str> {
+fn mount_type<'table>(
+    mountinfo: &'table str,
+    path: &MountPoint,
+) -> Option<&'table str> {
     return mountinfo
         .lines()
         .rev()
@@ -794,14 +817,11 @@ async fn notify_loop(
     let watch = async {
         let mut before = Snapshot::default();
         while updated.changed().await.is_ok() {
-            let uploads = uploader
-                .as_ref()
-                .map_or_default(|uploader| return uploader.report());
+            let uploads = uploader.as_ref().map_or_default(|uploader| return uploader.report());
             let now = Snapshot {
                 conflicts: uploads.conflicts,
                 deletions_paused: uploads.deletions_paused,
-                login_expired: sync.lock().unwrap_or_else(PoisonError::into_inner).login()
-                    == Login::Expired,
+                login_expired: sync.lock().unwrap_or_else(PoisonError::into_inner).login() == Login::Expired,
                 pin_failures: keeper.report().failures.len(),
                 upgrade_waits: upgrade_waits.load(Ordering::Acquire),
                 upload_failures: uploads.failures.len(),
@@ -840,12 +860,17 @@ async fn open_state(remote: &DriveClient) -> Result<Arc<Mutex<Store>>, MountErro
         .map_err(MountError::OpenState)
         .or_error()?;
     let store = Arc::new(Mutex::new(opened));
-    match locked(&store, |state| return state.is_initialised()) {
+    match locked(&store, |state| {
+        return state.is_initialised();
+    }) {
         Err(error) => return Err(MountError::Store(error)),
         Ok(false) => first_listing(remote, &store).await.or_error()?,
         Ok(true) => {}
     }
-    let count = locked(&store, |state| return state.attached_count()).or_error()?;
+    let count = locked(&store, |state| {
+        return state.attached_count();
+    })
+    .or_error()?;
     console::line(&format!("{count} items known."));
     return Ok(store);
 }
@@ -896,7 +921,10 @@ fn prepare_mount_point(path: &MountPoint) -> Result<(), MountError> {
 }
 
 /// Keeps the result of a poll for the status. `Connectivity` logs the changes of the network.
-fn record(result: &Result<ApplyOutcome, PullError>, state: &Mutex<SyncState>) {
+fn record(
+    result: &Result<ApplyOutcome, PullError>,
+    state: &Mutex<SyncState>,
+) {
     let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
     match result {
         Err(error) => {
@@ -911,7 +939,10 @@ fn record(result: &Result<ApplyOutcome, PullError>, state: &Mutex<SyncState>) {
 
 /// Each failure is logged once until it changes: an offline laptop or a revoked login fails at
 /// every poll, and must not flood the log.
-fn record_failure(error: &PullError, state: &mut SyncState) {
+fn record_failure(
+    error: &PullError,
+    state: &mut SyncState,
+) {
     let failure = SyncFailure {
         cause: error.remote_cause(),
         message: error.to_string(),
@@ -920,7 +951,10 @@ fn record_failure(error: &PullError, state: &mut SyncState) {
         return;
     }
     if error.is_transient() {
-        tracing::warn!("sync failed, will retry: {}", failure.message);
+        tracing::warn!(
+            "sync failed, will retry: {}",
+            failure.message
+        );
     }
     if !error.is_transient() {
         tracing::error!("sync failed: {}", failure.message);
@@ -969,7 +1003,13 @@ async fn serve_until_end(mounted: Mounted) -> Result<(), MountError> {
         state: parts.sync,
         store: parts.store,
     }));
-    let end = wait_for_end(&mount_point, &mut stop, sync_task, &upgrade).await;
+    let end = wait_for_end(
+        &mount_point,
+        &mut stop,
+        sync_task,
+        &upgrade,
+    )
+    .await;
 
     systemd(&[sd_notify::NotifyState::Stopping]);
     for task in &tasks {
@@ -1059,7 +1099,10 @@ async fn sync_loop(ctx: SyncLoop) -> Result<(), MountError> {
             }
         }
         polls = polls.wrapping_add(1);
-        let last = locked(&ctx.store, |store| return store.last_full_sync()).or_error()?;
+        let last = locked(&ctx.store, |store| {
+            return store.last_full_sync();
+        })
+        .or_error()?;
         let due = full_resync_due(
             resync_failed_at.map(|at| return at.elapsed()),
             ctx.full_resync_interval,
@@ -1070,18 +1113,28 @@ async fn sync_loop(ctx: SyncLoop) -> Result<(), MountError> {
         let online = ctx.remote.connectivity().is_online();
         record(&result, &ctx.state);
         ctx.changed.notify_one();
-        let pending = locked(&ctx.store, |store| return store.pending_stats()).or_error()?;
+        let pending = locked(&ctx.store, |store| {
+            return store.pending_stats();
+        })
+        .or_error()?;
         let waiting = dbus::pending_count(&pending);
         let link = link_status(online);
-        systemd(&[sd_notify::NotifyState::Status(&format!(
-            "{link}, {waiting} local changes to send"
-        ))]);
+        systemd(
+            &[sd_notify::NotifyState::Status(&format!(
+                "{link}, {waiting} local changes to send"
+            ))],
+        );
         match result {
             Err(_) => {}
             Ok(outcome) => {
-                apply(&ctx.invalidator, &ctx.keeper, &ctx.notifier, outcome)
-                    .await
-                    .or_error()?;
+                apply(
+                    &ctx.invalidator,
+                    &ctx.keeper,
+                    &ctx.notifier,
+                    outcome,
+                )
+                .await
+                .or_error()?;
             }
         }
     }
@@ -1188,8 +1241,14 @@ mod tests {
         let day = Duration::from_hours(24);
         let now = SystemTime::now();
         let old = now - 2 * day;
-        assert!(full_resync_due(None, day, None, now), "never done");
-        assert!(!full_resync_due(None, day, Some(now), now), "just done");
+        assert!(
+            full_resync_due(None, day, None, now),
+            "never done"
+        );
+        assert!(
+            !full_resync_due(None, day, Some(now), now),
+            "just done"
+        );
         assert!(
             full_resync_due(None, day, Some(old), now),
             "older than the interval"
@@ -1221,7 +1280,10 @@ mod tests {
             &MountPoint::new("/home/u/GoogleDrive")
         ));
         assert!(
-            !left_by_dead_daemon(table, &MountPoint::new("/home/u/rclone")),
+            !left_by_dead_daemon(
+                table,
+                &MountPoint::new("/home/u/rclone")
+            ),
             "another program's mount is left alone"
         );
         assert!(!left_by_dead_daemon(
@@ -1268,13 +1330,22 @@ mod tests {
         let table = "36 25 0:32 / /home/u/Google\\040Drive rw,nosuid shared:1 - fuse.lokaldrive \
                      lokaldrive rw,user_id=1000\n\
                      37 25 0:33 / /home/u/other rw shared:2 - ext4 /dev/sda1 rw\n";
-        assert!(is_mounted(table, &MountPoint::new("/home/u/Google Drive")));
+        assert!(is_mounted(
+            table,
+            &MountPoint::new("/home/u/Google Drive")
+        ));
         assert!(
             !is_mounted(table, &MountPoint::new("/home/u/other")),
             "not a FUSE mount"
         );
-        assert!(!is_mounted(table, &MountPoint::new("/home/u/GoogleDrive")));
-        assert_eq!(unescape_mountinfo("a\\040b\\134c"), "a b\\c");
+        assert!(!is_mounted(
+            table,
+            &MountPoint::new("/home/u/GoogleDrive")
+        ));
+        assert_eq!(
+            unescape_mountinfo("a\\040b\\134c"),
+            "a b\\c"
+        );
     }
 
     #[test]
@@ -1287,15 +1358,22 @@ mod tests {
         use lokaldrive_core::values::PageToken;
 
         let mut store = Store::open_in_memory().unwrap();
-        let items = vec![item("d", MimeType::FOLDER.as_str(), "Docs", ROOT, 1)];
-        store
-            .load_initial(&PageToken::at(0_u8), items, &ROOT_ID)
-            .unwrap();
+        let items = vec![item(
+            "d",
+            MimeType::FOLDER.as_str(),
+            "Docs",
+            ROOT,
+            1,
+        )];
+        store.load_initial(&PageToken::at(0_u8), items, &ROOT_ID).unwrap();
         let store = Mutex::new(store);
         let changed = Arc::new(Notify::new());
         follow_changes(&changed, &store);
         let mut store = store.into_inner().unwrap();
-        assert!(store.take_changed().is_empty(), "before the mount");
+        assert!(
+            store.take_changed().is_empty(),
+            "before the mount"
+        );
 
         let folder = store.get_by_file_id(&file_id("d")).unwrap().unwrap().inode;
         store.set_pin(folder, Pin::Pinned).unwrap();

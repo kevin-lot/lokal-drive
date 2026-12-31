@@ -94,14 +94,13 @@ impl Pkce {
     /// # Errors
     /// Fails when the hash is not a challenge.
     pub fn from_verifier(verifier: PkceVerifier) -> Result<Self, DriveError> {
-        let hash = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_str().as_bytes()));
+        let hash = URL_SAFE_NO_PAD.encode(Sha256::digest(
+            verifier.as_str().as_bytes(),
+        ));
         let challenge = PkceChallenge::new(&hash)
             .map_err(|error| return DriveError::OAuth(error.to_string()))
             .or_error()?;
-        return Ok(Self {
-            challenge,
-            verifier,
-        });
+        return Ok(Self { challenge, verifier });
     }
 
     /// A new verifier from random bytes, for one login.
@@ -144,7 +143,10 @@ pub fn authorize_url(
         .append_pair("redirect_uri", redirect_uri.as_str())
         .append_pair("response_type", "code")
         .append_pair("scope", DRIVE_SCOPE)
-        .append_pair("code_challenge", pkce.challenge.as_str())
+        .append_pair(
+            "code_challenge",
+            pkce.challenge.as_str(),
+        )
         .append_pair("code_challenge_method", "S256")
         .append_pair("state", state.as_str())
         // Offline access + forced consent so Google always returns a refresh token.
@@ -173,7 +175,10 @@ pub async fn exchange_code(
             param("redirect_uri", redirect_uri.as_str()),
             param("code_verifier", pkce.verifier.as_str()),
             param("client_id", client.client_id.as_str()),
-            param("client_secret", client.client_secret.as_str()),
+            param(
+                "client_secret",
+                client.client_secret.as_str(),
+            ),
         ],
         http,
     )
@@ -206,7 +211,12 @@ pub async fn receive_code(
     expected_state: &LoginState,
     listener: &TcpListener,
 ) -> Result<LoginCode, DriveError> {
-    return receive_code_within(expected_state, listener, REQUEST_TIMEOUT).await;
+    return receive_code_within(
+        expected_state,
+        listener,
+        REQUEST_TIMEOUT,
+    )
+    .await;
 }
 
 /// Obtains a fresh access token from a refresh token.
@@ -225,7 +235,10 @@ pub async fn refresh_access_token(
             param("grant_type", "refresh_token"),
             param("refresh_token", refresh_token.as_str()),
             param("client_id", client.client_id.as_str()),
-            param("client_secret", client.client_secret.as_str()),
+            param(
+                "client_secret",
+                client.client_secret.as_str(),
+            ),
         ],
         http,
     )
@@ -292,14 +305,22 @@ async fn receive_code_within(
 ) -> Result<LoginCode, DriveError> {
     loop {
         let (mut stream, _) = listener.accept().await.or_error()?;
-        let request = time::timeout(request_timeout, read_request_target(&mut stream));
+        let request = time::timeout(
+            request_timeout,
+            read_request_target(&mut stream),
+        );
         let target = match request.await {
             Ok(Ok(Some(target))) => target,
             _ => continue,
         };
         let url = match Url::parse("http://localhost").and_then(|base| return base.join(&target)) {
             Err(_) => {
-                respond("Invalid request.", "400 Bad Request", &mut stream).await;
+                respond(
+                    "Invalid request.",
+                    "400 Bad Request",
+                    &mut stream,
+                )
+                .await;
                 continue;
             }
             Ok(url) => url,
@@ -312,7 +333,12 @@ async fn receive_code_within(
             .query_pairs()
             .any(|(key, value)| return key == "state" && value == expected_state.as_str())
         {
-            respond("Unexpected request.", "400 Bad Request", &mut stream).await;
+            respond(
+                "Unexpected request.",
+                "400 Bad Request",
+                &mut stream,
+            )
+            .await;
             continue;
         }
         let outcome = redirect_code(expected_state, &url);
@@ -332,7 +358,10 @@ async fn receive_code_within(
 }
 
 /// The authorization code in Google's redirect, once its state matches the one sent.
-fn redirect_code(expected_state: &LoginState, url: &Url) -> Result<LoginCode, DriveError> {
+fn redirect_code(
+    expected_state: &LoginState,
+    url: &Url,
+) -> Result<LoginCode, DriveError> {
     let param = |key: &str| {
         return url
             .query_pairs()
@@ -346,7 +375,11 @@ fn redirect_code(expected_state: &LoginState, url: &Url) -> Result<LoginCode, Dr
     }
     match param("error") {
         None => {}
-        Some(error) => return Err(DriveError::OAuth(format!("authorization refused: {error}"))),
+        Some(error) => {
+            return Err(DriveError::OAuth(format!(
+                "authorization refused: {error}"
+            )));
+        }
     }
     return param("code")
         .map(LoginCode::new)
@@ -361,9 +394,12 @@ fn refusal(body: OAuthErrorBody) -> DriveError {
     return DriveError::OAuth(error_text(body));
 }
 
-async fn respond(body: &str, status: &str, stream: &mut TcpStream) {
-    let html =
-        format!("<!doctype html><meta charset=utf-8><title>Lokal Drive</title><p>{body}</p>");
+async fn respond(
+    body: &str,
+    status: &str,
+    stream: &mut TcpStream,
+) {
+    let html = format!("<!doctype html><meta charset=utf-8><title>Lokal Drive</title><p>{body}</p>");
     let response = format!(
         "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n\
          Content-Length: {}\r\nConnection: close\r\n\r\n{html}",
@@ -389,12 +425,7 @@ async fn token_request(
     form: &[Param<'_>],
     http: &reqwest::Client,
 ) -> Result<TokenResponse, DriveError> {
-    let response = http
-        .post(endpoints.token.clone())
-        .form(form)
-        .send()
-        .await
-        .or_error()?;
+    let response = http.post(endpoints.token.clone()).form(form).send().await.or_error()?;
     if response.status().is_success() {
         return response.json().await.map_err(Into::into);
     }
@@ -463,12 +494,21 @@ mod tests {
         );
         let params: HashMap<_, _> = url.query_pairs().into_owned().collect();
         assert_eq!(params["scope"], DRIVE_SCOPE);
-        assert_eq!(params["code_challenge"], pkce.challenge.as_str());
+        assert_eq!(
+            params["code_challenge"],
+            pkce.challenge.as_str()
+        );
         assert_eq!(params["code_challenge_method"], "S256");
         assert_eq!(params["access_type"], "offline");
-        assert_eq!(params["redirect_uri"], "http://127.0.0.1:4242");
+        assert_eq!(
+            params["redirect_uri"],
+            "http://127.0.0.1:4242"
+        );
         assert_eq!(params["state"], "st");
-        assert!(!url.as_str().contains("cs"), "secret must not leak");
+        assert!(
+            !url.as_str().contains("cs"),
+            "secret must not leak"
+        );
     }
 
     #[test]
@@ -493,12 +533,18 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/token"))
-            .and(body_string_contains("grant_type=authorization_code"))
-            .and(body_string_contains("code_verifier=dBjftJeZ4CVP"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "access_token": "at", "expires_in": 3599_i32, "refresh_token": "rt",
-                "scope": DRIVE_SCOPE, "token_type": "Bearer"
-            })))
+            .and(body_string_contains(
+                "grant_type=authorization_code",
+            ))
+            .and(body_string_contains(
+                "code_verifier=dBjftJeZ4CVP",
+            ))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "access_token": "at", "expires_in": 3599_i32, "refresh_token": "rt",
+                    "scope": DRIVE_SCOPE, "token_type": "Bearer"
+                })),
+            )
             .mount(&server)
             .await;
         let tokens = exchange_code(
@@ -512,10 +558,16 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(tokens.access_token.as_str(), "at");
-        assert_eq!(tokens.refresh_token, Some(RefreshToken::new("rt").unwrap()));
+        assert_eq!(
+            tokens.refresh_token,
+            Some(RefreshToken::new("rt").unwrap())
+        );
     }
 
-    async fn get(addr: SocketAddr, target: &str) -> String {
+    async fn get(
+        addr: SocketAddr,
+        target: &str,
+    ) -> String {
         let mut stream = TcpStream::connect(addr).await.unwrap();
         stream
             .write_all(format!("GET {target} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes())
@@ -540,28 +592,20 @@ mod tests {
             )
             .await;
         });
-        assert!(
-            get(addr, "/?state=evil&code=x")
-                .await
-                .starts_with("HTTP/1.1 400")
-        );
+        assert!(get(addr, "/?state=evil&code=x").await.starts_with("HTTP/1.1 400"));
         let _silent = TcpStream::connect(addr).await.unwrap();
-        assert!(
-            get(addr, "/?state=good&code=right")
-                .await
-                .starts_with("HTTP/1.1 200")
+        assert!(get(addr, "/?state=good&code=right").await.starts_with("HTTP/1.1 200"));
+        assert_eq!(
+            server.await.unwrap().unwrap().as_str(),
+            "right"
         );
-        assert_eq!(server.await.unwrap().unwrap().as_str(), "right");
     }
 
     #[tokio::test]
     async fn loopback_reports_user_denial() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server =
-            tokio::spawn(
-                async move { return receive_code(&LoginState::new("s"), &listener).await },
-            );
+        let server = tokio::spawn(async move { return receive_code(&LoginState::new("s"), &listener).await });
         get(addr, "/?state=s&error=access_denied").await;
         let err = server.await.unwrap().unwrap_err();
         assert!(err.to_string().contains("access_denied"));
@@ -571,17 +615,13 @@ mod tests {
     async fn loopback_returns_code_and_ignores_other_paths() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server =
-            tokio::spawn(
-                async move { return receive_code(&LoginState::new("good"), &listener).await },
-            );
+        let server = tokio::spawn(async move { return receive_code(&LoginState::new("good"), &listener).await });
         assert!(get(addr, "/favicon.ico").await.starts_with("HTTP/1.1 404"));
-        assert!(
-            get(addr, "/?state=good&code=4%2Fabc")
-                .await
-                .starts_with("HTTP/1.1 200")
+        assert!(get(addr, "/?state=good&code=4%2Fabc").await.starts_with("HTTP/1.1 200"));
+        assert_eq!(
+            server.await.unwrap().unwrap().as_str(),
+            "4/abc"
         );
-        assert_eq!(server.await.unwrap().unwrap().as_str(), "4/abc");
     }
 
     #[test]
@@ -594,10 +634,16 @@ mod tests {
         };
         for code in ["deleted_client", "invalid_client", "invalid_grant"] {
             let error = answer(code);
-            assert!(matches!(error, DriveError::LoginRefused(_)), "{error}");
+            assert!(
+                matches!(error, DriveError::LoginRefused(_)),
+                "{error}"
+            );
         }
         let error = answer("temporarily_unavailable");
-        assert!(matches!(error, DriveError::OAuth(_)), "{error}");
+        assert!(
+            matches!(error, DriveError::OAuth(_)),
+            "{error}"
+        );
     }
 
     #[test]
@@ -621,9 +667,11 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/token"))
-            .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
-                "error": "invalid_grant", "error_description": "Token has been expired or revoked."
-            })))
+            .respond_with(
+                ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                    "error": "invalid_grant", "error_description": "Token has been expired or revoked."
+                })),
+            )
             .mount(&server)
             .await;
         let err = refresh_access_token(
@@ -634,10 +682,10 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(matches!(err, DriveError::LoginRefused(_)), "{err}");
         assert!(
-            err.to_string()
-                .contains("invalid_grant: Token has been expired")
+            matches!(err, DriveError::LoginRefused(_)),
+            "{err}"
         );
+        assert!(err.to_string().contains("invalid_grant: Token has been expired"));
     }
 }

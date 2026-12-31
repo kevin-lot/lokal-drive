@@ -75,7 +75,10 @@ impl Events {
         }
     }
 
-    async fn send_states(&self, shown: &mut Shown) {
+    async fn send_states(
+        &self,
+        shown: &mut Shown,
+    ) {
         let paths = read_changes(&self.mount_point, shown, &self.store).await;
         let emitter = self.api.signal_emitter();
         for signal in paths.chunks(PATHS_PER_SIGNAL) {
@@ -91,7 +94,10 @@ impl Events {
     }
 
     /// Sends the status if it changed, and wakes the tray and the notifications.
-    async fn send_status(&self, sent_status: &mut String) {
+    async fn send_status(
+        &self,
+        sent_status: &mut String,
+    ) {
         let status = dbus::status_json(&*self.api.get().await);
         match status {
             Err(error) => tracing::warn!("cannot read the status: {error}"),
@@ -179,7 +185,10 @@ struct StatusClock {
 }
 
 impl StatusClock {
-    fn changed(&mut self, now: Instant) {
+    fn changed(
+        &mut self,
+        now: Instant,
+    ) {
         self.due.get_or_insert_with(|| {
             return self
                 .last
@@ -189,13 +198,13 @@ impl StatusClock {
     }
 
     const fn new(now: Instant) -> Self {
-        return Self {
-            due: None,
-            last: now,
-        };
+        return Self { due: None, last: now };
     }
 
-    const fn sent(&mut self, now: Instant) {
+    const fn sent(
+        &mut self,
+        now: Instant,
+    ) {
         self.due = None;
         self.last = now;
     }
@@ -244,9 +253,7 @@ mod tests {
     fn a_full_map_of_shown_files_starts_again() {
         let mut store = Store::open_in_memory().unwrap();
         let items = vec![item("f", "text/plain", "a.txt", ROOT, 1)];
-        store
-            .load_initial(&PageToken::at(0_u8), items, &ROOT_ID)
-            .unwrap();
+        store.load_initial(&PageToken::at(0_u8), items, &ROOT_ID).unwrap();
         let file = store.get_by_file_id(&file_id("f")).unwrap().unwrap().inode;
         let mut shown = Shown(
             (1_000_000..)
@@ -257,34 +264,56 @@ mod tests {
 
         let paths = shown.changed_paths(&[file], &MountPoint::new("/d"), &store);
         assert_eq!(paths, [SyncedPath::new("/d/a.txt")]);
-        assert_eq!(shown.0.len(), 1, "the old files are forgotten");
+        assert_eq!(
+            shown.0.len(),
+            1,
+            "the old files are forgotten"
+        );
     }
 
     #[tokio::test]
     async fn a_large_batch_is_read_in_chunks_and_sent_in_several_signals() {
         let count = CHUNK * 2 + 1;
-        let mut items = vec![item("d", MimeType::FOLDER.as_str(), "Docs", ROOT, 1)];
+        let mut items = vec![item(
+            "d",
+            MimeType::FOLDER.as_str(),
+            "Docs",
+            ROOT,
+            1,
+        )];
         items.extend((0..count).map(|index| {
             let id = format!("f{index}");
-            return item(&id, "text/plain", &format!("{id}.txt"), "d", 2);
+            return item(
+                &id,
+                "text/plain",
+                &format!("{id}.txt"),
+                "d",
+                2,
+            );
         }));
         let mut store = Store::open_in_memory().unwrap();
-        store
-            .load_initial(&PageToken::at(0_u8), items, &ROOT_ID)
-            .unwrap();
+        store.load_initial(&PageToken::at(0_u8), items, &ROOT_ID).unwrap();
         let folder = store.get_by_file_id(&file_id("d")).unwrap().unwrap().inode;
         store.take_changed();
         store.set_pin(folder, Pin::Pinned).unwrap();
         let store = Mutex::new(store);
 
-        let paths = read_changes(&MountPoint::new("/d"), &mut Shown::default(), &store).await;
+        let paths = read_changes(
+            &MountPoint::new("/d"),
+            &mut Shown::default(),
+            &store,
+        )
+        .await;
         assert_eq!(
             paths.len(),
             count + 1,
             "the folder and each file, over 3 chunks"
         );
         let signals: Vec<usize> = paths.chunks(PATHS_PER_SIGNAL).map(<[_]>::len).collect();
-        assert_eq!(signals, [PATHS_PER_SIGNAL, count + 1 - PATHS_PER_SIGNAL]);
+        assert_eq!(
+            signals,
+            [PATHS_PER_SIGNAL, count + 1 - PATHS_PER_SIGNAL]
+        );
         assert_eq!(store.lock().unwrap().take_changed(), []);
     }
 
@@ -294,7 +323,11 @@ mod tests {
         let mut clock = StatusClock::new(start);
         let later = start + STATUS_EVERY * 2;
         clock.changed(later);
-        assert_eq!(clock.due, Some(later), "the last read is old: at once");
+        assert_eq!(
+            clock.due,
+            Some(later),
+            "the last read is old: at once"
+        );
         clock.sent(later);
         clock.changed(later + BATCH);
         assert_eq!(clock.due, Some(later + STATUS_EVERY));
@@ -310,12 +343,16 @@ mod tests {
     fn only_the_files_whose_availability_changed_are_sent() {
         let mut store = Store::open_in_memory().unwrap();
         let items = vec![
-            item("d", MimeType::FOLDER.as_str(), "Docs", ROOT, 1),
+            item(
+                "d",
+                MimeType::FOLDER.as_str(),
+                "Docs",
+                ROOT,
+                1,
+            ),
             item("f", "text/plain", "a.txt", "d", 2),
         ];
-        store
-            .load_initial(&PageToken::at(0_u8), items, &ROOT_ID)
-            .unwrap();
+        store.load_initial(&PageToken::at(0_u8), items, &ROOT_ID).unwrap();
         let inode = |id: &str| return store.get_by_file_id(&file_id(id)).unwrap().unwrap().inode;
         let (folder, file) = (inode("d"), inode("f"));
         store.take_changed();
@@ -323,7 +360,11 @@ mod tests {
         let mut shown = Shown::default();
 
         store.set_pin(folder, Pin::Pinned).unwrap();
-        let mut paths = shown.changed_paths(&store.take_changed(), mount_point, &store);
+        let mut paths = shown.changed_paths(
+            &store.take_changed(),
+            mount_point,
+            &store,
+        );
         paths.sort();
         assert_eq!(
             paths,
@@ -334,13 +375,27 @@ mod tests {
         );
 
         store.set_modified(file, SystemTime::now()).unwrap();
-        let unchanged = shown.changed_paths(&store.take_changed(), mount_point, &store);
-        assert!(unchanged.is_empty(), "the state is the same: {unchanged:?}");
+        let unchanged = shown.changed_paths(
+            &store.take_changed(),
+            mount_point,
+            &store,
+        );
+        assert!(
+            unchanged.is_empty(),
+            "the state is the same: {unchanged:?}"
+        );
 
         let key = store.get(file).unwrap().unwrap().content_key().unwrap();
         store.set_cached(file, &key, 3).unwrap();
-        let downloaded = shown.changed_paths(&store.take_changed(), mount_point, &store);
-        assert_eq!(downloaded, [SyncedPath::new("/home/u/Drive/Docs/a.txt")]);
+        let downloaded = shown.changed_paths(
+            &store.take_changed(),
+            mount_point,
+            &store,
+        );
+        assert_eq!(
+            downloaded,
+            [SyncedPath::new("/home/u/Drive/Docs/a.txt")]
+        );
 
         let gone = Inode::new(9999);
         store.clear_cached(file).unwrap();

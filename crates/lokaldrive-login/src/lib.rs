@@ -52,7 +52,10 @@ impl AccessToken {
 }
 
 impl Debug for AccessToken {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+    fn fmt(
+        &self,
+        f: &mut Formatter<'_>,
+    ) -> fmt::Result {
         return f.write_str("<redacted>");
     }
 }
@@ -123,7 +126,10 @@ impl ClientSecret {
 }
 
 impl Debug for ClientSecret {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+    fn fmt(
+        &self,
+        f: &mut Formatter<'_>,
+    ) -> fmt::Result {
         return f.write_str("<redacted>");
     }
 }
@@ -155,7 +161,10 @@ impl LoginCode {
 }
 
 impl Debug for LoginCode {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+    fn fmt(
+        &self,
+        f: &mut Formatter<'_>,
+    ) -> fmt::Result {
         return f.write_str("<redacted>");
     }
 }
@@ -179,7 +188,10 @@ impl LoginState {
 }
 
 impl Debug for LoginState {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+    fn fmt(
+        &self,
+        f: &mut Formatter<'_>,
+    ) -> fmt::Result {
         return f.write_str("<redacted>");
     }
 }
@@ -229,7 +241,10 @@ impl PkceVerifier {
 }
 
 impl Debug for PkceVerifier {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+    fn fmt(
+        &self,
+        f: &mut Formatter<'_>,
+    ) -> fmt::Result {
         return f.write_str("<redacted>");
     }
 }
@@ -276,7 +291,10 @@ impl RefreshToken {
 }
 
 impl Debug for RefreshToken {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+    fn fmt(
+        &self,
+        f: &mut Formatter<'_>,
+    ) -> fmt::Result {
         return f.write_str("<redacted>");
     }
 }
@@ -303,44 +321,74 @@ mod tests {
     #[test]
     fn a_challenge_and_a_verifier_are_32_bytes_in_base64url() {
         let good = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-        assert_eq!(PkceChallenge::new(good).unwrap().as_str(), good);
-        assert_eq!(PkceVerifier::new(good).unwrap().as_str(), good);
+        assert_eq!(
+            PkceChallenge::new(good).unwrap().as_str(),
+            good
+        );
+        assert_eq!(
+            PkceVerifier::new(good).unwrap().as_str(),
+            good
+        );
         for bad in ["", "short", &"v".repeat(44), &"+".repeat(43)] {
             assert_eq!(
                 PkceChallenge::new(bad),
                 Err(InvalidLoginValue::PkceChallenge)
             );
-            assert_eq!(PkceVerifier::new(bad), Err(InvalidLoginValue::PkceVerifier));
+            assert_eq!(
+                PkceVerifier::new(bad),
+                Err(InvalidLoginValue::PkceVerifier)
+            );
         }
     }
 
     #[test]
     fn a_client_id_has_a_name_and_the_suffix_of_google() {
         let id = ClientId::new("123-abc.apps.googleusercontent.com").unwrap();
-        assert_eq!(id.as_str(), "123-abc.apps.googleusercontent.com");
+        assert_eq!(
+            id.as_str(),
+            "123-abc.apps.googleusercontent.com"
+        );
         for text in [
             "",
             "123-abc",
             ".apps.googleusercontent.com",
             "123 abc.apps.googleusercontent.com",
         ] {
-            assert_eq!(ClientId::new(text), Err(InvalidLoginValue::ClientId));
+            assert_eq!(
+                ClientId::new(text),
+                Err(InvalidLoginValue::ClientId)
+            );
         }
     }
 
     #[test]
     fn a_secret_does_not_show_its_text() {
         let shown = [
-            format!("{:?}", AccessToken::new("hidden").unwrap()),
-            format!("{:?}", ClientSecret::new("hidden").unwrap()),
+            format!(
+                "{:?}",
+                AccessToken::new("hidden").unwrap()
+            ),
+            format!(
+                "{:?}",
+                ClientSecret::new("hidden").unwrap()
+            ),
             format!("{:?}", LoginCode::new("hidden")),
             format!("{:?}", LoginState::new("hidden")),
-            format!("{:?}", PkceVerifier::new(&"v".repeat(43)).unwrap()),
-            format!("{:?}", RefreshToken::new("hidden").unwrap()),
+            format!(
+                "{:?}",
+                PkceVerifier::new(&"v".repeat(43)).unwrap()
+            ),
+            format!(
+                "{:?}",
+                RefreshToken::new("hidden").unwrap()
+            ),
         ];
         assert_eq!(shown, ["<redacted>"; 6]);
         let error = serde_json::from_str::<ClientSecret>("\"hidden text\"").unwrap_err();
-        assert!(!error.to_string().contains("hidden"), "{error}");
+        assert!(
+            !error.to_string().contains("hidden"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -354,7 +402,10 @@ mod tests {
     #[test]
     fn a_value_is_a_text_in_json() {
         let token = RefreshToken::new("rt").unwrap();
-        assert_eq!(serde_json::to_string(&token).unwrap(), "\"rt\"");
+        assert_eq!(
+            serde_json::to_string(&token).unwrap(),
+            "\"rt\""
+        );
         assert_eq!(
             serde_json::from_str::<RefreshToken>("\"rt\"").unwrap(),
             token

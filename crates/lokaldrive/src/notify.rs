@@ -37,7 +37,10 @@ pub(crate) enum Action {
 impl Action {
     /// The keys and the labels of the specification. The key `default` is a click on the
     /// notification itself: it must not stop the open files, so a restart does not have it.
-    const fn buttons(self, fr: bool) -> &'static [&'static str] {
+    const fn buttons(
+        self,
+        fr: bool,
+    ) -> &'static [&'static str] {
         match (self, fr) {
             (Self::Login, false) => {
                 return &["default", "Sign in again", "login", "Sign in again"];
@@ -51,7 +54,10 @@ impl Action {
     }
 
     /// Whether `key` is a click on this action.
-    fn has(self, key: &str) -> bool {
+    fn has(
+        self,
+        key: &str,
+    ) -> bool {
         return self
             .buttons(false)
             .chunks(2)
@@ -68,7 +74,10 @@ pub(crate) struct Event {
 }
 
 impl Event {
-    const fn new(body: String, summary: String) -> Self {
+    const fn new(
+        body: String,
+        summary: String,
+    ) -> Self {
         return Self {
             action: None,
             body,
@@ -97,7 +106,11 @@ impl Notifier {
                 self.fr,
                 "Le dossier a été éjecté. Relancez Lokal Drive depuis le menu des applications.",
             ),
-            pick("Lokal Drive stopped", self.fr, "Lokal Drive arrêté"),
+            pick(
+                "Lokal Drive stopped",
+                self.fr,
+                "Lokal Drive arrêté",
+            ),
         )
         .await;
     }
@@ -141,8 +154,13 @@ impl Notifier {
     }
 
     pub(crate) async fn new(connection: &zbus::Connection) -> Self {
-        let created =
-            Proxy::new(connection, NOTIFICATIONS, NOTIFICATIONS_PATH, NOTIFICATIONS).await;
+        let created = Proxy::new(
+            connection,
+            NOTIFICATIONS,
+            NOTIFICATIONS_PATH,
+            NOTIFICATIONS,
+        )
+        .await;
         let proxy = match created {
             Err(error) => {
                 tracing::debug!("no notifications: {error}");
@@ -150,15 +168,15 @@ impl Notifier {
             }
             Ok(proxy) => Some(proxy),
         };
-        let markup =
-            match &proxy {
-                None => false,
-                Some(server) => server.call("GetCapabilities", &()).await.is_ok_and(
-                    |capabilities: Vec<String>| {
-                        return capabilities.iter().any(|name| return name == "body-markup");
-                    },
-                ),
-            };
+        let markup = match &proxy {
+            None => false,
+            Some(server) => server
+                .call("GetCapabilities", &())
+                .await
+                .is_ok_and(|capabilities: Vec<String>| {
+                    return capabilities.iter().any(|name| return name == "body-markup");
+                }),
+        };
         return Self {
             actions: Arc::default(),
             fr: french(),
@@ -167,11 +185,13 @@ impl Notifier {
         };
     }
 
-    pub(crate) async fn report(&self, before: &Snapshot, now: &Snapshot) {
+    pub(crate) async fn report(
+        &self,
+        before: &Snapshot,
+        now: &Snapshot,
+    ) {
         for event in events(before, self.fr, now) {
-            let buttons = event
-                .action
-                .map_or_default(|action| return action.buttons(self.fr));
+            let buttons = event.action.map_or_default(|action| return action.buttons(self.fr));
             let shown = self.send_with(buttons, &event.body, &event.summary).await;
             match (shown, event.action) {
                 (Some(id), Some(action)) => {
@@ -186,7 +206,11 @@ impl Notifier {
         return;
     }
 
-    async fn send(&self, body: &str, summary: &str) {
+    async fn send(
+        &self,
+        body: &str,
+        summary: &str,
+    ) {
         self.send_with(&[], body, summary).await;
     }
 
@@ -247,7 +271,11 @@ struct NotificationId(u32);
 
 /// Notifications warranted by the change from `before` to `now`.
 #[must_use = "it shows nothing: the caller must send the notifications"]
-pub(crate) fn events(before: &Snapshot, fr: bool, now: &Snapshot) -> Vec<Event> {
+pub(crate) fn events(
+    before: &Snapshot,
+    fr: bool,
+    now: &Snapshot,
+) -> Vec<Event> {
     let text = |en: &str, fr_text: &str| return pick(en, fr, fr_text).to_owned();
     let mut out = Vec::new();
     for copy in now
@@ -261,10 +289,16 @@ pub(crate) fn events(before: &Snapshot, fr: bool, now: &Snapshot) -> Vec<Event> 
                 fr,
                 format!("Les deux versions sont gardées. La vôtre est dans « {copy} »."),
             ),
-            text("Edited on both sides", "Modifié des deux côtés"),
+            text(
+                "Edited on both sides",
+                "Modifié des deux côtés",
+            ),
         ));
     }
-    match (before.deletions_paused, now.deletions_paused) {
+    match (
+        before.deletions_paused,
+        now.deletions_paused,
+    ) {
         (None, Some(count)) => {
             out.push(Event::new(
                 text(
@@ -283,10 +317,16 @@ pub(crate) fn events(before: &Snapshot, fr: bool, now: &Snapshot) -> Vec<Event> 
     if !before.login_expired && now.login_expired {
         out.push(Event {
             action: Some(Action::Login),
-            ..Event::new(text(
+            ..Event::new(
+                text(
                     "Sign in again to resume syncing. Nothing is lost meanwhile.",
                     "Reconnectez-vous pour reprendre la synchronisation. Rien n'est perdu en attendant.",
-                ), text("Google login expired", "Connexion Google expirée"))
+                ),
+                text(
+                    "Google login expired",
+                    "Connexion Google expirée",
+                ),
+            )
         });
     }
     if !before.upgrade_waits && now.upgrade_waits {
@@ -337,7 +377,11 @@ pub(crate) fn french() -> bool {
 }
 
 /// The French value when `fr`, the English one otherwise.
-pub(crate) fn pick<T>(en: T, fr: bool, fr_value: T) -> T {
+pub(crate) fn pick<T>(
+    en: T,
+    fr: bool,
+    fr_value: T,
+) -> T {
     if fr {
         return fr_value;
     }
@@ -346,14 +390,14 @@ pub(crate) fn pick<T>(en: T, fr: bool, fr_value: T) -> T {
 
 /// The body as the server reads it. With `body-markup`, the `&`, `<` and `>` of a file name
 /// would be markup: a link, or an image loaded from the web.
-fn body_text(body: &str, markup: bool) -> String {
+fn body_text(
+    body: &str,
+    markup: bool,
+) -> String {
     if !markup {
         return body.to_owned();
     }
-    return body
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
+    return body.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
 }
 
 /// The same restart as the one of the *Preferences* tab.
@@ -379,11 +423,7 @@ fn start_login(running: &mut Option<Child>) {
         .ok()
         .filter(|path| return path.exists())
         .unwrap_or_else(|| return "lokaldrive".into());
-    match Command::new(program)
-        .arg("login")
-        .stdin(Stdio::null())
-        .spawn()
-    {
+    match Command::new(program).arg("login").stdin(Stdio::null()).spawn() {
         Err(error) => tracing::warn!("cannot start `lokaldrive login`: {error}"),
         Ok(child) => *running = Some(child),
     }
@@ -395,9 +435,13 @@ mod tests {
 
     #[test]
     fn a_click_gives_the_notification_and_the_button() {
-        let signal = zbus::Message::signal(NOTIFICATIONS_PATH, NOTIFICATIONS, "ActionInvoked")
-            .build(&(7_u32, "login"))
-            .unwrap();
+        let signal = zbus::Message::signal(
+            NOTIFICATIONS_PATH,
+            NOTIFICATIONS,
+            "ActionInvoked",
+        )
+        .build(&(7_u32, "login"))
+        .unwrap();
         let click: InvokedAction = signal.body().deserialize().unwrap();
         assert_eq!(click.id, NotificationId(7));
         assert_eq!(click.key, "login");
@@ -406,7 +450,10 @@ mod tests {
     #[test]
     fn a_click_on_a_notification_never_restarts_the_service() {
         assert!(Action::Login.has("default") && Action::Login.has("login"));
-        assert!(!Action::Login.has("Sign in again"), "a label is not a key");
+        assert!(
+            !Action::Login.has("Sign in again"),
+            "a label is not a key"
+        );
         assert!(Action::Restart.has("restart"));
         assert!(!Action::Restart.has("default"));
     }

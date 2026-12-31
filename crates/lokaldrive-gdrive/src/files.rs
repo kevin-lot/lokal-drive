@@ -38,8 +38,7 @@ use crate::resumable::Sessions;
 
 /// Reads the stored credentials again (blocking), so a new `lokaldrive login` is picked up
 /// without restarting the daemon.
-pub type CredentialSource =
-    Arc<dyn Fn() -> Result<Option<StoredLogin>, DriveError> + Send + Sync + 'static>;
+pub type CredentialSource = Arc<dyn Fn() -> Result<Option<StoredLogin>, DriveError> + Send + Sync + 'static>;
 
 /// Google's Drive API.
 const DRIVE_API: &str = "https://www.googleapis.com/drive/v3/";
@@ -87,13 +86,19 @@ impl DriveClient {
             email_address: String,
         }
         let about: About = self
-            .get_json("about", &[param("fields", "user(emailAddress)")])
+            .get_json(
+                "about",
+                &[param("fields", "user(emailAddress)")],
+            )
             .await
             .or_error()?;
         return Ok(about.user.email_address);
     }
 
-    pub(crate) fn api_url(&self, endpoint: &str) -> Result<Url, DriveError> {
+    pub(crate) fn api_url(
+        &self,
+        endpoint: &str,
+    ) -> Result<Url, DriveError> {
         return self.api_base.join(endpoint).map_err(Into::into);
     }
 
@@ -109,7 +114,10 @@ impl DriveClient {
         let base = Url::parse(DRIVE_API).or_error()?;
         let endpoints = OAuthEndpoints::google().or_error()?;
         return Ok(Self::from_source_with_endpoints(
-            base, endpoints, http, source,
+            base,
+            endpoints,
+            http,
+            source,
         ));
     }
 
@@ -121,7 +129,13 @@ impl DriveClient {
         http: reqwest::Client,
         source: CredentialSource,
     ) -> Self {
-        return Self::build(api_base, None, endpoints, http, Some(source));
+        return Self::build(
+            api_base,
+            None,
+            endpoints,
+            http,
+            Some(source),
+        );
     }
 
     /// GET a Drive endpoint, retrying rate limits and server errors with exponential backoff.
@@ -206,10 +220,18 @@ impl DriveClient {
     ///
     /// # Errors
     /// Fails when a URL of Google is not correct.
-    pub fn new(credentials: StoredLogin, http: reqwest::Client) -> Result<Self, DriveError> {
+    pub fn new(
+        credentials: StoredLogin,
+        http: reqwest::Client,
+    ) -> Result<Self, DriveError> {
         let base = Url::parse(DRIVE_API).or_error()?;
         let endpoints = OAuthEndpoints::google().or_error()?;
-        return Ok(Self::with_endpoints(base, credentials, endpoints, http));
+        return Ok(Self::with_endpoints(
+            base,
+            credentials,
+            endpoints,
+            http,
+        ));
     }
 
     /// The Drive IDs asked in advance.
@@ -219,7 +241,10 @@ impl DriveClient {
 
     /// Sets the connectivity from the result of a request, and returns the result. An answer
     /// from Google, even an error, means online. No answer means offline.
-    pub(crate) fn observe<T>(&self, result: Result<T, DriveError>) -> Result<T, DriveError> {
+    pub(crate) fn observe<T>(
+        &self,
+        result: Result<T, DriveError>,
+    ) -> Result<T, DriveError> {
         let reach = match &result {
             Err(error) => error.reach(),
             Ok(_) => Some(Reach::Answer),
@@ -235,7 +260,10 @@ impl DriveClient {
     /// When Google revokes the login, reads the credentials again from `source`: once the user
     /// signed in again, the client resumes on its own.
     #[must_use = "only the returned client reads the credentials again"]
-    pub fn reload_credentials_from(mut self, source: CredentialSource) -> Self {
+    pub fn reload_credentials_from(
+        mut self,
+        source: CredentialSource,
+    ) -> Self {
         self.reload = Some(source);
         return self;
     }
@@ -245,16 +273,16 @@ impl DriveClient {
     ///
     /// # Errors
     /// Fails when a request fails, when no item has this path, or on duplicate names.
-    pub async fn resolve_path(&self, path: &str) -> Result<Option<DriveFile>, DriveError> {
+    pub async fn resolve_path(
+        &self,
+        path: &str,
+    ) -> Result<Option<DriveFile>, DriveError> {
         let mut current: Option<DriveFile> = None;
         for component in path
             .split('/')
             .filter(|component| return !component.is_empty() && *component != ".")
         {
-            if current
-                .as_ref()
-                .is_some_and(|item| return !item.is_folder())
-            {
+            if current.as_ref().is_some_and(|item| return !item.is_folder()) {
                 return Err(DriveError::NotFound(path.to_owned()));
             }
             let parent_id = current.as_ref().map(|folder| return &folder.id);
@@ -311,9 +339,7 @@ impl DriveClient {
         return self
             .send_with(
                 |request| {
-                    return request
-                        .header(header::CONTENT_TYPE, content_type)
-                        .body(body.to_vec());
+                    return request.header(header::CONTENT_TYPE, content_type).body(body.to_vec());
                 },
                 method,
                 query,
@@ -370,7 +396,11 @@ impl DriveClient {
             if !renew && (!retry_now || attempt >= MAX_ATTEMPTS) {
                 return Err(DriveError::Api(failure));
             }
-            tracing::debug!(attempt, ?backoff, "retrying Drive request");
+            tracing::debug!(
+                attempt,
+                ?backoff,
+                "retrying Drive request"
+            );
             time::sleep(jittered(backoff)).await;
             backoff = backoff.saturating_mul(2);
             attempt = attempt.saturating_add(1);
@@ -384,10 +414,7 @@ impl DriveClient {
 
     /// Base URL of the media upload endpoints.
     pub(crate) fn upload_base(&self) -> Result<Url, DriveError> {
-        return self
-            .api_base
-            .join("../../upload/drive/v3/")
-            .map_err(Into::into);
+        return self.api_base.join("../../upload/drive/v3/").map_err(Into::into);
     }
 
     /// Overrides Google's URLs, for tests.
@@ -398,7 +425,13 @@ impl DriveClient {
         endpoints: OAuthEndpoints,
         http: reqwest::Client,
     ) -> Self {
-        return Self::build(api_base, Some(credentials), endpoints, http, None);
+        return Self::build(
+            api_base,
+            Some(credentials),
+            endpoints,
+            http,
+            None,
+        );
     }
 
     async fn access_token(&self) -> Result<AccessToken, DriveError> {
@@ -410,10 +443,9 @@ impl DriveClient {
         let mut slot = self.credentials.lock().await;
         let current = self.current_credentials(&mut slot).await.or_error()?;
         let fresh = match self.refresh(&current).await {
-            Err(DriveError::LoginRefused(message)) => self
-                .refresh_reloaded(&current, message, &mut slot)
-                .await
-                .or_error()?,
+            Err(DriveError::LoginRefused(message)) => {
+                self.refresh_reloaded(&current, message, &mut slot).await.or_error()?
+            }
             Err(error) => return Err(error),
             Ok(fresh) => fresh,
         };
@@ -469,16 +501,15 @@ impl DriveClient {
 
     /// The credentials from the source; an error until they are there.
     async fn load(&self) -> Result<StoredLogin, DriveError> {
-        let source = self
-            .reload
-            .as_ref()
-            .ok_or(DriveError::NotLoggedIn)
-            .or_error()?;
+        let source = self.reload.as_ref().ok_or(DriveError::NotLoggedIn).or_error()?;
         let source_read = read_source(source).await.or_error()?;
         return source_read.ok_or(DriveError::NotLoggedIn);
     }
 
-    async fn refresh(&self, credentials: &StoredLogin) -> Result<auth::TokenResponse, DriveError> {
+    async fn refresh(
+        &self,
+        credentials: &StoredLogin,
+    ) -> Result<auth::TokenResponse, DriveError> {
         return auth::refresh_access_token(
             &credentials.client,
             &self.endpoints,
@@ -507,7 +538,10 @@ impl DriveClient {
     }
 
     /// Stored credentials that differ from `current`, if any.
-    async fn reloaded(&self, current: &StoredLogin) -> Option<StoredLogin> {
+    async fn reloaded(
+        &self,
+        current: &StoredLogin,
+    ) -> Option<StoredLogin> {
         let source = self.reload.as_ref().or_none()?;
         match read_source(source).await {
             Err(error) => {
@@ -531,7 +565,10 @@ impl DriveClient {
     }
 
     #[cfg(test)]
-    const fn with_initial_backoff(mut self, backoff: Duration) -> Self {
+    const fn with_initial_backoff(
+        mut self,
+        backoff: Duration,
+    ) -> Self {
         self.initial_backoff = backoff;
         return self;
     }
@@ -656,7 +693,10 @@ pub(crate) async fn api_failure(response: reqwest::Response) -> ApiFailure {
     };
 }
 
-fn is_retryable(body: Option<&ApiErrorBody>, status: u16) -> bool {
+fn is_retryable(
+    body: Option<&ApiErrorBody>,
+    status: u16,
+) -> bool {
     match status {
         403 => {
             return body.is_some_and(|answer| {
@@ -719,9 +759,15 @@ mod tests {
     async fn a_new_login_is_picked_up_after_google_revokes_the_old_one() {
         let server = MockServer::start().await;
         let client = revoked_client(&server, "rt-new").await;
-        assert_eq!(client.access_token().await.unwrap().as_str(), "at-new");
+        assert_eq!(
+            client.access_token().await.unwrap().as_str(),
+            "at-new"
+        );
         let credentials = client.credentials.lock().await.clone().unwrap();
-        assert_eq!(credentials.refresh_token.as_str(), "rt-new");
+        assert_eq!(
+            credentials.refresh_token.as_str(),
+            "rt-new"
+        );
     }
 
     #[tokio::test]
@@ -729,7 +775,10 @@ mod tests {
         let server = MockServer::start().await;
         let client = revoked_client(&server, "rt-old").await;
         let error = client.access_token().await.unwrap_err().to_string();
-        assert!(error.contains("invalid_grant"), "{error}");
+        assert!(
+            error.contains("invalid_grant"),
+            "{error}"
+        );
     }
 
     #[tokio::test]
@@ -737,9 +786,11 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/token"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "access_token": "at", "expires_in": u64::MAX
-            })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "access_token": "at", "expires_in": u64::MAX
+                })),
+            )
             .mount(&server)
             .await;
         let client = DriveClient::with_endpoints(
@@ -749,7 +800,10 @@ mod tests {
             reqwest::Client::new(),
         );
         // Adding that lifetime to the time of now would overflow (a panic).
-        assert_eq!(client.access_token().await.unwrap().as_str(), "at");
+        assert_eq!(
+            client.access_token().await.unwrap().as_str(),
+            "at"
+        );
     }
 
     #[tokio::test]
@@ -781,15 +835,23 @@ mod tests {
             reqwest::Client::new(),
             Arc::new(move || {
                 if !source_ready.load(Ordering::SeqCst) {
-                    return Err(DriveError::Credentials("waiting for the keyring".into()));
+                    return Err(DriveError::Credentials(
+                        "waiting for the keyring".into(),
+                    ));
                 }
                 return Ok(Some(credentials("rt")));
             }),
         );
         let waiting = client.access_token().await.unwrap_err().to_string();
-        assert!(waiting.contains("waiting for the keyring"), "{waiting}");
+        assert!(
+            waiting.contains("waiting for the keyring"),
+            "{waiting}"
+        );
         ready.store(true, Ordering::SeqCst);
-        assert_eq!(client.access_token().await.unwrap().as_str(), "at");
+        assert_eq!(
+            client.access_token().await.unwrap().as_str(),
+            "at"
+        );
     }
 
     #[tokio::test]
@@ -803,9 +865,7 @@ mod tests {
             .mount(&server)
             .await;
         let err = client.list_children(None).await.unwrap_err();
-        assert!(
-            matches!(err, DriveError::Api(failure) if failure.retryable && failure.status == 501)
-        );
+        assert!(matches!(err, DriveError::Api(failure) if failure.retryable && failure.status == 501));
     }
 
     #[tokio::test]
@@ -814,10 +874,12 @@ mod tests {
         let client = client_for(&server).await;
         Mock::given(method("GET"))
             .and(path("/drive/v3/files"))
-            .respond_with(ResponseTemplate::new(403).set_body_json(serde_json::json!({
-                "error": { "code": 403_i32, "message": "Insufficient permissions",
-                           "errors": [{ "reason": "insufficientFilePermissions" }] }
-            })))
+            .respond_with(
+                ResponseTemplate::new(403).set_body_json(serde_json::json!({
+                    "error": { "code": 403_i32, "message": "Insufficient permissions",
+                               "errors": [{ "reason": "insufficientFilePermissions" }] }
+                })),
+            )
             .expect(1)
             .mount(&server)
             .await;
@@ -825,7 +887,11 @@ mod tests {
         assert!(matches!(err, DriveError::Api(failure) if failure.status == 403));
     }
 
-    fn file(id_text: &str, mime: &str, name: &str) -> serde_json::Value {
+    fn file(
+        id_text: &str,
+        mime: &str,
+        name: &str,
+    ) -> serde_json::Value {
         return serde_json::json!({ "id": id_text, "name": name, "mimeType": mime });
     }
 
@@ -836,19 +902,26 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/drive/v3/files"))
             .and(header("authorization", "Bearer at"))
-            .and(query_param("q", "'root' in parents and trashed = false"))
+            .and(query_param(
+                "q",
+                "'root' in parents and trashed = false",
+            ))
             .and(query_param_is_missing("pageToken"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "files": [file("1", MimeType::FOLDER.as_str(), "Documents")], "nextPageToken": "p2"
-            })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "files": [file("1", MimeType::FOLDER.as_str(), "Documents")], "nextPageToken": "p2"
+                })),
+            )
             .mount(&server)
             .await;
         Mock::given(method("GET"))
             .and(path("/drive/v3/files"))
             .and(query_param("pageToken", "p2"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "files": [file("2", "text/plain", "notes.txt")]
-            })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "files": [file("2", "text/plain", "notes.txt")]
+                })),
+            )
             .mount(&server)
             .await;
 
@@ -873,7 +946,11 @@ mod tests {
         }));
         assert_eq!(pdf.size, Some(1234));
         assert!(!pdf.is_folder() && !pdf.is_google_app());
-        let doc = drive_file(file("2", "application/vnd.google-apps.document", "Doc"));
+        let doc = drive_file(file(
+            "2",
+            "application/vnd.google-apps.document",
+            "Doc",
+        ));
         assert!(doc.is_google_app() && doc.size.is_none());
     }
 
@@ -882,28 +959,37 @@ mod tests {
         let server = MockServer::start().await;
         let client = client_for(&server).await;
         Mock::given(method("GET"))
-            .and(query_param("q", "'root' in parents and trashed = false"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "files": [file("d1", MimeType::FOLDER.as_str(), "Documents")]
-            })))
+            .and(query_param(
+                "q",
+                "'root' in parents and trashed = false",
+            ))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "files": [file("d1", MimeType::FOLDER.as_str(), "Documents")]
+                })),
+            )
             .mount(&server)
             .await;
         Mock::given(method("GET"))
-            .and(query_param("q", "'d1' in parents and trashed = false"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "files": [file("a", "application/pdf", "rapport.pdf"),
-                          file("b", "application/pdf", "rapport.pdf"),
-                          file("c", "text/plain", "notes.txt")]
-            })))
+            .and(query_param(
+                "q",
+                "'d1' in parents and trashed = false",
+            ))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "files": [file("a", "application/pdf", "rapport.pdf"),
+                              file("b", "application/pdf", "rapport.pdf"),
+                              file("c", "text/plain", "notes.txt")]
+                })),
+            )
             .mount(&server)
             .await;
 
-        assert_eq!(client.resolve_path("/").await.unwrap(), None);
-        let notes = client
-            .resolve_path("Documents/notes.txt")
-            .await
-            .unwrap()
-            .unwrap();
+        assert_eq!(
+            client.resolve_path("/").await.unwrap(),
+            None
+        );
+        let notes = client.resolve_path("Documents/notes.txt").await.unwrap().unwrap();
         assert_eq!(notes.id.as_str(), "c");
         assert!(matches!(
             client.resolve_path("Documents/rapport.pdf").await,
@@ -925,18 +1011,18 @@ mod tests {
         let client = client_for(&server).await;
         Mock::given(method("GET"))
             .and(path("/drive/v3/files"))
-            .respond_with(ResponseTemplate::new(403).set_body_json(serde_json::json!({
-                "error": { "code": 403_i32, "message": "Rate Limit Exceeded",
-                           "errors": [{ "reason": "userRateLimitExceeded" }] }
-            })))
+            .respond_with(
+                ResponseTemplate::new(403).set_body_json(serde_json::json!({
+                    "error": { "code": 403_i32, "message": "Rate Limit Exceeded",
+                               "errors": [{ "reason": "userRateLimitExceeded" }] }
+                })),
+            )
             .up_to_n_times(2)
             .mount(&server)
             .await;
         Mock::given(method("GET"))
             .and(path("/drive/v3/files"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "files": [] })),
-            )
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({ "files": [] })))
             .mount(&server)
             .await;
         assert_eq!(
@@ -946,21 +1032,32 @@ mod tests {
     }
 
     /// A client whose stored refresh token is `rt-old`, revoked by Google; `rt-new` works.
-    async fn revoked_client(server: &MockServer, stored: &'static str) -> DriveClient {
+    async fn revoked_client(
+        server: &MockServer,
+        stored: &'static str,
+    ) -> DriveClient {
         Mock::given(method("POST"))
             .and(path("/token"))
-            .and(body_string_contains("refresh_token=rt-old"))
-            .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
-                "error": "invalid_grant", "error_description": "Token has been expired or revoked."
-            })))
+            .and(body_string_contains(
+                "refresh_token=rt-old",
+            ))
+            .respond_with(
+                ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                    "error": "invalid_grant", "error_description": "Token has been expired or revoked."
+                })),
+            )
             .mount(server)
             .await;
         Mock::given(method("POST"))
             .and(path("/token"))
-            .and(body_string_contains("refresh_token=rt-new"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "access_token": "at-new", "expires_in": 3599_i32
-            })))
+            .and(body_string_contains(
+                "refresh_token=rt-new",
+            ))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "access_token": "at-new", "expires_in": 3599_i32
+                })),
+            )
             .mount(server)
             .await;
         return DriveClient::with_endpoints(
@@ -969,7 +1066,9 @@ mod tests {
             testing::endpoints(server),
             reqwest::Client::new(),
         )
-        .reload_credentials_from(Arc::new(move || return Ok(Some(credentials(stored)))));
+        .reload_credentials_from(Arc::new(move || {
+            return Ok(Some(credentials(stored)));
+        }));
     }
 
     #[tokio::test]

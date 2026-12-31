@@ -53,10 +53,15 @@ impl Keyring {
         open: impl FnOnce() -> Result<CredentialStore, DriveError>,
     ) -> Result<Option<StoredLogin>, DriveError> {
         if self.refused && locked() {
-            return Err(DriveError::NotYetAvailable(LOCKED.to_owned()));
+            return Err(DriveError::NotYetAvailable(
+                LOCKED.to_owned(),
+            ));
         }
         let login = self.try_read(open);
-        self.refused = matches!(login, Err(DriveError::NotYetAvailable(_)));
+        self.refused = matches!(
+            login,
+            Err(DriveError::NotYetAvailable(_))
+        );
         if login.is_err() {
             self.store = None;
         }
@@ -77,14 +82,19 @@ impl Keyring {
 
 /// The login for the Drive client: from `file` when it exists (no desktop), else from the
 /// keyring once `present`; an error meanwhile, so the client simply tries again later.
-pub(crate) fn source(file: PathBuf, present: Arc<AtomicBool>) -> CredentialSource {
+pub(crate) fn source(
+    file: PathBuf,
+    present: Arc<AtomicBool>,
+) -> CredentialSource {
     let keyring: Mutex<Keyring> = Mutex::default();
     return Arc::new(move || {
         if file.exists() {
             return CredentialStore::File(file.clone()).load();
         }
         if !present.load(Ordering::SeqCst) {
-            return Err(DriveError::NotYetAvailable(WAITING.to_owned()));
+            return Err(DriveError::NotYetAvailable(
+                WAITING.to_owned(),
+            ));
         }
         return keyring
             .lock()
@@ -180,7 +190,11 @@ mod tests {
 
     #[test]
     fn a_locked_keyring_asks_the_user_one_time() {
-        let refuse = || return Err(DriveError::NotYetAvailable("locked".to_owned()));
+        let refuse = || {
+            return Err(DriveError::NotYetAvailable(
+                "locked".to_owned(),
+            ));
+        };
         let never = || -> Result<CredentialStore, DriveError> { panic!("asks again") };
         let dir = tempfile::tempdir().unwrap();
         let empty = CredentialStore::File(dir.path().join("credentials.json"));
@@ -191,7 +205,11 @@ mod tests {
         // The user unlocks it: the daemon reads the login without a restart.
         let login = keyring.read(|| return false, || return Ok(empty));
         assert_eq!(login.unwrap(), None);
-        assert_eq!(keyring.read(|| return false, never).unwrap(), None, "kept");
+        assert_eq!(
+            keyring.read(|| return false, never).unwrap(),
+            None,
+            "kept"
+        );
     }
 
     #[test]
@@ -222,6 +240,10 @@ mod tests {
             refresh_token: RefreshToken::new("rt").unwrap(),
         };
         CredentialStore::File(file).save(&stored).unwrap();
-        assert_eq!(load().unwrap(), Some(stored), "machines without a desktop");
+        assert_eq!(
+            load().unwrap(),
+            Some(stored),
+            "machines without a desktop"
+        );
     }
 }

@@ -24,7 +24,10 @@ pub struct ContentKey(String);
 
 impl ContentKey {
     #[must_use = "it only builds the key"]
-    pub fn of(md5: Option<Md5Sum>, version: Option<DriveVersion>) -> Option<Self> {
+    pub fn of(
+        md5: Option<Md5Sum>,
+        version: Option<DriveVersion>,
+    ) -> Option<Self> {
         return md5
             .map(|sum| return Self(sum.to_string()))
             .or_else(|| return version.map(|number| return Self(format!("v{number}"))));
@@ -45,7 +48,10 @@ impl FromSql for ContentKey {
 }
 
 impl ToSql for ContentKey {
-    fn to_sql(&self, a: Assign) -> rusqlite::Result<()> {
+    fn to_sql(
+        &self,
+        a: Assign,
+    ) -> rusqlite::Result<()> {
         return self.0.to_sql(a);
     }
 }
@@ -69,7 +75,10 @@ impl DriveName {
 }
 
 impl Display for DriveName {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+    fn fmt(
+        &self,
+        f: &mut Formatter<'_>,
+    ) -> fmt::Result {
         return f.pad(&self.0);
     }
 }
@@ -81,7 +90,10 @@ impl FromSql for DriveName {
 }
 
 impl ToSql for DriveName {
-    fn to_sql(&self, a: Assign) -> rusqlite::Result<()> {
+    fn to_sql(
+        &self,
+        a: Assign,
+    ) -> rusqlite::Result<()> {
         return self.0.to_sql(a);
     }
 }
@@ -103,7 +115,10 @@ impl DriveVersion {
 }
 
 impl Display for DriveVersion {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+    fn fmt(
+        &self,
+        f: &mut Formatter<'_>,
+    ) -> fmt::Result {
         return self.0.fmt(f);
     }
 }
@@ -115,7 +130,10 @@ impl FromSql for DriveVersion {
 }
 
 impl ToSql for DriveVersion {
-    fn to_sql(&self, a: Assign) -> rusqlite::Result<()> {
+    fn to_sql(
+        &self,
+        a: Assign,
+    ) -> rusqlite::Result<()> {
         return self.0.to_sql(a);
     }
 }
@@ -161,7 +179,10 @@ impl FileId {
 }
 
 impl Display for FileId {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+    fn fmt(
+        &self,
+        f: &mut Formatter<'_>,
+    ) -> fmt::Result {
         return f.pad(&self.0);
     }
 }
@@ -174,7 +195,10 @@ impl FromSql for FileId {
 }
 
 impl ToSql for FileId {
-    fn to_sql(&self, a: Assign) -> rusqlite::Result<()> {
+    fn to_sql(
+        &self,
+        a: Assign,
+    ) -> rusqlite::Result<()> {
         return self.0.to_sql(a);
     }
 }
@@ -194,11 +218,9 @@ pub struct Md5Sum(u128);
 impl Md5Sum {
     #[must_use = "it only converts the bytes"]
     pub fn from_bytes(digest: [u8; 16]) -> Self {
-        return Self(
-            digest
-                .into_iter()
-                .fold(0, |sum, byte| return (sum << 8_u32) | u128::from(byte)),
-        );
+        return Self(digest.into_iter().fold(0, |sum, byte| {
+            return (sum << 8_u32) | u128::from(byte);
+        }));
     }
 
     /// Reads the text of a sum.
@@ -222,7 +244,10 @@ impl Md5Sum {
 }
 
 impl Display for Md5Sum {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+    fn fmt(
+        &self,
+        f: &mut Formatter<'_>,
+    ) -> fmt::Result {
         return write!(f, "{:032x}", self.0);
     }
 }
@@ -235,7 +260,10 @@ impl FromSql for Md5Sum {
 }
 
 impl ToSql for Md5Sum {
-    fn to_sql(&self, a: Assign) -> rusqlite::Result<()> {
+    fn to_sql(
+        &self,
+        a: Assign,
+    ) -> rusqlite::Result<()> {
         return self.to_string().to_sql(a);
     }
 }
@@ -246,9 +274,15 @@ pub struct MimeType(Cow<'static, str>);
 
 impl MimeType {
     /// A content that Drive does not know: each new local file.
-    pub const BINARY: Self = Self(Cow::Borrowed("application/octet-stream"));
-    pub const FOLDER: Self = Self(Cow::Borrowed("application/vnd.google-apps.folder"));
-    pub const SHORTCUT: Self = Self(Cow::Borrowed("application/vnd.google-apps.shortcut"));
+    pub const BINARY: Self = Self(Cow::Borrowed(
+        "application/octet-stream",
+    ));
+    pub const FOLDER: Self = Self(Cow::Borrowed(
+        "application/vnd.google-apps.folder",
+    ));
+    pub const SHORTCUT: Self = Self(Cow::Borrowed(
+        "application/vnd.google-apps.shortcut",
+    ));
 
     #[must_use = "it only gives the text of the type"]
     pub fn as_str(&self) -> &str {
@@ -276,7 +310,10 @@ impl FromSql for MimeType {
 }
 
 impl ToSql for MimeType {
-    fn to_sql(&self, a: Assign) -> rusqlite::Result<()> {
+    fn to_sql(
+        &self,
+        a: Assign,
+    ) -> rusqlite::Result<()> {
         return self.as_str().to_sql(a);
     }
 }
@@ -347,7 +384,10 @@ mod tests {
     #[test]
     fn a_file_id_is_safe_in_a_url() {
         for text in ["root", "1aB_-9", "local-3"] {
-            assert_eq!(FileId::new(text).unwrap().as_str(), text);
+            assert_eq!(
+                FileId::new(text).unwrap().as_str(),
+                text
+            );
         }
         for text in ["", "../about", "a/b", "a?b", "a b", "é"] {
             FileId::new(text).unwrap_err();
@@ -365,9 +405,15 @@ mod tests {
     fn a_sum_has_the_text_of_drive() {
         for (content, text) in [
             ("", "d41d8cd98f00b204e9800998ecf8427e"),
-            ("abc", "900150983cd24fb0d6963f7d28e17f72"),
+            (
+                "abc",
+                "900150983cd24fb0d6963f7d28e17f72",
+            ),
             // Its first digit is zero.
-            ("363", "00411460f7c92d2124a67ea0f4cb5f85"),
+            (
+                "363",
+                "00411460f7c92d2124a67ea0f4cb5f85",
+            ),
         ] {
             let sum = Md5Sum::from_bytes(Md5::digest(content).into());
             assert_eq!(sum.to_string(), text);

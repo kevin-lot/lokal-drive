@@ -117,10 +117,11 @@ struct ShortcutDetails {
 }
 
 impl RemoteDrive for DriveClient {
-    async fn changes(&self, page_token: &PageToken) -> Result<ChangesPage, RemoteError> {
-        let fields = format!(
-            "nextPageToken,newStartPageToken,changes(changeType,removed,fileId,file({ITEM_FIELDS}))"
-        );
+    async fn changes(
+        &self,
+        page_token: &PageToken,
+    ) -> Result<ChangesPage, RemoteError> {
+        let fields = format!("nextPageToken,newStartPageToken,changes(changeType,removed,fileId,file({ITEM_FIELDS}))");
         let list: ChangeList = self
             .get_json(
                 "changes",
@@ -141,10 +142,7 @@ impl RemoteDrive for DriveClient {
             .filter_map(read_change)
             // Shared drive changes are out of scope.
             .filter(|change| {
-                return change
-                    .change_type
-                    .as_deref()
-                    .is_none_or(|kind| return kind == "file");
+                return change.change_type.as_deref().is_none_or(|kind| return kind == "file");
             })
             .filter_map(remote_change)
             .collect();
@@ -182,9 +180,16 @@ impl RemoteDrive for DriveClient {
         return read_item(response).await;
     }
 
-    async fn download(&self, file_id: &FileId, sink: Sink<'_>) -> Result<(), RemoteError> {
+    async fn download(
+        &self,
+        file_id: &FileId,
+        sink: Sink<'_>,
+    ) -> Result<(), RemoteError> {
         let mut response = self
-            .get(&format!("files/{file_id}"), &[param("alt", "media")])
+            .get(
+                &format!("files/{file_id}"),
+                &[param("alt", "media")],
+            )
             .await
             .or_error()?;
         loop {
@@ -201,9 +206,15 @@ impl RemoteDrive for DriveClient {
         }
     }
 
-    async fn get_item(&self, file_id: &FileId) -> Result<Option<RemoteItem>, RemoteError> {
+    async fn get_item(
+        &self,
+        file_id: &FileId,
+    ) -> Result<Option<RemoteItem>, RemoteError> {
         match self
-            .get_json::<ApiItem>(&format!("files/{file_id}"), &[param("fields", ITEM_FIELDS)])
+            .get_json::<ApiItem>(
+                &format!("files/{file_id}"),
+                &[param("fields", ITEM_FIELDS)],
+            )
             .await
         {
             Err(DriveError::Api(failure)) if failure.status == 404 => return Ok(None),
@@ -257,15 +268,8 @@ impl RemoteDrive for DriveClient {
         // Locked during the request: the uploads that start together share one batch.
         let mut ids = self.new_ids().lock().await;
         if ids.is_empty() {
-            let query = [
-                param("count", NEW_IDS),
-                param("space", "drive"),
-                param("type", "files"),
-            ];
-            let list: IdList = self
-                .get_json("files/generateIds", &query)
-                .await
-                .or_error()?;
+            let query = [param("count", NEW_IDS), param("space", "drive"), param("type", "files")];
+            let list: IdList = self.get_json("files/generateIds", &query).await.or_error()?;
             *ids = list
                 .ids
                 .iter()
@@ -294,7 +298,10 @@ impl RemoteDrive for DriveClient {
             usage: Option<TextNumber>,
         }
         let about: About = self
-            .get_json("about", &[param("fields", "storageQuota(limit,usage)")])
+            .get_json(
+                "about",
+                &[param("fields", "storageQuota(limit,usage)")],
+            )
             .await
             .or_error()?;
         return Ok(Quota {
@@ -314,7 +321,11 @@ impl RemoteDrive for DriveClient {
             Some(wanted) => wanted,
         };
         let last = match offset.checked_add(wanted) {
-            None => return Err(RemoteError::permanent("byte range out of the file")),
+            None => {
+                return Err(RemoteError::permanent(
+                    "byte range out of the file",
+                ));
+            }
             Some(last) => last,
         };
         let range = format!("bytes={offset}-{last}");
@@ -367,10 +378,7 @@ impl RemoteDrive for DriveClient {
         struct Root {
             id: DriveId,
         }
-        let root: Root = self
-            .get_json("files/root", &[param("fields", "id")])
-            .await
-            .or_error()?;
+        let root: Root = self.get_json("files/root", &[param("fields", "id")]).await.or_error()?;
         return root.id.check().map_err(Into::into);
     }
 
@@ -380,14 +388,14 @@ impl RemoteDrive for DriveClient {
         struct Start {
             start_page_token: String,
         }
-        let start: Start = self
-            .get_json("changes/startPageToken", &[])
-            .await
-            .or_error()?;
+        let start: Start = self.get_json("changes/startPageToken", &[]).await.or_error()?;
         return PageToken::new(&start.start_page_token).map_err(Into::into);
     }
 
-    async fn trash(&self, file_id: &FileId) -> Result<(), RemoteError> {
+    async fn trash(
+        &self,
+        file_id: &FileId,
+    ) -> Result<(), RemoteError> {
         let url = self.api_url(&format!("files/{file_id}")).or_error()?;
         match self
             .send(
@@ -441,7 +449,14 @@ impl RemoteDrive for DriveClient {
             .join(&format!("files/{file_id}"))
             .map_err(DriveError::from)
             .or_error()?;
-        return upload(self, &serde_json::json!({}), Method::PATCH, source, url).await;
+        return upload(
+            self,
+            &serde_json::json!({}),
+            Method::PATCH,
+            source,
+            url,
+        )
+        .await;
     }
 
     async fn upload_new(
@@ -456,7 +471,14 @@ impl RemoteDrive for DriveClient {
         });
         let base = self.upload_base().or_error()?;
         let url = base.join("files").map_err(DriveError::from).or_error()?;
-        return upload(self, &metadata, Method::POST, source, url).await;
+        return upload(
+            self,
+            &metadata,
+            Method::POST,
+            source,
+            url,
+        )
+        .await;
     }
 }
 
@@ -474,10 +496,7 @@ impl From<DriveError> for RemoteError {
             | DriveError::Url(_) => false,
             DriveError::Api(failure) => failure.retryable,
             DriveError::Http(failure) => {
-                failure.is_timeout()
-                    || failure.is_connect()
-                    || failure.is_request()
-                    || failure.is_body()
+                failure.is_timeout() || failure.is_connect() || failure.is_request() || failure.is_body()
             }
             DriveError::Io(_) | DriveError::NotYetAvailable(_) => true,
         };
@@ -582,7 +601,11 @@ async fn read_item(response: reqwest::Response) -> Result<RemoteItem, RemoteErro
 
 /// The change for the engine, or `None`, with a warning, when it has a value that is not correct.
 fn remote_change(change: ApiChange) -> Option<RemoteChange> {
-    match (change.removed, change.file, change.file_id) {
+    match (
+        change.removed,
+        change.file,
+        change.file_id,
+    ) {
         (false, Some(file), _) => {
             return or_left_out(file.try_into()).map(RemoteChange::Changed);
         }
@@ -608,14 +631,20 @@ async fn upload(
     source: &Path,
     url: Url,
 ) -> Result<RemoteItem, RemoteError> {
-    let io =
-        |error: io::Error| return RemoteError::permanent(format!("{}: {error}", source.display()));
+    let io = |error: io::Error| return RemoteError::permanent(format!("{}: {error}", source.display()));
     let source_info = fs::metadata(source).await.map_err(io).or_error()?;
     let size = source_info.len();
     if size > MULTIPART_MAX {
-        let item: ApiItem = resumable::send(client, ITEM_FIELDS, metadata, method, source, url)
-            .await
-            .or_error()?;
+        let item: ApiItem = resumable::send(
+            client,
+            ITEM_FIELDS,
+            metadata,
+            method,
+            source,
+            url,
+        )
+        .await
+        .or_error()?;
         return item.try_into().map_err(Into::into);
     }
     let content = fs::read(source).await.map_err(io).or_error()?;
@@ -633,10 +662,7 @@ async fn upload(
             &body,
             &format!("multipart/related; boundary={boundary}"),
             method,
-            &[
-                param("uploadType", "multipart"),
-                param("fields", ITEM_FIELDS),
-            ],
+            &[param("uploadType", "multipart"), param("fields", ITEM_FIELDS)],
             url,
         )
         .await
@@ -646,12 +672,18 @@ async fn upload(
 
 /// The items of `window` in the search language of Drive.
 fn window_filter(window: &Window) -> String {
-    let from = window
-        .from
-        .map(|from| return format!(" and modifiedTime >= '{}'", rfc3339_millis(from)));
-    let to = window
-        .to
-        .map(|to| return format!(" and modifiedTime < '{}'", rfc3339_millis(to)));
+    let from = window.from.map(|from| {
+        return format!(
+            " and modifiedTime >= '{}'",
+            rfc3339_millis(from)
+        );
+    });
+    let to = window.to.map(|to| {
+        return format!(
+            " and modifiedTime < '{}'",
+            rfc3339_millis(to)
+        );
+    });
     return format!(
         "trashed = false{}{}",
         from.unwrap_or_default(),
@@ -680,23 +712,28 @@ mod tests {
         let server = MockServer::start().await;
         let drive = client(&server).await;
         Mock::given(path("/drive/v3/changes"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "changes": [
-                    {"changeType": "file", "removed": false, "fileId": "bad",
-                     "file": {"id": "bad", "name": "b", "mimeType": "text/plain",
-                              "size": "not a number"}},
-                    {"changeType": "file", "removed": false, "fileId": "good",
-                     "file": {"id": "good", "name": "g", "mimeType": "text/plain", "size": "3"}}
-                ],
-                "newStartPageToken": "43"
-            })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "changes": [
+                        {"changeType": "file", "removed": false, "fileId": "bad",
+                         "file": {"id": "bad", "name": "b", "mimeType": "text/plain",
+                                  "size": "not a number"}},
+                        {"changeType": "file", "removed": false, "fileId": "good",
+                         "file": {"id": "good", "name": "g", "mimeType": "text/plain", "size": "3"}}
+                    ],
+                    "newStartPageToken": "43"
+                })),
+            )
             .mount(&server)
             .await;
         // The poll would get the same page again: the other changes of the page must come.
         let page = drive.changes(&PageToken::at(42_u8)).await.unwrap();
         assert_eq!(page.changes.len(), 1);
         assert!(matches!(&page.changes[0], RemoteChange::Changed(i) if i.id.as_str() == "good"));
-        assert_eq!(page.new_start_page_token, Some(PageToken::at(43_u8)));
+        assert_eq!(
+            page.new_start_page_token,
+            Some(PageToken::at(43_u8))
+        );
     }
 
     #[tokio::test]
@@ -706,9 +743,7 @@ mod tests {
         // The Range header ignored: 200 and the whole file, from its first byte.
         Mock::given(path("/drive/v3/files/big"))
             .and(query_param("alt", "media"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_bytes(b"0123456789abcdefghij".to_vec()),
-            )
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"0123456789abcdefghij".to_vec()))
             .mount(&server)
             .await;
         // Not the bytes at offset 10: an error, so that the reader waits for the download.
@@ -742,16 +777,33 @@ mod tests {
         let len = usize::try_from(MULTIPART_MAX).unwrap() + 1;
         fs::write(&big, vec![b'x'; len]).unwrap();
         let folder = drive
-            .create_folder(&file_id("i"), &DriveName::new("n"), &file_id("p"))
+            .create_folder(
+                &file_id("i"),
+                &DriveName::new("n"),
+                &file_id("p"),
+            )
             .await
             .unwrap_err();
-        assert_eq!(folder.cause, RemoteCause::AlreadyExists, "{folder}");
+        assert_eq!(
+            folder.cause,
+            RemoteCause::AlreadyExists,
+            "{folder}"
+        );
         for source in [&small, &big] {
             let file = drive
-                .upload_new(&file_id("i"), &DriveName::new("n"), &file_id("p"), source)
+                .upload_new(
+                    &file_id("i"),
+                    &DriveName::new("n"),
+                    &file_id("p"),
+                    source,
+                )
                 .await
                 .unwrap_err();
-            assert_eq!(file.cause, RemoteCause::AlreadyExists, "{file}");
+            assert_eq!(
+                file.cause,
+                RemoteCause::AlreadyExists,
+                "{file}"
+            );
         }
     }
 
@@ -763,20 +815,24 @@ mod tests {
             return serde_json::json!({ "id": id, "name": "a", "mimeType": "text/plain" });
         };
         Mock::given(path("/drive/v3/files"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "files": [file("../about"), file("good")]
-            })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "files": [file("../about"), file("good")]
+                })),
+            )
             .mount(&server)
             .await;
         Mock::given(path("/drive/v3/changes"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "changes": [
-                    { "fileId": "../about", "file": file("../about") },
-                    { "fileId": "../about", "removed": true },
-                    { "fileId": "good", "removed": true }
-                ],
-                "newStartPageToken": "43"
-            })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "changes": [
+                        { "fileId": "../about", "file": file("../about") },
+                        { "fileId": "../about", "removed": true },
+                        { "fileId": "good", "removed": true }
+                    ],
+                    "newStartPageToken": "43"
+                })),
+            )
             .mount(&server)
             .await;
         let listed = drive.list_all().await.unwrap();
@@ -831,13 +887,17 @@ mod tests {
         let server = MockServer::start().await;
         let drive = client(&server).await;
         Mock::given(path("/drive/v3/files/gone"))
-            .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({
-                "error": {"code": 404_i32, "message": "File not found: gone."}
-            })))
+            .respond_with(
+                ResponseTemplate::new(404).set_body_json(serde_json::json!({
+                    "error": {"code": 404_i32, "message": "File not found: gone."}
+                })),
+            )
             .mount(&server)
             .await;
         let err = drive
-            .download(&file_id("gone"), &mut |_: &[u8]| return Ok(()))
+            .download(&file_id("gone"), &mut |_: &[u8]| {
+                return Ok(());
+            })
             .await
             .unwrap_err();
         assert!(!err.transient);
@@ -854,7 +914,10 @@ mod tests {
         .unwrap();
         let item = RemoteItem::try_from(api).unwrap();
         assert_eq!(item.size, Some(42));
-        assert_eq!(item.version, Some(DriveVersion::new(17)));
+        assert_eq!(
+            item.version,
+            Some(DriveVersion::new(17))
+        );
         assert_eq!(item.md5, Some(md5_sum(b"abc")));
         assert_eq!(item.parents, [file_id("p")]);
         assert!(item.modified > item.created);
@@ -872,10 +935,13 @@ mod tests {
             .await;
         let mut received = Vec::new();
         drive
-            .download(&file_id("abc"), &mut |chunk: &[u8]| {
-                received.extend_from_slice(chunk);
-                return Ok(());
-            })
+            .download(
+                &file_id("abc"),
+                &mut |chunk: &[u8]| {
+                    received.extend_from_slice(chunk);
+                    return Ok(());
+                },
+            )
             .await
             .unwrap();
         assert_eq!(received.len(), 100_000);
@@ -886,18 +952,25 @@ mod tests {
         let server = MockServer::start().await;
         let drive = client(&server).await;
         Mock::given(path("/drive/v3/files/missing"))
-            .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({
-                "error": {"code": 404_i32, "message": "File not found"}
-            })))
+            .respond_with(
+                ResponseTemplate::new(404).set_body_json(serde_json::json!({
+                    "error": {"code": 404_i32, "message": "File not found"}
+                })),
+            )
             .mount(&server)
             .await;
         Mock::given(path("/drive/v3/about"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "storageQuota": {"limit": "16106127360", "usage": "1024"}
-            })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "storageQuota": {"limit": "16106127360", "usage": "1024"}
+                })),
+            )
             .mount(&server)
             .await;
-        assert_eq!(drive.get_item(&file_id("missing")).await.unwrap(), None);
+        assert_eq!(
+            drive.get_item(&file_id("missing")).await.unwrap(),
+            None
+        );
         let quota = drive.quota().await.unwrap();
         assert_eq!(
             quota,
@@ -920,10 +993,12 @@ mod tests {
                 "trashed = false and modifiedTime ",
             ))
             .and(query_param("orderBy", "modifiedTime"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "files": [{"id": "1", "name": "a", "mimeType": "text/plain", "parents": ["r"],
-                           "modifiedTime": "2026-01-01T00:00:00Z"}]
-            })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "files": [{"id": "1", "name": "a", "mimeType": "text/plain", "parents": ["r"],
+                               "modifiedTime": "2026-01-01T00:00:00Z"}]
+                })),
+            )
             .mount(&server)
             .await;
         let items = drive.list_all().await.unwrap();
@@ -934,15 +1009,22 @@ mod tests {
         let has_filter = |start: &str, limits: usize| {
             return requests.iter().any(|request| {
                 return request.url.query_pairs().any(|(key, value)| {
-                    return key == "q"
-                        && value.starts_with(start)
-                        && value.matches("modifiedTime").count() == limits;
+                    return key == "q" && value.starts_with(start) && value.matches("modifiedTime").count() == limits;
                 });
             });
         };
-        assert!(has_filter("trashed = false and modifiedTime < '", 1));
-        assert!(has_filter("trashed = false and modifiedTime >= '", 1));
-        assert!(has_filter("trashed = false and modifiedTime >= '", 2));
+        assert!(has_filter(
+            "trashed = false and modifiedTime < '",
+            1
+        ));
+        assert!(has_filter(
+            "trashed = false and modifiedTime >= '",
+            1
+        ));
+        assert!(has_filter(
+            "trashed = false and modifiedTime >= '",
+            2
+        ));
     }
 
     #[tokio::test]
@@ -953,24 +1035,27 @@ mod tests {
             .and(query_param("pageToken", "42"))
             .and(query_param("restrictToMyDrive", "true"))
             .and(query_param("includeRemoved", "true"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "changes": [
-                    {"changeType": "file", "removed": false, "fileId": "1",
-                     "file": {"id": "1", "name": "a", "mimeType": "text/plain", "trashed": true}},
-                    {"changeType": "file", "removed": true, "fileId": "2"},
-                    {"changeType": "drive", "driveId": "shared"}
-                ],
-                "newStartPageToken": "43"
-            })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "changes": [
+                        {"changeType": "file", "removed": false, "fileId": "1",
+                         "file": {"id": "1", "name": "a", "mimeType": "text/plain", "trashed": true}},
+                        {"changeType": "file", "removed": true, "fileId": "2"},
+                        {"changeType": "drive", "driveId": "shared"}
+                    ],
+                    "newStartPageToken": "43"
+                })),
+            )
             .mount(&server)
             .await;
         let page = drive.changes(&PageToken::at(42_u8)).await.unwrap();
-        assert_eq!(page.new_start_page_token, Some(PageToken::at(43_u8)));
+        assert_eq!(
+            page.new_start_page_token,
+            Some(PageToken::at(43_u8))
+        );
         assert_eq!(page.changes.len(), 2);
         assert!(matches!(&page.changes[0], RemoteChange::Changed(i) if i.trashed));
-        assert!(
-            matches!(&page.changes[1], RemoteChange::Removed { file_id } if file_id.as_str() == "2")
-        );
+        assert!(matches!(&page.changes[1], RemoteChange::Removed { file_id } if file_id.as_str() == "2"));
     }
 
     #[tokio::test]
@@ -978,9 +1063,11 @@ mod tests {
         let server = MockServer::start().await;
         let drive = client(&server).await;
         Mock::given(path("/drive/v3/files/generateIds"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "ids": ["one", "two"], "kind": "drive#generatedIds", "space": "drive"
-            })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "ids": ["one", "two"], "kind": "drive#generatedIds", "space": "drive"
+                })),
+            )
             .expect(1)
             .mount(&server)
             .await;
@@ -999,8 +1086,14 @@ mod tests {
         assert_eq!(parse_time(Some("garbage")), UNIX_EPOCH);
         assert_eq!(parse_time(None), UNIX_EPOCH);
         // The format of the queries, as humantime wrote it: always 3 decimals, `Z`.
-        assert_eq!(rfc3339_millis(parsed), "2026-11-30T14:05:09.123Z");
-        assert_eq!(rfc3339_millis(UNIX_EPOCH), "1970-01-01T00:00:00.000Z");
+        assert_eq!(
+            rfc3339_millis(parsed),
+            "2026-11-30T14:05:09.123Z"
+        );
+        assert_eq!(
+            rfc3339_millis(UNIX_EPOCH),
+            "1970-01-01T00:00:00.000Z"
+        );
     }
 
     #[tokio::test]
@@ -1037,9 +1130,11 @@ mod tests {
                 "content-type",
                 "^multipart/related; boundary=lokaldrive-",
             ))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "id": "small", "name": "s.txt", "mimeType": "text/plain"
-            })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "id": "small", "name": "s.txt", "mimeType": "text/plain"
+                })),
+            )
             .expect(1)
             .mount(&server)
             .await;
@@ -1090,23 +1185,32 @@ mod tests {
         Mock::given(method("PATCH"))
             .and(path("/drive/v3/files/f"))
             .and(query_param("addParents", "new-parent"))
-            .and(query_param("removeParents", "old-parent"))
-            .and(body_json(serde_json::json!({ "name": "b.txt" })))
+            .and(query_param(
+                "removeParents",
+                "old-parent",
+            ))
+            .and(body_json(
+                serde_json::json!({ "name": "b.txt" }),
+            ))
             .respond_with(ResponseTemplate::new(200).set_body_json(item.clone()))
             .mount(&server)
             .await;
         Mock::given(method("PATCH"))
             .and(path("/drive/v3/files/f"))
-            .and(body_json(serde_json::json!({ "trashed": true })))
+            .and(body_json(
+                serde_json::json!({ "trashed": true }),
+            ))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": "f"})))
             .expect(1)
             .mount(&server)
             .await;
         Mock::given(method("PATCH"))
             .and(path("/drive/v3/files/gone"))
-            .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({
-                "error": {"code": 404_i32, "message": "File not found"}
-            })))
+            .respond_with(
+                ResponseTemplate::new(404).set_body_json(serde_json::json!({
+                    "error": {"code": 404_i32, "message": "File not found"}
+                })),
+            )
             .mount(&server)
             .await;
         let dir = tempfile::tempdir().unwrap();
@@ -1154,12 +1258,18 @@ mod tests {
             .and(path("/session/1"))
             .and(body_bytes(vec![
                 b'x';
-                usize::try_from(MULTIPART_MAX).unwrap() + 1
+                usize::try_from(
+                    MULTIPART_MAX
+                )
+                .unwrap()
+                    + 1
             ]))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "id": "new", "name": "a.txt", "mimeType": "text/plain", "parents": ["p"],
-                "size": "5", "md5Checksum": "5d41402abc4b2a76b9719d911017c592", "version": "1"
-            })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "id": "new", "name": "a.txt", "mimeType": "text/plain", "parents": ["p"],
+                    "size": "5", "md5Checksum": "5d41402abc4b2a76b9719d911017c592", "version": "1"
+                })),
+            )
             .mount(&server)
             .await;
         let dir = tempfile::tempdir().unwrap();

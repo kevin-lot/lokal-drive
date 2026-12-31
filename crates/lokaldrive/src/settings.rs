@@ -72,7 +72,10 @@ pub(crate) struct Live {
 
 impl Live {
     /// Saves `prefs` and applies what can be; tells whether a restart is still needed.
-    pub(crate) fn apply(&self, prefs: &Prefs) -> Result<bool, SettingsError> {
+    pub(crate) fn apply(
+        &self,
+        prefs: &Prefs,
+    ) -> Result<bool, SettingsError> {
         check_mount_point(&prefs.mount_point, &self.mount_point).or_error()?;
         let config = save(&self.config_path, prefs).or_error()?;
         let cache_max_bytes = config.cache_max_bytes().or_error()?;
@@ -81,11 +84,12 @@ impl Live {
             .map_err(SettingsError::Cache)
             .or_error()?;
         let thumbnail_max_bytes = config.thumbnail_max_bytes().or_error()?;
-        self.thumbnail_max_bytes
-            .store(thumbnail_max_bytes, Ordering::Relaxed);
+        self.thumbnail_max_bytes.store(thumbnail_max_bytes, Ordering::Relaxed);
         let poll_interval = config.poll_interval().or_error()?;
-        self.poll_interval_secs
-            .store(poll_interval.as_secs(), Ordering::Relaxed);
+        self.poll_interval_secs.store(
+            poll_interval.as_secs(),
+            Ordering::Relaxed,
+        );
         match &self.uploader {
             None => {}
             Some(uploader) => {
@@ -103,7 +107,10 @@ impl Live {
         return Ok(prefs);
     }
 
-    fn restart_needed(&self, config: &Config) -> Result<bool, SettingsError> {
+    fn restart_needed(
+        &self,
+        config: &Config,
+    ) -> Result<bool, SettingsError> {
         let mount_point = config.mount_point().or_error()?;
         return Ok(mount_point != self.mount_point || config.read_only == self.writable);
     }
@@ -139,7 +146,9 @@ pub(crate) fn setup(
     prefs.read_only = read_only;
     save(config_path, &prefs).or_error()?;
     let access = access_text(read_only);
-    console::line(&format!("My Drive will appear in {mount_point}{access}."));
+    console::line(&format!(
+        "My Drive will appear in {mount_point}{access}."
+    ));
     return Ok(());
 }
 
@@ -152,7 +161,10 @@ const fn access_text(read_only: bool) -> &'static str {
 }
 
 /// A new folder must be absolute, outside the Drive, and empty (or not exist yet).
-fn check_mount_point(new: &MountPoint, running: &MountPoint) -> Result<(), SettingsError> {
+fn check_mount_point(
+    new: &MountPoint,
+    running: &MountPoint,
+) -> Result<(), SettingsError> {
     if new == running {
         return Ok(());
     }
@@ -160,13 +172,14 @@ fn check_mount_point(new: &MountPoint, running: &MountPoint) -> Result<(), Setti
         return Err(SettingsError::NotAbsolute(new.clone()));
     }
     // The window can give the path of the config or the real path.
-    let (real_new, real_running) = (config::real_path(new), config::real_path(running));
+    let (real_new, real_running) = (
+        config::real_path(new),
+        config::real_path(running),
+    );
     if real_new == real_running {
         return Ok(());
     }
-    if new.as_path().starts_with(running.as_path())
-        || real_new.as_path().starts_with(real_running.as_path())
-    {
+    if new.as_path().starts_with(running.as_path()) || real_new.as_path().starts_with(real_running.as_path()) {
         return Err(SettingsError::InsideDrive);
     }
     if new.as_path().exists() {
@@ -186,21 +199,36 @@ fn check_mount_point(new: &MountPoint, running: &MountPoint) -> Result<(), Setti
 }
 
 /// `text` with the keys of `prefs` set, the rest (comments, other keys) unchanged.
-fn edit(home: &Path, prefs: &Prefs, text: &str) -> Result<String, SettingsError> {
+fn edit(
+    home: &Path,
+    prefs: &Prefs,
+    text: &str,
+) -> Result<String, SettingsError> {
     let mut doc: DocumentMut = text.parse().map_err(SettingsError::Syntax).or_error()?;
     let mount_point = match prefs.mount_point.as_path().strip_prefix(home) {
         Err(_) => prefs.mount_point.to_string(),
         Ok(rest) => format!("~/{}", rest.display()),
     };
-    set(&mut doc, "mount_point", value(mount_point));
+    set(
+        &mut doc,
+        "mount_point",
+        value(mount_point),
+    );
     set(
         &mut doc,
         "poll_interval",
         value(format!("{}s", prefs.poll_interval_secs)),
     );
-    set(&mut doc, "read_only", value(prefs.read_only));
+    set(
+        &mut doc,
+        "read_only",
+        value(prefs.read_only),
+    );
     let cache = table(&mut doc, "cache").or_error()?;
-    cache.insert("max_size", value(size_text(prefs.cache_max_bytes)));
+    cache.insert(
+        "max_size",
+        value(size_text(prefs.cache_max_bytes)),
+    );
     cache.insert(
         "thumbnail_max_size",
         value(size_text(prefs.thumbnail_max_bytes)),
@@ -230,7 +258,10 @@ fn prefs_of(config: &Config) -> Result<Prefs, SettingsError> {
 }
 
 /// Writes `prefs` into the configuration file, keeping its comments and other keys.
-fn save(config_path: &Path, prefs: &Prefs) -> Result<Config, SettingsError> {
+fn save(
+    config_path: &Path,
+    prefs: &Prefs,
+) -> Result<Config, SettingsError> {
     let text = match fs::read_to_string(config_path) {
         Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
         Err(error) => return Err(SettingsError::Read(error)),
@@ -244,7 +275,11 @@ fn save(config_path: &Path, prefs: &Prefs) -> Result<Config, SettingsError> {
 }
 
 /// Sets `key` of `doc`. The comments around a key that exists stay: `insert` would remove them.
-fn set(doc: &mut DocumentMut, key: &str, item: Item) {
+fn set(
+    doc: &mut DocumentMut,
+    key: &str,
+    item: Item,
+) {
     *doc.entry(key).or_insert(Item::None) = item;
 }
 
@@ -286,8 +321,16 @@ mod tests {
     #[test]
     fn a_key_that_is_not_a_table_is_an_error() {
         // Edited by hand: `cache` must hold `max_size`, it is a number here.
-        let error = edit(Path::new("/home/u"), &prefs(), "cache = 5\n").unwrap_err();
-        assert!(error.to_string().contains("cache"), "{error}");
+        let error = edit(
+            Path::new("/home/u"),
+            &prefs(),
+            "cache = 5\n",
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("cache"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -303,13 +346,25 @@ mod tests {
         let text = "# My settings\nmount_point = \"~/GoogleDrive\" # here\n\
                     full_resync_interval = \"12h\"\n\n[cache]\nmax_size = \"10G\"\n";
         let out = edit(Path::new("/home/u"), &prefs(), text).unwrap();
-        assert!(out.starts_with("# My settings\n"), "{out}");
+        assert!(
+            out.starts_with("# My settings\n"),
+            "{out}"
+        );
         assert!(out.contains("full_resync_interval = \"12h\""));
         let config = Config::parse(&out).unwrap();
         assert_eq!(config.mount_point, "~/Drive");
-        assert_eq!(config.cache_max_bytes().unwrap(), 20_000_000_000);
-        assert_eq!(config.thumbnail_max_bytes().unwrap(), 5_000_000);
-        assert_eq!(config.poll_interval().unwrap().as_secs(), 60);
+        assert_eq!(
+            config.cache_max_bytes().unwrap(),
+            20_000_000_000
+        );
+        assert_eq!(
+            config.thumbnail_max_bytes().unwrap(),
+            5_000_000
+        );
+        assert_eq!(
+            config.poll_interval().unwrap().as_secs(),
+            60
+        );
         assert_eq!(config.safety.max_delete, 100);
         assert!(!config.read_only);
     }
@@ -330,16 +385,26 @@ mod tests {
     fn setup_writes_the_folder_and_writing_and_keeps_the_rest() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        fs::write(&path, "# mine\n[cache]\nmax_size = \"20G\"\n").unwrap();
+        fs::write(
+            &path,
+            "# mine\n[cache]\nmax_size = \"20G\"\n",
+        )
+        .unwrap();
         let folder = MountPoint::new(dir.path().join("Drive"));
         setup(&path, &folder, false).unwrap();
         let config = Config::load(&path).unwrap();
         assert_eq!(config.mount_point().unwrap(), folder);
         assert!(!config.read_only);
-        assert_eq!(config.cache_max_bytes().unwrap(), 20_000_000_000);
+        assert_eq!(
+            config.cache_max_bytes().unwrap(),
+            20_000_000_000
+        );
         // The comment stays above the table it introduces; new top-level keys go first.
         let text = fs::read_to_string(&path).unwrap();
-        assert!(text.contains("# mine\n[cache]\n"), "{text}");
+        assert!(
+            text.contains("# mine\n[cache]\n"),
+            "{text}"
+        );
 
         let full = dir.path().join("Full");
         fs::create_dir_all(&full).unwrap();
@@ -363,7 +428,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let at = |relative: &str| return MountPoint::new(dir.path().join(relative));
         let running = at("Drive");
-        assert!(check_mount_point(&running, &running).is_ok(), "unchanged");
+        assert!(
+            check_mount_point(&running, &running).is_ok(),
+            "unchanged"
+        );
         check_mount_point(&at("New"), &running).unwrap();
         assert!(check_mount_point(&at("Drive/sub"), &running).is_err());
         assert!(check_mount_point(&MountPoint::new("relative"), &running).is_err());

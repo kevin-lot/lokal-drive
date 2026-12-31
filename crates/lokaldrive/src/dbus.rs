@@ -90,7 +90,10 @@ impl DaemonError {
     pub(crate) fn from_call(error: zbus::Error) -> Self {
         let message = match &error {
             zbus::Error::FDO(cause)
-                if matches!(**cause, fdo::Error::Failed(_) | fdo::Error::InvalidArgs(_)) =>
+                if matches!(
+                    **cause,
+                    fdo::Error::Failed(_) | fdo::Error::InvalidArgs(_)
+                ) =>
             {
                 cause.description().map(ToOwned::to_owned)
             }
@@ -148,7 +151,10 @@ pub(crate) struct Api {
 impl Api {
     /// Sends the local deletions held back by the safety limit, if they are not more than
     /// `count`: the number the user saw (`deletions_paused` of `Status`).
-    fn confirm_deletions(&self, count: u64) -> fdo::Result<()> {
+    fn confirm_deletions(
+        &self,
+        count: u64,
+    ) -> fdo::Result<()> {
         match &self.uploader {
             None => return Err(failed("mounted read-only")),
             Some(uploader) => {
@@ -159,7 +165,10 @@ impl Api {
     }
 
     /// Deletes items of the Drive trash for good. Irreversible: the window confirms first.
-    async fn delete_forever(&self, ids: Vec<String>) -> fdo::Result<()> {
+    async fn delete_forever(
+        &self,
+        ids: Vec<String>,
+    ) -> fdo::Result<()> {
         let file_ids = file_ids(&ids).or_error()?;
         for file_id in &file_ids {
             trash::delete_forever(&self.remote, file_id)
@@ -176,20 +185,24 @@ impl Api {
     }
 
     /// Takes items out of the Drive trash; they come back with the next check for changes.
-    async fn restore(&self, ids: Vec<String>) -> fdo::Result<()> {
+    async fn restore(
+        &self,
+        ids: Vec<String>,
+    ) -> fdo::Result<()> {
         let file_ids = file_ids(&ids).or_error()?;
         for file_id in &file_ids {
-            trash::restore(&self.remote, file_id)
-                .await
-                .map_err(failed)
-                .or_error()?;
+            trash::restore(&self.remote, file_id).await.map_err(failed).or_error()?;
         }
         return Ok(());
     }
 
     /// Checks (`true`) or unchecks "Always keep on this device" for items given by absolute
     /// path; unchecking picks the setting that really stops keeping them.
-    async fn set_kept(&self, paths: Vec<String>, kept: bool) -> fdo::Result<()> {
+    async fn set_kept(
+        &self,
+        paths: Vec<String>,
+        kept: bool,
+    ) -> fdo::Result<()> {
         let inodes = resolve_all(self, &paths).or_error()?;
         let keeper = Arc::clone(&self.keeper);
         let outcome = task::spawn_blocking(move || {
@@ -204,7 +217,11 @@ impl Api {
     }
 
     /// Sets the pin state (`pinned`, `inherit` or `online-only`) of items given by absolute path.
-    async fn set_pin(&self, paths: Vec<String>, state: String) -> fdo::Result<()> {
+    async fn set_pin(
+        &self,
+        paths: Vec<String>,
+        state: String,
+    ) -> fdo::Result<()> {
         let pin: Pin = state
             .parse()
             .map_err(|error: UnknownPinError| return fdo::Error::InvalidArgs(error.to_string()))
@@ -225,7 +242,10 @@ impl Api {
 
     /// Saves and applies the preferences (JSON, see `settings::Prefs`); answers whether a
     /// restart is needed for the rest (the folder, writing).
-    async fn set_settings(&self, prefs: String) -> fdo::Result<bool> {
+    async fn set_settings(
+        &self,
+        prefs: String,
+    ) -> fdo::Result<bool> {
         let prefs: Prefs = serde_json::from_str(&prefs)
             .map_err(|error| return fdo::Error::InvalidArgs(error.to_string()))
             .or_error()?;
@@ -261,7 +281,10 @@ impl Api {
 
     /// The new state of the daemon, as JSON (see `Status`), when it changes.
     #[zbus(signal)]
-    pub async fn status_changed(emitter: &SignalEmitter<'_>, status: &str) -> zbus::Result<()>;
+    pub async fn status_changed(
+        emitter: &SignalEmitter<'_>,
+        status: &str,
+    ) -> zbus::Result<()>;
 
     /// The items of the Drive trash, as JSON (see `lokaldrive_gdrive::trash::TrashedItem`).
     async fn trash(&self) -> fdo::Result<String> {
@@ -276,11 +299,18 @@ pub(crate) struct Daemon {
 }
 
 impl Daemon {
-    pub(crate) async fn confirm_deletions(&self, count: u64) -> zbus::Result<()> {
+    pub(crate) async fn confirm_deletions(
+        &self,
+        count: u64,
+    ) -> zbus::Result<()> {
         return self.proxy.call("ConfirmDeletions", &(count,)).await;
     }
 
-    pub(crate) async fn set_pin(&self, paths: &[SyncedPath], state: &str) -> zbus::Result<()> {
+    pub(crate) async fn set_pin(
+        &self,
+        paths: &[SyncedPath],
+        state: &str,
+    ) -> zbus::Result<()> {
         let paths: Vec<String> = paths.iter().map(ToString::to_string).collect();
         return self.proxy.call("SetPin", &(paths, state)).await;
     }
@@ -371,10 +401,7 @@ impl SyncState {
         match self.last_error.as_ref().map(|failure| return failure.cause) {
             None
             | Some(
-                RemoteCause::AlreadyExists
-                | RemoteCause::Cancelled
-                | RemoteCause::InvalidValue
-                | RemoteCause::Other,
+                RemoteCause::AlreadyExists | RemoteCause::Cancelled | RemoteCause::InvalidValue | RemoteCause::Other,
             ) => {
                 return Login::Ready;
             }
@@ -413,10 +440,15 @@ pub(crate) async fn connect() -> Result<Daemon, DaemonError> {
     if !running {
         return Err(DaemonError::NotRunning);
     }
-    let proxy = zbus::Proxy::new(&connection, BUS_NAME, OBJECT_PATH, INTERFACE)
-        .await
-        .map_err(|error| return unless_silent(error, DaemonError::Call))
-        .or_error()?;
+    let proxy = zbus::Proxy::new(
+        &connection,
+        BUS_NAME,
+        OBJECT_PATH,
+        INTERFACE,
+    )
+    .await
+    .map_err(|error| return unless_silent(error, DaemonError::Call))
+    .or_error()?;
     return Ok(Daemon { proxy });
 }
 
@@ -490,10 +522,7 @@ fn failed(error: impl Display) -> fdo::Error {
 
 /// The IDs that the window sends, all of them correct: nothing is done with a part of them.
 fn file_ids(ids: &[String]) -> fdo::Result<Vec<FileId>> {
-    return ids
-        .iter()
-        .map(|id| return FileId::new(id).map_err(failed))
-        .collect();
+    return ids.iter().map(|id| return FileId::new(id).map_err(failed)).collect();
 }
 
 /// The part of `path` under the mount: the real path of the mount, or the path in the config.
@@ -519,8 +548,15 @@ fn refused_before_mount(mounted: &AtomicBool) -> fdo::Result<()> {
 
 /// Maps an absolute path inside the mount to its inode. A client can give the path through
 /// the mount point as the config writes it, for example through a symbolic link.
-fn resolve(api: &Api, path: &SyncedPath) -> fdo::Result<Inode> {
-    let relative = match inside_mount(path, &api.mount_point, &api.settings.mount_point) {
+fn resolve(
+    api: &Api,
+    path: &SyncedPath,
+) -> fdo::Result<Inode> {
+    let relative = match inside_mount(
+        path,
+        &api.mount_point,
+        &api.settings.mount_point,
+    ) {
         None => {
             return Err(fdo::Error::InvalidArgs(format!(
                 "{path} is not inside {}",
@@ -532,10 +568,7 @@ fn resolve(api: &Api, path: &SyncedPath) -> fdo::Result<Inode> {
     let mut components = Vec::new();
     for component in relative.components() {
         match component {
-            Component::CurDir
-            | Component::ParentDir
-            | Component::Prefix(_)
-            | Component::RootDir => {
+            Component::CurDir | Component::ParentDir | Component::Prefix(_) | Component::RootDir => {
                 return Err(fdo::Error::InvalidArgs(format!(
                     "{path}: not a normalised path"
                 )));
@@ -551,7 +584,9 @@ fn resolve(api: &Api, path: &SyncedPath) -> fdo::Result<Inode> {
             }
         }
     }
-    match locked(&api.store, |store| return store.resolve(&components)) {
+    match locked(&api.store, |store| {
+        return store.resolve(&components);
+    }) {
         Err(error) => return Err(failed(error)),
         Ok(None) => {
             return Err(fdo::Error::InvalidArgs(format!(
@@ -563,7 +598,10 @@ fn resolve(api: &Api, path: &SyncedPath) -> fdo::Result<Inode> {
 }
 
 /// The inodes of `paths`, in their order (see `resolve`).
-fn resolve_all(api: &Api, paths: &[String]) -> fdo::Result<Vec<Inode>> {
+fn resolve_all(
+    api: &Api,
+    paths: &[String],
+) -> fdo::Result<Vec<Inode>> {
     return paths
         .iter()
         .map(|path| return resolve(api, &SyncedPath::new(path)))
@@ -593,10 +631,7 @@ fn status_snapshot(api: &Api) -> Result<Status, StateError> {
         deletions_paused: uploads.deletions_paused,
         evictable_bytes,
         items,
-        last_error: sync
-            .last_error
-            .as_ref()
-            .map(|failure| return failure.message.clone()),
+        last_error: sync.last_error.as_ref().map(|failure| return failure.message.clone()),
         last_full_sync: last_full_sync.map(unix_secs),
         last_sync: sync.last_sync.map(unix_secs),
         login: sync.login(),
@@ -627,7 +662,10 @@ fn unix_secs(time: SystemTime) -> u64 {
 
 /// Says that the daemon does not answer when the call timed out, rather than the I/O error of the
 /// call. `other` makes the error in the other cases.
-fn unless_silent(error: zbus::Error, other: fn(zbus::Error) -> DaemonError) -> DaemonError {
+fn unless_silent(
+    error: zbus::Error,
+    other: fn(zbus::Error) -> DaemonError,
+) -> DaemonError {
     let timed_out = matches!(
         &error,
         zbus::Error::InputOutput(cause) if cause.kind() == ErrorKind::TimedOut
@@ -644,13 +682,23 @@ mod tests {
 
     #[test]
     fn a_call_that_timed_out_says_the_daemon_does_not_answer() {
-        let timed_out = zbus::Error::InputOutput(Arc::new(io::Error::from(ErrorKind::TimedOut)));
+        let timed_out = zbus::Error::InputOutput(Arc::new(io::Error::from(
+            ErrorKind::TimedOut,
+        )));
         let shown = DaemonError::from_call(timed_out).to_string();
-        assert!(shown.contains("not responding"), "{shown}");
+        assert!(
+            shown.contains("not responding"),
+            "{shown}"
+        );
         // Another I/O error keeps its cause.
-        let closed = zbus::Error::InputOutput(Arc::new(io::Error::from(ErrorKind::BrokenPipe)));
+        let closed = zbus::Error::InputOutput(Arc::new(io::Error::from(
+            ErrorKind::BrokenPipe,
+        )));
         let other = DaemonError::from_call(closed);
-        assert!(matches!(other, DaemonError::Call(_)), "{other}");
+        assert!(
+            matches!(other, DaemonError::Call(_)),
+            "{other}"
+        );
     }
 
     #[test]
@@ -659,7 +707,10 @@ mod tests {
         let item: FailedItem = serde_json::from_str(json).unwrap();
         assert_eq!(item.name, "a.txt");
         assert_eq!(item.message, "quota exceeded");
-        assert_eq!(serde_json::to_string(&item).unwrap(), json);
+        assert_eq!(
+            serde_json::to_string(&item).unwrap(),
+            json
+        );
     }
 
     #[test]
@@ -674,10 +725,23 @@ mod tests {
             };
             return failed.login();
         };
-        assert_eq!(login(RemoteCause::LoginRefused), Login::Expired);
-        assert_eq!(login(RemoteCause::LoginNotReady), Login::Waiting);
-        assert_eq!(login(RemoteCause::Other), Login::Ready, "not the text");
-        assert_eq!(SyncState::default().login(), Login::Ready);
+        assert_eq!(
+            login(RemoteCause::LoginRefused),
+            Login::Expired
+        );
+        assert_eq!(
+            login(RemoteCause::LoginNotReady),
+            Login::Waiting
+        );
+        assert_eq!(
+            login(RemoteCause::Other),
+            Login::Ready,
+            "not the text"
+        );
+        assert_eq!(
+            SyncState::default().login(),
+            Login::Ready
+        );
     }
 
     #[test]
@@ -711,7 +775,11 @@ mod tests {
             upload_bytes: 100,
             uploads: 4,
         };
-        assert_eq!(pending_count(&stats), 10, "bytes are not changes");
+        assert_eq!(
+            pending_count(&stats),
+            10,
+            "bytes are not changes"
+        );
     }
 
     #[test]
@@ -732,7 +800,10 @@ mod tests {
     fn the_status_is_refused_until_the_mount() {
         let mounted = AtomicBool::new(false);
         let refused = refused_before_mount(&mounted).unwrap_err();
-        assert!(refused.to_string().contains("not mounted yet"), "{refused}");
+        assert!(
+            refused.to_string().contains("not mounted yet"),
+            "{refused}"
+        );
         mounted.store(true, Ordering::Release);
         refused_before_mount(&mounted).unwrap();
     }

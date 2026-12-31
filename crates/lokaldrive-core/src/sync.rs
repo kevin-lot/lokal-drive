@@ -66,7 +66,10 @@ struct FoundItem {
 ///
 /// # Errors
 /// Fails when a request to Drive fails, or when the store gives an error.
-pub async fn full_resync<R>(remote: &R, store: &Mutex<Store>) -> Result<ApplyOutcome, PullError>
+pub async fn full_resync<R>(
+    remote: &R,
+    store: &Mutex<Store>,
+) -> Result<ApplyOutcome, PullError>
 where
     R: RemoteDrive,
 {
@@ -81,7 +84,10 @@ where
     })
     .or_error()?;
     let changes = confirm(differences, remote, &root_id).await.or_error()?;
-    let outcome = locked(store, |state| return state.finish_resync(&token, &changes)).or_error()?;
+    let outcome = locked(store, |state| {
+        return state.finish_resync(&token, &changes);
+    })
+    .or_error()?;
     tracing::info!(
         items = count,
         listing = ?listed,
@@ -96,14 +102,20 @@ where
 ///
 /// # Errors
 /// Fails when a request to Drive fails, or when the store gives an error.
-pub async fn initial_load<R>(remote: &R, store: &Mutex<Store>) -> Result<(), PullError>
+pub async fn initial_load<R>(
+    remote: &R,
+    store: &Mutex<Store>,
+) -> Result<(), PullError>
 where
     R: RemoteDrive,
 {
     let token = remote.start_page_token().await.or_error()?;
     let root_id = remote.root_id().await.or_error()?;
     let items = remote.list_all().await.or_error()?;
-    tracing::info!(items = items.len(), "initial listing received");
+    tracing::info!(
+        items = items.len(),
+        "initial listing received"
+    );
     locked(store, |state| {
         return state.load_initial(&token, items, &root_id);
     })
@@ -115,29 +127,41 @@ where
 ///
 /// # Errors
 /// Fails when the store has no listing yet or gives an error, or when a request to Drive fails.
-pub async fn poll_changes<R>(remote: &R, store: &Mutex<Store>) -> Result<ApplyOutcome, PullError>
+pub async fn poll_changes<R>(
+    remote: &R,
+    store: &Mutex<Store>,
+) -> Result<ApplyOutcome, PullError>
 where
     R: RemoteDrive,
 {
-    let stored = locked(store, |state| return state.change_token()).or_error()?;
+    let stored = locked(store, |state| {
+        return state.change_token();
+    })
+    .or_error()?;
     let mut token = stored.ok_or(StateError::NotInitialised).or_error()?;
     let mut changes = Vec::new();
     loop {
         let page = remote.changes(&token).await.or_error()?;
         changes.extend(page.changes);
-        match (page.next_page_token, page.new_start_page_token) {
+        match (
+            page.next_page_token,
+            page.new_start_page_token,
+        ) {
             (Some(next), _) => token = next,
             (None, Some(resume)) => {
                 if !changes.is_empty() {
-                    tracing::debug!(count = changes.len(), "applying remote changes");
+                    tracing::debug!(
+                        count = changes.len(),
+                        "applying remote changes"
+                    );
                 }
-                return locked(store, |state| return state.apply_changes(&changes, &resume))
-                    .map_err(Into::into);
+                return locked(store, |state| {
+                    return state.apply_changes(&changes, &resume);
+                })
+                .map_err(Into::into);
             }
             (None, None) => {
-                return Err(
-                    RemoteError::permanent("change page without continuation token").into(),
-                );
+                return Err(RemoteError::permanent("change page without continuation token").into());
             }
         }
     }
@@ -158,9 +182,12 @@ where
         listed,
         removed,
     } = differences;
-    let found = read_all(changed.into_iter().map(|i| return i.id), remote)
-        .await
-        .or_error()?;
+    let found = read_all(
+        changed.into_iter().map(|i| return i.id),
+        remote,
+    )
+    .await
+    .or_error()?;
     let mut changes: Vec<RemoteChange> = found
         .into_iter()
         .filter_map(|FoundItem { file_id, now }| match now {
@@ -179,7 +206,9 @@ where
             let change = match now {
                 ItemNow::Gone => return true,
                 ItemNow::Here(item) if !is_in_my_drive(item, &known) => return true,
-                ItemNow::Here(item) => Some(RemoteChange::Changed(RemoteItem::clone(item))),
+                ItemNow::Here(item) => Some(RemoteChange::Changed(
+                    RemoteItem::clone(item),
+                )),
                 ItemNow::Unreadable => None,
             };
             known.insert(file_id.clone());
@@ -191,24 +220,24 @@ where
         }
     }
     changes.extend(pending.into_iter().map(|item| {
-        return RemoteChange::Removed {
-            file_id: item.file_id,
-        };
+        return RemoteChange::Removed { file_id: item.file_id };
     }));
     return Ok(changes);
 }
 
 /// Whether the folder of `item` is one of `known`, the items of My Drive.
-fn is_in_my_drive(item: &RemoteItem, known: &HashSet<FileId>) -> bool {
-    return !item.trashed
-        && item
-            .parents
-            .first()
-            .is_some_and(|parent| return known.contains(parent));
+fn is_in_my_drive(
+    item: &RemoteItem,
+    known: &HashSet<FileId>,
+) -> bool {
+    return !item.trashed && item.parents.first().is_some_and(|parent| return known.contains(parent));
 }
 
 /// The items `ids` as Drive has them now, in the same order.
-async fn read_all<I, R>(ids: I, remote: &R) -> Result<Vec<FoundItem>, RemoteError>
+async fn read_all<I, R>(
+    ids: I,
+    remote: &R,
+) -> Result<Vec<FoundItem>, RemoteError>
 where
     I: Iterator<Item = FileId>,
     R: RemoteDrive,
@@ -255,23 +284,22 @@ mod tests {
         let store = Mutex::new(Store::open_in_memory().unwrap());
         initial_load(&drive, &store).await.unwrap();
         // An orphan whose parent never showed up (e.g. shared with me, outside My Drive).
-        let orphan = testing::item("orphan", "text/plain", "o", "elsewhere", 1);
+        let orphan = testing::item(
+            "orphan",
+            "text/plain",
+            "o",
+            "elsewhere",
+            1,
+        );
         lock(&store)
-            .apply_changes(&[RemoteChange::Changed(orphan)], &PageToken::at(0_u8))
+            .apply_changes(
+                &[RemoteChange::Changed(orphan)],
+                &PageToken::at(0_u8),
+            )
             .unwrap();
-        assert!(
-            lock(&store)
-                .get_by_file_id(&file_id("orphan"))
-                .unwrap()
-                .is_some()
-        );
+        assert!(lock(&store).get_by_file_id(&file_id("orphan")).unwrap().is_some());
         full_resync(&drive, &store).await.unwrap();
-        assert!(
-            lock(&store)
-                .get_by_file_id(&file_id("orphan"))
-                .unwrap()
-                .is_none()
-        );
+        assert!(lock(&store).get_by_file_id(&file_id("orphan")).unwrap().is_none());
     }
 
     #[tokio::test]
@@ -314,9 +342,15 @@ mod tests {
             ["Fresh", "new.txt", "renamed.txt"]
         );
         let folder_inode = lock(&store).get_by_file_id(&folder).unwrap().unwrap().inode;
-        assert_eq!(names(folder_inode, &store), ["inside.txt"]);
+        assert_eq!(
+            names(folder_inode, &store),
+            ["inside.txt"]
+        );
         let after = lock(&store).get_by_file_id(&new).unwrap().unwrap();
-        assert_eq!(after.inode, before.inode, "unchanged identity");
+        assert_eq!(
+            after.inode, before.inode,
+            "unchanged identity"
+        );
     }
 
     #[tokio::test]
@@ -329,7 +363,10 @@ mod tests {
         let store = Mutex::new(Store::open_in_memory().unwrap());
         initial_load(&drive, &store).await.unwrap();
         let before = lock(&store).get_by_file_id(&second).unwrap().unwrap();
-        assert_eq!(before.local_name, Some(LocalName::new("r (2).pdf")));
+        assert_eq!(
+            before.local_name,
+            Some(LocalName::new("r (2).pdf"))
+        );
 
         // Changes the log will never deliver: they happen, then the token skips past them.
         drive.delete(&gone);
@@ -345,13 +382,15 @@ mod tests {
             ["new.txt", "r (2).pdf", "renamed.pdf"]
         );
         let after = lock(&store).get_by_file_id(&second).unwrap().unwrap();
-        assert_eq!(after.inode, before.inode, "unchanged identity");
-        assert_eq!(after.local_name, before.local_name, "stable name");
-        assert!(
-            outcome
-                .invalidations
-                .contains(&Invalidation::Inode(after.inode))
+        assert_eq!(
+            after.inode, before.inode,
+            "unchanged identity"
         );
+        assert_eq!(
+            after.local_name, before.local_name,
+            "stable name"
+        );
+        assert!(outcome.invalidations.contains(&Invalidation::Inode(after.inode)));
         assert!(lock(&store).get_by_file_id(&new).unwrap().is_some());
         assert!(lock(&store).last_full_sync().unwrap().is_some());
 
@@ -382,17 +421,16 @@ mod tests {
         drive.create_google_doc("Plan", &ROOT_ID);
         let sub = drive.add_folder("Sub", &docs);
         let outcome = poll_changes(&drive, &store).await.unwrap();
-        assert_eq!(names(ROOT_INODE, &store), ["Documents", "Plan.gdoc"]);
+        assert_eq!(
+            names(ROOT_INODE, &store),
+            ["Documents", "Plan.gdoc"]
+        );
         // The duplicate keeps its name when the original is renamed away (stability).
         assert_eq!(
             names(docs_inode, &store),
             ["Sub", "a.txt", "b (2).txt", "c.txt"]
         );
-        assert!(
-            outcome
-                .invalidations
-                .contains(&Invalidation::Inode(docs_inode))
-        );
+        assert!(outcome.invalidations.contains(&Invalidation::Inode(docs_inode)));
         assert!(lock(&store).get_by_file_id(&sub).unwrap().is_some());
 
         // Nothing new: nothing to invalidate.
@@ -404,7 +442,10 @@ mod tests {
         return store.lock().unwrap_or_else(PoisonError::into_inner);
     }
 
-    fn names(parent: Inode, store: &Mutex<Store>) -> Vec<String> {
+    fn names(
+        parent: Inode,
+        store: &Mutex<Store>,
+    ) -> Vec<String> {
         let mut names: Vec<_> = lock(store)
             .children(parent)
             .unwrap()
@@ -421,7 +462,10 @@ mod tests {
         let drive = FakeDrive::default();
         let store = Mutex::new(Store::open_in_memory().unwrap());
         let err = poll_changes(&drive, &store).await.unwrap_err();
-        assert!(matches!(err, PullError::Store(StateError::NotInitialised)));
+        assert!(matches!(
+            err,
+            PullError::Store(StateError::NotInitialised)
+        ));
         assert!(!err.is_transient());
     }
 
@@ -435,7 +479,10 @@ mod tests {
 
         drive.put_in_trash(&folder);
         poll_changes(&drive, &store).await.unwrap();
-        assert_eq!(names(ROOT_INODE, &store), Vec::<String>::new());
+        assert_eq!(
+            names(ROOT_INODE, &store),
+            Vec::<String>::new()
+        );
 
         drive.untrash(&folder);
         poll_changes(&drive, &store).await.unwrap();
