@@ -7,11 +7,11 @@ use std::slice;
 
 use adw::prelude::*;
 use gtk::glib;
+use lokaldrive_api::TrashItem;
 
 use crate::availability::either;
 use crate::availability::tr;
 use crate::daemon::Daemon;
-use crate::daemon::TrashItem;
 use crate::toast;
 
 pub(crate) struct TrashPage {
@@ -325,6 +325,8 @@ fn details(item: &TrashItem) -> String {
 
 #[cfg(test)]
 mod tests {
+    use lokaldrive_api::TrashId;
+
     use super::*;
 
     #[test]
@@ -351,7 +353,7 @@ mod tests {
     ) -> TrashItem {
         return TrashItem {
             folder,
-            id: serde_json::from_value("x".into()).unwrap(),
+            id: TrashId::new("x"),
             modified_time: None,
             name: "x".to_owned(),
             owned: true,

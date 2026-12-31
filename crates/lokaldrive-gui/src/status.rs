@@ -9,15 +9,15 @@ use std::time::UNIX_EPOCH;
 
 use adw::prelude::*;
 use gtk::glib;
+use lokaldrive_api::FailedItem;
+use lokaldrive_api::Login;
+use lokaldrive_api::Status;
 
 use crate::availability::either;
 use crate::availability::french;
 use crate::availability::tr;
 use crate::daemon::Attention;
 use crate::daemon::Daemon;
-use crate::daemon::FailedItem;
-use crate::daemon::Login;
-use crate::daemon::Status;
 use crate::toast;
 
 /// "2 min ago" changes with time only: the daemon sends a status when something changes.
@@ -137,7 +137,7 @@ impl StatusPage {
                 _ => tr("Unknown", "Inconnu").to_owned(),
             },
         );
-        let attention = status.attention();
+        let attention = Attention::from(status);
         if self.shown.borrow().as_ref() != Some(&attention) {
             self.show_attention(&attention);
             self.shown.replace(Some(attention));
@@ -402,8 +402,11 @@ mod tests {
             }],
             ..Status::default()
         };
-        assert_eq!(status.attention().count(), 3);
-        assert_eq!(Status::default().attention().count(), 0);
+        assert_eq!(Attention::from(&status).count(), 3);
+        assert_eq!(
+            Attention::from(&Status::default()).count(),
+            0
+        );
     }
 
     #[test]

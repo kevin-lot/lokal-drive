@@ -9,11 +9,11 @@ use std::rc::Weak;
 
 use adw::prelude::*;
 use gtk::glib;
+use lokaldrive_api::Prefs;
 use lokaldrive_paths::MountPoint;
 
 use crate::availability::tr;
 use crate::daemon::Daemon;
-use crate::daemon::Prefs;
 use crate::spawn_detached;
 use crate::toast;
 

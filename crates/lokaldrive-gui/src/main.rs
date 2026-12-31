@@ -24,15 +24,16 @@ use std::time::Duration;
 use adw::prelude::*;
 use futures_channel::oneshot;
 use gtk::glib;
+use lokaldrive_api::Login;
+use lokaldrive_api::Status;
 use lokaldrive_exit::OrNone as _;
 
 use crate::availability::tr;
 use crate::console::log;
+use crate::daemon::Attention;
 use crate::daemon::Daemon;
 use crate::daemon::Event;
 use crate::daemon::Events;
-use crate::daemon::Login;
-use crate::daemon::Status;
 use crate::daemon::StatusError;
 use crate::sidebar::WindowPage;
 
@@ -427,7 +428,7 @@ async fn start(ui: Ui) {
         show_status(&status, &ui);
         page.update(&status);
         ui.sidebar.set_badge(
-            status.attention().count(),
+            Attention::from(&status).count(),
             WindowPage::Status,
         );
         status = match next_status(&mut events, &mut tree.follower, &ui).await {

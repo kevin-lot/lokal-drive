@@ -1708,6 +1708,7 @@ dependencies = [
  "futures-util",
  "jiff",
  "ksni",
+ "lokaldrive-api",
  "lokaldrive-core",
  "lokaldrive-exit",
  "lokaldrive-fs",
@@ -1728,6 +1729,15 @@ dependencies = [
  "url",
  "wiremock",
  "zbus 6.10.0",
+]
+
+[[package]]
+name = "lokaldrive-api"
+version = "0.0.0"
+dependencies = [
+ "lokaldrive-paths",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1801,6 +1811,7 @@ dependencies = [
  "futures-util",
  "gtk4",
  "libadwaita",
+ "lokaldrive-api",
  "lokaldrive-exit",
  "lokaldrive-login",
  "lokaldrive-paths",

@@ -10,6 +10,7 @@ use std::sync::PoisonError;
 use std::thread;
 
 use ksni::TrayMethods as _;
+use lokaldrive_api::Login;
 use lokaldrive_core::api::RemoteDrive as _;
 use lokaldrive_core::pins::PinKeeper;
 use lokaldrive_core::store::Store;
@@ -20,7 +21,6 @@ use lokaldrive_paths::MountPoint;
 use tokio::sync::watch;
 
 use crate::dbus;
-use crate::dbus::Login;
 use crate::dbus::SyncState;
 use crate::notify::french;
 use crate::notify::pick;

@@ -3,8 +3,6 @@
 
 use std::cmp::Reverse;
 
-use std::fmt::Display;
-
 use lokaldrive_core::values::DriveName;
 use lokaldrive_core::values::FileId;
 use lokaldrive_core::values::InvalidValue;
@@ -13,8 +11,6 @@ use lokaldrive_core::values::PageToken;
 use lokaldrive_exit::OrError as _;
 use reqwest::Method;
 use serde::Deserialize;
-use serde::Serialize;
-use serde::Serializer;
 
 use crate::DriveError;
 use crate::files::DriveClient;
@@ -25,14 +21,12 @@ use crate::or_left_out;
 use crate::param;
 
 /// An item in the Drive trash.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrashedItem {
     pub folder: bool,
-    #[serde(serialize_with = "as_text")]
     pub id: FileId,
     /// RFC 3339. The trashing time itself is only known in shared drives.
     pub modified_time: Option<String>,
-    #[serde(serialize_with = "as_text")]
     pub name: DriveName,
     /// Only the owner can delete an item for good.
     pub owned: bool,
@@ -190,17 +184,6 @@ pub async fn restore(
         .map(drop);
 }
 
-fn as_text<S, T>(
-    value: &T,
-    serializer: S,
-) -> Result<S::Ok, S::Error>
-where
-    S: Serializer,
-    T: Display,
-{
-    return serializer.collect_str(value);
-}
-
 #[cfg(test)]
 mod tests {
     use lokaldrive_core::testing::file_id;
@@ -269,11 +252,6 @@ mod tests {
         assert_eq!(ids, ["dir", "mine", "old"]);
         assert!(items[0].folder && !items[0].owned);
         assert_eq!(items[2].size, Some(3));
-        // The window reads the ID as a text.
-        assert_eq!(
-            serde_json::to_value(&items[0]).unwrap()["id"],
-            "dir"
-        );
     }
 
     #[tokio::test]
