@@ -68,8 +68,6 @@ struct Placed {
     parent: Inode,
 }
 
-/// A whole folder in the desktop trash: restored on Drive, it comes back with what it held,
-/// even when Drive reports the folder only. What was made inside the trash goes.
 #[test]
 fn a_bad_item_does_not_stop_the_other_changes() {
     // A size that SQLite cannot hold (more than i64::MAX) makes this item fail. The change log
@@ -168,6 +166,8 @@ fn a_folder_moved_into_its_own_subfolder_makes_no_loop() {
     assert_eq!(subtree.len(), 2);
 }
 
+/// A whole folder in the desktop trash: restored on Drive, it comes back with what it held,
+/// even when Drive reports the folder only. What was made inside the trash goes.
 #[test]
 fn a_folder_restored_on_drive_comes_back_with_its_content() {
     let mut store = loaded(vec![
