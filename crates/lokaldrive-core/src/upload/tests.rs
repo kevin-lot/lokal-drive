@@ -608,7 +608,10 @@ async fn a_lost_answer_of_a_creation_keeps_the_change_of_another_device() {
         fixture.node(&["Documents", "n.txt"]).file_id,
         id
     );
-    let copy = fixture.node(&["Documents", fixture.uploader.report().conflicts[0].as_str()]);
+    let copy = fixture.node(&[
+        "Documents",
+        fixture.uploader.report().conflicts[0].as_str(),
+    ]);
     assert_eq!(
         copy.inode, new,
         "the local version keeps its inode"
@@ -647,7 +650,12 @@ async fn a_lost_answer_of_a_creation_makes_no_duplicate() {
     names.sort();
     assert_eq!(
         names,
-        ["Photos", "a.txt", "edited.txt", "same.txt"]
+        [
+            "Photos",
+            "a.txt",
+            "edited.txt",
+            "same.txt"
+        ]
     );
     let content = |path: &[&str]| {
         let id = fixture.node(path).file_id;
@@ -1046,7 +1054,10 @@ async fn deletions_go_to_the_trash_and_mass_deletions_wait_for_confirmation() {
             .store
             .lock()
             .unwrap()
-            .resolve(&[LocalName::new("Documents"), LocalName::new("x")])
+            .resolve(&[
+                LocalName::new("Documents"),
+                LocalName::new("x")
+            ])
             .unwrap()
             .is_none()
     );
@@ -1056,7 +1067,12 @@ async fn deletions_go_to_the_trash_and_mass_deletions_wait_for_confirmation() {
 async fn editor_temporary_files_never_reach_drive() {
     let fixture = fixture().await;
     let docs = fixture.inode(&["Documents"]);
-    for name in [".~lock.a.odt#", "a.txt~", ".a.txt.swp", "4913"] {
+    for name in [
+        ".~lock.a.odt#",
+        "a.txt~",
+        ".a.txt.swp",
+        "4913",
+    ] {
         let inode = fixture.create(NodeKind::File, name, docs);
         fixture.write(b"temp", inode);
     }
@@ -1469,7 +1485,10 @@ async fn renames_and_moves_are_sent() {
             .store
             .lock()
             .unwrap()
-            .resolve(&[LocalName::new("Documents"), LocalName::new("a.txt")])
+            .resolve(&[
+                LocalName::new("Documents"),
+                LocalName::new("a.txt")
+            ])
             .unwrap()
             .is_none()
     );

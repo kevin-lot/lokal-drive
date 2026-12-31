@@ -657,7 +657,10 @@ fn a_remote_move_into_a_new_folder_wakes_the_folder_watchers() {
     );
     assert_eq!(
         name_events(2, &inotify),
-        [name_event("create", "Photos"), name_event("moved_from", "a.jpg"),]
+        [
+            name_event("create", "Photos"),
+            name_event("moved_from", "a.jpg"),
+        ]
     );
 }
 
@@ -691,7 +694,10 @@ fn a_remote_removal_wakes_the_folder_watchers() {
     );
     assert_eq!(
         name_events(2, &inotify),
-        [name_event("delete", "Old"), name_event("delete", "a.txt")]
+        [
+            name_event("delete", "Old"),
+            name_event("delete", "a.txt")
+        ]
     );
     assert_eq!(
         mounted.hooks.changes.load(Ordering::SeqCst),
@@ -774,7 +780,10 @@ fn a_remote_replacement_by_the_same_name_wakes_the_folder_watchers() {
     // The removal comes first: the folder keeps the new a.txt.
     assert_eq!(
         name_events(2, &inotify),
-        [name_event("create", "a.txt"), name_event("delete", "a.txt")]
+        [
+            name_event("create", "a.txt"),
+            name_event("delete", "a.txt")
+        ]
     );
     assert_eq!(
         read(&mounted.path("Documents/a.txt")),
@@ -1339,7 +1348,10 @@ fn name_events(
 ) -> Vec<NameEvent> {
     let mut seen = Vec::new();
     while seen.len() < count {
-        let mut watched = [PollFd::new(inotify.as_fd(), PollFlags::POLLIN)];
+        let mut watched = [PollFd::new(
+            inotify.as_fd(),
+            PollFlags::POLLIN,
+        )];
         // No event in time: the caller shows what is missing.
         if poll(&mut watched, EVENT_WAIT).unwrap() == 0_i32 {
             break;
@@ -1434,7 +1446,10 @@ fn pin_state_is_exposed_as_xattrs() {
     names.sort();
     assert_eq!(
         names,
-        ["user.lokaldrive.pin", "user.lokaldrive.state"]
+        [
+            "user.lokaldrive.pin",
+            "user.lokaldrive.state"
+        ]
     );
     assert!(xattr::get(mounted.path("b.txt"), "user.other").unwrap().is_none());
 }

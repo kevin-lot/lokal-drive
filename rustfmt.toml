@@ -1,3 +1,4 @@
+array_width = 40
 fn_call_width = 40
 fn_params_layout = "Vertical"
 max_width = 120

@@ -256,7 +256,12 @@ mod tests {
     #[tokio::test]
     async fn items_with_a_date_out_of_range_are_listed() {
         // A wrong clock: 1900, and the year 2100. More than one page of each.
-        let mut all = drive([1_600_000_000, 4_102_444_800, 4_102_444_801, 4_102_444_801]);
+        let mut all = drive([
+            1_600_000_000,
+            4_102_444_800,
+            4_102_444_801,
+            4_102_444_801,
+        ]);
         for index in 0_u8..3 {
             let mut old = item(
                 &format!("old{index}"),

@@ -81,11 +81,16 @@ pub(crate) fn either<T>(
 pub(crate) fn french() -> bool {
     static FRENCH: OnceLock<bool> = OnceLock::new();
     return *FRENCH.get_or_init(|| {
-        return ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"]
-            .iter()
-            .filter_map(|name| return env::var(name).ok())
-            .find(|locale| return !locale.is_empty())
-            .is_some_and(|locale| return locale.starts_with("fr"));
+        return [
+            "LC_ALL",
+            "LC_MESSAGES",
+            "LANG",
+            "LANGUAGE",
+        ]
+        .iter()
+        .filter_map(|name| return env::var(name).ok())
+        .find(|locale| return !locale.is_empty())
+        .is_some_and(|locale| return locale.starts_with("fr"));
     });
 }
 

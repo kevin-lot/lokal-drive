@@ -1158,8 +1158,10 @@ mod tests {
 
     #[test]
     fn a_download_ending_after_its_file_is_gone_leaves_nothing() {
-        let Gated { fixture, gate } =
-            gated(&[file("deleted", b"0123456789abcdef"), file("freed", b"fedcba9876543210")]);
+        let Gated { fixture, gate } = gated(&[
+            file("deleted", b"0123456789abcdef"),
+            file("freed", b"fedcba9876543210"),
+        ]);
         let deleted = fixture.node("deleted");
         let freed = fixture.node("freed");
         let reader = downloading(fixture.downloads.open(&deleted).unwrap()).transfer;
@@ -1244,7 +1246,10 @@ mod tests {
     fn a_smaller_budget_applies_at_once() {
         let fixture = fixture(
             FakeDrive::default(),
-            &[file("a", b"aaaaaaaa"), file("b", b"bbbbbbbb")],
+            &[
+                file("a", b"aaaaaaaa"),
+                file("b", b"bbbbbbbb"),
+            ],
             1 << 20,
         );
         for name in ["a", "b"] {
@@ -1447,7 +1452,11 @@ mod tests {
     fn least_recently_used_content_is_evicted() {
         let fixture = fixture(
             FakeDrive::default(),
-            &[file("a", b"aaaaaaaa"), file("b", b"bbbbbbbb"), file("c", b"cccccccc")],
+            &[
+                file("a", b"aaaaaaaa"),
+                file("b", b"bbbbbbbb"),
+                file("c", b"cccccccc"),
+            ],
             20,
         );
         // Not the order of the inodes: only the time of the last use gives it.

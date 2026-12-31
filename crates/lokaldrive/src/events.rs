@@ -252,7 +252,13 @@ mod tests {
     #[test]
     fn a_full_map_of_shown_files_starts_again() {
         let mut store = Store::open_in_memory().unwrap();
-        let items = vec![item("f", "text/plain", "a.txt", ROOT, 1)];
+        let items = vec![item(
+            "f",
+            "text/plain",
+            "a.txt",
+            ROOT,
+            1,
+        )];
         store.load_initial(&PageToken::at(0_u8), items, &ROOT_ID).unwrap();
         let file = store.get_by_file_id(&file_id("f")).unwrap().unwrap().inode;
         let mut shown = Shown(
@@ -312,7 +318,10 @@ mod tests {
         let signals: Vec<usize> = paths.chunks(PATHS_PER_SIGNAL).map(<[_]>::len).collect();
         assert_eq!(
             signals,
-            [PATHS_PER_SIGNAL, count + 1 - PATHS_PER_SIGNAL]
+            [
+                PATHS_PER_SIGNAL,
+                count + 1 - PATHS_PER_SIGNAL
+            ]
         );
         assert_eq!(store.lock().unwrap().take_changed(), []);
     }
@@ -394,7 +403,9 @@ mod tests {
         );
         assert_eq!(
             downloaded,
-            [SyncedPath::new("/home/u/Drive/Docs/a.txt")]
+            [SyncedPath::new(
+                "/home/u/Drive/Docs/a.txt"
+            )]
         );
 
         let gone = Inode::new(9999);
@@ -404,7 +415,9 @@ mod tests {
         let remaining = shown.changed_paths(&changed, mount_point, &store);
         assert_eq!(
             remaining,
-            [SyncedPath::new("/home/u/Drive/Docs/a.txt")],
+            [SyncedPath::new(
+                "/home/u/Drive/Docs/a.txt"
+            )],
             "a missing file stops nothing"
         );
     }

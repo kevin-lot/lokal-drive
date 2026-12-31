@@ -274,7 +274,10 @@ async fn open_session(
         .send(
             Some(metadata),
             method,
-            &[param("uploadType", "resumable"), param("fields", fields)],
+            &[
+                param("uploadType", "resumable"),
+                param("fields", fields),
+            ],
             url,
         )
         .await

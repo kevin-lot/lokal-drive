@@ -2346,9 +2346,14 @@ fn classify_program(program: &str) -> Option<BackgroundReader> {
     if program.contains("thumbnail") || program == "tumblerd" {
         return Some(BackgroundReader::Thumbnailer);
     }
-    let indexer = ["baloo", "localsearch", "tracker-extract", "tracker-miner"]
-        .iter()
-        .any(|prefix| return program.starts_with(prefix));
+    let indexer = [
+        "baloo",
+        "localsearch",
+        "tracker-extract",
+        "tracker-miner",
+    ]
+    .iter()
+    .any(|prefix| return program.starts_with(prefix));
     return indexer.then_some(BackgroundReader::Indexer);
 }
 
@@ -2572,7 +2577,15 @@ mod tests {
                 "{program}"
             );
         }
-        for program in ["nautilus", "nemo", "thunar", "eog", "vlc", "cp", "rsync"] {
+        for program in [
+            "nautilus",
+            "nemo",
+            "thunar",
+            "eog",
+            "vlc",
+            "cp",
+            "rsync",
+        ] {
             assert_eq!(
                 classify_program(program),
                 None,

@@ -176,7 +176,11 @@ async fn client_page(toolbar: &adw::ToolbarView) -> NewClient {
     id.connect_changed(move |_| check_id());
     secret.connect_changed(move |_| check());
 
-    let content = column(&[links.upcast_ref(), fields.upcast_ref(), next.upcast_ref()]);
+    let content = column(&[
+        links.upcast_ref(),
+        fields.upcast_ref(),
+        next.upcast_ref(),
+    ]);
     toolbar.set_content(Some(&page(
         &content,
         tr(

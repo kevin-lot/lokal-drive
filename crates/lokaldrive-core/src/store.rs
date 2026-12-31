@@ -750,7 +750,12 @@ impl Store {
             .write_nodes(
                 "UPDATE nodes SET dirty_meta = 0, version = ?4 \
              WHERE inode = ?1 AND name = ?2 AND parent_file_id IS ?3",
-                params![inode, item.name, item.parents.first(), item.version],
+                params![
+                    inode,
+                    item.name,
+                    item.parents.first(),
+                    item.version
+                ],
             )
             .or_error()?;
         return Ok(());
@@ -986,7 +991,13 @@ impl Store {
              base_key = CASE WHEN dirty_content = 0 AND local_only = 0 \
                              THEN COALESCE(cached_key, md5, 'v' || version) ELSE base_key END, \
              dirty_content = 1 WHERE inode = ?1 AND kind = ?5",
-                params![inode, size, to_ns(modified), WriteTime::now(), NodeKind::File.to_db()],
+                params![
+                    inode,
+                    size,
+                    to_ns(modified),
+                    WriteTime::now(),
+                    NodeKind::File.to_db()
+                ],
             )
             .or_error()?;
         if changed == 0 {
@@ -1134,7 +1145,10 @@ impl Store {
             .conn
             .query_row(
                 PENDING_STATS,
-                params![NodeKind::Directory.to_db(), NodeKind::File.to_db()],
+                params![
+                    NodeKind::Directory.to_db(),
+                    NodeKind::File.to_db()
+                ],
                 |row| {
                     return Ok(PendingStats {
                         deletions,
@@ -1159,7 +1173,10 @@ impl Store {
         return self.pending(
             "(local_only = 1 OR dirty_content = 1) AND kind = ?1 \
              AND (last_write IS NULL OR last_write <= ?2)",
-            params![NodeKind::File.to_db(), WriteTime::of(idle_since)],
+            params![
+                NodeKind::File.to_db(),
+                WriteTime::of(idle_since)
+            ],
         );
     }
 
@@ -2253,7 +2270,12 @@ fn ensure_root(
             db.write_nodes(
                 "INSERT INTO nodes (inode, file_id, name, base_name, kind, mime_type, size, \
                  modified_ns, created_ns) VALUES (?1, ?2, '', '', ?3, ?4, 0, 0, 0)",
-                params![ROOT_INODE, root_id, NodeKind::Directory.to_db(), MimeType::FOLDER],
+                params![
+                    ROOT_INODE,
+                    root_id,
+                    NodeKind::Directory.to_db(),
+                    MimeType::FOLDER
+                ],
             )
             .or_error()?;
             return Ok(());
@@ -2618,7 +2640,12 @@ fn keep_as_backup(
     db.write_nodes(
         "UPDATE nodes SET parent_inode = ?2, local_name = ?3, base_name = ?3, ignored = 1, \
          base_key = ?4, dirty_content = 1 WHERE inode = ?1",
-        params![node.inode, new_parent, new_name, edit_base(node)],
+        params![
+            node.inode,
+            new_parent,
+            new_name,
+            edit_base(node)
+        ],
     )
     .or_error()?;
     return refresh_pinned(db, node.inode);
@@ -2683,7 +2710,12 @@ fn leave_drive(
             "UPDATE nodes SET file_id = ?2, local_only = 1, ignored = 1, dirty_meta = 0, \
              base_key = NULL, md5 = NULL, sent_md5 = NULL, version = NULL, pin = ?3, \
              dirty_content = CASE WHEN kind = ?4 THEN 1 ELSE 0 END WHERE inode = ?1",
-            params![node.inode, local_id, Pin::Inherit.to_db(), NodeKind::File.to_db()],
+            params![
+                node.inode,
+                local_id,
+                Pin::Inherit.to_db(),
+                NodeKind::File.to_db()
+            ],
         )
         .or_error()?;
     }
@@ -3299,14 +3331,23 @@ fn update_known(
     if !keep_local_meta {
         db.write_nodes(
             "UPDATE nodes SET parent_file_id = ?2, name = ?3, base_name = ?4 WHERE inode = ?1",
-            params![old.inode, incoming.parent_file_id, item.name, incoming.base],
+            params![
+                old.inode,
+                incoming.parent_file_id,
+                item.name,
+                incoming.base
+            ],
         )
         .or_error()?;
     }
     if !keep_local_content {
         db.write_nodes(
             "UPDATE nodes SET size = ?2, modified_ns = ?3 WHERE inode = ?1",
-            params![old.inode, incoming.size, to_ns(item.modified)],
+            params![
+                old.inode,
+                incoming.size,
+                to_ns(item.modified)
+            ],
         )
         .or_error()?;
     }

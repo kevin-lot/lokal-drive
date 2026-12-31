@@ -1119,11 +1119,9 @@ async fn sync_loop(ctx: SyncLoop) -> Result<(), MountError> {
         .or_error()?;
         let waiting = dbus::pending_count(&pending);
         let link = link_status(online);
-        systemd(
-            &[sd_notify::NotifyState::Status(&format!(
-                "{link}, {waiting} local changes to send"
-            ))],
-        );
+        systemd(&[sd_notify::NotifyState::Status(
+            &format!("{link}, {waiting} local changes to send"),
+        )]);
         match result {
             Err(_) => {}
             Ok(outcome) => {

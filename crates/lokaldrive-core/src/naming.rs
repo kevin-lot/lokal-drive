@@ -17,7 +17,14 @@ use crate::values::DriveName;
 pub const MAX_NAME_BYTES: usize = 255;
 
 /// Extensions kept whole when inserting a ` (n)` suffix.
-const COMPOUND_EXTENSIONS: &[&str] = &[".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar.lz", ".tar.lzma"];
+const COMPOUND_EXTENSIONS: &[&str] = &[
+    ".tar.gz",
+    ".tar.bz2",
+    ".tar.xz",
+    ".tar.zst",
+    ".tar.lz",
+    ".tar.lzma",
+];
 
 /// Longest tail treated as an extension; anything longer is part of the stem.
 const MAX_EXTENSION_BYTES: usize = 16;
@@ -162,10 +169,27 @@ where
 /// Files created by editors and desktops that must never reach Drive.
 #[must_use = "the caller must keep an ignored file out of Drive"]
 pub fn is_ignored(name: &LocalName) -> bool {
-    const PREFIXES: &[&str] = &[".~lock.", ".goutputstream-", ".Trash-", ".#"];
-    const SUFFIXES: &[&str] = &["~", ".swp", ".swo", ".swx", ".part", ".crdownload"];
+    const PREFIXES: &[&str] = &[
+        ".~lock.",
+        ".goutputstream-",
+        ".Trash-",
+        ".#",
+    ];
+    const SUFFIXES: &[&str] = &[
+        "~",
+        ".swp",
+        ".swo",
+        ".swx",
+        ".part",
+        ".crdownload",
+    ];
     // Vim probes a directory's writability with a file named 4913.
-    const EXACT: &[&str] = &["4913", ".directory", ".DS_Store", "Thumbs.db"];
+    const EXACT: &[&str] = &[
+        "4913",
+        ".directory",
+        ".DS_Store",
+        "Thumbs.db",
+    ];
     let name = name.as_str();
     return PREFIXES.iter().any(|prefix| return name.starts_with(prefix))
         || SUFFIXES.iter().any(|x| return name.ends_with(x))
@@ -288,10 +312,21 @@ mod tests {
 
     #[test]
     fn editor_temporary_files_are_ignored() {
-        for name in [".~lock.rapport.odt#", "notes.txt~", ".notes.txt.swp", "4913", ".#x"] {
+        for name in [
+            ".~lock.rapport.odt#",
+            "notes.txt~",
+            ".notes.txt.swp",
+            "4913",
+            ".#x",
+        ] {
             assert!(is_ignored(&local(name)), "{name}");
         }
-        for name in ["rapport.odt", "swp", "4913.txt", "notes"] {
+        for name in [
+            "rapport.odt",
+            "swp",
+            "4913.txt",
+            "notes",
+        ] {
             assert!(!is_ignored(&local(name)), "{name}");
         }
     }

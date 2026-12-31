@@ -375,7 +375,11 @@ mod tests {
     /// A private session bus (`dbus-daemon`), so the test never meets a running Lokal Drive.
     fn session_bus(dir: &Path) -> SessionBus {
         let mut bus = Command::new("dbus-daemon")
-            .args(["--session", "--nofork", "--print-address=1"])
+            .args([
+                "--session",
+                "--nofork",
+                "--print-address=1",
+            ])
             .arg(format!(
                 "--address=unix:path={}",
                 dir.join("bus").display()

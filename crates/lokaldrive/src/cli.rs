@@ -386,7 +386,13 @@ mod tests {
             pin,
             Command::Pin { paths } if paths == [PathBuf::from("a"), PathBuf::from("b")]
         ));
-        let setup = parse_from(["lokaldrive", "setup", "--mount-point", "d"]).unwrap();
+        let setup = parse_from([
+            "lokaldrive",
+            "setup",
+            "--mount-point",
+            "d",
+        ])
+        .unwrap();
         assert!(matches!(
             setup,
             Command::Setup { mount_point, read_only: false } if mount_point == MountPoint::new("d")
@@ -403,12 +409,24 @@ mod tests {
     fn the_client_id_is_trimmed_and_checked() {
         let id = "123-abc.apps.googleusercontent.com";
         let pasted = format!(" {id}\n");
-        let login = parse_from(["lokaldrive", "login", "--client-id", &pasted]).unwrap();
+        let login = parse_from([
+            "lokaldrive",
+            "login",
+            "--client-id",
+            &pasted,
+        ])
+        .unwrap();
         assert!(matches!(
             login,
             Command::Login { client_id } if client_id == ClientId::new(id).ok()
         ));
-        let refused = parse_from(["lokaldrive", "login", "--client-id", "id"]).unwrap_err();
+        let refused = parse_from([
+            "lokaldrive",
+            "login",
+            "--client-id",
+            "id",
+        ])
+        .unwrap_err();
         assert_eq!(
             refused.kind(),
             ErrorKind::ValueValidation
@@ -423,7 +441,13 @@ mod tests {
     /// Other users of the computer can read a process's command line (`ps`).
     #[test]
     fn the_client_secret_is_never_taken_from_the_command_line() {
-        parse_from(["lokaldrive", "login", "--client-secret", "s"]).unwrap_err();
+        parse_from([
+            "lokaldrive",
+            "login",
+            "--client-secret",
+            "s",
+        ])
+        .unwrap_err();
         parse_from(["lokaldrive", "login"]).unwrap();
     }
 }

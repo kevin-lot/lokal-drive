@@ -51,7 +51,9 @@ pub(super) fn version_directives(output: io::Result<Output>) -> Vec<String> {
 /// checkout. An empty `RELEASE_VERSION` is no release, as in the tasks.
 pub(super) fn without_checkout(release_version: Option<&OsStr>) -> Vec<String> {
     if release_version.is_some_and(|value| return !value.is_empty()) {
-        return vec![format!("{NO_VERSION}: RELEASE_VERSION needs a git checkout")];
+        return vec![format!(
+            "{NO_VERSION}: RELEASE_VERSION needs a git checkout"
+        )];
     }
     return Vec::new();
 }

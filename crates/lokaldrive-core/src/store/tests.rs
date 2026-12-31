@@ -21,7 +21,16 @@ use crate::testing::md5_sum;
 
 // Names and folders of the property tests of the naming rules.
 const FOLDERS: usize = 3; // root + 2 fixed folders
-const NAMES: &[&str] = &["a.txt", "a (2).txt", "a (3).txt", "a.TXT", "b", "b (2)", ".x", "a/b"];
+const NAMES: &[&str] = &[
+    "a.txt",
+    "a (2).txt",
+    "a (3).txt",
+    "a.TXT",
+    "b",
+    "b (2)",
+    ".x",
+    "a/b",
+];
 
 const PDF: &str = "application/pdf";
 
@@ -249,7 +258,12 @@ fn a_subtree_holds_a_folder_and_all_its_content() {
     let inode = |id| return node(id, &store).inode;
     let mut subtree = store.subtree(inode("docs")).unwrap();
     subtree.sort_unstable();
-    let mut expected = vec![inode("docs"), inode("sub"), inode("deep"), inode("top")];
+    let mut expected = vec![
+        inode("docs"),
+        inode("sub"),
+        inode("deep"),
+        inode("top"),
+    ];
     expected.sort_unstable();
     assert_eq!(subtree, expected);
     assert_eq!(
@@ -319,7 +333,10 @@ fn an_item_restored_on_drive_leaves_the_desktop_trash() {
     let DesktopTrash { files, info } = desktop_trash(&mut store);
     let docs = node("docs", &store).inode;
     let apk = node("apk", &store).inode;
-    for (id, name) in [("apk", "app.apk"), ("other", "other.pdf")] {
+    for (id, name) in [
+        ("apk", "app.apk"),
+        ("other", "other.pdf"),
+    ] {
         let inode = node(id, &store).inode;
         store.rename_local(inode, &LocalName::new(name), files).unwrap();
         store
@@ -351,7 +368,10 @@ fn an_item_restored_on_drive_leaves_the_desktop_trash() {
     );
     assert!(!back.ignored && !back.edits.local_only && !back.edits.dirty_content);
     assert_eq!(store.tombstones().unwrap(), []);
-    for (parent, name) in [(files, "app.apk"), (info, "app.apk.trashinfo")] {
+    for (parent, name) in [
+        (files, "app.apk"),
+        (info, "app.apk.trashinfo"),
+    ] {
         assert!(
             outcome.invalidations.contains(&Invalidation::Entry {
                 name: LocalName::new(name.to_owned()),
@@ -645,6 +665,37 @@ fn desktop_trash(store: &mut Store) -> DesktopTrash {
     };
 }
 
+#[test]
+fn each_remote_change_is_in_the_journal() {
+    let mut store = loaded(vec![file("f", "f.pdf", ROOT, 1)]);
+    store.notify_changes(Arc::new(Notify::new()));
+    store.take_changed();
+
+    store
+        .apply_changes(
+            &[RemoteChange::Changed(file(
+                "r",
+                "r.pdf",
+                ROOT,
+                6,
+            ))],
+            &PageToken::at(1_u8),
+        )
+        .unwrap();
+    let file_r = node("r", &store).inode;
+    assert_eq!(store.take_changed(), [file_r]);
+    store
+        .apply_remote(&[RemoteChange::Removed { file_id: file_id("r") }])
+        .unwrap();
+    assert_eq!(store.take_changed(), [file_r]);
+    store.finish_resync(&PageToken::at(2_u8), &[]).unwrap();
+    assert_eq!(
+        store.take_changed(),
+        Vec::<Inode>::new(),
+        "no difference, no write"
+    );
+}
+
 /// The signals of the daemon come from the journal: each write to the nodes must be in it.
 #[test]
 fn each_write_has_its_own_number_also_at_the_same_time() {
@@ -761,25 +812,6 @@ fn each_write_to_the_nodes_is_in_the_journal() {
     assert!(store.take_changed().contains(&file_f));
     store.delete_local(new).unwrap();
     assert_eq!(store.take_changed(), [new]);
-
-    store
-        .apply_changes(
-            &[RemoteChange::Changed(file("r", "r.pdf", ROOT, 6))],
-            &PageToken::at(1_u8),
-        )
-        .unwrap();
-    let file_r = inode("r", &store);
-    assert_eq!(store.take_changed(), [file_r]);
-    store
-        .apply_remote(&[RemoteChange::Removed { file_id: file_id("r") }])
-        .unwrap();
-    assert_eq!(store.take_changed(), [file_r]);
-    store.finish_resync(&PageToken::at(2_u8), &[]).unwrap();
-    assert_eq!(
-        store.take_changed(),
-        Vec::<Inode>::new(),
-        "no difference, no write"
-    );
 }
 
 proptest! {
@@ -1166,7 +1198,10 @@ fn pending_counts_read_only_the_pending_rows() {
         .conn
         .query_row(
             &format!("EXPLAIN QUERY PLAN {PENDING_STATS}"),
-            params![NodeKind::Directory.to_db(), NodeKind::File.to_db()],
+            params![
+                NodeKind::Directory.to_db(),
+                NodeKind::File.to_db()
+            ],
             |row| return row.get("detail"),
         )
         .unwrap();
@@ -1465,7 +1500,10 @@ fn resolve_and_unknown_nodes() {
     );
     assert!(
         store
-            .resolve(&[LocalName::new("Documents"), LocalName::new("nope")])
+            .resolve(&[
+                LocalName::new("Documents"),
+                LocalName::new("nope")
+            ])
             .unwrap()
             .is_none()
     );
@@ -1521,7 +1559,10 @@ fn state_survives_reopening_and_rejects_another_account() {
         store
             .load_initial(
                 &PageToken::at(7_u8),
-                vec![file("a", "r.pdf", ROOT, 1), file("b", "r.pdf", ROOT, 2)],
+                vec![
+                    file("a", "r.pdf", ROOT, 1),
+                    file("b", "r.pdf", ROOT, 2),
+                ],
                 &ROOT_ID,
             )
             .unwrap();
@@ -1649,7 +1690,11 @@ fn the_genuine_name_wins_over_a_disambiguated_one() {
 
 #[test]
 fn the_text_of_an_unknown_pin_gives_the_possible_values() {
-    for pin in [Pin::Inherit, Pin::OnlineOnly, Pin::Pinned] {
+    for pin in [
+        Pin::Inherit,
+        Pin::OnlineOnly,
+        Pin::Pinned,
+    ] {
         assert_eq!(
             pin.as_str().parse::<Pin>().unwrap(),
             pin

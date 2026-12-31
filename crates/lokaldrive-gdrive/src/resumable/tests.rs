@@ -108,7 +108,12 @@ async fn a_dropped_connection_is_resumed_by_the_next_try() {
         .collect();
     assert_eq!(
         ranges,
-        ["", "bytes 0-999/1000", "bytes */1000", "bytes 400-999/1000"]
+        [
+            "",
+            "bytes 0-999/1000",
+            "bytes */1000",
+            "bytes 400-999/1000"
+        ]
     );
     assert_eq!(requests[3].body, content()[400..]);
 }

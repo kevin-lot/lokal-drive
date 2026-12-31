@@ -43,10 +43,20 @@ impl Action {
     ) -> &'static [&'static str] {
         match (self, fr) {
             (Self::Login, false) => {
-                return &["default", "Sign in again", "login", "Sign in again"];
+                return &[
+                    "default",
+                    "Sign in again",
+                    "login",
+                    "Sign in again",
+                ];
             }
             (Self::Login, true) => {
-                return &["default", "Se reconnecter", "login", "Se reconnecter"];
+                return &[
+                    "default",
+                    "Se reconnecter",
+                    "login",
+                    "Se reconnecter",
+                ];
             }
             (Self::Restart, false) => return &["restart", "Restart"],
             (Self::Restart, true) => return &["restart", "Redémarrer"],
@@ -369,11 +379,16 @@ pub(crate) fn events(
 }
 
 pub(crate) fn french() -> bool {
-    return ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"]
-        .iter()
-        .filter_map(|name| return env::var(name).ok())
-        .find(|value| return !value.is_empty())
-        .is_some_and(|value| return value.starts_with("fr"));
+    return [
+        "LC_ALL",
+        "LC_MESSAGES",
+        "LANG",
+        "LANGUAGE",
+    ]
+    .iter()
+    .filter_map(|name| return env::var(name).ok())
+    .find(|value| return !value.is_empty())
+    .is_some_and(|value| return value.starts_with("fr"));
 }
 
 /// The French value when `fr`, the English one otherwise.

@@ -632,7 +632,11 @@ mod tests {
                 error_description: None,
             });
         };
-        for code in ["deleted_client", "invalid_client", "invalid_grant"] {
+        for code in [
+            "deleted_client",
+            "invalid_client",
+            "invalid_grant",
+        ] {
             let error = answer(code);
             assert!(
                 matches!(error, DriveError::LoginRefused(_)),

@@ -316,7 +316,13 @@ pub(crate) fn launcher_entry(gui: &Path) -> String {
 pub(crate) fn mime_package() -> String {
     let globs: String = LINK_EXTENSIONS
         .iter()
-        .flat_map(|extension| return ["    <glob pattern=\"*.", extension, "\"/>\n"])
+        .flat_map(|extension| {
+            return [
+                "    <glob pattern=\"*.",
+                extension,
+                "\"/>\n",
+            ];
+        })
         .collect();
     return format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
@@ -519,7 +525,10 @@ fn copy_programs(
             gui_source.to_path_buf(),
         ));
     }
-    for (source, target) in [(current, &layout.bin), (gui_source, &layout.gui)] {
+    for (source, target) in [
+        (current, &layout.bin),
+        (gui_source, &layout.gui),
+    ] {
         if source == target {
             continue;
         }
@@ -567,7 +576,11 @@ fn install_entries(
         .push("\"Lokal Drive\" in the applications menu (opens the window)".to_owned());
     update_desktop_databases(layout);
     run_optional(
-        &["default".as_ref(), DESKTOP_FILE.as_ref(), MIME_TYPE.as_ref()],
+        &[
+            "default".as_ref(),
+            DESKTOP_FILE.as_ref(),
+            MIME_TYPE.as_ref(),
+        ],
         "xdg-mime",
     );
     report
@@ -705,6 +718,7 @@ fn update_desktop_databases(layout: &Layout) {
 
 #[cfg(test)]
 mod tests {
+    use std::process::Output;
     use std::str;
 
     use lokaldrive_core::api;
@@ -838,7 +852,11 @@ mod tests {
     #[test]
     fn packages_ship_the_doc_folder() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let files = ["DOC.md", "google-cloud-setup.md", "manual.md"];
+        let files = [
+            "DOC.md",
+            "google-cloud-setup.md",
+            "manual.md",
+        ];
         // Each file of doc/, without git: the CI runs the tests in containers and from tarballs.
         let mut present: Vec<String> = fs::read_dir(root.join("doc"))
             .unwrap()
@@ -915,6 +933,30 @@ mod tests {
         }
     }
 
+    /// Runs `mise-tasks/local/version` of `dir`.
+    fn run_version(
+        ci: bool,
+        dir: &Path,
+        release: &str,
+    ) -> Output {
+        let mut command = Command::new("bash");
+        without_git_variables(&mut command);
+        command.arg(dir.join("mise-tasks/local/version"));
+        command.env_remove("CI").env_remove("RELEASE_VERSION");
+        // Git does not look for a repository above the throwaway folder.
+        command.env(
+            "GIT_CEILING_DIRECTORIES",
+            dir.parent().unwrap(),
+        );
+        if ci {
+            command.env("CI", "true");
+        }
+        if !release.is_empty() {
+            command.env("RELEASE_VERSION", release);
+        }
+        return command.output().unwrap();
+    }
+
     /// A throwaway git repository with these files of the project, in one commit.
     fn task_repo(files: &[&str]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
@@ -928,7 +970,12 @@ mod tests {
         test_git(dir.path(), &["add", "--all"]);
         test_git(
             dir.path(),
-            &["commit", "--message", "first", "--quiet"],
+            &[
+                "commit",
+                "--message",
+                "first",
+                "--quiet",
+            ],
         );
         return dir;
     }
@@ -939,8 +986,18 @@ mod tests {
         args: &[&str],
     ) {
         let status = without_git_variables(&mut Command::new("git"))
-            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
-            .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+            ])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "tag.gpgsign=false",
+            ])
             .args(args)
             .current_dir(dir)
             .output()
@@ -1051,22 +1108,7 @@ mod tests {
         .unwrap();
         let git = |args: &[&str]| test_git(dir.path(), args);
         let version = |ci: bool, release: &str| {
-            let mut command = Command::new("bash");
-            without_git_variables(&mut command);
-            command.arg(dir.path().join("mise-tasks/local/version"));
-            command.env_remove("CI").env_remove("RELEASE_VERSION");
-            // Git does not look for a repository above the throwaway folder.
-            command.env(
-                "GIT_CEILING_DIRECTORIES",
-                dir.path().parent().unwrap(),
-            );
-            if ci {
-                command.env("CI", "true");
-            }
-            if !release.is_empty() {
-                command.env("RELEASE_VERSION", release);
-            }
-            let output = command.output().unwrap();
+            let output = run_version(ci, dir.path(), release);
             return output
                 .status
                 .success()
@@ -1074,7 +1116,13 @@ mod tests {
         };
         let commit = |message: &str| {
             git(&["add", "--all"]);
-            git(&["commit", "--allow-empty", "--message", message, "--quiet"]);
+            git(&[
+                "commit",
+                "--allow-empty",
+                "--message",
+                message,
+                "--quiet",
+            ]);
         };
         assert_eq!(version(false, ""), None, "no git");
         assert_eq!(
@@ -1089,7 +1137,13 @@ mod tests {
         commit("second");
         assert!(version(true, "").unwrap().starts_with("0.0.0-1.2.g"));
 
-        git(&["tag", "--annotate", "--message", "1.2.3", "v1.2.3"]);
+        git(&[
+            "tag",
+            "--annotate",
+            "--message",
+            "1.2.3",
+            "v1.2.3",
+        ]);
         let untagged = version(true, "").unwrap();
         assert!(
             untagged.starts_with("0.0.0-1.2.g"),
@@ -1149,7 +1203,12 @@ mod tests {
     /// Removes the variables that point git to another repository, as in a git hook: the tests
     /// must not change the repository of the project.
     fn without_git_variables(command: &mut Command) -> &mut Command {
-        for name in ["GIT_COMMON_DIR", "GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE"] {
+        for name in [
+            "GIT_COMMON_DIR",
+            "GIT_DIR",
+            "GIT_INDEX_FILE",
+            "GIT_WORK_TREE",
+        ] {
             command.env_remove(name);
         }
         return command;

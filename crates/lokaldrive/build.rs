@@ -31,7 +31,11 @@ fn directives() -> Vec<String> {
     // Run again after a commit or a staged change. Only paths that exist: Cargo runs again at
     // each build for a missing path. Git gives them: a worktree has its own.
     let branch = git(
-        &["rev-parse", "--symbolic-full-name", "HEAD"],
+        &[
+            "rev-parse",
+            "--symbolic-full-name",
+            "HEAD",
+        ],
         &root,
     )
     .unwrap_or_default();
@@ -39,7 +43,15 @@ fn directives() -> Vec<String> {
     let refs = branch.lines().filter(|name| return name.starts_with("refs/"));
     let mut args = vec!["rev-parse"];
     // The reflog of HEAD changes at each move, also when the ref of the branch was packed.
-    for name in ["HEAD", "index", "logs/HEAD", "packed-refs"].into_iter().chain(refs) {
+    for name in [
+        "HEAD",
+        "index",
+        "logs/HEAD",
+        "packed-refs",
+    ]
+    .into_iter()
+    .chain(refs)
+    {
         args.extend(["--git-path", name]);
     }
     for name in git(&args, &root).unwrap_or_default().lines() {

@@ -268,7 +268,11 @@ impl RemoteDrive for DriveClient {
         // Locked during the request: the uploads that start together share one batch.
         let mut ids = self.new_ids().lock().await;
         if ids.is_empty() {
-            let query = [param("count", NEW_IDS), param("space", "drive"), param("type", "files")];
+            let query = [
+                param("count", NEW_IDS),
+                param("space", "drive"),
+                param("type", "files"),
+            ];
             let list: IdList = self.get_json("files/generateIds", &query).await.or_error()?;
             *ids = list
                 .ids
@@ -300,7 +304,10 @@ impl RemoteDrive for DriveClient {
         let about: About = self
             .get_json(
                 "about",
-                &[param("fields", "storageQuota(limit,usage)")],
+                &[param(
+                    "fields",
+                    "storageQuota(limit,usage)",
+                )],
             )
             .await
             .or_error()?;
@@ -662,7 +669,10 @@ async fn upload(
             &body,
             &format!("multipart/related; boundary={boundary}"),
             method,
-            &[param("uploadType", "multipart"), param("fields", ITEM_FIELDS)],
+            &[
+                param("uploadType", "multipart"),
+                param("fields", ITEM_FIELDS),
+            ],
             url,
         )
         .await
@@ -762,7 +772,10 @@ mod tests {
         let conflict = ResponseTemplate::new(409).set_body_json(serde_json::json!({
             "error": {"code": 409_i32, "message": "A file already exists with the provided ID."}
         }));
-        for address in ["/drive/v3/files", "/upload/drive/v3/files"] {
+        for address in [
+            "/drive/v3/files",
+            "/upload/drive/v3/files",
+        ] {
             Mock::given(method("POST"))
                 .and(path(address))
                 .respond_with(conflict.clone())

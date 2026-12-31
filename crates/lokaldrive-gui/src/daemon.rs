@@ -711,7 +711,10 @@ mod tests {
 
     #[test]
     fn ids_go_to_the_daemon_as_one_list_of_texts() {
-        let sent = ids_variant(&[TrashId("a".to_owned()), TrashId("b".to_owned())]);
+        let sent = ids_variant(&[
+            TrashId("a".to_owned()),
+            TrashId("b".to_owned()),
+        ]);
         assert_eq!(sent, (vec!["a", "b"],).to_variant());
         assert_eq!(sent.type_().as_str(), "(as)");
     }

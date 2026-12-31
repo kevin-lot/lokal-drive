@@ -329,7 +329,12 @@ mod tests {
             PkceVerifier::new(good).unwrap().as_str(),
             good
         );
-        for bad in ["", "short", &"v".repeat(44), &"+".repeat(43)] {
+        for bad in [
+            "",
+            "short",
+            &"v".repeat(44),
+            &"+".repeat(43),
+        ] {
             assert_eq!(
                 PkceChallenge::new(bad),
                 Err(InvalidLoginValue::PkceChallenge)
