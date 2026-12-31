@@ -16,7 +16,8 @@ Level HARD_STYLE: obey this rule. Only the native configuration of the project c
   arguments of the inner call are on their own lines, also when it has only one.
 - **Function:** with 2 parameters or more, each parameter is on its own line. The parameters of a callback
   stay on one line.
-- **Array, in Rust:** with more than 40 characters of elements, each element is on its own line.
+- **Array, in Rust:** with 2 elements or more, and more than 40 characters of elements, each element is on its
+  own line. When the only element is a call, the arguments of this call are on their own lines.
 - **Comma:** a list on more lines ends with a comma.
 
 The 40 characters are those between the parentheses, with the commas and the spaces, as if they were on one
@@ -67,7 +68,11 @@ let short = ["one", "two", "three"];
 | Language | File | Settings |
 |---|---|---|
 | Dart | `analysis_options.yaml` | `trailing_commas: preserve`, in `formatter:` |
+| Rust | `clippy.toml` | `too-many-lines-threshold = 200` |
 | Rust | `rustfmt.toml` | `array_width = 40`, `fn_call_width = 40`, `fn_params_layout = "Vertical"`, `short_array_element_width_threshold = 0` |
+
+This layout makes a function longer, up to two times. Without its setting, Clippy refuses a function of more
+than 100 lines.
 
 ## Reason
 
