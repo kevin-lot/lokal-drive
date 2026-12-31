@@ -11,9 +11,8 @@ paths: ["**/*"]
 Level HARD_STYLE: obey this rule. Only the native configuration of the project can turn it off, with a reason.
 
 This rule applies to the comments in the code. Write them in English.
-A comment has 1 or 2 lines. It tells why, not what the code does. It
-follows ASD-STE100: 20 words or fewer in a sentence, one idea in each
-sentence, and few parentheses.
+A comment has 1 or 2 lines, of 120 characters at most. It tells why, not what the code does. It
+follows ASD-STE100: 20 words or fewer in a sentence, one idea in each sentence, and few parentheses.
 
 ## Reason
 
@@ -22,14 +21,17 @@ tell: the reason. A long comment becomes false when the code changes.
 
 ## Fix
 
-Remove what the code already tells. Keep the reason. Move a long
-explanation to the docs or to the commit message.
+Cut a line that is too long between two words. Remove what the code already tells. Keep the reason.
+Move a long explanation to the docs or to the commit message.
 
 ## Exceptions
 
-Code blocks in a comment and the `ignore` comments of Dart do not count. In Rust, each section that
-clippy asks for has its own 2 lines: `# Errors`, `# Panics` and `# Safety`. A review checks "why, not what",
-English and ASD-STE100.
+- Code blocks in a comment and the `ignore` comments of Dart do not count.
+- A comment with a link that is too long for one line can be over 120 characters.
+- In Rust, each section that clippy asks for has its own 2 lines: `# Errors`, `# Panics` and
+  `# Safety`.
+
+A review checks "why, not what", English and ASD-STE100.
 
 ## When in doubt
 

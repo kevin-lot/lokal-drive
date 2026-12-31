@@ -72,19 +72,35 @@ impl TrashPage {
     }
 
     /// Asks before an irreversible action; cancelling is the default.
-    async fn confirm(&self, body: &str, heading: &str) -> bool {
+    async fn confirm(
+        &self,
+        body: &str,
+        heading: &str,
+    ) -> bool {
         let dialog = adw::AlertDialog::new(Some(heading), Some(body));
         dialog.add_responses(&[
             ("cancel", tr("Cancel", "Annuler")),
-            ("delete", tr("Delete for good", "Supprimer définitivement")),
+            (
+                "delete",
+                tr(
+                    "Delete for good",
+                    "Supprimer définitivement",
+                ),
+            ),
         ]);
-        dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+        dialog.set_response_appearance(
+            "delete",
+            adw::ResponseAppearance::Destructive,
+        );
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
         return dialog.choose_future(Some(&self.window)).await == "delete";
     }
 
-    async fn delete(self: &Rc<Self>, item: &TrashItem) {
+    async fn delete(
+        self: &Rc<Self>,
+        item: &TrashItem,
+    ) {
         let body = format!(
             "« {} » {}",
             item.name,
@@ -101,7 +117,13 @@ impl TrashPage {
             )
         );
         if !self
-            .confirm(&body, tr("Delete for good?", "Supprimer définitivement ?"))
+            .confirm(
+                &body,
+                tr(
+                    "Delete for good?",
+                    "Supprimer définitivement ?",
+                ),
+            )
             .await
         {
             return;
@@ -115,7 +137,10 @@ impl TrashPage {
         self.load().await;
     }
 
-    async fn empty_all(self: &Rc<Self>, count: usize) {
+    async fn empty_all(
+        self: &Rc<Self>,
+        count: usize,
+    ) {
         let body = format!(
             "{count} {}",
             tr(
@@ -126,7 +151,10 @@ impl TrashPage {
         if !self
             .confirm(
                 &body,
-                tr("Empty the Drive trash?", "Vider la corbeille Drive ?"),
+                tr(
+                    "Empty the Drive trash?",
+                    "Vider la corbeille Drive ?",
+                ),
             )
             .await
         {
@@ -141,7 +169,10 @@ impl TrashPage {
         self.load().await;
     }
 
-    async fn restore(self: &Rc<Self>, item: &TrashItem) {
+    async fn restore(
+        self: &Rc<Self>,
+        item: &TrashItem,
+    ) {
         match self.daemon.restore(slice::from_ref(&item.id)).await {
             Err(error) => toast::show(&error.to_string(), &self.toasts),
             Ok(()) => toast::show(
@@ -160,12 +191,19 @@ impl TrashPage {
         self.load().await;
     }
 
-    fn row(self: &Rc<Self>, item: &TrashItem) -> adw::ActionRow {
+    fn row(
+        self: &Rc<Self>,
+        item: &TrashItem,
+    ) -> adw::ActionRow {
         let row = adw::ActionRow::builder()
             .title(glib::markup_escape_text(&item.name).as_str())
             .subtitle(glib::markup_escape_text(&details(item)).as_str())
             .build();
-        let icon = either(item.folder, "text-x-generic-symbolic", "folder-symbolic");
+        let icon = either(
+            item.folder,
+            "text-x-generic-symbolic",
+            "folder-symbolic",
+        );
         row.add_prefix(&gtk::Image::from_icon_name(icon));
         let restore = gtk::Button::builder()
             .icon_name("edit-undo-symbolic")
@@ -181,7 +219,10 @@ impl TrashPage {
                     "Shared with you: only its owner can delete it for good",
                     "Partagé avec vous : seul son propriétaire peut le supprimer définitivement",
                 ),
-                tr("Delete for good", "Supprimer définitivement"),
+                tr(
+                    "Delete for good",
+                    "Supprimer définitivement",
+                ),
             ))
             .sensitive(item.owned)
             .valign(gtk::Align::Center)
@@ -206,7 +247,10 @@ impl TrashPage {
         return row;
     }
 
-    fn show(self: &Rc<Self>, items: &[TrashItem]) {
+    fn show(
+        self: &Rc<Self>,
+        items: &[TrashItem],
+    ) {
         match self.group.take() {
             None => {}
             Some(old) => {
@@ -251,12 +295,20 @@ fn details(item: &TrashItem) -> String {
     let size = item.size.map(glib::format_size);
     let what = either(
         item.folder,
-        size.map_or_else(String::new, |size| return size.to_string()),
+        size.map_or_else(String::new, |size| {
+            return size.to_string();
+        }),
         tr("Folder", "Dossier").to_owned(),
     );
     let (label, time) = match (&item.trashed_time, &item.modified_time) {
-        (Some(trashed), _) => (tr("trashed on", "mis à la corbeille le"), Some(trashed)),
-        (None, modified) => (tr("modified on", "modifié le"), modified.as_ref()),
+        (Some(trashed), _) => (
+            tr("trashed on", "mis à la corbeille le"),
+            Some(trashed),
+        ),
+        (None, modified) => (
+            tr("modified on", "modifié le"),
+            modified.as_ref(),
+        ),
     };
     let when = time
         .and_then(|text| return glib::DateTime::from_iso8601(text, None).ok())
@@ -282,14 +334,21 @@ mod tests {
             Some(12_000_000),
             Some("2026-11-20T10:00:00.000Z"),
         ));
-        assert!(file.contains("12") && file.contains("2026"), "{file}");
+        assert!(
+            file.contains("12") && file.contains("2026"),
+            "{file}"
+        );
         assert!(file.contains(" · "));
         let folder = details(&item(true, None, None));
         assert_eq!(folder, tr("Folder", "Dossier"));
         assert_eq!(details(&item(false, None, None)), "");
     }
 
-    fn item(folder: bool, size: Option<u64>, time: Option<&str>) -> TrashItem {
+    fn item(
+        folder: bool,
+        size: Option<u64>,
+        time: Option<&str>,
+    ) -> TrashItem {
         return TrashItem {
             folder,
             id: serde_json::from_value("x".into()).unwrap(),
@@ -306,6 +365,9 @@ mod tests {
         let mut file = item(false, None, None);
         file.modified_time = Some("2026-11-10T10:00:00.000Z".to_owned());
         let text = details(&file);
-        assert!(text.starts_with(tr("modified on", "modifié le")), "{text}");
+        assert!(
+            text.starts_with(tr("modified on", "modifié le")),
+            "{text}"
+        );
     }
 }

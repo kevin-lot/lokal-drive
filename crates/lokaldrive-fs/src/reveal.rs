@@ -101,8 +101,7 @@ impl Change {
         match self {
             Self::Create(_) | Self::Move(_) => return None,
             Self::Remove(departure) => {
-                return (departure.known.kind == NodeKind::Directory)
-                    .then_some(departure.from.path.as_path());
+                return (departure.known.kind == NodeKind::Directory).then_some(departure.from.path.as_path());
             }
         }
     }
@@ -191,7 +190,11 @@ pub(crate) struct Reveal {
 
 impl Reveal {
     /// The kernel no longer knows `name` in `parent`.
-    pub(crate) fn forget(&self, name: &LocalName, parent: Inode) {
+    pub(crate) fn forget(
+        &self,
+        name: &LocalName,
+        parent: Inode,
+    ) {
         match self.state().known.get_mut(&parent) {
             None => {}
             Some(listing) => {
@@ -201,7 +204,11 @@ impl Reveal {
     }
 
     /// The old name of a removed or moved item: only the pass sees it, to replay the change.
-    pub(crate) fn ghost(&self, name: &LocalName, parent: Inode) -> Option<Known> {
+    pub(crate) fn ghost(
+        &self,
+        name: &LocalName,
+        parent: Inode,
+    ) -> Option<Known> {
         return self
             .state()
             .ghosts
@@ -211,7 +218,11 @@ impl Reveal {
     }
 
     /// The pass replayed the change of this old name: it goes away.
-    pub(crate) fn gone(&self, name: &LocalName, parent: Inode) {
+    pub(crate) fn gone(
+        &self,
+        name: &LocalName,
+        parent: Inode,
+    ) {
         let mut state = self.state();
         match state.ghosts.get_mut(&parent) {
             None => {}
@@ -232,7 +243,11 @@ impl Reveal {
 
     /// Whether the name waits for its replay. Nobody sees it before: a cached entry would stop
     /// the system call through the mount.
-    pub(crate) fn hides(&self, name: &LocalName, parent: Inode) -> bool {
+    pub(crate) fn hides(
+        &self,
+        name: &LocalName,
+        parent: Inode,
+    ) -> bool {
         return self
             .state()
             .hidden
@@ -241,12 +256,18 @@ impl Reveal {
     }
 
     /// Whether this request comes from the pass that replays.
-    pub(crate) fn is_revealer(&self, pid: Pid) -> bool {
+    pub(crate) fn is_revealer(
+        &self,
+        pid: Pid,
+    ) -> bool {
         return pid.as_raw() != 0 && pid.as_raw() == self.revealer.load(Ordering::Acquire);
     }
 
     /// The names of `parent` that the kernel knows, if it listed `parent`.
-    pub(crate) fn known(&self, parent: Inode) -> Option<BTreeMap<LocalName, Known>> {
+    pub(crate) fn known(
+        &self,
+        parent: Inode,
+    ) -> Option<BTreeMap<LocalName, Known>> {
         let state = self.state();
         return state.known.get(&parent).map(|listing| {
             return listing
@@ -258,12 +279,20 @@ impl Reveal {
     }
 
     /// Whether the kernel listed `parent`: only then a program can watch it.
-    pub(crate) fn knows(&self, parent: Inode) -> bool {
+    pub(crate) fn knows(
+        &self,
+        parent: Inode,
+    ) -> bool {
         return self.state().known.contains_key(&parent);
     }
 
     /// The kernel knows `name` in `parent`. Only kept for a folder that the kernel listed.
-    pub(crate) fn learn(&self, known: Known, name: &LocalName, parent: Inode) {
+    pub(crate) fn learn(
+        &self,
+        known: Known,
+        name: &LocalName,
+        parent: Inode,
+    ) {
         let mut state = self.state();
         let names = match state.known.get_mut(&parent) {
             None => return,
@@ -277,7 +306,11 @@ impl Reveal {
     }
 
     /// The kernel listed `parent`: it knows these names, and only these.
-    pub(crate) fn listed(&self, names: HashMap<LocalName, Known>, parent: Inode) {
+    pub(crate) fn listed(
+        &self,
+        names: HashMap<LocalName, Known>,
+        parent: Inode,
+    ) {
         let mut state = self.state();
         state.tick = state.tick.saturating_add(1);
         let tick = state.tick;
@@ -286,7 +319,10 @@ impl Reveal {
     }
 
     /// Keeps the unique ID of the mount: the replay then writes only in this mount.
-    pub(crate) fn mounted(&self, mount_point: &MountPoint) {
+    pub(crate) fn mounted(
+        &self,
+        mount_point: &MountPoint,
+    ) {
         match fuse_root(mount_point) {
             Err(error) => tracing::warn!("no replay through the mount: {error}"),
             Ok(root) => {
@@ -301,7 +337,10 @@ impl Reveal {
     }
 
     /// Hides the new names and keeps the old names as ghosts, until [`Self::replay`].
-    pub(crate) fn prepare(&self, changes: &[Change]) {
+    pub(crate) fn prepare(
+        &self,
+        changes: &[Change],
+    ) {
         let mut state = self.state();
         for change in changes {
             match change {
@@ -317,7 +356,11 @@ impl Reveal {
 
     /// Replays each change through the mount: the filesystem answers this thread from the hidden
     /// names and the ghosts, not from Drive. The caller holds [`Self::pass`].
-    pub(crate) fn replay(&self, changes: &[Change], mount_point: &MountPoint) {
+    pub(crate) fn replay(
+        &self,
+        changes: &[Change],
+        mount_point: &MountPoint,
+    ) {
         let thread = unistd::gettid();
         self.revealer.store(thread.as_raw(), Ordering::Release);
         for change in changes {
@@ -336,14 +379,21 @@ impl Reveal {
             match change {
                 // A failed creation is not planned again on the next change in the folder.
                 Change::Create(Arrival { item, to }) => {
-                    self.shown(Known::of(&item.node), &to.name, to.parent);
+                    self.shown(
+                        Known::of(&item.node),
+                        &to.name,
+                        to.parent,
+                    );
                 }
                 Change::Move(Relocation { from, known, to }) => {
                     self.gone(&from.name, from.parent);
                     self.shown(*known, &to.name, to.parent);
                 }
                 Change::Remove(departure) => {
-                    self.gone(&departure.from.name, departure.from.parent);
+                    self.gone(
+                        &departure.from.name,
+                        departure.from.parent,
+                    );
                 }
             }
         }
@@ -351,7 +401,12 @@ impl Reveal {
     }
 
     /// The name is replayed: everybody sees it.
-    pub(crate) fn shown(&self, known: Known, name: &LocalName, parent: Inode) {
+    pub(crate) fn shown(
+        &self,
+        known: Known,
+        name: &LocalName,
+        parent: Inode,
+    ) {
         let mut state = self.state();
         match state.hidden.get_mut(&parent) {
             None => {}
@@ -436,12 +491,11 @@ struct State {
 
 impl State {
     /// Keeps the limits of [`KNOWN_FOLDERS_MAX`] and [`KNOWN_NAMES_MAX`]. `kept` stays.
-    fn forget_the_oldest(&mut self, kept: Inode) {
-        let mut names: usize = self
-            .known
-            .values()
-            .map(|listing| return listing.names.len())
-            .sum();
+    fn forget_the_oldest(
+        &mut self,
+        kept: Inode,
+    ) {
+        let mut names: usize = self.known.values().map(|listing| return listing.names.len()).sum();
         while self.known.len() > KNOWN_FOLDERS_MAX || names > KNOWN_NAMES_MAX {
             let oldest = self
                 .known
@@ -457,18 +511,22 @@ impl State {
         }
     }
 
-    fn haunt(&mut self, from: &Place, known: Known) {
+    fn haunt(
+        &mut self,
+        from: &Place,
+        known: Known,
+    ) {
         self.ghosts
             .entry(from.parent)
             .or_default()
             .insert(from.name.clone(), known);
     }
 
-    fn hide(&mut self, to: &Place) {
-        self.hidden
-            .entry(to.parent)
-            .or_default()
-            .insert(to.name.clone());
+    fn hide(
+        &mut self,
+        to: &Place,
+    ) {
+        self.hidden.entry(to.parent).or_default().insert(to.name.clone());
     }
 }
 
@@ -518,10 +576,7 @@ pub(crate) fn order(changes: Vec<Change>) -> Vec<Change> {
         .enumerate()
         .filter(|(_, step)| return step.waits == 0)
         .map(|(index, step)| {
-            return Reverse(ReadyStep {
-                rank: step.rank,
-                index,
-            });
+            return Reverse(ReadyStep { rank: step.rank, index });
         })
         .collect();
     loop {
@@ -529,10 +584,12 @@ pub(crate) fn order(changes: Vec<Change>) -> Vec<Change> {
             None => return sequence,
             Some(next) => next,
         };
-        let (after, change) = match steps
-            .get_mut(next)
-            .map(|step| return (mem::take(&mut step.after), step.change.take()))
-        {
+        let (after, change) = match steps.get_mut(next).map(|step| {
+            return (
+                mem::take(&mut step.after),
+                step.change.take(),
+            );
+        }) {
             Some((after, Some(change))) => (after, change),
             _ => continue,
         };
@@ -555,11 +612,18 @@ pub(crate) fn order(changes: Vec<Change>) -> Vec<Change> {
 }
 
 /// `mkdir`, `mknod` or `symlink` of a new item.
-fn create(arrival: &Arrival, root: &OwnedFd) -> nix::Result<()> {
+fn create(
+    arrival: &Arrival,
+    root: &OwnedFd,
+) -> nix::Result<()> {
     let Arrival { item, to } = arrival;
     match (&item.node.kind, &item.link) {
         (NodeKind::Directory, _) => {
-            return mkdirat(root, &to.path, Mode::from_bits_truncate(0o755));
+            return mkdirat(
+                root,
+                &to.path,
+                Mode::from_bits_truncate(0o755),
+            );
         }
         (NodeKind::File | NodeKind::GoogleDoc, _) => {
             return mknodat(
@@ -601,10 +665,7 @@ fn dependencies(changes: &[Change]) -> Vec<Link> {
     }
     let mut links = Vec::new();
     for (index, change) in changes.iter().enumerate() {
-        for folder in change
-            .paths()
-            .flat_map(|path| return path.ancestors().skip(1))
-        {
+        for folder in change.paths().flat_map(|path| return path.ancestors().skip(1)) {
             match makes.get(folder) {
                 None => {}
                 Some(first) => {
@@ -625,9 +686,7 @@ fn dependencies(changes: &[Change]) -> Vec<Link> {
                 });
             }
         }
-        let folders = change
-            .from()
-            .map(|from| return from.path.ancestors().skip(1));
+        let folders = change.from().map(|from| return from.path.ancestors().skip(1));
         for folder in folders.into_iter().flatten() {
             match emptied.get(folder) {
                 None => {}
@@ -652,16 +711,28 @@ fn depth(path: &Path) -> usize {
 /// gives no unique ID: then there is no replay.
 fn fuse_root(mount_point: &MountPoint) -> nix::Result<FuseRoot> {
     let flags = OFlag::O_CLOEXEC | OFlag::O_DIRECTORY | OFlag::O_PATH;
-    let root = open(mount_point.as_path(), flags, Mode::empty()).or_error()?;
+    let root = open(
+        mount_point.as_path(),
+        flags,
+        Mode::empty(),
+    )
+    .or_error()?;
     let stats = fstatfs(&root).or_error()?;
     let fuse = stats.filesystem_type() == FUSE_SUPER_MAGIC;
     let unique = StatxFlags::from_bits_retain(STATX_MNT_ID_UNIQUE);
-    let stat = statx(&root, "", AtFlags::EMPTY_PATH, StatxFlags::INO | unique)
-        .map_err(|error| return nix::Error::from_raw(error.raw_os_error()))
-        .or_error()?;
+    let stat = statx(
+        &root,
+        "",
+        AtFlags::EMPTY_PATH,
+        StatxFlags::INO | unique,
+    )
+    .map_err(|error| return nix::Error::from_raw(error.raw_os_error()))
+    .or_error()?;
     if !fuse
         || stat.stx_ino != ROOT_INODE.get()
-        || !unique.intersects(StatxFlags::from_bits_retain(stat.stx_mask))
+        || !unique.intersects(StatxFlags::from_bits_retain(
+            stat.stx_mask,
+        ))
     {
         return Err(nix::Error::ENOTCONN);
     }
@@ -672,7 +743,10 @@ fn fuse_root(mount_point: &MountPoint) -> nix::Result<FuseRoot> {
 }
 
 /// The step that goes next, or `None` when each step has its place.
-fn next_step(ready: &mut BinaryHeap<Reverse<ReadyStep>>, steps: &[Step]) -> Option<usize> {
+fn next_step(
+    ready: &mut BinaryHeap<Reverse<ReadyStep>>,
+    steps: &[Step],
+) -> Option<usize> {
     match ready.pop() {
         // A cycle: the change with the smallest rank goes first.
         None => {
@@ -689,7 +763,10 @@ fn next_step(ready: &mut BinaryHeap<Reverse<ReadyStep>>, steps: &[Step]) -> Opti
 
 /// The root of the mount, only while it is this FUSE filesystem. After an unmount, the path
 /// leads to the disk under it, or to another FUSE filesystem: the replay must not write there.
-fn open_mount(mount: Option<MountId>, mount_point: &MountPoint) -> nix::Result<OwnedFd> {
+fn open_mount(
+    mount: Option<MountId>,
+    mount_point: &MountPoint,
+) -> nix::Result<OwnedFd> {
     let root = fuse_root(mount_point).or_error()?;
     if mount != Some(root.mount) {
         return Err(nix::Error::ENOTCONN);
@@ -698,18 +775,24 @@ fn open_mount(mount: Option<MountId>, mount_point: &MountPoint) -> nix::Result<O
 }
 
 /// The system call that the kernel reports to inotify for `change`. The paths start at `root`.
-fn system_call(change: &Change, root: &OwnedFd) -> nix::Result<()> {
+fn system_call(
+    change: &Change,
+    root: &OwnedFd,
+) -> nix::Result<()> {
     match change {
         Change::Create(arrival) => return create(arrival, root),
         Change::Move(relocation) => {
-            return renameat(root, &relocation.from.path, root, &relocation.to.path);
+            return renameat(
+                root,
+                &relocation.from.path,
+                root,
+                &relocation.to.path,
+            );
         }
         Change::Remove(Departure { from, known }) => {
             let flag = match known.kind {
                 NodeKind::Directory => UnlinkatFlags::RemoveDir,
-                NodeKind::File | NodeKind::GoogleDoc | NodeKind::Shortcut => {
-                    UnlinkatFlags::NoRemoveDir
-                }
+                NodeKind::File | NodeKind::GoogleDoc | NodeKind::Shortcut => UnlinkatFlags::NoRemoveDir,
             };
             return unlinkat(root, &from.path, flag);
         }
@@ -749,7 +832,10 @@ mod tests {
         let order = names(&order(changes));
         let before = |first: &str, then: &str| {
             let at = |name: &str| return order.iter().position(|n| return n == name).unwrap();
-            assert!(at(first) < at(then), "{first} before {then}: {order:?}");
+            assert!(
+                at(first) < at(then),
+                "{first} before {then}: {order:?}"
+            );
         };
         before("a.txt -> a.txt~", "tmp -> a.txt");
         before("b.txt", "c.txt -> b.txt");
@@ -763,7 +849,10 @@ mod tests {
             reveal.listed(HashMap::new(), Inode::new(folder));
         }
         let knows = |folder: u64| return reveal.knows(Inode::new(folder));
-        assert!(!knows(1), "the oldest folder is forgotten");
+        assert!(
+            !knows(1),
+            "the oldest folder is forgotten"
+        );
         assert!(knows(newest));
         // A folder listed again is the newest.
         reveal.listed(HashMap::new(), Inode::new(2));
@@ -791,7 +880,10 @@ mod tests {
     fn an_item_leaves_a_renamed_folder_after_its_rename() {
         // The old path of x goes through the new name of its folder.
         let changes = vec![
-            moved(place(Inode::new(3), "P/sub2/x"), place(ROOT_INODE, "x")),
+            moved(
+                place(Inode::new(3), "P/sub2/x"),
+                place(ROOT_INODE, "x"),
+            ),
             Change::Move(Relocation {
                 from: place(Inode::new(2), "P/sub"),
                 known: Known {
@@ -801,15 +893,17 @@ mod tests {
                 to: place(Inode::new(2), "P/sub2"),
             }),
         ];
-        assert_eq!(names(&order(changes)), ["sub -> sub2", "x -> x"]);
+        assert_eq!(
+            names(&order(changes)),
+            ["sub -> sub2", "x -> x"]
+        );
     }
 
-    fn moved(from: Place, to: Place) -> Change {
-        return Change::Move(Relocation {
-            from,
-            known: FILE,
-            to,
-        });
+    fn moved(
+        from: Place,
+        to: Place,
+    ) -> Change {
+        return Change::Move(Relocation { from, known: FILE, to });
     }
 
     fn names(changes: &[Change]) -> Vec<String> {
@@ -818,14 +912,20 @@ mod tests {
             .map(|change| match change {
                 Change::Create(arrival) => return arrival.to.name.to_string(),
                 Change::Move(relocation) => {
-                    return format!("{} -> {}", relocation.from.name, relocation.to.name);
+                    return format!(
+                        "{} -> {}",
+                        relocation.from.name, relocation.to.name
+                    );
                 }
                 Change::Remove(departure) => return departure.from.name.to_string(),
             })
             .collect();
     }
 
-    fn place(parent: Inode, path: &str) -> Place {
+    fn place(
+        parent: Inode,
+        path: &str,
+    ) -> Place {
         let path = PathBuf::from(path);
         let name = LocalName::new(path.file_name().unwrap().to_string_lossy());
         return Place { name, parent, path };

@@ -43,21 +43,34 @@ pub(crate) struct StatusPage {
 }
 
 impl StatusPage {
-    pub(crate) fn new(daemon: &Daemon, toasts: &adw::ToastOverlay) -> Rc<Self> {
+    pub(crate) fn new(
+        daemon: &Daemon,
+        toasts: &adw::ToastOverlay,
+    ) -> Rc<Self> {
         let sync = adw::PreferencesGroup::builder()
             .title(tr("Sync", "Synchronisation"))
             .build();
         let connection = row(tr("Connection", "Connexion"));
-        let last_sync = row(tr("Last check for changes", "Dernière vérification"));
-        let to_send = row(tr("To send to Drive", "À envoyer sur Drive"));
-        let kept = row(tr("Kept on this device", "Gardé sur cet appareil"));
+        let last_sync = row(tr(
+            "Last check for changes",
+            "Dernière vérification",
+        ));
+        let to_send = row(tr(
+            "To send to Drive",
+            "À envoyer sur Drive",
+        ));
+        let kept = row(tr(
+            "Kept on this device",
+            "Gardé sur cet appareil",
+        ));
         for line in [&connection, &last_sync, &to_send, &kept] {
             sync.add(line);
         }
-        let space = adw::PreferencesGroup::builder()
-            .title(tr("Space", "Espace"))
-            .build();
-        let temporary = row(tr("Temporary copies", "Copies temporaires"));
+        let space = adw::PreferencesGroup::builder().title(tr("Space", "Espace")).build();
+        let temporary = row(tr(
+            "Temporary copies",
+            "Copies temporaires",
+        ));
         temporary.set_tooltip_text(Some(tr(
             "Files opened recently, removed first when space runs short",
             "Fichiers ouverts récemment, retirés en premier quand la place manque",
@@ -85,17 +98,22 @@ impl StatusPage {
             toasts: toasts.clone(),
         });
         let weak = Rc::downgrade(&status_page);
-        glib::timeout_add_seconds_local(CLOCK_SECS, move || match weak.upgrade() {
-            None => return glib::ControlFlow::Break,
-            Some(this) => {
-                this.show_last_sync();
-                return glib::ControlFlow::Continue;
+        glib::timeout_add_seconds_local(CLOCK_SECS, move || {
+            match weak.upgrade() {
+                None => return glib::ControlFlow::Break,
+                Some(this) => {
+                    this.show_last_sync();
+                    return glib::ControlFlow::Continue;
+                }
             }
         });
         return status_page;
     }
 
-    pub(crate) fn update(&self, status: &Status) {
+    pub(crate) fn update(
+        &self,
+        status: &Status,
+    ) {
         self.connection.set_subtitle(&connection(status));
         self.last_sync_secs.set(status.last_sync);
         self.show_last_sync();
@@ -106,14 +124,19 @@ impl StatusPage {
             glib::format_size(status.evictable_bytes),
             glib::format_size(status.cache_max_bytes)
         ));
-        self.drive
-            .set_subtitle(&match (status.quota_used, status.quota_limit) {
+        self.drive.set_subtitle(
+            &match (status.quota_used, status.quota_limit) {
                 (Some(used), Some(limit)) => {
-                    format!("{} / {}", glib::format_size(used), glib::format_size(limit))
+                    format!(
+                        "{} / {}",
+                        glib::format_size(used),
+                        glib::format_size(limit)
+                    )
                 }
                 (Some(used), None) => glib::format_size(used).to_string(),
                 _ => tr("Unknown", "Inconnu").to_owned(),
-            });
+            },
+        );
         let attention = status.attention();
         if self.shown.borrow().as_ref() != Some(&attention) {
             self.show_attention(&attention);
@@ -125,7 +148,10 @@ impl StatusPage {
         return &self.page;
     }
 
-    fn deletions_row(&self, count: usize) -> adw::ActionRow {
+    fn deletions_row(
+        &self,
+        count: usize,
+    ) -> adw::ActionRow {
         let row = problem_row(
             "user-trash-symbolic",
             tr(
@@ -134,11 +160,17 @@ impl StatusPage {
             ),
             &format!(
                 "{count} {}",
-                tr("deletions on hold", "suppressions en attente")
+                tr(
+                    "deletions on hold",
+                    "suppressions en attente"
+                )
             ),
         );
         let send = gtk::Button::builder()
-            .label(tr("Send to trash", "Envoyer à la corbeille"))
+            .label(tr(
+                "Send to trash",
+                "Envoyer à la corbeille",
+            ))
             .valign(gtk::Align::Center)
             .css_classes(["destructive-action"])
             .build();
@@ -164,7 +196,10 @@ impl StatusPage {
     }
 
     /// Puts the "Needs attention" group on top, or removes it.
-    fn show_attention(&self, attention: &Attention) {
+    fn show_attention(
+        &self,
+        attention: &Attention,
+    ) {
         match self.attention.take() {
             None => {}
             Some(old) => {
@@ -199,7 +234,10 @@ impl StatusPage {
                 &attention.upload_failures,
             ),
             (
-                tr("Not downloaded yet:", "Pas encore téléchargé :"),
+                tr(
+                    "Not downloaded yet:",
+                    "Pas encore téléchargé :",
+                ),
                 &attention.pin_failures,
             ),
         ];
@@ -222,13 +260,18 @@ impl StatusPage {
     }
 
     fn show_last_sync(&self) {
-        self.last_sync
-            .set_subtitle(&ago(now_secs(), self.last_sync_secs.get()));
+        self.last_sync.set_subtitle(&ago(
+            now_secs(),
+            self.last_sync_secs.get(),
+        ));
     }
 }
 
 /// "just now", "2 min ago"…
-fn ago(now: u64, then: Option<u64>) -> String {
+fn ago(
+    now: u64,
+    then: Option<u64>,
+) -> String {
     let then = match then {
         None => return tr("Not yet", "Pas encore").to_owned(),
         Some(then) => then,
@@ -249,7 +292,10 @@ fn connection(status: &Status) -> String {
     if !status.read_only {
         return link.to_owned();
     }
-    return format!("{link} · {}", tr("read-only", "lecture seule"));
+    return format!(
+        "{link} · {}",
+        tr("read-only", "lecture seule")
+    );
 }
 
 fn kept(status: &Status) -> String {
@@ -273,10 +319,16 @@ fn kept(status: &Status) -> String {
 /// The state of the link to Google.
 fn link(status: &Status) -> &'static str {
     if status.login == Login::Expired {
-        return tr("Google login expired", "Connexion Google expirée");
+        return tr(
+            "Google login expired",
+            "Connexion Google expirée",
+        );
     }
     if status.login == Login::Waiting {
-        return tr("Waiting for the keyring", "En attente du trousseau");
+        return tr(
+            "Waiting for the keyring",
+            "En attente du trousseau",
+        );
     }
     return either(
         status.online,
@@ -291,7 +343,11 @@ fn now_secs() -> u64 {
         .map_or(0, |elapsed| return elapsed.as_secs());
 }
 
-fn problem_row(icon: &str, subtitle: &str, title: &str) -> adw::ActionRow {
+fn problem_row(
+    icon: &str,
+    subtitle: &str,
+    title: &str,
+) -> adw::ActionRow {
     let row = adw::ActionRow::builder()
         .title(glib::markup_escape_text(title).as_str())
         .subtitle(glib::markup_escape_text(subtitle).as_str())
@@ -307,7 +363,13 @@ fn row(title: &str) -> adw::ActionRow {
 
 fn to_send(status: &Status) -> String {
     match status.pending() {
-        0 => return tr("Nothing, all sent", "Rien, tout est envoyé").to_owned(),
+        0 => {
+            return tr(
+                "Nothing, all sent",
+                "Rien, tout est envoyé",
+            )
+            .to_owned();
+        }
         1 => {
             return format!(
                 "{} ({})",
@@ -363,9 +425,21 @@ mod tests {
     fn times_are_relative() {
         // Tests run with the build environment's locale: compare in both languages.
         let now = 10_000;
-        assert_eq!(ago(now, None), tr("Not yet", "Pas encore"));
-        assert_eq!(ago(now, Some(now - 5)), tr("Just now", "À l'instant"));
-        assert_eq!(ago(now, Some(now - 125)), tr("2 min ago", "il y a 2 min"));
-        assert_eq!(ago(now, Some(now - 7300)), tr("2 h ago", "il y a 2 h"));
+        assert_eq!(
+            ago(now, None),
+            tr("Not yet", "Pas encore")
+        );
+        assert_eq!(
+            ago(now, Some(now - 5)),
+            tr("Just now", "À l'instant")
+        );
+        assert_eq!(
+            ago(now, Some(now - 125)),
+            tr("2 min ago", "il y a 2 min")
+        );
+        assert_eq!(
+            ago(now, Some(now - 7300)),
+            tr("2 h ago", "il y a 2 h")
+        );
     }
 }

@@ -56,13 +56,17 @@ mod tests {
         fn drop(&mut self) {
             match self.0.kill() {
                 Err(error) => {
-                    report(&format!("cannot stop a process: {error}"));
+                    report(&format!(
+                        "cannot stop a process: {error}"
+                    ));
                 }
                 Ok(()) => {}
             }
             match self.0.wait() {
                 Err(error) => {
-                    report(&format!("cannot wait for a process: {error}"));
+                    report(&format!(
+                        "cannot wait for a process: {error}"
+                    ));
                 }
                 Ok(_) => {}
             }
@@ -81,13 +85,12 @@ mod tests {
     impl Drop for Unmount {
         fn drop(&mut self) {
             if mounted(&self.0) {
-                let detached = Command::new("fusermount3")
-                    .args(["-u", "-z"])
-                    .arg(&self.0)
-                    .status();
+                let detached = Command::new("fusermount3").args(["-u", "-z"]).arg(&self.0).status();
                 match detached {
                     Err(error) => {
-                        report(&format!("cannot run fusermount3: {error}"));
+                        report(&format!(
+                            "cannot run fusermount3: {error}"
+                        ));
                     }
                     Ok(_) => {}
                 }
@@ -116,8 +119,17 @@ mod tests {
             );
         });
         // `RestartPreventExitStatus` of the service.
-        assert_eq!(refused.status.code(), Some(78_i32), "{}", text(&refused));
-        assert!(text(&refused).contains("not empty"), "{}", text(&refused));
+        assert_eq!(
+            refused.status.code(),
+            Some(78_i32),
+            "{}",
+            text(&refused)
+        );
+        assert!(
+            text(&refused).contains("not empty"),
+            "{}",
+            text(&refused)
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -138,20 +150,29 @@ mod tests {
         // Not `fs::copy`: a process that another test starts at this moment inherits the open
         // file, and the program cannot start ("Text file busy").
         let copied = run(
-            Command::new("cp")
-                .arg(env!("CARGO_BIN_EXE_lokaldrive"))
-                .arg(&program),
+            Command::new("cp").arg(env!("CARGO_BIN_EXE_lokaldrive")).arg(&program),
             Duration::from_secs(20),
         );
-        assert!(copied.status.success(), "{}", text(&copied));
+        assert!(
+            copied.status.success(),
+            "{}",
+            text(&copied)
+        );
         let calls = real_dir.join("calls");
         let systemctl = bin.join("systemctl");
         fs::write(
             &systemctl,
-            format!("#!/bin/sh\necho \"$@\" >> '{}'\n", calls.display()),
+            format!(
+                "#!/bin/sh\necho \"$@\" >> '{}'\n",
+                calls.display()
+            ),
         )
         .unwrap();
-        fs::set_permissions(&systemctl, Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(
+            &systemctl,
+            Permissions::from_mode(0o755),
+        )
+        .unwrap();
         let path = env::var("PATH").unwrap();
 
         let _unmount = Unmount(mount_point.clone());
@@ -160,7 +181,10 @@ mod tests {
             .arg("mount")
             .arg(&mount_point)
             .env("LOKALDRIVE_TEST_UPGRADE_MS", "200")
-            .env("PATH", format!("{}:{path}", bin.display()))
+            .env(
+                "PATH",
+                format!("{}:{path}", bin.display()),
+            )
             .env("RUST_LOG", "lokaldrive=debug")
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -175,16 +199,28 @@ mod tests {
             let new = bin.join("lokaldrive;new");
             fs::copy(&program, &new).unwrap();
             fs::rename(&new, &program).unwrap();
-            wait_for_line(&log, "the restart waits: cannot unmount the folder");
-            assert!(daemon.0.try_wait().unwrap().is_none(), "a file is open");
+            wait_for_line(
+                &log,
+                "the restart waits: cannot unmount the folder",
+            );
+            assert!(
+                daemon.0.try_wait().unwrap().is_none(),
+                "a file is open"
+            );
             assert!(mounted(&mount_point), "a file is open");
             assert!(!calls.exists(), "a file is open");
-            assert_eq!(io::read_to_string(&open).unwrap(), "hello");
+            assert_eq!(
+                io::read_to_string(&open).unwrap(),
+                "hello"
+            );
 
             drop(open);
             let exit = wait_for_exit(&mut daemon);
             assert!(exit.success(), "stopped with {exit}");
-            assert!(!mounted(&mount_point), "still mounted after the stop");
+            assert!(
+                !mounted(&mount_point),
+                "still mounted after the stop"
+            );
             assert_eq!(
                 fs::read_to_string(&calls).unwrap(),
                 "--user daemon-reload\n--user --no-block restart lokaldrive.service\n"
@@ -194,18 +230,13 @@ mod tests {
 
     /// The signals of the daemon on the bus at `address`.
     async fn daemon_signals(address: &str) -> zbus::MessageStream {
-        let bus = zbus::connection::Builder::address(address)
-            .build()
-            .await
-            .unwrap();
+        let bus = zbus::connection::Builder::address(address).build().await.unwrap();
         let rule = zbus::MatchRule::builder()
             .msg_type(Type::Signal)
             .interface("org.lokaldrive.Daemon1")
             .build()
             .unwrap();
-        return zbus::MessageStream::for_match_rule(rule, &bus, None)
-            .await
-            .unwrap();
+        return zbus::MessageStream::for_match_rule(rule, &bus, None).await.unwrap();
     }
 
     /// Google, as far as the daemon goes at start: a token, the root, one file in it, no change.
@@ -213,13 +244,10 @@ mod tests {
         let google = MockServer::start().await;
         let json = |body: serde_json::Value| return ResponseTemplate::new(200).set_body_json(body);
         let mocks = [
-            Mock::given(method("POST"))
-                .and(path("/token"))
-                .respond_with(json(
-                    serde_json::json!({ "access_token": "at", "expires_in": 3599_i32 }),
-                )),
-            Mock::given(path("/drive/v3/files/root"))
-                .respond_with(json(serde_json::json!({ "id": ROOT }))),
+            Mock::given(method("POST")).and(path("/token")).respond_with(json(
+                serde_json::json!({ "access_token": "at", "expires_in": 3599_i32 }),
+            )),
+            Mock::given(path("/drive/v3/files/root")).respond_with(json(serde_json::json!({ "id": ROOT }))),
             // Every window of the parallel listing gets it: the listing deduplicates.
             Mock::given(path("/drive/v3/files")).respond_with(json(serde_json::json!({
                 "files": [{
@@ -232,8 +260,9 @@ mod tests {
             Mock::given(path("/drive/v3/files/hello"))
                 .and(query_param("alt", "media"))
                 .respond_with(ResponseTemplate::new(200).set_body_string("hello")),
-            Mock::given(path("/drive/v3/changes/startPageToken"))
-                .respond_with(json(serde_json::json!({ "startPageToken": "1" }))),
+            Mock::given(path("/drive/v3/changes/startPageToken")).respond_with(json(
+                serde_json::json!({ "startPageToken": "1" }),
+            )),
             Mock::given(path("/drive/v3/changes")).respond_with(json(
                 serde_json::json!({ "changes": [], "newStartPageToken": "1" }),
             )),
@@ -262,7 +291,11 @@ mod tests {
     }
 
     /// `lokaldrive` with the test's home, bus and Google.
-    fn lokaldrive(bus: &str, google: &str, home: &Path) -> Command {
+    fn lokaldrive(
+        bus: &str,
+        google: &str,
+        home: &Path,
+    ) -> Command {
         return lokaldrive_at(
             Path::new(env!("CARGO_BIN_EXE_lokaldrive")),
             bus,
@@ -272,7 +305,12 @@ mod tests {
     }
 
     /// The same with another copy of the program.
-    fn lokaldrive_at(program: &Path, bus: &str, google: &str, home: &Path) -> Command {
+    fn lokaldrive_at(
+        program: &Path,
+        bus: &str,
+        google: &str,
+        home: &Path,
+    ) -> Command {
         let mut command = Command::new(program);
         command
             .env("DBUS_SESSION_BUS_ADDRESS", bus)
@@ -313,12 +351,11 @@ mod tests {
 
     /// Runs `command` to the end, failing after `limit`: a stuck D-Bus call must fail the test,
     /// not hang it.
-    fn run(command: &mut Command, limit: Duration) -> Output {
-        let child = command
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+    fn run(
+        command: &mut Command,
+        limit: Duration,
+    ) -> Output {
+        let child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let pid = child.id();
         let (sender, receiver) = mpsc::channel();
         thread::spawn(move || return sender.send(child.wait_with_output()));
@@ -338,8 +375,15 @@ mod tests {
     /// A private session bus (`dbus-daemon`), so the test never meets a running Lokal Drive.
     fn session_bus(dir: &Path) -> SessionBus {
         let mut bus = Command::new("dbus-daemon")
-            .args(["--session", "--nofork", "--print-address=1"])
-            .arg(format!("--address=unix:path={}", dir.join("bus").display()))
+            .args([
+                "--session",
+                "--nofork",
+                "--print-address=1",
+            ])
+            .arg(format!(
+                "--address=unix:path={}",
+                dir.join("bus").display()
+            ))
             .stdout(Stdio::piped())
             .spawn()
             .expect("dbus-daemon (package dbus)");
@@ -363,7 +407,10 @@ mod tests {
         .unwrap();
     }
 
-    fn signal(name: &str, process: &Process) {
+    fn signal(
+        name: &str,
+        process: &Process,
+    ) {
         let sent = Command::new("kill")
             .arg(format!("-{name}"))
             .arg(process.0.id().to_string())
@@ -420,9 +467,16 @@ mod tests {
                 lokaldrive(&address, &google_url, &home).arg("status"),
                 Duration::from_secs(20),
             );
-            assert!(status.status.success(), "{}", text(&status));
+            assert!(
+                status.status.success(),
+                "{}",
+                text(&status)
+            );
             let shown = text(&status);
-            assert!(shown.contains(&*mount_point.to_string_lossy()), "{shown}");
+            assert!(
+                shown.contains(&*mount_point.to_string_lossy()),
+                "{shown}"
+            );
 
             // A change sends the real path of the file and the new status, without a request.
             // The path through the link works too.
@@ -434,7 +488,10 @@ mod tests {
             );
             assert!(pin.status.success(), "{}", text(&pin));
             let hello = mount_point.join("hello.txt").display().to_string();
-            runtime.block_on(wait_for_pin_signals(&hello, &mut signals));
+            runtime.block_on(wait_for_pin_signals(
+                &hello,
+                &mut signals,
+            ));
 
             // A daemon that does not answer (here: frozen) gives a clear error, not a hang.
             signal("STOP", &daemon);
@@ -456,7 +513,10 @@ mod tests {
             signal("TERM", &daemon);
             let exit = wait_for_exit(&mut daemon);
             assert!(exit.success(), "stopped with {exit}");
-            assert!(!mounted(&mount_point), "still mounted after the stop");
+            assert!(
+                !mounted(&mount_point),
+                "still mounted after the stop"
+            );
         });
     }
 
@@ -474,13 +534,19 @@ mod tests {
             });
             let exit = daemon.0.wait().unwrap();
             drop(running);
-            assert!(!killer.join().unwrap(), "the daemon did not stop");
+            assert!(
+                !killer.join().unwrap(),
+                "the daemon did not stop"
+            );
             return exit;
         });
     }
 
     /// Waits for a line of the log of the daemon that contains `part`.
-    fn wait_for_line(log: &Receiver<String>, part: &str) {
+    fn wait_for_line(
+        log: &Receiver<String>,
+        part: &str,
+    ) {
         let start = Instant::now();
         loop {
             let left = LIMIT.saturating_sub(start.elapsed());
@@ -494,14 +560,23 @@ mod tests {
     }
 
     /// The first signal of the daemon says that the folder is ready.
-    async fn wait_for_mount(mount_point: &Path, signals: &mut zbus::MessageStream) {
+    async fn wait_for_mount(
+        mount_point: &Path,
+        signals: &mut zbus::MessageStream,
+    ) {
         let first = next_signal(signals).await;
         assert_eq!(first.member, "StatusChanged");
-        assert!(mounted(mount_point), "the folder is ready");
+        assert!(
+            mounted(mount_point),
+            "the folder is ready"
+        );
     }
 
     /// Waits for `StatesChanged` with `hello` and a status with one kept file.
-    async fn wait_for_pin_signals(hello: &str, signals: &mut zbus::MessageStream) {
+    async fn wait_for_pin_signals(
+        hello: &str,
+        signals: &mut zbus::MessageStream,
+    ) {
         let (mut path_sent, mut status_sent) = (false, false);
         while !(path_sent && status_sent) {
             let DaemonSignal { body, member } = next_signal(signals).await;
@@ -511,8 +586,7 @@ mod tests {
                     path_sent |= paths.iter().any(|path| return path == hello);
                 }
                 "StatusChanged" => {
-                    let status: serde_json::Value =
-                        serde_json::from_str(body.deserialize::<&str>().unwrap()).unwrap();
+                    let status: serde_json::Value = serde_json::from_str(body.deserialize::<&str>().unwrap()).unwrap();
                     status_sent |= status["pinned_files"] == 1_i32;
                 }
                 other => panic!("unknown signal {other}"),

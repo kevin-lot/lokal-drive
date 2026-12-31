@@ -153,14 +153,16 @@ async fn account(json: bool) -> Result<(), CommandError> {
         console::line(&answer.to_string());
         return Ok(());
     }
-    if !logged_in {
+    if logged_in {
         console::line(&format!(
-            "No Google login yet: run `lokaldrive login` (see {}).",
-            guide_hint()
+            "A Google login is stored in the {location}."
         ));
         return Ok(());
     }
-    console::line(&format!("A Google login is stored in the {location}."));
+    console::line(&format!(
+        "No Google login yet: run `lokaldrive login` (see {}).",
+        guide_hint()
+    ));
     return Ok(());
 }
 
@@ -172,9 +174,7 @@ fn ago(unix_secs: Option<u64>) -> String {
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |duration| return duration.as_secs());
-    let elapsed = jiff::SignedDuration::from_secs(
-        i64::try_from(now.saturating_sub(secs)).unwrap_or(i64::MAX),
-    );
+    let elapsed = jiff::SignedDuration::from_secs(i64::try_from(now.saturating_sub(secs)).unwrap_or(i64::MAX));
     return format!("{elapsed:#} ago");
 }
 
@@ -194,14 +194,20 @@ async fn authorize(
         .await
         .map_err(CommandError::Listen)
         .or_error()?;
-    let address = listener
-        .local_addr()
-        .map_err(CommandError::Listen)
-        .or_error()?;
-    let redirect_uri = RedirectUri::new(format!("http://127.0.0.1:{}", address.port()));
+    let address = listener.local_addr().map_err(CommandError::Listen).or_error()?;
+    let redirect_uri = RedirectUri::new(format!(
+        "http://127.0.0.1:{}",
+        address.port()
+    ));
     let pkce = Pkce::generate().or_error()?;
     let state = auth::new_state().or_error()?;
-    let url = auth::authorize_url(client, endpoints, &pkce, &redirect_uri, &state);
+    let url = auth::authorize_url(
+        client,
+        endpoints,
+        &pkce,
+        &redirect_uri,
+        &state,
+    );
 
     console::line(&format!(
         "Open this URL to authorize Lokal Drive:\n\n  {url}\n"
@@ -216,10 +222,13 @@ async fn authorize(
         console::line("(could not open a browser automatically)");
     }
 
-    let received = time::timeout(auth::LOGIN_TIMEOUT, auth::receive_code(&state, &listener))
-        .await
-        .map_err(CommandError::LoginTimeout)
-        .or_error()?;
+    let received = time::timeout(
+        auth::LOGIN_TIMEOUT,
+        auth::receive_code(&state, &listener),
+    )
+    .await
+    .map_err(CommandError::LoginTimeout)
+    .or_error()?;
     let code = received.or_error()?;
     return Ok(Grant {
         code,
@@ -230,7 +239,10 @@ async fn authorize(
 
 fn connection(status: &dbus::Status) -> String {
     if status.online {
-        return format!("online, last sync {}", ago(status.last_sync));
+        return format!(
+            "online, last sync {}",
+            ago(status.last_sync)
+        );
     }
     return format!(
         "OFFLINE ({}), last sync {}",
@@ -261,12 +273,12 @@ async fn daemon_client() -> Result<DriveClient, CommandError> {
     match fake_google() {
         Err(error) => return Err(error),
         Ok(None) => {}
-        Ok(Some(FakeGoogle {
-            api_base,
-            endpoints,
-        })) => {
+        Ok(Some(FakeGoogle { api_base, endpoints })) => {
             return Ok(DriveClient::from_source_with_endpoints(
-                api_base, endpoints, http, source,
+                api_base,
+                endpoints,
+                http,
+                source,
             ));
         }
     }
@@ -274,14 +286,8 @@ async fn daemon_client() -> Result<DriveClient, CommandError> {
 }
 
 async fn daemon_status(daemon: &dbus::Daemon) -> Result<dbus::Status, CommandError> {
-    let json = daemon
-        .status()
-        .await
-        .map_err(DaemonError::from_call)
-        .or_error()?;
-    let status = serde_json::from_str(&json)
-        .map_err(DaemonError::Status)
-        .or_error()?;
+    let json = daemon.status().await.map_err(DaemonError::from_call).or_error()?;
+    let status = serde_json::from_str(&json).map_err(DaemonError::Status).or_error()?;
     return Ok(status);
 }
 
@@ -346,14 +352,14 @@ fn fake_google() -> Result<Option<FakeGoogle>, CommandError> {
         revoke,
         token,
     };
-    return Ok(Some(FakeGoogle {
-        api_base,
-        endpoints,
-    }));
+    return Ok(Some(FakeGoogle { api_base, endpoints }));
 }
 
 /// Forgets one login: at Google, then in `store`.
-async fn forget(login: &StoredLogin, store: CredentialStore) -> Result<(), CommandError> {
+async fn forget(
+    login: &StoredLogin,
+    store: CredentialStore,
+) -> Result<(), CommandError> {
     let http = lokaldrive_gdrive::http_client(VERSION).or_error()?;
     let endpoints = OAuthEndpoints::google().or_error()?;
     match auth::revoke(&endpoints, &http, &login.refresh_token).await {
@@ -372,7 +378,10 @@ async fn forget(login: &StoredLogin, store: CredentialStore) -> Result<(), Comma
     return deleted.map_err(CommandError::Drive);
 }
 
-fn format_entry(entry: &DriveFile, long: bool) -> String {
+fn format_entry(
+    entry: &DriveFile,
+    long: bool,
+) -> String {
     let name = display_name(entry);
     if !long {
         return name;
@@ -472,10 +481,7 @@ async fn login(
         .map(|text| return ClientSecret::new(text.trim()))
         .transpose()
         .or_error()?;
-    let LoginPlace {
-        login: existing,
-        store,
-    } = stored_login().await.or_error()?;
+    let LoginPlace { login: existing, store } = stored_login().await.or_error()?;
     let client = match (client_id, client_secret, existing) {
         (Some(client_id), Some(client_secret), _) => ClientCredentials {
             client_id,
@@ -497,14 +503,8 @@ async fn login(
         &grant.redirect_uri,
     );
     let tokens = exchanged.await.or_error()?;
-    let refresh_token = tokens
-        .refresh_token
-        .ok_or(CommandError::NoRefreshToken)
-        .or_error()?;
-    let creds = StoredLogin {
-        client,
-        refresh_token,
-    };
+    let refresh_token = tokens.refresh_token.ok_or(CommandError::NoRefreshToken).or_error()?;
+    let creds = StoredLogin { client, refresh_token };
 
     let drive = DriveClient::new(creds.clone(), http).or_error()?;
     let email = drive.account_email().await.or_error()?;
@@ -531,22 +531,23 @@ async fn logout() -> Result<(), CommandError> {
         }
         forgotten = true;
     }
-    if !forgotten {
-        console::line("Not logged in.");
+    if forgotten {
+        console::line("Logged out.");
         return Ok(());
     }
-    console::line("Logged out.");
+    console::line("Not logged in.");
     return Ok(());
 }
 
-async fn ls(long: bool, path: &str) -> Result<(), CommandError> {
+async fn ls(
+    long: bool,
+    path: &str,
+) -> Result<(), CommandError> {
     let client = authenticated_client().await.or_error()?;
     let found = client.resolve_path(path).await.or_error()?;
     let entries = match found {
         None => client.list_children(None).await.or_error()?,
-        Some(folder) if folder.is_folder() => {
-            client.list_children(Some(&folder.id)).await.or_error()?
-        }
+        Some(folder) if folder.is_folder() => client.list_children(Some(&folder.id)).await.or_error()?,
         Some(file) => vec![file],
     };
     for entry in &entries {
@@ -567,7 +568,9 @@ fn main() -> ExitCode {
     let command = cli::parse();
     let runtime = match Runtime::new() {
         Err(error) => {
-            console::error(&format!("error: cannot start the async runtime: {error}"));
+            console::error(&format!(
+                "error: cannot start the async runtime: {error}"
+            ));
             return ExitCode::FAILURE;
         }
         Ok(runtime) => runtime,
@@ -610,7 +613,11 @@ fn print_problems(status: &dbus::Status) {
     if !status.pin_failures.is_empty() {
         console::line("Problems:");
         for FailedItem { message, name } in &status.pin_failures {
-            console::line(&format!("  {}: {}", printable(name), printable(message)));
+            console::line(&format!(
+                "  {}: {}",
+                printable(name),
+                printable(message)
+            ));
         }
     }
 }
@@ -630,12 +637,21 @@ fn print_status(status: &dbus::Status) {
         status.mount_point,
         access(status.read_only)
     ));
-    console::line(&format!("Items        {}", status.items));
-    console::line(&format!("Connection   {}", connection(status)));
+    console::line(&format!(
+        "Items        {}",
+        status.items
+    ));
+    console::line(&format!(
+        "Connection   {}",
+        connection(status)
+    ));
     if status.login == dbus::Login::Expired {
         console::line("LOGIN        Google login expired: run `lokaldrive login` to reconnect");
     }
-    console::line(&format!("Full resync  {}", ago(status.last_full_sync)));
+    console::line(&format!(
+        "Full resync  {}",
+        ago(status.last_full_sync)
+    ));
     console::line(&format!(
         "Pinned       {} files, {} — {}",
         status.pinned_files,
@@ -652,9 +668,10 @@ fn print_status(status: &dbus::Status) {
     match status.quota_used {
         None => {}
         Some(used) => {
-            let limit = status
-                .quota_limit
-                .map_or_else(|| return "unlimited".to_owned(), human_size);
+            let limit = status.quota_limit.map_or_else(
+                || return "unlimited".to_owned(),
+                human_size,
+            );
             console::line(&format!(
                 "Drive space  {} used of {limit}",
                 human_size(used)
@@ -728,9 +745,7 @@ fn prompt_client(
 }
 
 fn prompt_line(prompt: &str) -> Result<String, CommandError> {
-    console::text(prompt)
-        .map_err(CommandError::Prompt)
-        .or_error()?;
+    console::text(prompt).map_err(CommandError::Prompt).or_error()?;
     let mut line = String::new();
     io::stdin()
         .read_line(&mut line)
@@ -776,29 +791,26 @@ async fn run(command: Command) -> Result<(), CommandError> {
         Command::Ls { long, path } => return ls(long, &path).await,
         Command::Mount { mount_point } => {
             let client = daemon_client().await.or_error()?;
-            return mount::run(client, mount_point)
-                .await
-                .map_err(CommandError::Mount);
+            return mount::run(client, mount_point).await.map_err(CommandError::Mount);
         }
         Command::Open { file } => return install::open_link(&file).map_err(CommandError::Install),
         Command::Pin { paths } => return set_pin(&paths, "pinned").await,
         Command::Resume => return resume().await,
-        Command::Setup {
-            mount_point,
-            read_only,
-        } => return setup(&mount_point, read_only),
+        Command::Setup { mount_point, read_only } => return setup(&mount_point, read_only),
         Command::Start { open } => return start(open),
         Command::Status => return status().await,
         Command::Stop => {
-            return install::systemctl(&["stop", install::UNIT_NAME])
-                .map_err(CommandError::Install);
+            return install::systemctl(&["stop", install::UNIT_NAME]).map_err(CommandError::Install);
         }
         Command::Uninstall => return uninstall_desktop(),
         Command::Unpin { paths } => return set_pin(&paths, "inherit").await,
     }
 }
 
-async fn set_pin(paths: &[PathBuf], state: &str) -> Result<(), CommandError> {
+async fn set_pin(
+    paths: &[PathBuf],
+    state: &str,
+) -> Result<(), CommandError> {
     let daemon = dbus::connect().await.or_error()?;
     let items = paths
         .iter()
@@ -822,7 +834,10 @@ async fn set_pin(paths: &[PathBuf], state: &str) -> Result<(), CommandError> {
 }
 
 /// `lokaldrive setup`: an absolute folder, whatever the current folder is.
-fn setup(mount_point: &MountPoint, read_only: bool) -> Result<(), CommandError> {
+fn setup(
+    mount_point: &MountPoint,
+    read_only: bool,
+) -> Result<(), CommandError> {
     let dir = config::config_dir().or_error()?;
     let absolute = path::absolute(mount_point.as_path())
         .map_err(|source| {
@@ -937,7 +952,11 @@ mod tests {
         assert_eq!(ago(None), "never");
     }
 
-    fn entry(mime: &str, name: &str, size: Option<u64>) -> DriveFile {
+    fn entry(
+        mime: &str,
+        name: &str,
+        size: Option<u64>,
+    ) -> DriveFile {
         return DriveFile {
             id: file_id("x"),
             mime_type: MimeType::new(mime),
@@ -949,9 +968,20 @@ mod tests {
 
     #[test]
     fn formats_entries() {
-        let folder = entry(MimeType::FOLDER.as_str(), "Documents", None);
-        assert_eq!(format_entry(&folder, false), "Documents/");
-        let doc = entry("application/vnd.google-apps.document", "Plan", None);
+        let folder = entry(
+            MimeType::FOLDER.as_str(),
+            "Documents",
+            None,
+        );
+        assert_eq!(
+            format_entry(&folder, false),
+            "Documents/"
+        );
+        let doc = entry(
+            "application/vnd.google-apps.document",
+            "Plan",
+            None,
+        );
         assert_eq!(
             format_entry(&doc, true),
             "     gdoc  2026-11-30 14:05  Plan"
@@ -975,11 +1005,17 @@ mod tests {
     fn names_from_drive_cannot_act_on_the_terminal() {
         // Writes the clipboard on some terminals, then shows "invoiceexe.pdf".
         let name = "a\u{1b}]52;c;cm0gLXJm\u{7}invoice\u{202e}fdp.exe";
-        let printed = format_entry(&entry("application/pdf", name, Some(1)), false);
+        let printed = format_entry(
+            &entry("application/pdf", name, Some(1)),
+            false,
+        );
         assert_eq!(
             printed,
             "a\\u{1b}]52;c;cm0gLXJm\\u{7}invoice\\u{202e}fdp.exe"
         );
-        assert_eq!(printable("Résumé\tété.txt"), "Résumé\\tété.txt");
+        assert_eq!(
+            printable("Résumé\tété.txt"),
+            "Résumé\\tété.txt"
+        );
     }
 }

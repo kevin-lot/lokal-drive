@@ -96,7 +96,10 @@ pub trait RemoteDrive: Send + Sync + 'static {
     ) -> impl Future<Output = Result<RemoteItem, RemoteError>> + Send;
 
     /// Moves an item to the Drive trash (recoverable for 30 days). Succeeds if it is gone.
-    fn trash(&self, file_id: &FileId) -> impl Future<Output = Result<(), RemoteError>> + Send;
+    fn trash(
+        &self,
+        file_id: &FileId,
+    ) -> impl Future<Output = Result<(), RemoteError>> + Send;
 
     fn quota(&self) -> impl Future<Output = Result<Quota, RemoteError>> + Send;
 }
@@ -283,10 +286,8 @@ impl RemoteItem {
 /// Content of the link file exposing a Google Docs item.
 #[must_use = "the caller writes this content in the link file"]
 pub fn google_doc_content(file_id: &FileId) -> Vec<u8> {
-    return format!(
-        "{{\"url\": \"https://drive.google.com/open?id={file_id}\", \"doc_id\": \"{file_id}\"}}\n"
-    )
-    .into_bytes();
+    return format!("{{\"url\": \"https://drive.google.com/open?id={file_id}\", \"doc_id\": \"{file_id}\"}}\n")
+        .into_bytes();
 }
 
 /// Extension of the link file exposing a Google Docs item.

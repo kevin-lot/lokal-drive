@@ -63,9 +63,7 @@ impl Upgrade {
         uploader: Option<Arc<Uploader<DriveClient>>>,
         waits: Arc<AtomicBool>,
     ) -> Result<Self, InstallError> {
-        let running = env::current_exe()
-            .map_err(InstallError::Program)
-            .or_error()?;
+        let running = env::current_exe().map_err(InstallError::Program).or_error()?;
         return Ok(Self {
             changed,
             invalidator,
@@ -114,7 +112,10 @@ impl Upgrade {
     }
 
     /// Unmounts the folder, or gives the reason to wait.
-    fn try_unmount(&self, found: Instant) -> Result<(), WaitError> {
+    fn try_unmount(
+        &self,
+        found: Instant,
+    ) -> Result<(), WaitError> {
         if found.max(self.invalidator.last_use()).elapsed() < self.timing.quiet {
             return Err(WaitError::RecentUse);
         }
@@ -148,7 +149,11 @@ struct Found {
 
 impl Found {
     /// Another upgrade starts the wait again: its package manager can still run.
-    fn see(&mut self, now: Instant, version: Version) {
+    fn see(
+        &mut self,
+        now: Instant,
+        version: Version,
+    ) {
         if version != self.version {
             *self = Self { at: now, version };
         }
@@ -204,9 +209,13 @@ fn is_service() -> bool {
 }
 
 /// The version of `program`, if it is not the one of `running`. A removed program has none.
-fn new_version(program: &Path, running: &Path) -> Option<Version> {
+fn new_version(
+    program: &Path,
+    running: &Path,
+) -> Option<Version> {
     match (version(program), version(running)) {
-        (Ok(installed), Ok(current)) => return (installed != current).then_some(installed),
+        (Ok(installed), Ok(current)) if installed == current => return None,
+        (Ok(installed), Ok(_)) => return Some(installed),
         (Err(_), _) | (_, Err(_)) => return None,
     }
 }
@@ -283,21 +292,19 @@ mod tests {
         assert!(installed.is_some());
 
         fs::remove_file(&program).unwrap();
-        assert_eq!(new_version(&program, &running), None, "removed");
+        assert_eq!(
+            new_version(&program, &running),
+            None,
+            "removed"
+        );
     }
 
     #[test]
     fn another_upgrade_starts_the_wait_again() {
         let start = Instant::now();
         let later = start + QUIET;
-        let first = Version {
-            device: 1,
-            inode: 1,
-        };
-        let second = Version {
-            device: 1,
-            inode: 2,
-        };
+        let first = Version { device: 1, inode: 1 };
+        let second = Version { device: 1, inode: 2 };
         let mut found = Found {
             at: start,
             version: first,
@@ -305,14 +312,21 @@ mod tests {
         found.see(later, first);
         assert_eq!(found.at, start, "the same version");
         found.see(later, second);
-        assert_eq!((found.at, found.version), (later, second));
+        assert_eq!(
+            (found.at, found.version),
+            (later, second)
+        );
     }
 
     #[test]
     fn only_the_service_restarts() {
         let user = "0::/user.slice/user-1000.slice/user@1000.service/app.slice";
-        assert!(in_service(&format!("{user}/lokaldrive.service\n")));
-        assert!(!in_service(&format!("{user}/vte-spawn-1.scope\n")));
+        assert!(in_service(&format!(
+            "{user}/lokaldrive.service\n"
+        )));
+        assert!(!in_service(&format!(
+            "{user}/vte-spawn-1.scope\n"
+        )));
         assert!(!in_service(&format!(
             "{user}/app-lokaldrive@autostart.service\n"
         )));

@@ -36,7 +36,10 @@ pub enum PassFailures {
 
 impl PassFailures {
     /// Adds a failure. `no_answer`: Drive did not answer its request.
-    pub fn add(&mut self, no_answer: bool) {
+    pub fn add(
+        &mut self,
+        no_answer: bool,
+    ) {
         if no_answer {
             *self = Self::NoAnswer;
             return;
@@ -104,7 +107,11 @@ impl Connectivity {
 
     /// After `error` on a request that a user waits for: waits for the network, at most
     /// `PROBE_STEP` and until `deadline`. Returns whether a new try is worth it.
-    pub async fn wait_before_retry(&self, deadline: Instant, error: &RemoteError) -> bool {
+    pub async fn wait_before_retry(
+        &self,
+        deadline: Instant,
+        error: &RemoteError,
+    ) -> bool {
         if !error.no_answer || Instant::now() >= deadline {
             return false;
         }
@@ -152,13 +159,12 @@ impl Connectivity {
         };
     }
 
-    async fn wait_for(&self, online: bool) {
+    async fn wait_for(
+        &self,
+        online: bool,
+    ) {
         let mut receiver = self.online.subscribe();
-        if receiver
-            .wait_for(|state| return *state == online)
-            .await
-            .is_err()
-        {
+        if receiver.wait_for(|state| return *state == online).await.is_err() {
             // The sender is gone, so the state does not change any more.
             tracing::debug!("the state of the network has no sender");
         }
@@ -229,7 +235,10 @@ pub(crate) fn after(wait: Duration) -> Instant {
 
 /// Waits until Drive is out of reach, then back. `was_online`: the state that the caller read. Out
 /// of reach then: only the return, also when it came before this call.
-async fn back_online(mut changes: watch::Receiver<bool>, was_online: bool) {
+async fn back_online(
+    mut changes: watch::Receiver<bool>,
+    was_online: bool,
+) {
     // `Err`: the sender is gone, so the state does not change any more.
     let lost = !was_online || changes.wait_for(|online| return !*online).await.is_ok();
     if lost && changes.wait_for(|online| return *online).await.is_ok() {
@@ -258,17 +267,18 @@ mod tests {
             tokio::spawn(async move {
                 let mut delay = RetryDelay::default();
                 return connectivity
-                    .wait_for_retry(&mut delay, PassFailures::NoAnswer, &wake)
+                    .wait_for_retry(
+                        &mut delay,
+                        PassFailures::NoAnswer,
+                        &wake,
+                    )
                     .await;
             })
         };
         task::yield_now().await;
         assert!(!waiting.is_finished());
         connectivity.set_online();
-        let resume = time::timeout(Duration::from_secs(5), waiting)
-            .await
-            .unwrap()
-            .unwrap();
+        let resume = time::timeout(Duration::from_secs(5), waiting).await.unwrap().unwrap();
         assert_eq!(resume, Resume::Network);
     }
 
@@ -279,7 +289,11 @@ mod tests {
         wake.notify_one();
         let mut delay = RetryDelay::default();
         let resume = connectivity
-            .wait_for_retry(&mut delay, PassFailures::Answered, &wake)
+            .wait_for_retry(
+                &mut delay,
+                PassFailures::Answered,
+                &wake,
+            )
             .await;
         assert_eq!(resume, Resume::WakeUp);
         assert_eq!(delay.next_wait(), FIRST_RETRY * 2);
@@ -291,7 +305,11 @@ mod tests {
         let mut delay = RetryDelay::default();
         let started = Instant::now();
         let resume = connectivity
-            .wait_for_retry(&mut delay, PassFailures::Answered, &Notify::new())
+            .wait_for_retry(
+                &mut delay,
+                PassFailures::Answered,
+                &Notify::new(),
+            )
             .await;
         assert_eq!(resume, Resume::Delay);
         assert_eq!(started.elapsed(), FIRST_RETRY);
@@ -314,7 +332,11 @@ mod tests {
         delay.next_wait();
         let started = Instant::now();
         let resume = connectivity
-            .wait_for_retry(&mut delay, PassFailures::NoAnswer, &Notify::new())
+            .wait_for_retry(
+                &mut delay,
+                PassFailures::NoAnswer,
+                &Notify::new(),
+            )
             .await;
         assert_eq!(resume, Resume::Delay);
         assert_eq!(started.elapsed(), LOST_RETRY);
@@ -329,7 +351,11 @@ mod tests {
             tokio::spawn(async move {
                 let mut delay = RetryDelay::default();
                 return connectivity
-                    .wait_for_retry(&mut delay, PassFailures::Answered, &Notify::new())
+                    .wait_for_retry(
+                        &mut delay,
+                        PassFailures::Answered,
+                        &Notify::new(),
+                    )
                     .await;
             })
         };
@@ -351,9 +377,12 @@ mod tests {
         let changes = connectivity.subscribe();
         let online = connectivity.is_online();
         connectivity.set_online();
-        time::timeout(Duration::from_secs(5), back_online(changes, online))
-            .await
-            .unwrap();
+        time::timeout(
+            Duration::from_secs(5),
+            back_online(changes, online),
+        )
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
@@ -363,11 +392,7 @@ mod tests {
         let answer = RemoteError::transient("server error");
         assert!(!connectivity.wait_before_retry(deadline, &answer).await);
         let no_answer = RemoteError::no_answer("network unreachable");
-        assert!(
-            !connectivity
-                .wait_before_retry(Instant::now(), &no_answer)
-                .await
-        );
+        assert!(!connectivity.wait_before_retry(Instant::now(), &no_answer).await);
         // Back online after the failure: a new try at once.
         assert!(connectivity.wait_before_retry(deadline, &no_answer).await);
     }

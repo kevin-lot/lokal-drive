@@ -42,7 +42,10 @@ async fn a_changed_file_starts_a_new_session() {
     let drive = client(&server).await;
     mount_session(2, &server).await;
     Mock::given(method("PUT"))
-        .and(header("Content-Range", "bytes 0-999/1000"))
+        .and(header(
+            "Content-Range",
+            "bytes 0-999/1000",
+        ))
         .respond_with(ResponseTemplate::new(503))
         .expect(1)
         .mount(&server)
@@ -60,14 +63,12 @@ async fn a_changed_file_starts_a_new_session() {
         .expect(1)
         .mount(&server)
         .await;
-    assert!(
-        upload(&drive, &server, &source)
-            .await
-            .unwrap_err()
-            .transient
-    );
+    assert!(upload(&drive, &server, &source).await.unwrap_err().transient);
     fs::write(&source, b"short").unwrap();
-    assert_eq!(upload(&drive, &server, &source).await.unwrap()["id"], "f");
+    assert_eq!(
+        upload(&drive, &server, &source).await.unwrap()["id"],
+        "f"
+    );
 }
 
 #[tokio::test]
@@ -88,9 +89,16 @@ async fn a_dropped_connection_is_resumed_by_the_next_try() {
     .await;
     assert!(first.unwrap_err().transient);
     assert!(!drive.network().is_online());
-    let second: serde_json::Value = send(&drive, "id", &metadata(), Method::POST, &source, url)
-        .await
-        .unwrap();
+    let second: serde_json::Value = send(
+        &drive,
+        "id",
+        &metadata(),
+        Method::POST,
+        &source,
+        url,
+    )
+    .await
+    .unwrap();
     assert_eq!(second["id"], "f");
     assert!(drive.network().is_online());
     let requests = requests.lock().unwrap();
@@ -100,7 +108,12 @@ async fn a_dropped_connection_is_resumed_by_the_next_try() {
         .collect();
     assert_eq!(
         ranges,
-        ["", "bytes 0-999/1000", "bytes */1000", "bytes 400-999/1000"]
+        [
+            "",
+            "bytes 0-999/1000",
+            "bytes */1000",
+            "bytes 400-999/1000"
+        ]
     );
     assert_eq!(requests[3].body, content()[400..]);
 }
@@ -112,7 +125,10 @@ async fn a_failure_leaves_the_session_for_the_next_try() {
     let drive = client(&server).await;
     mount_session(1, &server).await;
     Mock::given(method("PUT"))
-        .and(header("Content-Range", "bytes 0-999/1000"))
+        .and(header(
+            "Content-Range",
+            "bytes 0-999/1000",
+        ))
         .respond_with(ResponseTemplate::new(503))
         .expect(1)
         .mount(&server)
@@ -124,20 +140,21 @@ async fn a_failure_leaves_the_session_for_the_next_try() {
         .mount(&server)
         .await;
     Mock::given(method("PUT"))
-        .and(header("Content-Range", "bytes 400-999/1000"))
+        .and(header(
+            "Content-Range",
+            "bytes 400-999/1000",
+        ))
         .and(body_bytes(content()[400..].to_vec()))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": "f"})))
         .expect(1)
         .mount(&server)
         .await;
-    assert!(
-        upload(&drive, &server, &source)
-            .await
-            .unwrap_err()
-            .transient
-    );
+    assert!(upload(&drive, &server, &source).await.unwrap_err().transient);
     assert_eq!(open_sessions(&drive), 1);
-    assert_eq!(upload(&drive, &server, &source).await.unwrap()["id"], "f");
+    assert_eq!(
+        upload(&drive, &server, &source).await.unwrap()["id"],
+        "f"
+    );
     assert_eq!(open_sessions(&drive), 0);
 }
 
@@ -148,13 +165,18 @@ async fn a_rate_limit_keeps_the_session() {
     let drive = client(&server).await;
     mount_session(1, &server).await;
     Mock::given(method("PUT"))
-        .and(header("Content-Range", "bytes 0-999/1000"))
-        .respond_with(ResponseTemplate::new(403).set_body_json(serde_json::json!({
-            "error": {
-                "errors": [{"reason": "userRateLimitExceeded"}],
-                "message": "User Rate Limit Exceeded"
-            }
-        })))
+        .and(header(
+            "Content-Range",
+            "bytes 0-999/1000",
+        ))
+        .respond_with(
+            ResponseTemplate::new(403).set_body_json(serde_json::json!({
+                "error": {
+                    "errors": [{"reason": "userRateLimitExceeded"}],
+                    "message": "User Rate Limit Exceeded"
+                }
+            })),
+        )
         .expect(1)
         .mount(&server)
         .await;
@@ -174,7 +196,10 @@ async fn a_refused_token_keeps_the_session() {
     let drive = client(&server).await;
     mount_session(1, &server).await;
     Mock::given(method("PUT"))
-        .and(header("Content-Range", "bytes 0-999/1000"))
+        .and(header(
+            "Content-Range",
+            "bytes 0-999/1000",
+        ))
         .respond_with(ResponseTemplate::new(401))
         .expect(1)
         .mount(&server)
@@ -186,18 +211,19 @@ async fn a_refused_token_keeps_the_session() {
         .mount(&server)
         .await;
     Mock::given(method("PUT"))
-        .and(header("Content-Range", "bytes 400-999/1000"))
+        .and(header(
+            "Content-Range",
+            "bytes 400-999/1000",
+        ))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": "f"})))
         .expect(1)
         .mount(&server)
         .await;
-    assert!(
-        upload(&drive, &server, &source)
-            .await
-            .unwrap_err()
-            .transient
+    assert!(upload(&drive, &server, &source).await.unwrap_err().transient);
+    assert_eq!(
+        upload(&drive, &server, &source).await.unwrap()["id"],
+        "f"
     );
-    assert_eq!(upload(&drive, &server, &source).await.unwrap()["id"], "f");
     let tokens = server
         .received_requests()
         .await
@@ -215,17 +241,15 @@ async fn a_removed_file_forgets_its_session() {
     let drive = client(&server).await;
     mount_session(1, &server).await;
     Mock::given(method("PUT"))
-        .and(header("Content-Range", "bytes 0-999/1000"))
+        .and(header(
+            "Content-Range",
+            "bytes 0-999/1000",
+        ))
         .respond_with(ResponseTemplate::new(503))
         .expect(1)
         .mount(&server)
         .await;
-    assert!(
-        upload(&drive, &server, &source)
-            .await
-            .unwrap_err()
-            .transient
-    );
+    assert!(upload(&drive, &server, &source).await.unwrap_err().transient);
     assert_eq!(open_sessions(&drive), 1);
     fs::remove_file(&source).unwrap();
     let error = upload(&drive, &server, &source).await.unwrap_err();
@@ -241,7 +265,10 @@ async fn a_server_error_keeps_the_session() {
     mount_session(1, &server).await;
     // Not in the usual list of server errors: a proxy can send it.
     Mock::given(method("PUT"))
-        .and(header("Content-Range", "bytes 0-999/1000"))
+        .and(header(
+            "Content-Range",
+            "bytes 0-999/1000",
+        ))
         .respond_with(ResponseTemplate::new(507))
         .expect(1)
         .mount(&server)
@@ -271,11 +298,13 @@ async fn a_shorter_file_is_not_a_loss_of_the_network() {
         let _read: io::Result<usize> = stream.read_to_end(&mut sink).await;
     });
     // The snapshot says 2000 bytes, but the file has only 1000 now.
-    let result: Result<Progress<serde_json::Value>, RemoteError> =
-        put_from(&drive, 2000, 0, &session, &source).await;
+    let result: Result<Progress<serde_json::Value>, RemoteError> = put_from(&drive, 2000, 0, &session, &source).await;
     let error = result.err().unwrap();
     assert!(error.transient, "{error}");
-    assert!(error.message.contains("shorter"), "{error}");
+    assert!(
+        error.message.contains("shorter"),
+        "{error}"
+    );
     assert!(drive.network().is_online());
 }
 
@@ -286,7 +315,10 @@ async fn an_expired_session_starts_a_new_session() {
     let drive = client(&server).await;
     mount_session(2, &server).await;
     Mock::given(method("PUT"))
-        .and(header("Content-Range", "bytes 0-999/1000"))
+        .and(header(
+            "Content-Range",
+            "bytes 0-999/1000",
+        ))
         .respond_with(ResponseTemplate::new(503))
         .up_to_n_times(1)
         .with_priority(1)
@@ -300,27 +332,26 @@ async fn an_expired_session_starts_a_new_session() {
         .mount(&server)
         .await;
     Mock::given(method("PUT"))
-        .and(header("Content-Range", "bytes 0-999/1000"))
+        .and(header(
+            "Content-Range",
+            "bytes 0-999/1000",
+        ))
         .and(body_bytes(content()))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": "f"})))
         .with_priority(2)
         .expect(1)
         .mount(&server)
         .await;
-    assert!(
-        upload(&drive, &server, &source)
-            .await
-            .unwrap_err()
-            .transient
+    assert!(upload(&drive, &server, &source).await.unwrap_err().transient);
+    assert_eq!(
+        upload(&drive, &server, &source).await.unwrap()["id"],
+        "f"
     );
-    assert_eq!(upload(&drive, &server, &source).await.unwrap()["id"], "f");
 }
 
 /// Bytes that differ at each position, so a wrong offset shows.
 fn content() -> Vec<u8> {
-    return (0..LEN)
-        .map(|i| return u8::try_from(i % 251).unwrap())
-        .collect();
+    return (0..LEN).map(|i| return u8::try_from(i % 251).unwrap()).collect();
 }
 
 /// The `Content-Range` header of a raw request head, empty if it has none.
@@ -329,9 +360,7 @@ fn content_range(head: &str) -> &str {
         .lines()
         .find_map(|line| {
             let (name, value) = line.split_once(':').or_none()?;
-            return name
-                .eq_ignore_ascii_case("content-range")
-                .then_some(value.trim());
+            return name.eq_ignore_ascii_case("content-range").then_some(value.trim());
         })
         .unwrap_or_default();
 }
@@ -340,7 +369,11 @@ fn content_range(head: &str) -> &str {
 /// content, answers that it has 400 bytes, and takes the rest. It keeps each request it reads.
 async fn dropping_server() -> DroppingServer {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let base = Url::parse(&format!(
+        "http://{}/",
+        listener.local_addr().unwrap()
+    ))
+    .unwrap();
     let session = base.join("session").unwrap();
     let requests = Arc::new(Mutex::new(Vec::new()));
     let kept = Arc::clone(&requests);
@@ -384,7 +417,10 @@ fn metadata() -> serde_json::Value {
 }
 
 /// A session at `/session` for each new upload: `count` sessions.
-async fn mount_session(count: u64, server: &MockServer) {
+async fn mount_session(
+    count: u64,
+    server: &MockServer,
+) {
     let session = format!("{}/session", server.uri());
     Mock::given(method("POST"))
         .and(path("/upload/drive/v3/files"))
@@ -399,12 +435,18 @@ fn open_sessions(drive: &DriveClient) -> usize {
 }
 
 /// Reads a request head, then its body, or only `limit` bytes of the body.
-async fn read_request(limit: Option<usize>, stream: &mut TcpStream) -> ReceivedRequest {
+async fn read_request(
+    limit: Option<usize>,
+    stream: &mut TcpStream,
+) -> ReceivedRequest {
     let mut data = Vec::new();
     let mut buffer = [0_u8; 4096];
     let end = loop {
         let read = stream.read(&mut buffer).await.unwrap();
-        assert_ne!(read, 0, "the client closed before the end of the head");
+        assert_ne!(
+            read, 0,
+            "the client closed before the end of the head"
+        );
         data.extend_from_slice(&buffer[..read]);
         match data.windows(4).position(|w| return w == b"\r\n\r\n") {
             None => {}
@@ -427,7 +469,10 @@ async fn read_request(limit: Option<usize>, stream: &mut TcpStream) -> ReceivedR
     let whole = end.checked_add(wanted).unwrap();
     while data.len() < whole {
         let read = stream.read(&mut buffer).await.unwrap();
-        assert_ne!(read, 0, "the client closed before the end of the body");
+        assert_ne!(
+            read, 0,
+            "the client closed before the end of the body"
+        );
         data.extend_from_slice(&buffer[..read]);
     }
     return ReceivedRequest {
@@ -439,8 +484,14 @@ async fn read_request(limit: Option<usize>, stream: &mut TcpStream) -> ReceivedR
 #[test]
 fn reads_the_received_bytes_of_a_range() {
     assert_eq!(received_bytes(None).unwrap(), 0);
-    assert_eq!(received_bytes(Some("bytes=0-0")).unwrap(), 1);
-    assert_eq!(received_bytes(Some("bytes=0-399")).unwrap(), 400);
+    assert_eq!(
+        received_bytes(Some("bytes=0-0")).unwrap(),
+        1
+    );
+    assert_eq!(
+        received_bytes(Some("bytes=0-399")).unwrap(),
+        400
+    );
     received_bytes(Some("bytes=5-9")).unwrap_err();
     received_bytes(Some("bytes=0-x")).unwrap_err();
     received_bytes(Some(&format!("bytes=0-{}", u64::MAX))).unwrap_err();
@@ -453,7 +504,10 @@ async fn returns_the_file_when_drive_has_all_the_bytes() {
     let drive = client(&server).await;
     mount_session(1, &server).await;
     Mock::given(method("PUT"))
-        .and(header("Content-Range", "bytes 0-999/1000"))
+        .and(header(
+            "Content-Range",
+            "bytes 0-999/1000",
+        ))
         .respond_with(ResponseTemplate::new(503))
         .expect(1)
         .mount(&server)
@@ -465,13 +519,11 @@ async fn returns_the_file_when_drive_has_all_the_bytes() {
         .expect(1)
         .mount(&server)
         .await;
-    assert!(
-        upload(&drive, &server, &source)
-            .await
-            .unwrap_err()
-            .transient
+    assert!(upload(&drive, &server, &source).await.unwrap_err().transient);
+    assert_eq!(
+        upload(&drive, &server, &source).await.unwrap()["id"],
+        "f"
     );
-    assert_eq!(upload(&drive, &server, &source).await.unwrap()["id"], "f");
 }
 
 fn source_file() -> SourceFile {
@@ -490,6 +542,18 @@ async fn upload(
     server: &MockServer,
     source: &Path,
 ) -> Result<serde_json::Value, RemoteError> {
-    let url = Url::parse(&format!("{}/upload/drive/v3/files", server.uri())).unwrap();
-    return send(drive, "id", &metadata(), Method::POST, source, url).await;
+    let url = Url::parse(&format!(
+        "{}/upload/drive/v3/files",
+        server.uri()
+    ))
+    .unwrap();
+    return send(
+        drive,
+        "id",
+        &metadata(),
+        Method::POST,
+        source,
+        url,
+    )
+    .await;
 }

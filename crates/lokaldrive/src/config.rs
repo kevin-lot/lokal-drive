@@ -124,9 +124,7 @@ impl Config {
 
     /// Parses and validates the text of a configuration file.
     pub(crate) fn parse(text: &str) -> Result<Self, ConfigError> {
-        let config: Self = toml::from_str(text)
-            .map_err(ConfigError::Syntax)
-            .or_error()?;
+        let config: Self = toml::from_str(text).map_err(ConfigError::Syntax).or_error()?;
         config.validate().or_error()?;
         return Ok(config);
     }
@@ -199,9 +197,7 @@ pub(crate) fn data_dir() -> Result<PathBuf, ConfigError> {
 }
 
 pub(crate) fn home() -> Result<PathBuf, ConfigError> {
-    let home = env::var_os("HOME")
-        .ok_or(ConfigError::HomeNotSet)
-        .or_error()?;
+    let home = env::var_os("HOME").ok_or(ConfigError::HomeNotSet).or_error()?;
     return Ok(PathBuf::from(home));
 }
 
@@ -210,7 +206,10 @@ pub(crate) fn home() -> Result<PathBuf, ConfigError> {
 pub(crate) fn parse_size(text: &str) -> Result<u64, ConfigError> {
     let upper = text.trim().to_ascii_uppercase();
     let (without_b, binary) = match upper.strip_suffix("IB") {
-        None => (upper.strip_suffix('B').unwrap_or(&upper), false),
+        None => (
+            upper.strip_suffix('B').unwrap_or(&upper),
+            false,
+        ),
         Some(rest) => (rest, true),
     };
     let (number, unit) = without_b
@@ -243,9 +242,9 @@ pub(crate) fn real_path(path: &MountPoint) -> MountPoint {
             Err(_) => {}
             Ok(real) => {
                 return MountPoint::new(
-                    rest.iter()
-                        .rev()
-                        .fold(real, |real, name| return real.join(name)),
+                    rest.iter().rev().fold(real, |real, name| {
+                        return real.join(name);
+                    }),
                 );
             }
         }
@@ -273,15 +272,16 @@ fn expand_home(path: &str) -> Result<PathBuf, ConfigError> {
 /// years have no fixed length: they are refused.
 fn parse_duration(text: &str) -> Result<Duration, jiff::Error> {
     let span: jiff::Span = text.trim().parse().or_error()?;
-    let duration = span
-        .to_duration(jiff::SpanRelativeTo::days_are_24_hours())
-        .or_error()?;
+    let duration = span.to_duration(jiff::SpanRelativeTo::days_are_24_hours()).or_error()?;
     return Duration::try_from(duration);
 }
 
 /// `number` (`1.5`, without a sign) times `multiplier`, rounded down. A size past `u64` is the
 /// largest size.
-fn scaled(number: &str, multiplier: u64) -> Option<u64> {
+fn scaled(
+    number: &str,
+    multiplier: u64,
+) -> Option<u64> {
     /// More digits do not change the bytes.
     const FRACTION_DIGITS: usize = 18;
     let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
@@ -305,9 +305,9 @@ fn scaled(number: &str, multiplier: u64) -> Option<u64> {
         .ok()
         .and_then(|digits| return 10_u128.checked_pow(digits))
         .or_none()?;
-    let bytes = units
-        .checked_mul(u128::from(multiplier))
-        .map_or(u128::MAX, |product| return product.div_euclid(scale));
+    let bytes = units.checked_mul(u128::from(multiplier)).map_or(u128::MAX, |product| {
+        return product.div_euclid(scale);
+    });
     return Some(u64::try_from(bytes).unwrap_or(u64::MAX));
 }
 
@@ -319,7 +319,10 @@ const fn unit_base(binary: bool) -> u64 {
     return 1000;
 }
 
-fn xdg(fallback: &str, var: &str) -> Result<PathBuf, ConfigError> {
+fn xdg(
+    fallback: &str,
+    var: &str,
+) -> Result<PathBuf, ConfigError> {
     match env::var_os(var).filter(|value| return !value.is_empty()) {
         None => {}
         Some(dir) => return Ok(PathBuf::from(dir).join("lokaldrive")),
@@ -351,7 +354,11 @@ mod tests {
             ("2 days", 172_800),
             ("1w", 604_800),
         ] {
-            assert_eq!(parse_duration(text).unwrap().as_secs(), secs, "{text}");
+            assert_eq!(
+                parse_duration(text).unwrap().as_secs(),
+                secs,
+                "{text}"
+            );
         }
         for text in ["1 month", "-5s", "soon", ""] {
             assert!(parse_duration(text).is_err(), "{text}");
@@ -362,17 +369,20 @@ mod tests {
     fn missing_file_means_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let config = Config::load(&dir.path().join("absent.toml")).unwrap();
-        assert!(config.read_only, "writing to Drive is opt-in");
-        assert_eq!(config.safety.max_delete, 50);
-        assert_eq!(config.poll_interval().unwrap(), Duration::from_secs(15));
-        assert_eq!(config.cache_max_bytes().unwrap(), 10_000_000_000);
         assert!(
-            config
-                .mount_point()
-                .unwrap()
-                .as_path()
-                .ends_with("LokalDrive")
+            config.read_only,
+            "writing to Drive is opt-in"
         );
+        assert_eq!(config.safety.max_delete, 50);
+        assert_eq!(
+            config.poll_interval().unwrap(),
+            Duration::from_secs(15)
+        );
+        assert_eq!(
+            config.cache_max_bytes().unwrap(),
+            10_000_000_000
+        );
+        assert!(config.mount_point().unwrap().as_path().ends_with("LokalDrive"));
     }
 
     #[test]
@@ -386,9 +396,18 @@ mod tests {
         )
         .unwrap();
         let config = Config::load(&path).unwrap();
-        assert_eq!(config.mount_point().unwrap(), MountPoint::new("/mnt/drive"));
-        assert_eq!(config.poll_interval().unwrap(), Duration::from_secs(60));
-        assert_eq!(config.cache_max_bytes().unwrap(), 2_000_000_000);
+        assert_eq!(
+            config.mount_point().unwrap(),
+            MountPoint::new("/mnt/drive")
+        );
+        assert_eq!(
+            config.poll_interval().unwrap(),
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            config.cache_max_bytes().unwrap(),
+            2_000_000_000
+        );
         assert!(!config.read_only);
         assert_eq!(config.safety.max_delete, 5);
 
@@ -398,7 +417,10 @@ mod tests {
             "too frequent polling is rejected"
         );
         fs::write(&path, "mount_pont = \"typo\"\n").unwrap();
-        assert!(Config::load(&path).is_err(), "unknown keys are rejected");
+        assert!(
+            Config::load(&path).is_err(),
+            "unknown keys are rejected"
+        );
     }
 
     #[test]
@@ -408,7 +430,9 @@ mod tests {
         fs::create_dir_all(real.join("home")).unwrap();
         symlink(real.join("home"), real.join("link")).unwrap();
         assert_eq!(
-            real_path(&MountPoint::new(real.join("link/new/Drive"))),
+            real_path(&MountPoint::new(
+                real.join("link/new/Drive")
+            )),
             MountPoint::new(real.join("home/new/Drive"))
         );
         let home = MountPoint::new(real.join("home"));
@@ -419,18 +443,42 @@ mod tests {
     fn sizes() {
         assert_eq!(parse_size("4096").unwrap(), 4096);
         assert_eq!(parse_size("500M").unwrap(), 500_000_000);
-        assert_eq!(parse_size("10G").unwrap(), 10_000_000_000);
-        assert_eq!(parse_size("10GiB").unwrap(), 10_u64 << 30_u32);
-        assert_eq!(parse_size("500mib").unwrap(), 500_u64 << 20_u32);
-        assert_eq!(parse_size(" 2gb ").unwrap(), 2_000_000_000);
-        assert_eq!(parse_size("1.5T").unwrap(), 1_500_000_000_000);
+        assert_eq!(
+            parse_size("10G").unwrap(),
+            10_000_000_000
+        );
+        assert_eq!(
+            parse_size("10GiB").unwrap(),
+            10_u64 << 30_u32
+        );
+        assert_eq!(
+            parse_size("500mib").unwrap(),
+            500_u64 << 20_u32
+        );
+        assert_eq!(
+            parse_size(" 2gb ").unwrap(),
+            2_000_000_000
+        );
+        assert_eq!(
+            parse_size("1.5T").unwrap(),
+            1_500_000_000_000
+        );
         parse_size("10X").unwrap_err();
         parse_size("-1G").unwrap_err();
         parse_size("G").unwrap_err();
         parse_size(".").unwrap_err();
-        assert_eq!(parse_size("0.1234567890123456789K").unwrap(), 123);
+        assert_eq!(
+            parse_size("0.1234567890123456789K").unwrap(),
+            123
+        );
         assert_eq!(parse_size(".5K").unwrap(), 500);
-        assert_eq!(parse_size("99999999999T").unwrap(), u64::MAX);
-        assert_eq!(parse_size(&"9".repeat(60)).unwrap(), u64::MAX);
+        assert_eq!(
+            parse_size("99999999999T").unwrap(),
+            u64::MAX
+        );
+        assert_eq!(
+            parse_size(&"9".repeat(60)).unwrap(),
+            u64::MAX
+        );
     }
 }

@@ -101,7 +101,10 @@ struct Mounted {
 }
 
 impl Mounted {
-    fn ls(&self, relative: &str) -> Vec<String> {
+    fn ls(
+        &self,
+        relative: &str,
+    ) -> Vec<String> {
         let mut names: Vec<_> = fs::read_dir(self.path(relative))
             .unwrap()
             .map(|entry| return entry.unwrap().file_name().into_string().unwrap())
@@ -115,7 +118,10 @@ impl Mounted {
     }
 
     /// The item at the top of the folder.
-    fn node(&self, name: &str) -> Node {
+    fn node(
+        &self,
+        name: &str,
+    ) -> Node {
         return locked(&self.store, |store| {
             return store.resolve(&local_names(&[name]));
         })
@@ -124,7 +130,11 @@ impl Mounted {
     }
 
     /// A mount at `mount_point`, or at a new folder.
-    fn on(drive: FakeDrive, mount_point: Option<MountPoint>, writable: bool) -> Self {
+    fn on(
+        drive: FakeDrive,
+        mount_point: Option<MountPoint>,
+        writable: bool,
+    ) -> Self {
         let runtime = runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -206,7 +216,10 @@ impl Mounted {
         };
     }
 
-    fn path(&self, relative: &str) -> PathBuf {
+    fn path(
+        &self,
+        relative: &str,
+    ) -> PathBuf {
         return self.mount_point.as_path().join(relative);
     }
 
@@ -218,7 +231,11 @@ impl Mounted {
         self.sync();
     }
 
-    fn remote_child(&self, name: &str, parent: &FileId) -> Option<RemoteItem> {
+    fn remote_child(
+        &self,
+        name: &str,
+        parent: &FileId,
+    ) -> Option<RemoteItem> {
         return self
             .drive
             .children(parent)
@@ -228,15 +245,15 @@ impl Mounted {
 
     /// One polling cycle of the daemon.
     fn sync(&self) {
-        let outcome = self
-            .runtime
-            .block_on(poll_changes(&*self.drive, &self.store))
-            .unwrap();
+        let outcome = self.runtime.block_on(poll_changes(&*self.drive, &self.store)).unwrap();
         self.invalidator.apply(&self.notifier, &outcome);
     }
 
     /// The download that runs for an item at the top of the folder.
-    fn transfer(&self, name: &str) -> Reader {
+    fn transfer(
+        &self,
+        name: &str,
+    ) -> Reader {
         return match self.downloads.open(&self.node(name)).unwrap() {
             Content::Downloading { file, transfer } => {
                 drop(file);
@@ -246,7 +263,10 @@ impl Mounted {
         };
     }
 
-    fn with_mode(drive: FakeDrive, writable: bool) -> Self {
+    fn with_mode(
+        drive: FakeDrive,
+        writable: bool,
+    ) -> Self {
         return Self::on(drive, None, writable);
     }
 
@@ -284,9 +304,15 @@ impl Hooks for TestHooks {
         self.changes.fetch_add(1, Ordering::SeqCst);
     }
 
-    fn set_pin(&self, inode: Inode, pin: Pin) -> Result<(), PinError> {
-        return locked(&self.store, |store| return store.set_pin(inode, pin))
-            .map_err(PinError::Store);
+    fn set_pin(
+        &self,
+        inode: Inode,
+        pin: Pin,
+    ) -> Result<(), PinError> {
+        return locked(&self.store, |store| {
+            return store.set_pin(inode, pin);
+        })
+        .map_err(PinError::Store);
     }
 }
 
@@ -312,7 +338,11 @@ fn a_deleted_file_stays_writable_while_it_is_open() {
     // A file that an atomic save replaces while a program writes in it.
     let replaced = open("b.txt");
     fs::write(mounted.path("new"), b"new").unwrap();
-    fs::rename(mounted.path("new"), mounted.path("b.txt")).unwrap();
+    fs::rename(
+        mounted.path("new"),
+        mounted.path("b.txt"),
+    )
+    .unwrap();
 
     for file in [&temporary, &replaced] {
         file.write_all_at(b"12345", 0).unwrap();
@@ -331,7 +361,11 @@ fn a_deleted_file_stays_writable_while_it_is_open() {
     assert_eq!(mounted.ls(""), ["b.txt"]);
     assert_eq!(read(&mounted.path("b.txt")), b"new");
     mounted.push();
-    assert_eq!(mounted.drive.children(&ROOT_ID).len(), 1, "nothing more");
+    assert_eq!(
+        mounted.drive.children(&ROOT_ID).len(),
+        1,
+        "nothing more"
+    );
 }
 
 #[test]
@@ -340,7 +374,11 @@ fn a_download_still_running_lands_in_the_desktop_trash() {
     // The download is held after its first chunk while the file goes to the trash.
     let gate = Arc::new(Semaphore::new(1));
     let drive = FakeDrive::with_gate(Arc::clone(&gate), 4);
-    drive.create_file(b"first, then the rest", "notes.txt", &ROOT_ID);
+    drive.create_file(
+        b"first, then the rest",
+        "notes.txt",
+        &ROOT_ID,
+    );
     let mounted = Mounted::writable(drive);
     let open = fs::File::open(mounted.path("notes.txt")).unwrap();
 
@@ -371,7 +409,10 @@ fn a_file_open_for_writing_keeps_its_content() {
     let drive = FakeDrive::default();
     drive.create_file(b"old content", "notes.txt", &ROOT_ID);
     let mounted = Mounted::writable(drive);
-    assert_eq!(read(&mounted.path("notes.txt")), b"old content");
+    assert_eq!(
+        read(&mounted.path("notes.txt")),
+        b"old content"
+    );
     // Open for writing, not written yet: "free up space" runs on the folder.
     let mut file = fs::OpenOptions::new()
         .write(true)
@@ -380,7 +421,10 @@ fn a_file_open_for_writing_keeps_its_content() {
     mounted.downloads.free(ROOT_INODE).unwrap();
     file.write_all(b"NEW").unwrap();
     drop(file);
-    assert_eq!(read(&mounted.path("notes.txt")), b"NEW content");
+    assert_eq!(
+        read(&mounted.path("notes.txt")),
+        b"NEW content"
+    );
 }
 
 #[test]
@@ -389,15 +433,27 @@ fn a_folder_with_only_hidden_shortcuts_is_empty() {
     // A shortcut to an item outside the Drive is not shown: the folder looks empty.
     let drive = FakeDrive::default();
     let old = drive.add_folder("Old", &ROOT_ID);
-    drive.create_shortcut("Hors de Mon Drive", &old, &file_id("not-in-my-drive"));
+    drive.create_shortcut(
+        "Hors de Mon Drive",
+        &old,
+        &file_id("not-in-my-drive"),
+    );
     let target = drive.add_folder("Target", &ROOT_ID);
-    drive.create_shortcut("Hors de Mon Drive", &target, &file_id("not-in-my-drive"));
+    drive.create_shortcut(
+        "Hors de Mon Drive",
+        &target,
+        &file_id("not-in-my-drive"),
+    );
     drive.add_folder("New", &ROOT_ID);
     let mounted = Mounted::writable(drive);
     assert_eq!(mounted.ls("Old"), Vec::<String>::new());
 
     fs::remove_dir(mounted.path("Old")).unwrap();
-    fs::rename(mounted.path("New"), mounted.path("Target")).unwrap();
+    fs::rename(
+        mounted.path("New"),
+        mounted.path("Target"),
+    )
+    .unwrap();
     assert_eq!(mounted.ls(""), ["Target"]);
 }
 
@@ -408,11 +464,17 @@ fn a_new_item_in_a_renamed_folder_wakes_the_folder_watchers() {
     let projets = drive.add_folder("Projets", &ROOT_ID);
     let mounted = Mounted::writable(drive);
     assert_eq!(mounted.ls(""), ["Projets"]);
-    assert_eq!(mounted.ls("Projets"), Vec::<String>::new());
+    assert_eq!(
+        mounted.ls("Projets"),
+        Vec::<String>::new()
+    );
     let inotify = Inotify::init(InitFlags::IN_NONBLOCK).unwrap();
     for folder in ["", "Projets"] {
         inotify
-            .add_watch(&mounted.path(folder), AddWatchFlags::IN_ALL_EVENTS)
+            .add_watch(
+                &mounted.path(folder),
+                AddWatchFlags::IN_ALL_EVENTS,
+            )
             .unwrap();
     }
 
@@ -438,10 +500,16 @@ fn a_new_remote_folder_wakes_the_folder_watchers() {
     let drive = FakeDrive::default();
     let docs = drive.add_folder("Documents", &ROOT_ID);
     let mounted = Mounted::writable(drive);
-    assert_eq!(mounted.ls("Documents"), Vec::<String>::new());
+    assert_eq!(
+        mounted.ls("Documents"),
+        Vec::<String>::new()
+    );
     let inotify = Inotify::init(InitFlags::IN_NONBLOCK).unwrap();
     inotify
-        .add_watch(&mounted.path("Documents"), AddWatchFlags::IN_ALL_EVENTS)
+        .add_watch(
+            &mounted.path("Documents"),
+            AddWatchFlags::IN_ALL_EVENTS,
+        )
         .unwrap();
 
     let famille = mounted.drive.add_folder("famille", &docs);
@@ -461,8 +529,14 @@ fn a_new_remote_folder_wakes_the_folder_watchers() {
         ]
     );
     // The reveal changes nothing on Drive.
-    assert_eq!(mounted.hooks.changes.load(Ordering::SeqCst), 0);
-    assert_eq!(read(&mounted.path("Documents/notes.txt")), b"hello");
+    assert_eq!(
+        mounted.hooks.changes.load(Ordering::SeqCst),
+        0
+    );
+    assert_eq!(
+        read(&mounted.path("Documents/notes.txt")),
+        b"hello"
+    );
     assert_eq!(
         fs::read_link(mounted.path("Documents/raccourci")).unwrap(),
         PathBuf::from("famille")
@@ -475,12 +549,18 @@ fn a_read_only_mount_shows_new_remote_items() {
     let drive = FakeDrive::default();
     let docs = drive.add_folder("Documents", &ROOT_ID);
     let mounted = Mounted::new(drive);
-    assert_eq!(mounted.ls("Documents"), Vec::<String>::new());
+    assert_eq!(
+        mounted.ls("Documents"),
+        Vec::<String>::new()
+    );
 
     mounted.drive.create_file(b"new", "new.txt", &docs);
     mounted.sync();
     assert_eq!(mounted.ls("Documents"), ["new.txt"]);
-    assert_eq!(read(&mounted.path("Documents/new.txt")), b"new");
+    assert_eq!(
+        read(&mounted.path("Documents/new.txt")),
+        b"new"
+    );
 }
 
 #[test]
@@ -495,7 +575,10 @@ fn a_refused_rename_keeps_its_target() {
     fs::rename(mounted.path("Plan.gdoc"), &trashed).unwrap();
 
     let refused = fs::rename(&trashed, mounted.path("b.txt"));
-    assert_eq!(refused.unwrap_err().raw_os_error(), Some(libc_exdev()));
+    assert_eq!(
+        refused.unwrap_err().raw_os_error(),
+        Some(libc_exdev())
+    );
     // The store, not the folder: the kernel can still show a name that is gone.
     let target = locked(&mounted.store, |store| {
         return store.lookup(&LocalName::new("b.txt"), ROOT_INODE);
@@ -517,13 +600,19 @@ fn a_remote_atomic_save_keeps_the_new_file_in_the_folder() {
     assert_eq!(mounted.ls("Documents"), ["a.txt"]);
     let inotify = Inotify::init(InitFlags::IN_NONBLOCK).unwrap();
     inotify
-        .add_watch(&mounted.path("Documents"), AddWatchFlags::IN_ALL_EVENTS)
+        .add_watch(
+            &mounted.path("Documents"),
+            AddWatchFlags::IN_ALL_EVENTS,
+        )
         .unwrap();
 
     mounted.drive.rename(&first, "a.txt~");
     mounted.drive.create_file(b"new", "a.txt", &docs);
     mounted.sync();
-    assert_eq!(mounted.ls("Documents"), ["a.txt", "a.txt~"]);
+    assert_eq!(
+        mounted.ls("Documents"),
+        ["a.txt", "a.txt~"]
+    );
     assert_eq!(
         name_events(3, &inotify),
         [
@@ -532,8 +621,14 @@ fn a_remote_atomic_save_keeps_the_new_file_in_the_folder() {
             name_event("moved_to", "a.txt~"),
         ]
     );
-    assert_eq!(read(&mounted.path("Documents/a.txt")), b"new");
-    assert_eq!(mounted.hooks.changes.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        read(&mounted.path("Documents/a.txt")),
+        b"new"
+    );
+    assert_eq!(
+        mounted.hooks.changes.load(Ordering::SeqCst),
+        0
+    );
 }
 
 #[test]
@@ -546,14 +641,20 @@ fn a_remote_move_into_a_new_folder_wakes_the_folder_watchers() {
     assert_eq!(mounted.ls("Documents"), ["a.jpg"]);
     let inotify = Inotify::init(InitFlags::IN_NONBLOCK).unwrap();
     inotify
-        .add_watch(&mounted.path("Documents"), AddWatchFlags::IN_ALL_EVENTS)
+        .add_watch(
+            &mounted.path("Documents"),
+            AddWatchFlags::IN_ALL_EVENTS,
+        )
         .unwrap();
 
     let photos = mounted.drive.add_folder("Photos", &docs);
     mounted.drive.move_to(&photo, &photos);
     mounted.sync();
     assert_eq!(mounted.ls("Documents"), ["Photos"]);
-    assert_eq!(mounted.ls("Documents/Photos"), ["a.jpg"]);
+    assert_eq!(
+        mounted.ls("Documents/Photos"),
+        ["a.jpg"]
+    );
     assert_eq!(
         name_events(2, &inotify),
         [
@@ -572,21 +673,36 @@ fn a_remote_removal_wakes_the_folder_watchers() {
     let old = drive.add_folder("Old", &docs);
     drive.create_file(b"b", "b.txt", &old);
     let mounted = Mounted::writable(drive);
-    assert_eq!(mounted.ls("Documents"), ["Old", "a.txt"]);
+    assert_eq!(
+        mounted.ls("Documents"),
+        ["Old", "a.txt"]
+    );
     let inotify = Inotify::init(InitFlags::IN_NONBLOCK).unwrap();
     inotify
-        .add_watch(&mounted.path("Documents"), AddWatchFlags::IN_ALL_EVENTS)
+        .add_watch(
+            &mounted.path("Documents"),
+            AddWatchFlags::IN_ALL_EVENTS,
+        )
         .unwrap();
 
     mounted.drive.delete(&first);
     mounted.drive.put_in_trash(&old);
     mounted.sync();
-    assert_eq!(mounted.ls("Documents"), Vec::<String>::new());
+    assert_eq!(
+        mounted.ls("Documents"),
+        Vec::<String>::new()
+    );
     assert_eq!(
         name_events(2, &inotify),
-        [name_event("delete", "Old"), name_event("delete", "a.txt")]
+        [
+            name_event("delete", "Old"),
+            name_event("delete", "a.txt")
+        ]
     );
-    assert_eq!(mounted.hooks.changes.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        mounted.hooks.changes.load(Ordering::SeqCst),
+        0
+    );
 }
 
 #[test]
@@ -598,12 +714,21 @@ fn a_remote_rename_wakes_the_folder_watchers() {
     let third = drive.create_file(b"c", "c.txt", &docs);
     let other = drive.add_folder("Other", &ROOT_ID);
     let mounted = Mounted::writable(drive);
-    assert_eq!(mounted.ls("Documents"), ["a.txt", "c.txt"]);
-    assert_eq!(mounted.ls("Other"), Vec::<String>::new());
+    assert_eq!(
+        mounted.ls("Documents"),
+        ["a.txt", "c.txt"]
+    );
+    assert_eq!(
+        mounted.ls("Other"),
+        Vec::<String>::new()
+    );
     let inotify = Inotify::init(InitFlags::IN_NONBLOCK).unwrap();
     for folder in ["Documents", "Other"] {
         inotify
-            .add_watch(&mounted.path(folder), AddWatchFlags::IN_ALL_EVENTS)
+            .add_watch(
+                &mounted.path(folder),
+                AddWatchFlags::IN_ALL_EVENTS,
+            )
             .unwrap();
     }
 
@@ -621,9 +746,15 @@ fn a_remote_rename_wakes_the_folder_watchers() {
             name_event("moved_to", "c.txt"),
         ]
     );
-    assert_eq!(read(&mounted.path("Documents/b.txt")), b"a");
+    assert_eq!(
+        read(&mounted.path("Documents/b.txt")),
+        b"a"
+    );
     assert_eq!(read(&mounted.path("Other/c.txt")), b"c");
-    assert_eq!(mounted.hooks.changes.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        mounted.hooks.changes.load(Ordering::SeqCst),
+        0
+    );
 }
 
 #[test]
@@ -636,7 +767,10 @@ fn a_remote_replacement_by_the_same_name_wakes_the_folder_watchers() {
     assert_eq!(mounted.ls("Documents"), ["a.txt"]);
     let inotify = Inotify::init(InitFlags::IN_NONBLOCK).unwrap();
     inotify
-        .add_watch(&mounted.path("Documents"), AddWatchFlags::IN_ALL_EVENTS)
+        .add_watch(
+            &mounted.path("Documents"),
+            AddWatchFlags::IN_ALL_EVENTS,
+        )
         .unwrap();
 
     mounted.drive.delete(&first);
@@ -646,10 +780,19 @@ fn a_remote_replacement_by_the_same_name_wakes_the_folder_watchers() {
     // The removal comes first: the folder keeps the new a.txt.
     assert_eq!(
         name_events(2, &inotify),
-        [name_event("create", "a.txt"), name_event("delete", "a.txt")]
+        [
+            name_event("create", "a.txt"),
+            name_event("delete", "a.txt")
+        ]
     );
-    assert_eq!(read(&mounted.path("Documents/a.txt")), b"new");
-    assert_eq!(mounted.hooks.changes.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        read(&mounted.path("Documents/a.txt")),
+        b"new"
+    );
+    assert_eq!(
+        mounted.hooks.changes.load(Ordering::SeqCst),
+        0
+    );
 }
 
 #[test]
@@ -670,7 +813,10 @@ fn a_replay_after_a_new_mount_writes_nothing_in_it() {
 
     mounted.sync();
     assert_eq!(other.ls(""), Vec::<String>::new());
-    assert_eq!(other.hooks.changes.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        other.hooks.changes.load(Ordering::SeqCst),
+        0
+    );
 }
 
 #[test]
@@ -699,7 +845,10 @@ fn a_replay_without_its_plan_changes_nothing_on_drive() {
     drive.create_file(b"a", "a.txt", &docs);
     drive.create_file(b"b", "b.txt", &docs);
     let mounted = Mounted::writable(drive);
-    assert_eq!(mounted.ls("Documents"), ["a.txt", "b.txt"]);
+    assert_eq!(
+        mounted.ls("Documents"),
+        ["a.txt", "b.txt"]
+    );
     let find = |name: &str, parent: Inode| {
         return locked(&mounted.store, |store| {
             return store.lookup(&LocalName::new(name), parent);
@@ -736,8 +885,14 @@ fn a_replay_without_its_plan_changes_nothing_on_drive() {
             known: Known::of(&removed),
         }),
     ]);
-    assert_eq!(mounted.ls("Documents"), ["a.txt", "b.txt"]);
-    assert_eq!(mounted.hooks.changes.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        mounted.ls("Documents"),
+        ["a.txt", "b.txt"]
+    );
+    assert_eq!(
+        mounted.hooks.changes.load(Ordering::SeqCst),
+        0
+    );
 }
 
 #[test]
@@ -748,7 +903,10 @@ fn a_swap_of_two_remote_names_keeps_both_items() {
     let first = drive.create_file(b"a", "a.txt", &docs);
     let second = drive.create_file(b"b", "b.txt", &docs);
     let mounted = Mounted::writable(drive);
-    assert_eq!(mounted.ls("Documents"), ["a.txt", "b.txt"]);
+    assert_eq!(
+        mounted.ls("Documents"),
+        ["a.txt", "b.txt"]
+    );
 
     mounted.drive.rename(&first, "b.txt");
     mounted.drive.rename(&second, "a.txt");
@@ -770,15 +928,16 @@ fn a_sync_of_a_file_or_a_folder_saves_the_store() {
     let syncs = || return mounted.store.lock().unwrap().sync_count().unwrap();
     fs::write(mounted.path("a.txt"), b"content").unwrap();
     assert_eq!(syncs(), None, "a write alone waits");
-    let file = fs::OpenOptions::new()
-        .write(true)
-        .open(mounted.path("a.txt"))
-        .unwrap();
+    let file = fs::OpenOptions::new().write(true).open(mounted.path("a.txt")).unwrap();
     file.sync_all().unwrap();
     assert_eq!(syncs().as_deref(), Some("1"));
     let folder = fs::File::open(mounted.path("")).unwrap();
     folder.sync_all().unwrap();
-    assert_eq!(syncs().as_deref(), Some("2"), "for the renames");
+    assert_eq!(
+        syncs().as_deref(),
+        Some("2"),
+        "for the renames"
+    );
 }
 
 #[test]
@@ -788,7 +947,11 @@ fn a_truncation_by_path_wins_over_a_running_download() {
     // O_TRUNC and ftruncate(2) open the file first, and the open waits for the download.
     let gate = Arc::new(Semaphore::new(1));
     let drive = FakeDrive::with_gate(Arc::clone(&gate), 4);
-    drive.create_file(b"old content from Drive", "notes.txt", &ROOT_ID);
+    drive.create_file(
+        b"old content from Drive",
+        "notes.txt",
+        &ROOT_ID,
+    );
     let mounted = Mounted::writable(drive);
     let reader = fs::File::open(mounted.path("notes.txt")).unwrap();
     let transfer = mounted.transfer("notes.txt");
@@ -844,7 +1007,10 @@ fn an_item_that_leaves_a_renamed_folder_wakes_the_folder_watchers() {
     let inotify = Inotify::init(InitFlags::IN_NONBLOCK).unwrap();
     for folder in ["", "Projets", "Projets/sub"] {
         inotify
-            .add_watch(&mounted.path(folder), AddWatchFlags::IN_ALL_EVENTS)
+            .add_watch(
+                &mounted.path(folder),
+                AddWatchFlags::IN_ALL_EVENTS,
+            )
             .unwrap();
     }
 
@@ -873,7 +1039,10 @@ fn an_unused_folder_is_unmounted_and_a_used_one_is_not() {
 
     let open = fs::File::open(mounted.path("film.mkv")).unwrap();
     let refused = unmount::if_unused(&mounted.mount_point).unwrap_err();
-    assert!(refused.to_string().contains("busy"), "{refused}");
+    assert!(
+        refused.to_string().contains("busy"),
+        "{refused}"
+    );
     drop(open);
 
     // A terminal or a script in the folder, with no file open.
@@ -886,20 +1055,32 @@ fn an_unused_folder_is_unmounted_and_a_used_one_is_not() {
     script.kill().unwrap();
     script.wait().unwrap();
     assert!(in_use.unwrap_err().to_string().contains("busy"));
-    assert_eq!(read(&mounted.path("film.mkv")), b"frames", "still served");
+    assert_eq!(
+        read(&mounted.path("film.mkv")),
+        b"frames",
+        "still served"
+    );
 
     // A file manager that watches the folder does not hold it.
     let inotify = Inotify::init(InitFlags::IN_NONBLOCK).unwrap();
     inotify
-        .add_watch(mounted.mount_point.as_path(), AddWatchFlags::IN_CREATE)
+        .add_watch(
+            mounted.mount_point.as_path(),
+            AddWatchFlags::IN_CREATE,
+        )
         .unwrap();
     // The kernel can close the files some milliseconds after the program.
     let closed = Instant::now();
     while unmount::if_unused(&mounted.mount_point).is_err() {
-        assert!(closed.elapsed() < Duration::from_secs(10), "still in use");
+        assert!(
+            closed.elapsed() < Duration::from_secs(10),
+            "still in use"
+        );
         thread::sleep(Duration::from_millis(20));
     }
-    assert!(!mounted_at(mounted.mount_point.as_path()));
+    assert!(!mounted_at(
+        mounted.mount_point.as_path()
+    ));
     mounted.session.take().unwrap().join().unwrap();
 }
 
@@ -910,16 +1091,26 @@ fn atomic_saves_keep_the_drive_identity() {
     let docs = drive.add_folder("Documents", &ROOT_ID);
     let report = drive.create_file(b"v1", "report.txt", &docs);
     let mounted = Mounted::writable(drive);
-    assert_eq!(read(&mounted.path("Documents/report.txt")), b"v1");
+    assert_eq!(
+        read(&mounted.path("Documents/report.txt")),
+        b"v1"
+    );
 
     // What editors do: write a temporary file, then rename it over the original.
-    fs::write(mounted.path("Documents/.report.txt.swp~tmp"), b"v2 saved").unwrap();
+    fs::write(
+        mounted.path("Documents/.report.txt.swp~tmp"),
+        b"v2 saved",
+    )
+    .unwrap();
     fs::rename(
         mounted.path("Documents/.report.txt.swp~tmp"),
         mounted.path("Documents/report.txt"),
     )
     .unwrap();
-    assert_eq!(read(&mounted.path("Documents/report.txt")), b"v2 saved");
+    assert_eq!(
+        read(&mounted.path("Documents/report.txt")),
+        b"v2 saved"
+    );
     assert_eq!(mounted.ls("Documents"), ["report.txt"]);
 
     mounted.push();
@@ -941,7 +1132,10 @@ fn backup_saves_keep_the_drive_identity() {
     let drive = FakeDrive::default();
     let id = drive.create_file(b"v0", "a.txt", &ROOT_ID);
     let mounted = Mounted::writable(drive);
-    let (file, copy) = (mounted.path("a.txt"), mounted.path("a.txt~"));
+    let (file, copy) = (
+        mounted.path("a.txt"),
+        mounted.path("a.txt~"),
+    );
     // The first save downloads the old content. The second one replaces the copy of the first.
     for (old, new) in [("v0", "v1"), ("v1", "v2")] {
         fs::rename(&file, &copy).unwrap();
@@ -950,15 +1144,25 @@ fn backup_saves_keep_the_drive_identity() {
         assert_eq!(mounted.ls(""), ["a.txt", "a.txt~"]);
         assert_eq!(read(&copy), old.as_bytes());
         assert_eq!(read(&file), new.as_bytes());
-        assert_eq!(mounted.drive.content(&id).unwrap(), new.as_bytes());
+        assert_eq!(
+            mounted.drive.content(&id).unwrap(),
+            new.as_bytes()
+        );
     }
     fs::remove_file(&copy).unwrap();
     mounted.push();
     let on_drive = mounted.drive.children(&ROOT_ID);
-    assert_eq!(on_drive.len(), 1, "one file, not in the trash");
+    assert_eq!(
+        on_drive.len(),
+        1,
+        "one file, not in the trash"
+    );
     assert_eq!(on_drive[0].id, id);
     let update = format!("update:{id}");
-    assert_eq!(mounted.drive.writes(), [update.clone(), update]);
+    assert_eq!(
+        mounted.drive.writes(),
+        [update.clone(), update]
+    );
 }
 
 #[test]
@@ -975,10 +1179,22 @@ fn browse_and_read_with_duplicates_and_google_docs() {
     drive.create_file(&big, "big.bin", &ROOT_ID);
     let mounted = Mounted::new(drive);
 
-    assert_eq!(mounted.ls(""), ["Documents", "Plan.gdoc", "big.bin"]);
-    assert_eq!(mounted.ls("Documents"), ["rapport (2).pdf", "rapport.pdf"]);
-    assert_eq!(read(&mounted.path("Documents/rapport.pdf")), b"first");
-    assert_eq!(read(&mounted.path("Documents/rapport (2).pdf")), b"second");
+    assert_eq!(
+        mounted.ls(""),
+        ["Documents", "Plan.gdoc", "big.bin"]
+    );
+    assert_eq!(
+        mounted.ls("Documents"),
+        ["rapport (2).pdf", "rapport.pdf"]
+    );
+    assert_eq!(
+        read(&mounted.path("Documents/rapport.pdf")),
+        b"first"
+    );
+    assert_eq!(
+        read(&mounted.path("Documents/rapport (2).pdf")),
+        b"second"
+    );
 
     // First read downloads (several chunks), second read is served from the cache.
     assert_eq!(read(&mounted.path("big.bin")), big);
@@ -987,7 +1203,10 @@ fn browse_and_read_with_duplicates_and_google_docs() {
     let doc = String::from_utf8(read(&mounted.path("Plan.gdoc"))).unwrap();
     assert!(doc.contains("https://drive.google.com/open?id="));
     let meta = fs::metadata(mounted.path("Plan.gdoc")).unwrap();
-    assert_eq!(usize::try_from(meta.len()).unwrap(), doc.len());
+    assert_eq!(
+        usize::try_from(meta.len()).unwrap(),
+        doc.len()
+    );
     assert!(fs::metadata(mounted.path("Documents")).unwrap().is_dir());
 }
 
@@ -1011,7 +1230,11 @@ fn direct_writes_keep_the_full_size() {
         let node = locked(&mounted.store, |store| {
             return store.lookup(&LocalName::new("disk.img"), ROOT_INODE);
         });
-        assert_eq!(node.unwrap().unwrap().size, 8 * 1024 * 1024, "{round}");
+        assert_eq!(
+            node.unwrap().unwrap().size,
+            8 * 1024 * 1024,
+            "{round}"
+        );
     }
 }
 
@@ -1023,9 +1246,17 @@ fn files_created_and_edited_locally_reach_drive() {
     let existing = drive.create_file(b"line 1\n", "notes.txt", &docs);
     let mounted = Mounted::writable(drive);
 
-    fs::write(mounted.path("Documents/new.txt"), b"brand new").unwrap();
+    fs::write(
+        mounted.path("Documents/new.txt"),
+        b"brand new",
+    )
+    .unwrap();
     fs::create_dir_all(mounted.path("Documents/Projet/Sub")).unwrap();
-    fs::write(mounted.path("Documents/Projet/Sub/deep.txt"), b"deep").unwrap();
+    fs::write(
+        mounted.path("Documents/Projet/Sub/deep.txt"),
+        b"deep",
+    )
+    .unwrap();
     let mut append = fs::OpenOptions::new()
         .append(true)
         .open(mounted.path("Documents/notes.txt"))
@@ -1041,11 +1272,17 @@ fn files_created_and_edited_locally_reach_drive() {
         read(&mounted.path("Documents/notes.txt")),
         b"line 1\nline 2\n"
     );
-    assert_eq!(mounted.ls("Documents"), ["Projet", "new.txt", "notes.txt"]);
+    assert_eq!(
+        mounted.ls("Documents"),
+        ["Projet", "new.txt", "notes.txt"]
+    );
 
     mounted.push();
     let new = mounted.remote_child("new.txt", &docs).unwrap();
-    assert_eq!(mounted.drive.content(&new.id).unwrap(), b"brand new");
+    assert_eq!(
+        mounted.drive.content(&new.id).unwrap(),
+        b"brand new"
+    );
     assert_eq!(
         mounted.drive.content(&existing).unwrap(),
         b"line 1\nline 2\n"
@@ -1053,7 +1290,10 @@ fn files_created_and_edited_locally_reach_drive() {
     let projet = mounted.remote_child("Projet", &docs).unwrap();
     let sub = mounted.remote_child("Sub", &projet.id).unwrap();
     let deep = mounted.remote_child("deep.txt", &sub.id).unwrap();
-    assert_eq!(mounted.drive.content(&deep.id).unwrap(), b"deep");
+    assert_eq!(
+        mounted.drive.content(&deep.id).unwrap(),
+        b"deep"
+    );
     // Still readable after the upload (the local copy became the cached one).
     assert_eq!(
         read(&mounted.path("Documents/Projet/Sub/deep.txt")),
@@ -1066,7 +1306,11 @@ fn files_created_and_edited_locally_reach_drive() {
 fn large_directories_are_listed_completely() {
     let drive = FakeDrive::default();
     for i in 0_u32..3000 {
-        drive.create_file(b"", &format!("file-{i:04}.txt"), &ROOT_ID);
+        drive.create_file(
+            b"",
+            &format!("file-{i:04}.txt"),
+            &ROOT_ID,
+        );
     }
     let mounted = Mounted::new(drive);
     let names = mounted.ls("");
@@ -1087,7 +1331,10 @@ fn mounted_at(path: &Path) -> bool {
         .any(|line| return line.split(' ').nth(4) == Some(path.to_str().unwrap()));
 }
 
-fn name_event(kind: &'static str, name: &str) -> NameEvent {
+fn name_event(
+    kind: &'static str,
+    name: &str,
+) -> NameEvent {
     return NameEvent {
         kind,
         name: name.to_owned(),
@@ -1095,10 +1342,16 @@ fn name_event(kind: &'static str, name: &str) -> NameEvent {
 }
 
 /// The first `count` name events of `inotify`, sorted: what a folder watcher sees.
-fn name_events(count: usize, inotify: &Inotify) -> Vec<NameEvent> {
+fn name_events(
+    count: usize,
+    inotify: &Inotify,
+) -> Vec<NameEvent> {
     let mut seen = Vec::new();
     while seen.len() < count {
-        let mut watched = [PollFd::new(inotify.as_fd(), PollFlags::POLLIN)];
+        let mut watched = [PollFd::new(
+            inotify.as_fd(),
+            PollFlags::POLLIN,
+        )];
         // No event in time: the caller shows what is missing.
         if poll(&mut watched, EVENT_WAIT).unwrap() == 0_i32 {
             break;
@@ -1107,7 +1360,10 @@ fn name_events(count: usize, inotify: &Inotify) -> Vec<NameEvent> {
             let kind = [
                 (AddWatchFlags::IN_CREATE, "create"),
                 (AddWatchFlags::IN_DELETE, "delete"),
-                (AddWatchFlags::IN_MOVED_FROM, "moved_from"),
+                (
+                    AddWatchFlags::IN_MOVED_FROM,
+                    "moved_from",
+                ),
                 (AddWatchFlags::IN_MOVED_TO, "moved_to"),
             ]
             .into_iter()
@@ -1115,7 +1371,10 @@ fn name_events(count: usize, inotify: &Inotify) -> Vec<NameEvent> {
             match (kind, event.name) {
                 (None, _) | (_, None) => {}
                 (Some((_, kind)), Some(name)) => {
-                    seen.push(name_event(kind, &name.to_string_lossy()));
+                    seen.push(name_event(
+                        kind,
+                        &name.to_string_lossy(),
+                    ));
                 }
             }
         }
@@ -1135,8 +1394,17 @@ fn pin_state_is_exposed_as_xattrs() {
     let get = |path: &str, name: &str| {
         return String::from_utf8(xattr::get(mounted.path(path), name).unwrap().unwrap()).unwrap();
     };
-    assert_eq!(get("Documents/a.txt", "user.lokaldrive.state"), "online");
-    assert_eq!(get("Documents", "user.lokaldrive.pin"), "inherit");
+    assert_eq!(
+        get(
+            "Documents/a.txt",
+            "user.lokaldrive.state"
+        ),
+        "online"
+    );
+    assert_eq!(
+        get("Documents", "user.lokaldrive.pin"),
+        "inherit"
+    );
 
     let docs_inode = mounted
         .store
@@ -1146,37 +1414,44 @@ fn pin_state_is_exposed_as_xattrs() {
         .unwrap()
         .unwrap()
         .inode;
-    mounted
-        .store
-        .lock()
-        .unwrap()
-        .set_pin(docs_inode, Pin::Pinned)
-        .unwrap();
-    assert_eq!(get("Documents", "user.lokaldrive.pin"), "pinned");
-    assert_eq!(get("Documents/a.txt", "user.lokaldrive.pin"), "inherit");
+    mounted.store.lock().unwrap().set_pin(docs_inode, Pin::Pinned).unwrap();
     assert_eq!(
-        get("Documents/a.txt", "user.lokaldrive.state"),
+        get("Documents", "user.lokaldrive.pin"),
+        "pinned"
+    );
+    assert_eq!(
+        get("Documents/a.txt", "user.lokaldrive.pin"),
+        "inherit"
+    );
+    assert_eq!(
+        get(
+            "Documents/a.txt",
+            "user.lokaldrive.state"
+        ),
         "pinned-pending"
     );
 
     read(&mounted.path("b.txt"));
     // The reader has its bytes before the end of the download.
-    mounted
-        .downloads
-        .settle_blocking(&[mounted.node("b.txt").inode]);
-    assert_eq!(get("b.txt", "user.lokaldrive.state"), "cached");
+    mounted.downloads.settle_blocking(&[mounted.node("b.txt").inode]);
+    assert_eq!(
+        get("b.txt", "user.lokaldrive.state"),
+        "cached"
+    );
 
     let mut names: Vec<_> = xattr::list(mounted.path("b.txt"))
         .unwrap()
         .map(|n| return n.into_string().unwrap())
         .collect();
     names.sort();
-    assert_eq!(names, ["user.lokaldrive.pin", "user.lokaldrive.state"]);
-    assert!(
-        xattr::get(mounted.path("b.txt"), "user.other")
-            .unwrap()
-            .is_none()
+    assert_eq!(
+        names,
+        [
+            "user.lokaldrive.pin",
+            "user.lokaldrive.state"
+        ]
     );
+    assert!(xattr::get(mounted.path("b.txt"), "user.other").unwrap().is_none());
 }
 
 #[test]
@@ -1186,11 +1461,19 @@ fn pins_can_be_set_with_setfattr_and_df_reports_the_quota() {
     let docs = drive.add_folder("Documents", &ROOT_ID);
     drive.create_file(b"a", "a.txt", &docs);
     let mounted = Mounted::writable(drive);
-    xattr::set(mounted.path("Documents"), "user.lokaldrive.pin", b"pinned").unwrap();
+    xattr::set(
+        mounted.path("Documents"),
+        "user.lokaldrive.pin",
+        b"pinned",
+    )
+    .unwrap();
     assert_eq!(
-        xattr::get(mounted.path("Documents"), "user.lokaldrive.pin")
-            .unwrap()
-            .unwrap(),
+        xattr::get(
+            mounted.path("Documents"),
+            "user.lokaldrive.pin"
+        )
+        .unwrap()
+        .unwrap(),
         b"pinned"
     );
     assert!(
@@ -1201,11 +1484,18 @@ fn pins_can_be_set_with_setfattr_and_df_reports_the_quota() {
         )
         .is_err()
     );
-    xattr::remove(mounted.path("Documents"), "user.lokaldrive.pin").unwrap();
+    xattr::remove(
+        mounted.path("Documents"),
+        "user.lokaldrive.pin",
+    )
+    .unwrap();
     assert_eq!(
-        xattr::get(mounted.path("Documents"), "user.lokaldrive.pin")
-            .unwrap()
-            .unwrap(),
+        xattr::get(
+            mounted.path("Documents"),
+            "user.lokaldrive.pin"
+        )
+        .unwrap()
+        .unwrap(),
         b"inherit"
     );
 
@@ -1219,11 +1509,11 @@ fn pins_can_be_set_with_setfattr_and_df_reports_the_quota() {
         .output()
         .unwrap();
     let text = String::from_utf8(out.stdout).unwrap();
-    let numbers: Vec<u64> = text
-        .split_whitespace()
-        .filter_map(|w| return w.parse().ok())
-        .collect();
-    assert_eq!(numbers, [15_u64 << 30_u32, 10_u64 << 30_u32]);
+    let numbers: Vec<u64> = text.split_whitespace().filter_map(|w| return w.parse().ok()).collect();
+    assert_eq!(
+        numbers,
+        [15_u64 << 30_u32, 10_u64 << 30_u32]
+    );
 }
 
 fn read(path: &Path) -> Vec<u8> {
@@ -1255,8 +1545,14 @@ fn remote_changes_show_up_after_a_poll() {
         ErrorKind::NotFound
     );
     assert!(!mounted.path("gone.txt").exists());
-    assert_eq!(fs::metadata(mounted.path("b.txt")).unwrap().len(), 9);
-    assert_eq!(read(&mounted.path("b.txt")), b"version 2");
+    assert_eq!(
+        fs::metadata(mounted.path("b.txt")).unwrap().len(),
+        9
+    );
+    assert_eq!(
+        read(&mounted.path("b.txt")),
+        b"version 2"
+    );
 }
 
 #[test]
@@ -1269,15 +1565,23 @@ fn renames_moves_and_deletions_reach_drive() {
     let old = drive.add_folder("Old", &docs);
     let mounted = Mounted::writable(drive);
 
-    fs::rename(mounted.path("Documents/a.txt"), mounted.path("renamed.txt")).unwrap();
+    fs::rename(
+        mounted.path("Documents/a.txt"),
+        mounted.path("renamed.txt"),
+    )
+    .unwrap();
     fs::remove_file(mounted.path("Documents/b.txt")).unwrap();
     fs::remove_dir(mounted.path("Documents/Old")).unwrap();
-    assert_eq!(mounted.ls(""), ["Documents", "renamed.txt"]);
-    assert_eq!(mounted.ls("Documents"), Vec::<String>::new());
     assert_eq!(
-        fs::read(mounted.path("Documents/b.txt"))
-            .unwrap_err()
-            .kind(),
+        mounted.ls(""),
+        ["Documents", "renamed.txt"]
+    );
+    assert_eq!(
+        mounted.ls("Documents"),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        fs::read(mounted.path("Documents/b.txt")).unwrap_err().kind(),
         ErrorKind::NotFound
     );
 
@@ -1335,10 +1639,17 @@ fn shortcuts_are_relative_symlinks() {
     let inbox = drive.add_folder("Inbox", &ROOT_ID);
     drive.create_shortcut("Raccourci projets", &ROOT_ID, &projects);
     drive.create_shortcut("notes", &inbox, &notes);
-    drive.create_shortcut("Hors de Mon Drive", &ROOT_ID, &file_id("not-in-my-drive"));
+    drive.create_shortcut(
+        "Hors de Mon Drive",
+        &ROOT_ID,
+        &file_id("not-in-my-drive"),
+    );
     let mounted = Mounted::new(drive);
 
-    assert_eq!(mounted.ls(""), ["Inbox", "Projets", "Raccourci projets"]);
+    assert_eq!(
+        mounted.ls(""),
+        ["Inbox", "Projets", "Raccourci projets"]
+    );
     assert_eq!(
         fs::read_link(mounted.path("Raccourci projets")).unwrap(),
         PathBuf::from("Projets")
@@ -1347,14 +1658,16 @@ fn shortcuts_are_relative_symlinks() {
         fs::read_link(mounted.path("Inbox/notes")).unwrap(),
         PathBuf::from("../Projets/notes.txt")
     );
-    assert!(
-        fs::symlink_metadata(mounted.path("Inbox/notes"))
-            .unwrap()
-            .is_symlink()
-    );
+    assert!(fs::symlink_metadata(mounted.path("Inbox/notes")).unwrap().is_symlink());
     // The kernel follows the links.
-    assert_eq!(read(&mounted.path("Inbox/notes")), b"hello");
-    assert_eq!(mounted.ls("Raccourci projets"), ["notes.txt"]);
+    assert_eq!(
+        read(&mounted.path("Inbox/notes")),
+        b"hello"
+    );
+    assert_eq!(
+        mounted.ls("Raccourci projets"),
+        ["notes.txt"]
+    );
 }
 
 #[test]
@@ -1366,7 +1679,10 @@ fn stopping_frees_the_folder_even_with_files_open() {
     // A video player keeps the file open while the daemon stops.
     let open = fs::File::open(mounted.path("film.mkv")).unwrap();
     let session = mounted.session.take().unwrap();
-    assert_eq!(unmount(session).unwrap(), Unmounted::Detached);
+    assert_eq!(
+        unmount(session).unwrap(),
+        Unmounted::Detached
+    );
     assert!(
         !mounted_at(mounted.mount_point.as_path()),
         "free for the next mount at once"
@@ -1379,7 +1695,9 @@ fn stopping_frees_the_folder_even_with_files_open() {
         unmount(unused.session.take().unwrap()).unwrap(),
         Unmounted::Clean
     );
-    assert!(!mounted_at(unused.mount_point.as_path()));
+    assert!(!mounted_at(
+        unused.mount_point.as_path()
+    ));
 }
 
 #[test]
@@ -1389,7 +1707,10 @@ fn the_file_manager_trash_is_the_drive_trash() {
     let docs = drive.add_folder("Documents", &ROOT_ID);
     let first = drive.create_file(b"kept", "a.txt", &docs);
     let mounted = Mounted::writable(drive);
-    assert_eq!(read(&mounted.path("Documents/a.txt")), b"kept");
+    assert_eq!(
+        read(&mounted.path("Documents/a.txt")),
+        b"kept"
+    );
 
     // What GIO does on "Move to Trash" in a filesystem without a home trash.
     fs::create_dir_all(mounted.path(".Trash-1000/files")).unwrap();
@@ -1414,21 +1735,36 @@ fn the_file_manager_trash_is_the_drive_trash() {
         1,
         "no trash folder on Drive"
     );
-    assert_eq!(read(&mounted.path(".Trash-1000/files/a.txt")), b"kept");
+    assert_eq!(
+        read(&mounted.path(".Trash-1000/files/a.txt")),
+        b"kept"
+    );
 
     // Restoring from the desktop trash is refused like a move to another disk.
     let restore = fs::rename(
         mounted.path(".Trash-1000/files/a.txt"),
         mounted.path("Documents/a.txt"),
     );
-    assert_eq!(restore.unwrap_err().raw_os_error(), Some(libc_exdev()));
+    assert_eq!(
+        restore.unwrap_err().raw_os_error(),
+        Some(libc_exdev())
+    );
     // Restored from the Drive trash (the window, drive.google.com): back in its folder, gone
     // from the desktop trash with its note.
     mounted.drive.untrash(&first);
     mounted.sync();
-    assert_eq!(read(&mounted.path("Documents/a.txt")), b"kept");
-    assert_eq!(mounted.ls(".Trash-1000/files"), Vec::<String>::new());
-    assert_eq!(mounted.ls(".Trash-1000/info"), Vec::<String>::new());
+    assert_eq!(
+        read(&mounted.path("Documents/a.txt")),
+        b"kept"
+    );
+    assert_eq!(
+        mounted.ls(".Trash-1000/files"),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        mounted.ls(".Trash-1000/info"),
+        Vec::<String>::new()
+    );
     // Emptying it, or deleting the folder, stays local.
     fs::remove_dir_all(mounted.path(".Trash-1000")).unwrap();
     mounted.push();
@@ -1469,11 +1805,7 @@ fn the_mount_is_read_only() {
     drive.create_file(b"v1", "a.txt", &ROOT_ID);
     let mounted = Mounted::new(drive);
     let erofs = |error: io::Error| return error.raw_os_error() == Some(30);
-    assert!(
-        fs::File::create(mounted.path("new.txt"))
-            .map_err(erofs)
-            .unwrap_err()
-    );
+    assert!(fs::File::create(mounted.path("new.txt")).map_err(erofs).unwrap_err());
     assert!(
         fs::OpenOptions::new()
             .append(true)
@@ -1481,11 +1813,7 @@ fn the_mount_is_read_only() {
             .map_err(erofs)
             .unwrap_err()
     );
-    assert!(
-        fs::remove_file(mounted.path("a.txt"))
-            .map_err(erofs)
-            .unwrap_err()
-    );
+    assert!(fs::remove_file(mounted.path("a.txt")).map_err(erofs).unwrap_err());
 }
 
 #[test]
@@ -1503,16 +1831,20 @@ fn truncation_touch_and_errors() {
         .unwrap()
         .set_len(4)
         .unwrap();
-    assert_eq!(read(&mounted.path("Documents/data.bin")), b"0123");
+    assert_eq!(
+        read(&mounted.path("Documents/data.bin")),
+        b"0123"
+    );
     fs::write(mounted.path("Documents/data.bin"), b"").unwrap();
     assert_eq!(
-        fs::metadata(mounted.path("Documents/data.bin"))
-            .unwrap()
-            .len(),
+        fs::metadata(mounted.path("Documents/data.bin")).unwrap().len(),
         0
     );
     mounted.push();
-    assert_eq!(mounted.drive.content(&file).unwrap(), b"");
+    assert_eq!(
+        mounted.drive.content(&file).unwrap(),
+        b""
+    );
 
     // Google Docs link files are generated: not editable.
     let err = fs::OpenOptions::new()
@@ -1525,9 +1857,7 @@ fn truncation_touch_and_errors() {
     // Directories must be empty to be removed, names must be free.
     fs::write(mounted.path("Documents/x"), b"x").unwrap();
     assert_eq!(
-        fs::remove_dir(mounted.path("Documents"))
-            .unwrap_err()
-            .raw_os_error(),
+        fs::remove_dir(mounted.path("Documents")).unwrap_err().raw_os_error(),
         Some(39_i32) // ENOTEMPTY
     );
     assert_eq!(

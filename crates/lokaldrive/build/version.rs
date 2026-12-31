@@ -11,7 +11,10 @@ const NO_VERSION: &str = "cargo::warning=The version is 0.0.0";
 
 /// Whether `toplevel`, from `git rev-parse --show-toplevel`, is `root`. Sources unpacked in
 /// another repository are not a checkout: that repository gives no version.
-pub(super) fn is_checkout(root: &Path, toplevel: &str) -> bool {
+pub(super) fn is_checkout(
+    root: &Path,
+    toplevel: &str,
+) -> bool {
     match (
         root.canonicalize(),
         Path::new(toplevel.trim()).canonicalize(),
@@ -38,9 +41,7 @@ pub(super) fn version_directives(output: io::Result<Output>) -> Vec<String> {
                 output.status
             );
             let stderr = String::from_utf8_lossy(&output.stderr);
-            let reasons = stderr
-                .lines()
-                .map(|line| return format!("{NO_VERSION}: {line}"));
+            let reasons = stderr.lines().map(|line| return format!("{NO_VERSION}: {line}"));
             return iter::once(failed).chain(reasons).collect();
         }
     }
@@ -67,23 +68,40 @@ mod tests {
 
     #[test]
     fn a_failed_script_gives_its_reason_in_warnings() {
-        let lines = version_directives(Ok(output(256, "", "bad version\nsecond line\n")));
+        let lines = version_directives(Ok(output(
+            256,
+            "",
+            "bad version\nsecond line\n",
+        )));
         assert_eq!(lines.len(), 3, "{lines:?}");
         assert!(lines.iter().all(|line| return line.starts_with(NO_VERSION)));
         assert!(lines[0].contains("mise-tasks/local/version failed"));
         assert!(lines[1].ends_with(": bad version"));
         assert!(lines[2].ends_with(": second line"));
         let silent = version_directives(Ok(output(256, "", "")));
-        assert_eq!(silent.len(), 1, "a failure with no text: {silent:?}");
+        assert_eq!(
+            silent.len(),
+            1,
+            "a failure with no text: {silent:?}"
+        );
         assert!(silent[0].starts_with(NO_VERSION));
         let missing = version_directives(Err(io::Error::other("no bash")));
-        assert_eq!(missing, [format!("{NO_VERSION}: bash: no bash")]);
+        assert_eq!(
+            missing,
+            [format!("{NO_VERSION}: bash: no bash")]
+        );
     }
 
     #[test]
     fn a_release_out_of_a_checkout_gets_a_warning() {
-        assert_eq!(without_checkout(None), Vec::<String>::new());
-        assert_eq!(without_checkout(Some(OsStr::new(""))), Vec::<String>::new());
+        assert_eq!(
+            without_checkout(None),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            without_checkout(Some(OsStr::new(""))),
+            Vec::<String>::new()
+        );
         let lines = without_checkout(Some(OsStr::new("1.3.0")));
         assert_eq!(lines.len(), 1);
         assert!(lines[0].starts_with(NO_VERSION));
@@ -92,7 +110,10 @@ mod tests {
     #[test]
     fn a_successful_script_gives_the_version() {
         let lines = version_directives(Ok(output(0, "1.3.0-1\n", "")));
-        assert_eq!(lines, ["cargo::rustc-env=LOKALDRIVE_BUILD=1.3.0-1"]);
+        assert_eq!(
+            lines,
+            ["cargo::rustc-env=LOKALDRIVE_BUILD=1.3.0-1"]
+        );
     }
 
     #[test]
@@ -106,11 +127,18 @@ mod tests {
             !is_checkout(&sources, &top),
             "an archive in another repository"
         );
-        assert!(!is_checkout(dir.path(), "/a/missing/folder"));
+        assert!(!is_checkout(
+            dir.path(),
+            "/a/missing/folder"
+        ));
     }
 
     /// The output of a script that ends with `status`, a raw wait status.
-    fn output(status: i32, stdout: &str, stderr: &str) -> Output {
+    fn output(
+        status: i32,
+        stdout: &str,
+        stderr: &str,
+    ) -> Output {
         return Output {
             status: ExitStatus::from_raw(status),
             stderr: stderr.as_bytes().to_vec(),

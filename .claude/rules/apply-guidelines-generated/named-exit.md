@@ -103,7 +103,7 @@ A build script (`build.rs`) that cannot use the traits writes a `match`.
 A `?` that does not leave the function is not an exit: `debug!(?value)`,
 `T: ?Sized`, and the `$(…)?` of a `macro_rules!`.
 
-No comment turns the rule off, also not `// order-check: keep`.
+No comment turns the rule off, also not `// hardening: keep`.
 
 ## When in doubt
 

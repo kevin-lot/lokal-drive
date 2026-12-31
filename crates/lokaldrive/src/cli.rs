@@ -90,47 +90,23 @@ const COMMANDS: [CommandHelp; 17] = [
 /// What the user asks for.
 #[derive(Debug)]
 pub(crate) enum Command {
-    Account {
-        json: bool,
-    },
+    Account { json: bool },
     Doctor,
-    Free {
-        paths: Vec<PathBuf>,
-    },
-    Install {
-        no_start: bool,
-    },
-    Login {
-        client_id: Option<ClientId>,
-    },
+    Free { paths: Vec<PathBuf> },
+    Install { no_start: bool },
+    Login { client_id: Option<ClientId> },
     Logout,
-    Ls {
-        long: bool,
-        path: String,
-    },
-    Mount {
-        mount_point: Option<MountPoint>,
-    },
-    Open {
-        file: PathBuf,
-    },
-    Pin {
-        paths: Vec<PathBuf>,
-    },
+    Ls { long: bool, path: String },
+    Mount { mount_point: Option<MountPoint> },
+    Open { file: PathBuf },
+    Pin { paths: Vec<PathBuf> },
     Resume,
-    Setup {
-        mount_point: MountPoint,
-        read_only: bool,
-    },
-    Start {
-        open: bool,
-    },
+    Setup { mount_point: MountPoint, read_only: bool },
+    Start { open: bool },
     Status,
     Stop,
     Uninstall,
-    Unpin {
-        paths: Vec<PathBuf>,
-    },
+    Unpin { paths: Vec<PathBuf> },
 }
 
 /// A command, and its line in the help.
@@ -155,7 +131,11 @@ where
 {
     let mut matches = definition().try_get_matches_from(words).or_error()?;
     let (name, mut args) = match matches.remove_subcommand() {
-        None => return Err(clap::Error::new(ErrorKind::MissingSubcommand)),
+        None => {
+            return Err(clap::Error::new(
+                ErrorKind::MissingSubcommand,
+            ));
+        }
         Some(subcommand) => subcommand,
     };
     match name.as_str() {
@@ -184,21 +164,16 @@ where
         "ls" => {
             return Ok(Command::Ls {
                 long: args.get_flag("long"),
-                path: args
-                    .remove_one("path")
-                    .unwrap_or_else(|| return "/".to_owned()),
+                path: args.remove_one("path").unwrap_or_else(|| return "/".to_owned()),
             });
         }
         "mount" => {
             return Ok(Command::Mount {
-                mount_point: args
-                    .remove_one::<PathBuf>("mount_point")
-                    .map(MountPoint::new),
+                mount_point: args.remove_one::<PathBuf>("mount_point").map(MountPoint::new),
             });
         }
         "open" => {
-            return required(&mut args, &Id::from("file"))
-                .map(|file| return Command::Open { file });
+            return required(&mut args, &Id::from("file")).map(|file| return Command::Open { file });
         }
         "pin" => {
             return Ok(Command::Pin {
@@ -228,7 +203,11 @@ where
                 paths: paths(&mut args),
             });
         }
-        _ => return Err(clap::Error::new(ErrorKind::InvalidSubcommand)),
+        _ => {
+            return Err(clap::Error::new(
+                ErrorKind::InvalidSubcommand,
+            ));
+        }
     }
 }
 
@@ -274,7 +253,12 @@ fn arguments(name: &str) -> Vec<Arg> {
         }
         "ls" => {
             return vec![
-                flag("Show size and modification time", Id::from("long"), "long").short('l'),
+                flag(
+                    "Show size and modification time",
+                    Id::from("long"),
+                    "long",
+                )
+                .short('l'),
                 Arg::new("path")
                     .default_value("/")
                     .help("Path from the root of My Drive")
@@ -335,17 +319,19 @@ fn definition() -> clap::Command {
 }
 
 /// An option without a value.
-fn flag(help: &'static str, id: Id, long: &'static str) -> Arg {
-    return Arg::new(id)
-        .action(ArgAction::SetTrue)
-        .help(help)
-        .long(long);
+fn flag(
+    help: &'static str,
+    id: Id,
+    long: &'static str,
+) -> Arg {
+    return Arg::new(id).action(ArgAction::SetTrue).help(help).long(long);
 }
 
-fn path(id: Id, value_name: &'static str) -> Arg {
-    return Arg::new(id)
-        .value_name(value_name)
-        .value_parser(value_parser!(PathBuf));
+fn path(
+    id: Id,
+    value_name: &'static str,
+) -> Arg {
+    return Arg::new(id).value_name(value_name).value_parser(value_parser!(PathBuf));
 }
 
 fn paths(args: &mut ArgMatches) -> Vec<PathBuf> {
@@ -353,7 +339,10 @@ fn paths(args: &mut ArgMatches) -> Vec<PathBuf> {
 }
 
 /// The path `id`. clap refuses the command line without it, before this.
-fn required(args: &mut ArgMatches, id: &Id) -> Result<PathBuf, clap::Error> {
+fn required(
+    args: &mut ArgMatches,
+    id: &Id,
+) -> Result<PathBuf, clap::Error> {
     return args
         .remove_one(id.as_str())
         .ok_or_else(|| return clap::Error::new(ErrorKind::MissingRequiredArgument));
@@ -397,7 +386,13 @@ mod tests {
             pin,
             Command::Pin { paths } if paths == [PathBuf::from("a"), PathBuf::from("b")]
         ));
-        let setup = parse_from(["lokaldrive", "setup", "--mount-point", "d"]).unwrap();
+        let setup = parse_from([
+            "lokaldrive",
+            "setup",
+            "--mount-point",
+            "d",
+        ])
+        .unwrap();
         assert!(matches!(
             setup,
             Command::Setup { mount_point, read_only: false } if mount_point == MountPoint::new("d")
@@ -414,21 +409,45 @@ mod tests {
     fn the_client_id_is_trimmed_and_checked() {
         let id = "123-abc.apps.googleusercontent.com";
         let pasted = format!(" {id}\n");
-        let login = parse_from(["lokaldrive", "login", "--client-id", &pasted]).unwrap();
+        let login = parse_from([
+            "lokaldrive",
+            "login",
+            "--client-id",
+            &pasted,
+        ])
+        .unwrap();
         assert!(matches!(
             login,
             Command::Login { client_id } if client_id == ClientId::new(id).ok()
         ));
-        let refused = parse_from(["lokaldrive", "login", "--client-id", "id"]).unwrap_err();
-        assert_eq!(refused.kind(), ErrorKind::ValueValidation);
+        let refused = parse_from([
+            "lokaldrive",
+            "login",
+            "--client-id",
+            "id",
+        ])
+        .unwrap_err();
+        assert_eq!(
+            refused.kind(),
+            ErrorKind::ValueValidation
+        );
         assert_eq!(refused.exit_code(), 2_i32);
-        assert!(refused.to_string().contains("--client-id"), "{refused}");
+        assert!(
+            refused.to_string().contains("--client-id"),
+            "{refused}"
+        );
     }
 
     /// Other users of the computer can read a process's command line (`ps`).
     #[test]
     fn the_client_secret_is_never_taken_from_the_command_line() {
-        parse_from(["lokaldrive", "login", "--client-secret", "s"]).unwrap_err();
+        parse_from([
+            "lokaldrive",
+            "login",
+            "--client-secret",
+            "s",
+        ])
+        .unwrap_err();
         parse_from(["lokaldrive", "login"]).unwrap();
     }
 }

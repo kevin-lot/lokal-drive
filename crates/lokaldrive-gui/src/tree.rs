@@ -37,7 +37,10 @@ pub(crate) struct Follower {
 }
 
 impl Follower {
-    pub(crate) fn follow(&mut self, event: &Event) {
+    pub(crate) fn follow(
+        &mut self,
+        event: &Event,
+    ) {
         let rows = match self.rows.upgrade() {
             None => return,
             Some(rows) => rows,
@@ -51,7 +54,10 @@ impl Follower {
     }
 
     /// The rows that `event` makes read again.
-    fn wanted(&mut self, event: &Event) -> Option<Wanted> {
+    fn wanted(
+        &mut self,
+        event: &Event,
+    ) -> Option<Wanted> {
         match event {
             Event::Failed => return None,
             // The folder is gone: each state too.
@@ -60,7 +66,11 @@ impl Follower {
                 self.restarted = true;
                 return None;
             }
-            Event::States(paths) => return Some(Wanted::Paths(paths.iter().cloned().collect())),
+            Event::States(paths) => {
+                return Some(Wanted::Paths(
+                    paths.iter().cloned().collect(),
+                ));
+            }
             Event::Status(_) => return mem::take(&mut self.restarted).then_some(Wanted::All),
         }
     }
@@ -81,7 +91,10 @@ enum Wanted {
 }
 
 impl Wanted {
-    fn add(&mut self, other: Self) {
+    fn add(
+        &mut self,
+        other: Self,
+    ) {
         match (self, other) {
             (Self::All, _) => {}
             (wanted, Self::All) => *wanted = Self::All,
@@ -89,7 +102,10 @@ impl Wanted {
         }
     }
 
-    fn contains(&self, path: &SyncedPath) -> bool {
+    fn contains(
+        &self,
+        path: &SyncedPath,
+    ) -> bool {
         match self {
             Self::All => return true,
             Self::Paths(paths) => return paths.contains(path),
@@ -149,14 +165,15 @@ struct Refresher {
 }
 
 impl Refresher {
-    fn add(&self, row: &Rc<Row>) {
+    fn add(
+        &self,
+        row: &Rc<Row>,
+    ) {
         self.rows.borrow_mut().push(Rc::downgrade(row));
     }
 
     async fn read_batch(&self) {
-        self.rows
-            .borrow_mut()
-            .retain(|row| return row.strong_count() > 0);
+        self.rows.borrow_mut().retain(|row| return row.strong_count() > 0);
         let wanted = self.wanted.take();
         let wanted_rows: Vec<WantedRow> = self
             .rows
@@ -188,7 +205,10 @@ impl Refresher {
         return;
     }
 
-    fn request(self: &Rc<Self>, wanted: Wanted) {
+    fn request(
+        self: &Rc<Self>,
+        wanted: Wanted,
+    ) {
         self.wanted.borrow_mut().add(wanted);
         if self.batches.request() {
             glib::spawn_future_local(Rc::clone(self).run());
@@ -254,12 +274,9 @@ impl Row {
                 .symbolic_icon()
                 .unwrap_or_else(|| return gio::ThemedIcon::new("text-x-generic-symbolic").upcast()),
         );
-        self.folder
-            .set(info.file_type() == gio::FileType::Directory);
+        self.folder.set(info.file_type() == gio::FileType::Directory);
         self.size.set(u64::try_from(info.size()).unwrap_or(0));
-        let path = file_of(&info)
-            .and_then(|file| return file.path())
-            .map(SyncedPath::new);
+        let path = file_of(&info).and_then(|file| return file.path()).map(SyncedPath::new);
         if *self.path.borrow() == path {
             return; // the same item: keep its state until the next read
         }
@@ -268,7 +285,12 @@ impl Row {
     }
 
     /// The user flipped the box: the daemon applies it.
-    fn flip(&self, daemon: &Daemon, rows: &Rc<Refresher>, toasts: &adw::ToastOverlay) {
+    fn flip(
+        &self,
+        daemon: &Daemon,
+        rows: &Rc<Refresher>,
+        toasts: &adw::ToastOverlay,
+    ) {
         let path = match self.path.borrow().clone() {
             None => return,
             Some(path) => path,
@@ -295,7 +317,10 @@ impl Row {
     }
 
     /// "Loading…" while the folder is expanded and its listing not done.
-    fn follow_listing(&self, tree_row: &gtk::TreeListRow) {
+    fn follow_listing(
+        &self,
+        tree_row: &gtk::TreeListRow,
+    ) {
         let mut watch = self.watch.borrow_mut();
         let watch = match watch.as_mut() {
             None => return,
@@ -421,20 +446,29 @@ impl Row {
     }
 
     /// The state read for `path`, unless the row shows another item by now.
-    fn show_availability(&self, availability: Option<Availability>, path: &SyncedPath) {
+    fn show_availability(
+        &self,
+        availability: Option<Availability>,
+        path: &SyncedPath,
+    ) {
         if self.path.borrow().as_ref() != Some(path) {
             return;
         }
         self.show_state(availability);
     }
 
-    fn show_state(&self, availability: Option<Availability>) {
-        self.detail
-            .set_label(&detail(availability, self.folder.get(), self.size.get()));
+    fn show_state(
+        &self,
+        availability: Option<Availability>,
+    ) {
+        self.detail.set_label(&detail(
+            availability,
+            self.folder.get(),
+            self.size.get(),
+        ));
         self.updating.set(true);
         self.keep.set_sensitive(availability.is_some());
-        self.keep
-            .set_active(availability.is_some_and(Availability::kept));
+        self.keep.set_active(availability.is_some_and(Availability::kept));
         self.updating.set(false);
     }
 
@@ -454,7 +488,10 @@ impl Row {
     }
 
     /// Follows `tree_row` being expanded, to show while its listing loads.
-    fn watch(self: &Rc<Self>, tree_row: &gtk::TreeListRow) {
+    fn watch(
+        self: &Rc<Self>,
+        tree_row: &gtk::TreeListRow,
+    ) {
         if self
             .watch
             .borrow()
@@ -494,7 +531,11 @@ struct Watch {
 }
 
 /// The tree of the folder mounted at `mount`.
-pub(crate) fn view(daemon: &Daemon, mount: &MountPoint, toasts: &adw::ToastOverlay) -> TreeView {
+pub(crate) fn view(
+    daemon: &Daemon,
+    mount: &MountPoint,
+    toasts: &adw::ToastOverlay,
+) -> TreeView {
     let tree = gtk::TreeListModel::new(
         directory(&gio::File::for_path(mount.as_path())),
         false,
@@ -545,7 +586,10 @@ pub(crate) fn view(daemon: &Daemon, mount: &MountPoint, toasts: &adw::ToastOverl
 }
 
 /// Folders first, then names in a case-insensitive order.
-fn compare(left: &Entry<'_>, right: &Entry<'_>) -> Ordering {
+fn compare(
+    left: &Entry<'_>,
+    right: &Entry<'_>,
+) -> Ordering {
     return right
         .is_folder
         .cmp(&left.is_folder)
@@ -556,7 +600,11 @@ fn compare(left: &Entry<'_>, right: &Entry<'_>) -> Ordering {
 }
 
 /// "12 MB · On this device", or only the state for a folder; nothing while unknown.
-fn detail(availability: Option<Availability>, folder: bool, size: u64) -> String {
+fn detail(
+    availability: Option<Availability>,
+    folder: bool,
+    size: u64,
+) -> String {
     let availability = match availability {
         None => return String::new(),
         Some(availability) => availability,
@@ -564,7 +612,11 @@ fn detail(availability: Option<Availability>, folder: bool, size: u64) -> String
     if folder {
         return availability.label().to_owned();
     }
-    return format!("{} · {}", glib::format_size(size), availability.label());
+    return format!(
+        "{} · {}",
+        glib::format_size(size),
+        availability.label()
+    );
 }
 
 /// A folder's content, folders first, then by name.
@@ -603,9 +655,7 @@ fn directory(file: &gio::File) -> gio::ListModel {
 
 /// The file behind a `DirectoryList` entry.
 fn file_of(info: &gio::FileInfo) -> Option<gio::File> {
-    return info
-        .attribute_object("standard::file")
-        .and_downcast::<gio::File>();
+    return info.attribute_object("standard::file").and_downcast::<gio::File>();
 }
 
 /// The listing behind an expanded folder (see `directory`).
@@ -637,9 +687,19 @@ mod tests {
             None,
             "not mounted yet"
         );
-        assert_eq!(follower.wanted(&status()), Some(Wanted::All));
-        assert_eq!(follower.wanted(&status()), None, "only the first status");
-        assert_eq!(follower.wanted(&Event::Running(false)), Some(Wanted::All));
+        assert_eq!(
+            follower.wanted(&status()),
+            Some(Wanted::All)
+        );
+        assert_eq!(
+            follower.wanted(&status()),
+            None,
+            "only the first status"
+        );
+        assert_eq!(
+            follower.wanted(&Event::Running(false)),
+            Some(Wanted::All)
+        );
         let path = SyncedPath::new("/home/u/Drive/a.txt");
         assert_eq!(
             follower.wanted(&Event::States(vec![path.clone()])),
@@ -651,13 +711,22 @@ mod tests {
     fn a_signal_reads_its_files_again_and_a_restart_reads_all() {
         let path = |name: &str| return SyncedPath::new(format!("/home/u/Drive/{name}"));
         let mut wanted = Wanted::default();
-        assert!(!wanted.contains(&path("a.txt")), "nothing until a change");
-        wanted.add(Wanted::Paths(HashSet::from([path("a.txt")])));
-        wanted.add(Wanted::Paths(HashSet::from([path("b.txt")])));
+        assert!(
+            !wanted.contains(&path("a.txt")),
+            "nothing until a change"
+        );
+        wanted.add(Wanted::Paths(HashSet::from([path(
+            "a.txt",
+        )])));
+        wanted.add(Wanted::Paths(HashSet::from([path(
+            "b.txt",
+        )])));
         assert!(wanted.contains(&path("a.txt")) && wanted.contains(&path("b.txt")));
         assert!(!wanted.contains(&path("c.txt")));
         wanted.add(Wanted::All);
-        wanted.add(Wanted::Paths(HashSet::from([path("a.txt")])));
+        wanted.add(Wanted::Paths(HashSet::from([path(
+            "a.txt",
+        )])));
         assert_eq!(wanted, Wanted::All);
         assert!(wanted.contains(&path("c.txt")));
     }
@@ -671,7 +740,10 @@ mod tests {
     #[test]
     fn detail_shows_the_size_of_files_only() {
         let state = Availability::Cached;
-        assert_eq!(detail(Some(state), true, 4096), state.label());
+        assert_eq!(
+            detail(Some(state), true, 4096),
+            state.label()
+        );
         assert_eq!(
             detail(Some(state), false, 12_000_000),
             format!("12.0\u{a0}MB · {}", state.label())
@@ -679,17 +751,11 @@ mod tests {
     }
 
     const fn file(name: &str) -> Entry<'_> {
-        return Entry {
-            is_folder: false,
-            name,
-        };
+        return Entry { is_folder: false, name };
     }
 
     const fn folder(name: &str) -> Entry<'_> {
-        return Entry {
-            is_folder: true,
-            name,
-        };
+        return Entry { is_folder: true, name };
     }
 
     #[test]
@@ -721,7 +787,10 @@ mod tests {
         // A slow daemon: requests pile up during the batch, and make one more batch only.
         assert!(!batches.request());
         assert!(!batches.request());
-        assert!(batches.done(), "one more for the requests meanwhile");
+        assert!(
+            batches.done(),
+            "one more for the requests meanwhile"
+        );
         assert!(!batches.done(), "then it stops");
         assert!(batches.request(), "idle again: starts");
         assert!(!batches.done());

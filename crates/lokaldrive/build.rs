@@ -30,23 +30,37 @@ fn directives() -> Vec<String> {
     }
     // Run again after a commit or a staged change. Only paths that exist: Cargo runs again at
     // each build for a missing path. Git gives them: a worktree has its own.
-    let branch = git(&["rev-parse", "--symbolic-full-name", "HEAD"], &root).unwrap_or_default();
+    let branch = git(
+        &[
+            "rev-parse",
+            "--symbolic-full-name",
+            "HEAD",
+        ],
+        &root,
+    )
+    .unwrap_or_default();
     // A commit or a reset changes the ref of the branch, not HEAD.
-    let refs = branch
-        .lines()
-        .filter(|name| return name.starts_with("refs/"));
+    let refs = branch.lines().filter(|name| return name.starts_with("refs/"));
     let mut args = vec!["rev-parse"];
     // The reflog of HEAD changes at each move, also when the ref of the branch was packed.
-    for name in ["HEAD", "index", "logs/HEAD", "packed-refs"]
-        .into_iter()
-        .chain(refs)
+    for name in [
+        "HEAD",
+        "index",
+        "logs/HEAD",
+        "packed-refs",
+    ]
+    .into_iter()
+    .chain(refs)
     {
         args.extend(["--git-path", name]);
     }
     for name in git(&args, &root).unwrap_or_default().lines() {
         let path = root.join(name);
         if path.exists() {
-            lines.push(format!("cargo::rerun-if-changed={}", path.display()));
+            lines.push(format!(
+                "cargo::rerun-if-changed={}",
+                path.display()
+            ));
         }
     }
     // …or any change to a tracked file: a build with uncommitted changes gets a new `.dirty`
@@ -61,15 +75,16 @@ fn directives() -> Vec<String> {
             root.join(file).display()
         ));
     }
-    let output = Command::new("bash")
-        .arg(root.join("mise-tasks/local/version"))
-        .output();
+    let output = Command::new("bash").arg(root.join("mise-tasks/local/version")).output();
     lines.extend(version::version_directives(output));
     return lines;
 }
 
 /// The output of `git args` in `root`, if git runs there.
-fn git(args: &[&str], root: &Path) -> Option<String> {
+fn git(
+    args: &[&str],
+    root: &Path,
+) -> Option<String> {
     let output = match Command::new("git")
         .arg("-C")
         .arg(root)

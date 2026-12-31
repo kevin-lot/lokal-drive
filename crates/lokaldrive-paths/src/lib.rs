@@ -29,7 +29,10 @@ impl MountPoint {
 }
 
 impl Display for MountPoint {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+    fn fmt(
+        &self,
+        f: &mut Formatter<'_>,
+    ) -> fmt::Result {
         return self.0.display().fmt(f);
     }
 }
@@ -59,7 +62,10 @@ impl SyncedPath {
 }
 
 impl Display for SyncedPath {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+    fn fmt(
+        &self,
+        f: &mut Formatter<'_>,
+    ) -> fmt::Result {
         return self.0.display().fmt(f);
     }
 }
@@ -90,9 +96,14 @@ mod tests {
 
     #[test]
     fn a_name_that_is_not_utf8_stays_readable_on_the_disk() {
-        let raw = Path::new(OsStr::from_bytes(b"/home/me/LokalDrive/caf\xe9"));
+        let raw = Path::new(OsStr::from_bytes(
+            b"/home/me/LokalDrive/caf\xe9",
+        ));
         let path = SyncedPath::new(raw);
         assert_eq!(path.as_path(), raw);
-        assert_eq!(path.to_string(), "/home/me/LokalDrive/caf\u{fffd}");
+        assert_eq!(
+            path.to_string(),
+            "/home/me/LokalDrive/caf\u{fffd}"
+        );
     }
 }

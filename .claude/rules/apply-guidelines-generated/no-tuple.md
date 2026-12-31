@@ -46,9 +46,13 @@ extension type CoverRevision._(({Uri artworkUrl, int revision}) _value) {
   CoverRevision({required Uri artworkUrl, required int revision})
     : this._((artworkUrl: artworkUrl, revision: revision));
 
-  Uri get artworkUrl => _value.artworkUrl;
+  Uri get artworkUrl {
+    return _value.artworkUrl;
+  }
 
-  int get revision => _value.revision;
+  int get revision {
+    return _value.revision;
+  }
 }
 
 return switch ((finished, paused)) { … };

@@ -66,7 +66,11 @@ impl Availability {
 }
 
 /// `yes` when `condition` holds, `no` otherwise.
-pub(crate) fn either<T>(condition: bool, no: T, yes: T) -> T {
+pub(crate) fn either<T>(
+    condition: bool,
+    no: T,
+    yes: T,
+) -> T {
     if condition {
         return yes;
     }
@@ -77,16 +81,24 @@ pub(crate) fn either<T>(condition: bool, no: T, yes: T) -> T {
 pub(crate) fn french() -> bool {
     static FRENCH: OnceLock<bool> = OnceLock::new();
     return *FRENCH.get_or_init(|| {
-        return ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"]
-            .iter()
-            .filter_map(|name| return env::var(name).ok())
-            .find(|locale| return !locale.is_empty())
-            .is_some_and(|locale| return locale.starts_with("fr"));
+        return [
+            "LC_ALL",
+            "LC_MESSAGES",
+            "LANG",
+            "LANGUAGE",
+        ]
+        .iter()
+        .filter_map(|name| return env::var(name).ok())
+        .find(|locale| return !locale.is_empty())
+        .is_some_and(|locale| return locale.starts_with("fr"));
     });
 }
 
 /// The English or French text, by locale.
-pub(crate) fn tr(en: &'static str, fr: &'static str) -> &'static str {
+pub(crate) fn tr(
+    en: &'static str,
+    fr: &'static str,
+) -> &'static str {
     return either(french(), en, fr);
 }
 
@@ -96,7 +108,10 @@ mod tests {
 
     #[test]
     fn items_outside_the_mount_have_no_state() {
-        assert_eq!(Availability::read(&SyncedPath::new(env::temp_dir())), None);
+        assert_eq!(
+            Availability::read(&SyncedPath::new(env::temp_dir())),
+            None
+        );
     }
 
     #[test]
@@ -105,6 +120,9 @@ mod tests {
         assert!(Availability::from_state("pinned-pending").kept());
         assert!(!Availability::from_state("cached").kept());
         assert!(!Availability::from_state("online").kept());
-        assert_eq!(Availability::from_state("unknown"), Availability::Online);
+        assert_eq!(
+            Availability::from_state("unknown"),
+            Availability::Online
+        );
     }
 }

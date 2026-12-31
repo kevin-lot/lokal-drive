@@ -136,7 +136,9 @@ impl Attention {
         return self
             .conflicts
             .len()
-            .saturating_add(usize::from(self.deletions_paused.is_some()))
+            .saturating_add(usize::from(
+                self.deletions_paused.is_some(),
+            ))
             .saturating_add(self.pin_failures.len())
             .saturating_add(self.upload_failures.len());
     }
@@ -150,7 +152,10 @@ pub(crate) struct Daemon {
 impl Daemon {
     /// Sends the deletions held back by the safety limit to the Drive trash: `count`, the
     /// number shown. More deletions that came since stay paused.
-    pub(crate) async fn confirm_deletions(&self, count: usize) -> Result<(), CallError> {
+    pub(crate) async fn confirm_deletions(
+        &self,
+        count: usize,
+    ) -> Result<(), CallError> {
         let count = u64::try_from(count).unwrap_or(u64::MAX);
         return self
             .call(
@@ -170,9 +175,17 @@ impl Daemon {
     }
 
     /// Irreversible: confirmed by the user first.
-    pub(crate) async fn delete_forever(&self, ids: &[TrashId]) -> Result<(), CallError> {
+    pub(crate) async fn delete_forever(
+        &self,
+        ids: &[TrashId],
+    ) -> Result<(), CallError> {
         return self
-            .call("DeleteForever", Some(&ids_variant(ids)), None, 60_000)
+            .call(
+                "DeleteForever",
+                Some(&ids_variant(ids)),
+                None,
+                60_000,
+            )
             .await
             .map(drop);
     }
@@ -218,7 +231,10 @@ impl Daemon {
 
     /// Asks systemd to send (`true`) or to stop the changes of its units. It sends them only to
     /// subscribers.
-    pub(crate) async fn follow_service(&self, follow: bool) {
+    pub(crate) async fn follow_service(
+        &self,
+        follow: bool,
+    ) {
         let method = subscription_method(follow);
         let answer = self
             .bus
@@ -236,34 +252,55 @@ impl Daemon {
         // Without systemd, nothing tells the failures of a start.
         match answer {
             Err(error) => {
-                log(&format!("systemd {method}: {}", readable(error.message())));
+                log(&format!(
+                    "systemd {method}: {}",
+                    readable(error.message())
+                ));
             }
             Ok(_) => {}
         }
     }
 
-    pub(crate) async fn restore(&self, ids: &[TrashId]) -> Result<(), CallError> {
+    pub(crate) async fn restore(
+        &self,
+        ids: &[TrashId],
+    ) -> Result<(), CallError> {
         return self
-            .call("Restore", Some(&ids_variant(ids)), None, 60_000)
+            .call(
+                "Restore",
+                Some(&ids_variant(ids)),
+                None,
+                60_000,
+            )
             .await
             .map(drop);
     }
 
     /// Checks or unchecks "Always keep on this device".
-    pub(crate) async fn set_kept(&self, kept: bool, paths: &[SyncedPath]) -> Result<(), CallError> {
+    pub(crate) async fn set_kept(
+        &self,
+        kept: bool,
+        paths: &[SyncedPath],
+    ) -> Result<(), CallError> {
         let paths: Vec<String> = paths.iter().map(ToString::to_string).collect();
         let parameters = (paths, kept).to_variant();
         return self
-            .call("SetKept", Some(&parameters), None, 60_000)
+            .call(
+                "SetKept",
+                Some(&parameters),
+                None,
+                60_000,
+            )
             .await
             .map(drop);
     }
 
     /// Saves and applies `prefs`; tells whether a restart is needed for the rest.
-    pub(crate) async fn set_settings(&self, prefs: &Prefs) -> Result<bool, CallError> {
-        let json = serde_json::to_string(prefs)
-            .map_err(CallError::Encode)
-            .or_error()?;
+    pub(crate) async fn set_settings(
+        &self,
+        prefs: &Prefs,
+    ) -> Result<bool, CallError> {
+        let json = serde_json::to_string(prefs).map_err(CallError::Encode).or_error()?;
         let reply = self
             .call(
                 "SetSettings",
@@ -310,13 +347,22 @@ impl Daemon {
         timeout_ms: i32,
     ) -> Result<glib::Variant, CallError> {
         return self
-            .call_raw(method, parameters, reply_type, timeout_ms)
+            .call_raw(
+                method,
+                parameters,
+                reply_type,
+                timeout_ms,
+            )
             .await
             .map_err(CallError::Refused);
     }
 
     /// Calls `method`, whose reply is one JSON string.
-    async fn call_json<T>(&self, method: &str, timeout_ms: i32) -> Result<T, CallError>
+    async fn call_json<T>(
+        &self,
+        method: &str,
+        timeout_ms: i32,
+    ) -> Result<T, CallError>
     where
         T: DeserializeOwned,
     {
@@ -486,7 +532,7 @@ struct JsonReply {
 }
 
 /// `NameOwnerChanged`. The order of the fields is the one of D-Bus.
-// order-check: keep
+// hardening: keep
 #[derive(glib::Variant)]
 struct OwnerChange {
     name: String,
@@ -495,7 +541,7 @@ struct OwnerChange {
 }
 
 /// `PropertiesChanged`. The order of the fields is the one of D-Bus.
-// order-check: keep
+// hardening: keep
 #[derive(glib::Variant)]
 struct PropertiesChange {
     interface: String,
@@ -545,7 +591,9 @@ fn ids_variant(ids: &[TrashId]) -> glib::Variant {
 /// `NameOwnerChanged`: an empty owner means that the daemon left.
 fn owner_changed(parameters: &glib::Variant) -> Option<Event> {
     let change = parameters.get::<OwnerChange>().or_none()?;
-    return Some(Event::Running(!change.new_owner.is_empty()));
+    return Some(Event::Running(
+        !change.new_owner.is_empty(),
+    ));
 }
 
 /// Drops the `GDBus.Error:org.freedesktop.DBus.Error.Failed: ` prefix of remote errors.
@@ -583,17 +631,20 @@ const fn subscription_method(follow: bool) -> &'static str {
 fn unit_changed(parameters: &glib::Variant) -> Option<Event> {
     let change = parameters.get::<PropertiesChange>().or_none()?;
     let text = |name: &str| {
-        return change
-            .changed
-            .get(name)
-            .and_then(glib::Variant::get::<String>);
+        return change.changed.get(name).and_then(glib::Variant::get::<String>);
     };
-    return unit_failed(text("ActiveState").as_deref(), text("SubState").as_deref())
-        .then_some(Event::Failed);
+    return unit_failed(
+        text("ActiveState").as_deref(),
+        text("SubState").as_deref(),
+    )
+    .then_some(Event::Failed);
 }
 
 /// Whether systemd gave up on the service, or waits to restart it after a failure.
-fn unit_failed(active: Option<&str>, sub: Option<&str>) -> bool {
+fn unit_failed(
+    active: Option<&str>,
+    sub: Option<&str>,
+) -> bool {
     return active == Some("failed") || sub == Some("auto-restart");
 }
 
@@ -605,7 +656,10 @@ mod tests {
     fn a_crashing_or_given_up_service_is_a_failure() {
         let unit = |active: &str, sub: &str| {
             let changed = HashMap::from([
-                ("ActiveState".to_owned(), active.to_variant()),
+                (
+                    "ActiveState".to_owned(),
+                    active.to_variant(),
+                ),
                 ("SubState".to_owned(), sub.to_variant()),
             ]);
             return unit_changed(
@@ -617,29 +671,50 @@ mod tests {
                     .to_variant(),
             );
         };
-        assert_eq!(unit("failed", "failed"), Some(Event::Failed));
-        assert_eq!(unit("activating", "auto-restart"), Some(Event::Failed));
+        assert_eq!(
+            unit("failed", "failed"),
+            Some(Event::Failed)
+        );
+        assert_eq!(
+            unit("activating", "auto-restart"),
+            Some(Event::Failed)
+        );
         assert_eq!(unit("activating", "start"), None);
         assert_eq!(unit("active", "running"), None);
     }
 
     #[test]
     fn a_timeout_means_not_responding_anything_else_stopped() {
-        let timeout = glib::Error::new(gio::IOErrorEnum::TimedOut, "Timeout was reached");
+        let timeout = glib::Error::new(
+            gio::IOErrorEnum::TimedOut,
+            "Timeout was reached",
+        );
         let silent = StatusError::from_call(timeout);
-        assert!(matches!(silent, StatusError::NotResponding), "{silent}");
+        assert!(
+            matches!(silent, StatusError::NotResponding),
+            "{silent}"
+        );
         let gone = glib::Error::new(
             gio::DBusError::ServiceUnknown,
             "GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable",
         );
         let stopped = StatusError::from_call(gone);
-        assert!(matches!(stopped, StatusError::Stopped(_)), "{stopped}");
-        assert_eq!(stopped.to_string(), "The name is not activatable");
+        assert!(
+            matches!(stopped, StatusError::Stopped(_)),
+            "{stopped}"
+        );
+        assert_eq!(
+            stopped.to_string(),
+            "The name is not activatable"
+        );
     }
 
     #[test]
     fn ids_go_to_the_daemon_as_one_list_of_texts() {
-        let sent = ids_variant(&[TrashId("a".to_owned()), TrashId("b".to_owned())]);
+        let sent = ids_variant(&[
+            TrashId("a".to_owned()),
+            TrashId("b".to_owned()),
+        ]);
         assert_eq!(sent, (vec!["a", "b"],).to_variant());
         assert_eq!(sent.type_().as_str(), "(as)");
     }
@@ -647,18 +722,29 @@ mod tests {
     #[test]
     fn json_replies_are_read_or_refused() {
         let prefs: Prefs = from_json(
-            &(r#"{"cache_max_bytes": 5, "max_delete": 1,
+            &(
+                r#"{"cache_max_bytes": 5, "max_delete": 1,
             "mount_point": "/d", "poll_interval_secs": 60, "read_only": false,
-            "thumbnail_max_bytes": 0}"#,)
+            "thumbnail_max_bytes": 0}"#,
+            )
                 .to_variant(),
         )
         .unwrap();
         assert_eq!(prefs.cache_max_bytes, 5);
         let wrong_type = from_json::<Prefs>(&(true,).to_variant()).unwrap_err();
-        assert!(matches!(wrong_type, CallError::ReplyType), "{wrong_type}");
-        assert_eq!(wrong_type.to_string(), "unexpected reply from the daemon");
+        assert!(
+            matches!(wrong_type, CallError::ReplyType),
+            "{wrong_type}"
+        );
+        assert_eq!(
+            wrong_type.to_string(),
+            "unexpected reply from the daemon"
+        );
         let not_json = from_json::<Prefs>(&("not json",).to_variant()).unwrap_err();
-        assert!(matches!(not_json, CallError::Decode(_)), "{not_json}");
+        assert!(
+            matches!(not_json, CallError::Decode(_)),
+            "{not_json}"
+        );
     }
 
     #[test]
@@ -667,18 +753,26 @@ mod tests {
             readable("GDBus.Error:org.freedesktop.DBus.Error.InvalidArgs: /x: no such item"),
             "/x: no such item"
         );
-        assert_eq!(readable("Timeout was reached"), "Timeout was reached");
+        assert_eq!(
+            readable("Timeout was reached"),
+            "Timeout was reached"
+        );
     }
 
     #[test]
     fn signals_of_the_daemon_and_of_the_bus_become_events() {
         let owner = |new: &str| return owner_changed(&(BUS_NAME, ":1.1", new).to_variant());
-        assert_eq!(owner(":1.2"), Some(Event::Running(true)));
+        assert_eq!(
+            owner(":1.2"),
+            Some(Event::Running(true))
+        );
         assert_eq!(owner(""), Some(Event::Running(false)));
         let paths = vec!["/home/u/Drive/a.txt".to_owned()];
         assert_eq!(
             states_changed(&(paths,).to_variant()),
-            Some(Event::States(vec![SyncedPath::new("/home/u/Drive/a.txt")]))
+            Some(Event::States(vec![SyncedPath::new(
+                "/home/u/Drive/a.txt"
+            )]))
         );
         let json = r#"{"mount_point": "/home/u/Drive", "online": true}"#;
         let status = match status_changed(&(json,).to_variant()) {
@@ -686,7 +780,10 @@ mod tests {
             other => panic!("{other:?}"),
         };
         assert!(status.online);
-        assert_eq!(status_changed(&("not json",).to_variant()), None);
+        assert_eq!(
+            status_changed(&("not json",).to_variant()),
+            None
+        );
     }
 
     #[test]
@@ -697,7 +794,10 @@ mod tests {
                 "pin_failures": [["a.txt", "quota exceeded"]], "future_field": [1, 2]}"#,
         )
         .unwrap();
-        assert_eq!(status.mount_point, MountPoint::new("/home/u/GoogleDrive"));
+        assert_eq!(
+            status.mount_point,
+            MountPoint::new("/home/u/GoogleDrive")
+        );
         assert_eq!(status.pending(), 3);
         assert_eq!(status.login, Login::Waiting);
         let failed = FailedItem {

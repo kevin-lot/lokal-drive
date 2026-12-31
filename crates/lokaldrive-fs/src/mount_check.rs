@@ -53,7 +53,10 @@ struct CheckFs {
 }
 
 impl CheckFs {
-    fn attr(&self, ino: INodeNo) -> FileAttr {
+    fn attr(
+        &self,
+        ino: INodeNo,
+    ) -> FileAttr {
         let Shape {
             kind,
             links,
@@ -80,7 +83,10 @@ impl CheckFs {
     }
 
     /// A read-only root with one read-only file.
-    fn shape(&self, ino: INodeNo) -> Shape {
+    fn shape(
+        &self,
+        ino: INodeNo,
+    ) -> Shape {
         if ino == INodeNo::ROOT {
             return Shape {
                 kind: FileType::Directory,
@@ -99,18 +105,34 @@ impl CheckFs {
 }
 
 impl Filesystem for CheckFs {
-    fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
+    fn getattr(
+        &self,
+        _req: &Request,
+        ino: INodeNo,
+        _fh: Option<FileHandle>,
+        reply: ReplyAttr,
+    ) {
         if ino != INodeNo::ROOT && ino != FILE_INO {
             return reply.error(Errno::ENOENT);
         }
         reply.attr(&TTL, &self.attr(ino));
     }
 
-    fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
+    fn lookup(
+        &self,
+        _req: &Request,
+        parent: INodeNo,
+        name: &OsStr,
+        reply: ReplyEntry,
+    ) {
         if parent != INodeNo::ROOT || name != FILE_NAME {
             return reply.error(Errno::ENOENT);
         }
-        reply.entry(&TTL, &self.attr(FILE_INO), fuser::Generation(0));
+        reply.entry(
+            &TTL,
+            &self.attr(FILE_INO),
+            fuser::Generation(0),
+        );
     }
 
     fn read(
@@ -127,7 +149,11 @@ impl Filesystem for CheckFs {
         if ino != FILE_INO {
             return reply.error(Errno::ENOENT);
         }
-        reply.data(filesystem::window(PAYLOAD, offset, size));
+        reply.data(filesystem::window(
+            PAYLOAD,
+            offset,
+            size,
+        ));
     }
 }
 
@@ -163,9 +189,9 @@ pub fn check() -> Result<(), CheckError> {
         payload_bytes,
     };
     let mut config = Config::default();
-    config
-        .mount_options
-        .push(MountOption::FSName("lokaldrive-check".to_owned()));
+    config.mount_options.push(MountOption::FSName(
+        "lokaldrive-check".to_owned(),
+    ));
     let session = fuser::spawn_mount(check_fs, &mount_point, &config)
         .map_err(CheckError::Mount)
         .or_error()?;

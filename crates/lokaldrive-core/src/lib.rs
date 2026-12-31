@@ -28,11 +28,7 @@ use lokaldrive_exit::OrError as _;
 pub fn create_private_dir(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt as _;
     use std::os::unix::fs::PermissionsExt as _;
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)
-        .or_error()?;
+    DirBuilder::new().recursive(true).mode(0o700).create(path).or_error()?;
     return fs::set_permissions(path, fs::Permissions::from_mode(0o700));
 }
 
@@ -48,7 +44,11 @@ mod tests {
         // Created by an older version, open to all.
         let existing = home.path().join("existing");
         fs::create_dir_all(&existing).unwrap();
-        fs::set_permissions(&existing, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(
+            &existing,
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
         let new = home.path().join("new/inside");
         for dir in [&existing, &new] {
             create_private_dir(dir).unwrap();

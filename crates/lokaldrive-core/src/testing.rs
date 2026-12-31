@@ -59,12 +59,19 @@ pub struct FakeDrive {
 }
 
 impl FakeDrive {
-    pub fn add_folder(&self, name: &str, parent: &FileId) -> FileId {
+    pub fn add_folder(
+        &self,
+        name: &str,
+        parent: &FileId,
+    ) -> FileId {
         return self.insert(None, &MimeType::FOLDER, name, parent);
     }
 
     /// Non-trashed children of a folder, by name.
-    pub fn children(&self, parent: &FileId) -> Vec<RemoteItem> {
+    pub fn children(
+        &self,
+        parent: &FileId,
+    ) -> Vec<RemoteItem> {
         let mut children: Vec<_> = self
             .state()
             .items
@@ -73,44 +80,70 @@ impl FakeDrive {
             .cloned()
             .collect();
         children.sort_by(|left, right| {
-            return left
-                .name
-                .cmp(&right.name)
-                .then_with(|| return left.id.cmp(&right.id));
+            return left.name.cmp(&right.name).then_with(|| return left.id.cmp(&right.id));
         });
         return children;
     }
 
-    pub fn content(&self, id: &FileId) -> Option<Vec<u8>> {
+    pub fn content(
+        &self,
+        id: &FileId,
+    ) -> Option<Vec<u8>> {
         return self.state().contents.get(id).cloned();
     }
 
-    pub fn create_file(&self, content: &[u8], name: &str, parent: &FileId) -> FileId {
-        return self.insert(Some(content), &MimeType::BINARY, name, parent);
+    pub fn create_file(
+        &self,
+        content: &[u8],
+        name: &str,
+        parent: &FileId,
+    ) -> FileId {
+        return self.insert(
+            Some(content),
+            &MimeType::BINARY,
+            name,
+            parent,
+        );
     }
 
-    pub fn create_google_doc(&self, name: &str, parent: &FileId) -> FileId {
+    pub fn create_google_doc(
+        &self,
+        name: &str,
+        parent: &FileId,
+    ) -> FileId {
         let mime = MimeType::new("application/vnd.google-apps.document");
         return self.insert(None, &mime, name, parent);
     }
 
-    pub fn create_shortcut(&self, name: &str, parent: &FileId, target: &FileId) -> FileId {
+    pub fn create_shortcut(
+        &self,
+        name: &str,
+        parent: &FileId,
+        target: &FileId,
+    ) -> FileId {
         let id = self.insert(None, &MimeType::SHORTCUT, name, parent);
-        self.modify(|i| i.shortcut_target = Some(target.to_owned()), &id);
+        self.modify(
+            |i| i.shortcut_target = Some(target.to_owned()),
+            &id,
+        );
         return id;
     }
 
-    pub fn delete(&self, id: &FileId) {
+    pub fn delete(
+        &self,
+        id: &FileId,
+    ) {
         let mut state = self.state();
         state.items.remove(id);
         state.contents.remove(id);
-        state.log.push(RemoteChange::Removed {
-            file_id: id.to_owned(),
-        });
+        state.log.push(RemoteChange::Removed { file_id: id.to_owned() });
     }
 
     /// Makes downloads fail (simulates network errors).
-    pub fn fail_downloads(&self, fail: bool) {
+    pub fn fail_downloads(
+        &self,
+        fail: bool,
+    ) {
         self.state().failing_downloads = fail;
         if !fail {
             self.connectivity.set_online();
@@ -118,7 +151,10 @@ impl FakeDrive {
     }
 
     /// Makes uploads and metadata writes fail (simulates network errors).
-    pub fn fail_uploads(&self, fail: bool) {
+    pub fn fail_uploads(
+        &self,
+        fail: bool,
+    ) {
         self.state().failing_uploads = fail;
         if !fail {
             self.connectivity.set_online();
@@ -129,23 +165,24 @@ impl FakeDrive {
     /// It acts as a listing that is still running while the drive changes.
     pub fn freeze_listing(&self) {
         let mut state = self.state();
-        let listing = state
-            .items
-            .values()
-            .filter(|i| return !i.trashed)
-            .cloned()
-            .collect();
+        let listing = state.items.values().filter(|i| return !i.trashed).cloned().collect();
         state.frozen_listing = Some(listing);
     }
 
     /// Current metadata of an item, in the trash or not.
-    pub fn item(&self, id: &FileId) -> Option<RemoteItem> {
+    pub fn item(
+        &self,
+        id: &FileId,
+    ) -> Option<RemoteItem> {
         return self.state().items.get(id).cloned();
     }
 
     /// Makes the answers to the creations and the uploads fail: Drive does the work, and the
     /// network fails after it.
-    pub fn lose_answers(&self, lose: bool) {
+    pub fn lose_answers(
+        &self,
+        lose: bool,
+    ) {
         self.state().losing_answers = lose;
         if !lose {
             self.connectivity.set_online();
@@ -153,30 +190,52 @@ impl FakeDrive {
     }
 
     /// From now on, Drive answers `id` with a value that is not correct.
-    pub fn make_unreadable(&self, id: &FileId) {
+    pub fn make_unreadable(
+        &self,
+        id: &FileId,
+    ) {
         self.state().unreadable.insert(id.clone());
     }
 
-    pub fn move_to(&self, id: &FileId, parent: &FileId) {
-        self.modify(|i| i.parents = vec![parent.to_owned()], id);
+    pub fn move_to(
+        &self,
+        id: &FileId,
+        parent: &FileId,
+    ) {
+        self.modify(
+            |i| i.parents = vec![parent.to_owned()],
+            id,
+        );
     }
 
-    pub fn put_in_trash(&self, id: &FileId) {
+    pub fn put_in_trash(
+        &self,
+        id: &FileId,
+    ) {
         self.modify(|i| i.trashed = true, id);
     }
 
-    pub fn rename(&self, id: &FileId, name: &str) {
+    pub fn rename(
+        &self,
+        id: &FileId,
+        name: &str,
+    ) {
         self.modify(|i| i.name = DriveName::new(name), id);
     }
 
-    pub fn untrash(&self, id: &FileId) {
+    pub fn untrash(
+        &self,
+        id: &FileId,
+    ) {
         self.modify(|i| i.trashed = false, id);
     }
 
-    pub fn update_content(&self, content: &[u8], id: &FileId) {
-        self.state()
-            .contents
-            .insert(id.to_owned(), content.to_vec());
+    pub fn update_content(
+        &self,
+        content: &[u8],
+        id: &FileId,
+    ) {
+        self.state().contents.insert(id.to_owned(), content.to_vec());
         self.modify(
             |i| {
                 i.size = byte_count(content);
@@ -188,7 +247,10 @@ impl FakeDrive {
 
     /// A drive whose downloads come in chunks of `chunk_size` bytes, each after a permit of `gate`.
     #[must_use = "the test needs the drive that it builds"]
-    pub fn with_gate(gate: Arc<Semaphore>, chunk_size: usize) -> Self {
+    pub fn with_gate(
+        gate: Arc<Semaphore>,
+        chunk_size: usize,
+    ) -> Self {
         return Self {
             chunk_gate: Some(gate),
             chunk_size,
@@ -209,11 +271,20 @@ impl FakeDrive {
     ) -> Result<RemoteItem, RemoteError> {
         self.check_writable(format!("mkdir:{name}")).or_error()?;
         self.check_free(file_id).or_error()?;
-        self.insert_as(None, file_id, &MimeType::FOLDER, name.as_str(), parent_id);
+        self.insert_as(
+            None,
+            file_id,
+            &MimeType::FOLDER,
+            name.as_str(),
+            parent_id,
+        );
         return self.written(file_id);
     }
 
-    fn answer_trash(&self, file_id: &FileId) -> Result<(), RemoteError> {
+    fn answer_trash(
+        &self,
+        file_id: &FileId,
+    ) -> Result<(), RemoteError> {
         self.check_writable(format!("trash:{file_id}")).or_error()?;
         if self.item(file_id).is_some() {
             self.put_in_trash(file_id);
@@ -227,8 +298,7 @@ impl FakeDrive {
         moving: Option<FolderMove<'_>>,
         name: &DriveName,
     ) -> Result<RemoteItem, RemoteError> {
-        self.check_writable(format!("meta:{file_id}:{name}"))
-            .or_error()?;
+        self.check_writable(format!("meta:{file_id}:{name}")).or_error()?;
         if self.item(file_id).is_none() {
             return Err(RemoteError::permanent("File not found"));
         }
@@ -252,8 +322,7 @@ impl FakeDrive {
         file_id: &FileId,
         source: &Path,
     ) -> Result<RemoteItem, RemoteError> {
-        self.check_writable(format!("update:{file_id}"))
-            .or_error()?;
+        self.check_writable(format!("update:{file_id}")).or_error()?;
         let data = fs::read(source)
             .map_err(|error| return RemoteError::permanent(error.to_string()))
             .or_error()?;
@@ -277,11 +346,20 @@ impl FakeDrive {
             .or_error()?;
         self.check_free(file_id).or_error()?;
         let mime = MimeType::BINARY;
-        self.insert_as(Some(&data), file_id, &mime, name.as_str(), parent_id);
+        self.insert_as(
+            Some(&data),
+            file_id,
+            &mime,
+            name.as_str(),
+            parent_id,
+        );
         return self.written(file_id);
     }
 
-    fn changes_since(&self, page_token: &PageToken) -> Result<ChangesPage, RemoteError> {
+    fn changes_since(
+        &self,
+        page_token: &PageToken,
+    ) -> Result<ChangesPage, RemoteError> {
         let start: usize = page_token
             .as_str()
             .parse()
@@ -291,28 +369,27 @@ impl FakeDrive {
             .or_error()?;
         let state = self.state();
         let end = start.saturating_add(self.page_size).min(state.log.len());
-        let changes = state
-            .log
-            .get(start.min(end)..end)
-            .unwrap_or_default()
-            .to_vec();
+        let changes = state.log.get(start.min(end)..end).unwrap_or_default().to_vec();
         let last = end == state.log.len();
         drop(state);
-        if !last {
+        if last {
             return Ok(ChangesPage {
                 changes,
-                new_start_page_token: None,
-                next_page_token: Some(PageToken::at(end)),
+                new_start_page_token: Some(PageToken::at(end)),
+                next_page_token: None,
             });
         }
         return Ok(ChangesPage {
             changes,
-            new_start_page_token: Some(PageToken::at(end)),
-            next_page_token: None,
+            new_start_page_token: None,
+            next_page_token: Some(PageToken::at(end)),
         });
     }
 
-    fn check_free(&self, file_id: &FileId) -> Result<(), RemoteError> {
+    fn check_free(
+        &self,
+        file_id: &FileId,
+    ) -> Result<(), RemoteError> {
         if self.item(file_id).is_none() {
             return Ok(());
         }
@@ -322,7 +399,10 @@ impl FakeDrive {
         });
     }
 
-    fn check_writable(&self, op: String) -> Result<(), RemoteError> {
+    fn check_writable(
+        &self,
+        op: String,
+    ) -> Result<(), RemoteError> {
         let mut state = self.state();
         if state.failing_uploads {
             return Err(self.network_error());
@@ -354,7 +434,13 @@ impl FakeDrive {
     ) {
         let mut state = self.state();
         let seq = state.next_seq();
-        let mut new = item(id.as_str(), mime.as_str(), name, parent.as_str(), seq);
+        let mut new = item(
+            id.as_str(),
+            mime.as_str(),
+            name,
+            parent.as_str(),
+            seq,
+        );
         match content {
             None => {}
             Some(data) => {
@@ -369,7 +455,10 @@ impl FakeDrive {
     }
 
     /// The item `id`, for the answer to a request.
-    fn known(&self, id: &FileId) -> Result<RemoteItem, RemoteError> {
+    fn known(
+        &self,
+        id: &FileId,
+    ) -> Result<RemoteItem, RemoteError> {
         return self
             .item(id)
             .ok_or_else(|| return RemoteError::permanent("File not found"));
@@ -389,13 +478,19 @@ impl FakeDrive {
         return listing;
     }
 
-    fn modify<F>(&self, change: F, id: &FileId)
-    where
+    fn modify<F>(
+        &self,
+        change: F,
+        id: &FileId,
+    ) where
         F: FnOnce(&mut RemoteItem),
     {
         let mut state = self.state();
         // A missing item is a bug of the test.
-        assert!(state.items.contains_key(id), "unknown fake item {id}");
+        assert!(
+            state.items.contains_key(id),
+            "unknown fake item {id}"
+        );
         let seq = state.next_seq();
         match state.items.get_mut(id) {
             None => {}
@@ -422,7 +517,12 @@ impl FakeDrive {
         return file_id(&format!("id{seq}"));
     }
 
-    fn range(&self, file_id: &FileId, len: u64, offset: u64) -> Result<Vec<u8>, RemoteError> {
+    fn range(
+        &self,
+        file_id: &FileId,
+        len: u64,
+        offset: u64,
+    ) -> Result<Vec<u8>, RemoteError> {
         if self.state().failing_downloads {
             return Err(self.network_error());
         }
@@ -430,9 +530,7 @@ impl FakeDrive {
             .content(file_id)
             .ok_or_else(|| return RemoteError::permanent("no such file"))
             .or_error()?;
-        let start = usize::try_from(offset)
-            .unwrap_or(usize::MAX)
-            .min(data.len());
+        let start = usize::try_from(offset).unwrap_or(usize::MAX).min(data.len());
         let end = start
             .saturating_add(usize::try_from(len).unwrap_or(usize::MAX))
             .min(data.len());
@@ -457,7 +555,10 @@ impl FakeDrive {
     }
 
     /// The answer to a request that changed `file_id`.
-    fn written(&self, file_id: &FileId) -> Result<RemoteItem, RemoteError> {
+    fn written(
+        &self,
+        file_id: &FileId,
+    ) -> Result<RemoteItem, RemoteError> {
         if self.state().losing_answers {
             return Err(self.network_error());
         }
@@ -498,7 +599,11 @@ impl RemoteDrive for FakeDrive {
         return future::ready(self.answer_create_folder(file_id, name, parent_id));
     }
 
-    async fn download(&self, file_id: &FileId, sink: Sink<'_>) -> Result<(), RemoteError> {
+    async fn download(
+        &self,
+        file_id: &FileId,
+        sink: Sink<'_>,
+    ) -> Result<(), RemoteError> {
         let data = {
             let state = self.state();
             if state.failing_downloads {
@@ -570,10 +675,15 @@ impl RemoteDrive for FakeDrive {
     }
 
     fn start_page_token(&self) -> impl Future<Output = Result<PageToken, RemoteError>> + Send {
-        return future::ready(Ok(PageToken::at(self.state().log.len())));
+        return future::ready(Ok(PageToken::at(
+            self.state().log.len(),
+        )));
     }
 
-    fn trash(&self, file_id: &FileId) -> impl Future<Output = Result<(), RemoteError>> + Send {
+    fn trash(
+        &self,
+        file_id: &FileId,
+    ) -> impl Future<Output = Result<(), RemoteError>> + Send {
         return future::ready(self.answer_trash(file_id));
     }
 
@@ -627,9 +737,11 @@ impl State {
         return self.seq;
     }
 
-    fn record(&mut self, id: &FileId) {
-        self.log
-            .extend(self.items.get(id).cloned().map(RemoteChange::Changed));
+    fn record(
+        &mut self,
+        id: &FileId,
+    ) {
+        self.log.extend(self.items.get(id).cloned().map(RemoteChange::Changed));
     }
 }
 
@@ -640,13 +752,23 @@ impl State {
 #[must_use = "the test needs the ID that it builds"]
 pub fn file_id(text: &str) -> FileId {
     let id = FileId::new(text);
-    assert_eq!(id.as_ref().err(), None, "bad ID in a test");
+    assert_eq!(
+        id.as_ref().err(),
+        None,
+        "bad ID in a test"
+    );
     return id.unwrap_or_else(|_| return FileId::local(0));
 }
 
 /// Builds a remote item with deterministic timestamps derived from `seq`.
 #[must_use = "the test needs the item that it builds"]
-pub fn item(id_text: &str, mime_type: &str, name: &str, parent: &str, seq: u64) -> RemoteItem {
+pub fn item(
+    id_text: &str,
+    mime_type: &str,
+    name: &str,
+    parent: &str,
+    seq: u64,
+) -> RemoteItem {
     return RemoteItem {
         created: time_of(seq),
         id: file_id(id_text),
@@ -665,10 +787,7 @@ pub fn item(id_text: &str, mime_type: &str, name: &str, parent: &str, seq: u64) 
 /// The components of a path, for `Store::resolve`.
 #[must_use = "the test needs the names that it builds"]
 pub fn local_names(texts: &[&str]) -> Vec<LocalName> {
-    return texts
-        .iter()
-        .map(|text| return LocalName::new(*text))
-        .collect();
+    return texts.iter().map(|text| return LocalName::new(*text)).collect();
 }
 
 #[must_use = "the test needs the sum that it calculates"]
@@ -682,7 +801,5 @@ fn byte_count(data: &[u8]) -> Option<u64> {
 
 /// The time of the change number `seq`.
 fn time_of(seq: u64) -> SystemTime {
-    return UNIX_EPOCH
-        .checked_add(Duration::from_secs(seq))
-        .unwrap_or(UNIX_EPOCH);
+    return UNIX_EPOCH.checked_add(Duration::from_secs(seq)).unwrap_or(UNIX_EPOCH);
 }

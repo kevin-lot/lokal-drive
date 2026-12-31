@@ -51,7 +51,10 @@ pub(crate) struct State {
 impl State {
     /// One line for the menu and the tooltip.
     #[must_use = "it only builds the text to show"]
-    pub(crate) fn summary(&self, fr: bool) -> String {
+    pub(crate) fn summary(
+        &self,
+        fr: bool,
+    ) -> String {
         if self.login_expired {
             return pick(
                 "Google login expired: open Lokal Drive to sign in again",
@@ -78,9 +81,16 @@ impl State {
     }
 
     /// The state of the link to Google, the login aside.
-    fn link(&self, fr: bool) -> &'static str {
+    fn link(
+        &self,
+        fr: bool,
+    ) -> &'static str {
         if self.waiting_for_keyring {
-            return pick("Waiting for the keyring", fr, "En attente du trousseau");
+            return pick(
+                "Waiting for the keyring",
+                fr,
+                "En attente du trousseau",
+            );
         }
         if self.online {
             return pick("Online", fr, "En ligne");
@@ -115,13 +125,21 @@ impl Tray {
         spawn(Command::new(program));
     }
 
-    fn text(&self, en: &str, fr: &str) -> String {
+    fn text(
+        &self,
+        en: &str,
+        fr: &str,
+    ) -> String {
         return pick(en, self.fr, fr).to_owned();
     }
 }
 
 impl ksni::Tray for Tray {
-    fn activate(&mut self, _x: i32, _y: i32) {
+    fn activate(
+        &mut self,
+        _x: i32,
+        _y: i32,
+    ) {
         Self::open_window();
     }
 
@@ -161,7 +179,10 @@ impl ksni::Tray for Tray {
             StandardItem {
                 activate: Box::new(|tray: &mut Self| tray.open_folder()),
                 icon_name: "folder-open-symbolic".to_owned(),
-                label: self.text("Open the Drive folder", "Ouvrir le dossier Drive"),
+                label: self.text(
+                    "Open the Drive folder",
+                    "Ouvrir le dossier Drive",
+                ),
                 ..StandardItem::default()
             }
             .into(),
@@ -187,7 +208,10 @@ impl ksni::Tray for Tray {
         };
     }
 
-    fn watcher_offline(&self, reason: ksni::OfflineReason) -> bool {
+    fn watcher_offline(
+        &self,
+        reason: ksni::OfflineReason,
+    ) -> bool {
         tracing::info!("no tray host yet, the icon waits for it: {reason:?}");
         return true;
     }
@@ -217,9 +241,7 @@ pub(crate) async fn run(mut sources: Sources) {
         let state = read(&sources);
         if shown.as_ref() != Some(&state) {
             let next = state.clone();
-            handle
-                .update(move |shown_tray| shown_tray.state = next)
-                .await;
+            handle.update(move |shown_tray| shown_tray.state = next).await;
             shown = Some(state);
         }
         if sources.updated.changed().await.is_err() {
@@ -233,7 +255,9 @@ fn read(sources: &Sources) -> State {
         .uploader
         .as_ref()
         .map_or_default(|uploader| return uploader.report());
-    let pending = match locked(&sources.store, |store| return store.pending_stats()) {
+    let pending = match locked(&sources.store, |store| {
+        return store.pending_stats();
+    }) {
         Err(error) => {
             tracing::warn!("cannot read the pending changes: {error}");
             0
@@ -246,11 +270,7 @@ fn read(sources: &Sources) -> State {
         usize::from(uploads.deletions_paused.is_some()),
         sources.keeper.report().failures.len(),
     ];
-    let login = sources
-        .sync
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .login();
+    let login = sources.sync.lock().unwrap_or_else(PoisonError::into_inner).login();
     return State {
         attention: attention.into_iter().sum(),
         login_expired: login == Login::Expired,
@@ -285,8 +305,14 @@ mod tests {
             online: true,
             ..State::default()
         };
-        assert_eq!(quiet.summary(false), "Online · all sent");
-        assert_eq!(quiet.summary(true), "En ligne · tout est envoyé");
+        assert_eq!(
+            quiet.summary(false),
+            "Online · all sent"
+        );
+        assert_eq!(
+            quiet.summary(true),
+            "En ligne · tout est envoyé"
+        );
         assert!(!quiet.needs_attention());
 
         let busy = State {
@@ -304,11 +330,7 @@ mod tests {
             login_expired: true,
             ..State::default()
         };
-        assert!(
-            expired
-                .summary(true)
-                .starts_with("Connexion Google expirée")
-        );
+        assert!(expired.summary(true).starts_with("Connexion Google expirée"));
         assert!(expired.needs_attention());
     }
 }

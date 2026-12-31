@@ -92,9 +92,15 @@ struct TrashState {
 ///
 /// # Errors
 /// Fails when a request fails, or when the item is not in the trash.
-pub async fn delete_forever(client: &DriveClient, file_id: &FileId) -> Result<(), DriveError> {
+pub async fn delete_forever(
+    client: &DriveClient,
+    file_id: &FileId,
+) -> Result<(), DriveError> {
     let state = client
-        .get_json::<TrashState>(&format!("files/{file_id}"), &[param("fields", "trashed")])
+        .get_json::<TrashState>(
+            &format!("files/{file_id}"),
+            &[param("fields", "trashed")],
+        )
         .await;
     match state {
         Err(DriveError::Api(failure)) if failure.status == 404 => return Ok(()),
@@ -158,10 +164,7 @@ pub async fn list(client: &DriveClient) -> Result<Vec<TrashedItem>, DriveError> 
     }
     // RFC 3339 times in UTC sort as text.
     let when = |i: &TrashedItem| {
-        return i
-            .trashed_time
-            .clone()
-            .or_else(|| return i.modified_time.clone());
+        return i.trashed_time.clone().or_else(|| return i.modified_time.clone());
     };
     items.sort_by_key(|i| return Reverse(when(i)));
     return Ok(items);
@@ -171,7 +174,10 @@ pub async fn list(client: &DriveClient) -> Result<Vec<TrashedItem>, DriveError> 
 ///
 /// # Errors
 /// Fails when the request fails.
-pub async fn restore(client: &DriveClient, file_id: &FileId) -> Result<(), DriveError> {
+pub async fn restore(
+    client: &DriveClient,
+    file_id: &FileId,
+) -> Result<(), DriveError> {
     let url = client.api_url(&format!("files/{file_id}")).or_error()?;
     return client
         .send(
@@ -184,7 +190,10 @@ pub async fn restore(client: &DriveClient, file_id: &FileId) -> Result<(), Drive
         .map(drop);
 }
 
-fn as_text<S, T>(value: &T, serializer: S) -> Result<S::Ok, S::Error>
+fn as_text<S, T>(
+    value: &T,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
 where
     S: Serializer,
     T: Display,
@@ -211,9 +220,7 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/drive/v3/files/kept"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(serde_json::json!({"trashed": false})),
-            )
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"trashed": false})))
             .mount(&server)
             .await;
         Mock::given(method("DELETE"))
@@ -237,21 +244,23 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/drive/v3/files"))
             .and(query_param("q", "trashed = true"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "files": [
-                    { "id": "old", "name": "old.txt", "mimeType": "text/plain", "size": "3",
-                      "trashedTime": "2026-11-01T10:00:00.000Z", "ownedByMe": true,
-                      "explicitlyTrashed": true },
-                    { "id": "inside", "name": "a.txt", "mimeType": "text/plain",
-                      "trashedTime": "2026-11-20T10:00:00.000Z", "explicitlyTrashed": false },
-                    { "id": "dir", "name": "Projet", "mimeType": MimeType::FOLDER.as_str(),
-                      "trashedTime": "2026-11-20T10:00:00.000Z", "ownedByMe": false,
-                      "explicitlyTrashed": true },
-                    { "id": "mine", "name": "b.txt", "mimeType": "text/plain",
-                      "modifiedTime": "2026-11-10T10:00:00.000Z", "ownedByMe": true,
-                      "explicitlyTrashed": true }
-                ]
-            })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "files": [
+                        { "id": "old", "name": "old.txt", "mimeType": "text/plain", "size": "3",
+                          "trashedTime": "2026-11-01T10:00:00.000Z", "ownedByMe": true,
+                          "explicitlyTrashed": true },
+                        { "id": "inside", "name": "a.txt", "mimeType": "text/plain",
+                          "trashedTime": "2026-11-20T10:00:00.000Z", "explicitlyTrashed": false },
+                        { "id": "dir", "name": "Projet", "mimeType": MimeType::FOLDER.as_str(),
+                          "trashedTime": "2026-11-20T10:00:00.000Z", "ownedByMe": false,
+                          "explicitlyTrashed": true },
+                        { "id": "mine", "name": "b.txt", "mimeType": "text/plain",
+                          "modifiedTime": "2026-11-10T10:00:00.000Z", "ownedByMe": true,
+                          "explicitlyTrashed": true }
+                    ]
+                })),
+            )
             .mount(&server)
             .await;
         let items = list(&client(&server).await).await.unwrap();
@@ -261,7 +270,10 @@ mod tests {
         assert!(items[0].folder && !items[0].owned);
         assert_eq!(items[2].size, Some(3));
         // The window reads the ID as a text.
-        assert_eq!(serde_json::to_value(&items[0]).unwrap()["id"], "dir");
+        assert_eq!(
+            serde_json::to_value(&items[0]).unwrap()["id"],
+            "dir"
+        );
     }
 
     #[tokio::test]
@@ -269,18 +281,16 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("PATCH"))
             .and(path("/drive/v3/files/abc"))
-            .and(body_json(serde_json::json!({ "trashed": false })))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": "abc"})),
-            )
+            .and(body_json(
+                serde_json::json!({ "trashed": false }),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": "abc"})))
             .expect(1)
             .mount(&server)
             .await;
         Mock::given(method("GET"))
             .and(path("/drive/v3/files/abc"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(serde_json::json!({"trashed": true})),
-            )
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"trashed": true})))
             .mount(&server)
             .await;
         Mock::given(method("DELETE"))

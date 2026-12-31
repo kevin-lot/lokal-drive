@@ -114,7 +114,9 @@ impl CredentialStore {
             Some(json) => json,
         };
         return serde_json::from_str(&json).map(Some).map_err(|error| {
-            return DriveError::Credentials(format!("corrupted credentials: {error}"));
+            return DriveError::Credentials(format!(
+                "corrupted credentials: {error}"
+            ));
         });
     }
 
@@ -122,7 +124,10 @@ impl CredentialStore {
     ///
     /// # Errors
     /// Fails when the file or the keyring refuses the new login.
-    pub fn save(&self, credentials: &StoredLogin) -> Result<(), DriveError> {
+    pub fn save(
+        &self,
+        credentials: &StoredLogin,
+    ) -> Result<(), DriveError> {
         let json = serde_json::to_string(credentials)
             .map_err(|error| return DriveError::Credentials(error.to_string()))
             .or_error()?;
@@ -130,16 +135,17 @@ impl CredentialStore {
             Self::File(path) => return write_private(json.as_bytes(), path),
             Self::Keyring(entry) => {
                 let found = entry.get().or_error()?;
-                return found
-                    .set_password(&json)
-                    .map_err(|error| return keyring_error(&error));
+                return found.set_password(&json).map_err(|error| return keyring_error(&error));
             }
         }
     }
 }
 
 impl Debug for CredentialStore {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+    fn fmt(
+        &self,
+        f: &mut Formatter<'_>,
+    ) -> fmt::Result {
         match self {
             Self::File(path) => return f.debug_tuple("File").field(path).finish(),
             Self::Keyring(_) => return f.write_str("Keyring"),
@@ -211,8 +217,13 @@ fn delete_file(path: &Path) -> Result<(), DriveError> {
 
 /// A locked keyring is only a wait: the user can unlock it later.
 fn keyring_error(error: &keyring_core::Error) -> DriveError {
-    if matches!(error, keyring_core::Error::NoStorageAccess(_)) {
-        return DriveError::NotYetAvailable(format!("the keyring is locked: {error}"));
+    if matches!(
+        error,
+        keyring_core::Error::NoStorageAccess(_)
+    ) {
+        return DriveError::NotYetAvailable(format!(
+            "the keyring is locked: {error}"
+        ));
     }
     return DriveError::Credentials(error.to_string());
 }
@@ -243,7 +254,10 @@ fn warn_if_readable_by_others(path: &Path) {
 
 /// Writes `data` atomically to a file that only the owner can read.
 /// A folder that this creates is open to the owner only.
-fn write_private(data: &[u8], path: &Path) -> Result<(), DriveError> {
+fn write_private(
+    data: &[u8],
+    path: &Path,
+) -> Result<(), DriveError> {
     let dir = path.parent().unwrap_or_else(|| return Path::new("."));
     fs::DirBuilder::new()
         .recursive(true)
@@ -287,7 +301,10 @@ mod tests {
 
         CredentialStore::File(path.clone()).save(&sample()).unwrap();
 
-        assert_eq!(fs::read_to_string(&elsewhere).unwrap(), "untouched");
+        assert_eq!(
+            fs::read_to_string(&elsewhere).unwrap(),
+            "untouched"
+        );
         assert_eq!(
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
@@ -302,7 +319,10 @@ mod tests {
             DriveError::NotYetAvailable(_)
         ));
         let broken = keyring_core::Error::PlatformFailure("no service".into());
-        assert!(matches!(keyring_error(&broken), DriveError::Credentials(_)));
+        assert!(matches!(
+            keyring_error(&broken),
+            DriveError::Credentials(_)
+        ));
     }
 
     #[test]
@@ -334,7 +354,10 @@ mod tests {
             0o600
         );
         let folder = fs::metadata(dir.path().join("nested")).unwrap();
-        assert_eq!(folder.permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            folder.permissions().mode() & 0o777,
+            0o700
+        );
 
         store.delete().unwrap();
         assert_eq!(store.load().unwrap(), None);
@@ -351,7 +374,10 @@ mod tests {
         let path = dir.path().join("credentials.json");
         CredentialStore::File(path.clone()).save(&sample()).unwrap();
         let store = CredentialStore::detect(path).unwrap();
-        assert!(matches!(store, CredentialStore::File(_)), "{store:?}");
+        assert!(
+            matches!(store, CredentialStore::File(_)),
+            "{store:?}"
+        );
     }
 
     /// `lokaldrive account` and `ls` panicked when releasing the store in async code.
@@ -364,7 +390,10 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert!(matches!(store, CredentialStore::Keyring(_)), "{store:?}");
+        assert!(
+            matches!(store, CredentialStore::Keyring(_)),
+            "{store:?}"
+        );
         drop(store);
     }
 }

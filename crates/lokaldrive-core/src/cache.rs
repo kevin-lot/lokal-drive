@@ -108,7 +108,10 @@ pub struct Downloads<R> {
 impl<R: RemoteDrive> Downloads<R> {
     /// Path of the local content of `inode`. An inode never changes and is never used again.
     #[must_use = "it only builds the path, and does not touch the file"]
-    pub fn blob_path(&self, inode: Inode) -> PathBuf {
+    pub fn blob_path(
+        &self,
+        inode: Inode,
+    ) -> PathBuf {
         return self.dir.join(inode.to_string());
     }
 
@@ -123,7 +126,10 @@ impl<R: RemoteDrive> Downloads<R> {
     ///
     /// # Errors
     /// Fails when the file cannot be created in the cache directory.
-    pub fn discard(&self, inode: Inode) -> io::Result<()> {
+    pub fn discard(
+        &self,
+        inode: Inode,
+    ) -> io::Result<()> {
         let mut inflight = self.inflight();
         inflight.forget(inode);
         let created = File::create(self.blob_path(inode));
@@ -143,7 +149,10 @@ impl<R: RemoteDrive> Downloads<R> {
 
     /// Deletes cached contents of items removed remotely or locally. Their running downloads
     /// are forgotten: they would bring the content back.
-    pub fn drop_blobs(&self, inodes: &[Inode]) {
+    pub fn drop_blobs(
+        &self,
+        inodes: &[Inode],
+    ) {
         let mut inflight = self.inflight();
         for inode in inodes {
             inflight.forget(*inode);
@@ -160,7 +169,10 @@ impl<R: RemoteDrive> Downloads<R> {
     /// Keeps the content of `inode` while the returned value lives: a file open for writing.
     /// Before the first write, the eviction could delete the content under the open file.
     #[must_use = "the eviction can delete the content as soon as this value is dropped"]
-    pub fn edit(&self, inode: Inode) -> Edit {
+    pub fn edit(
+        &self,
+        inode: Inode,
+    ) -> Edit {
         self.editors.opened(inode);
         return Edit {
             editors: Arc::clone(&self.editors),
@@ -174,11 +186,11 @@ impl<R: RemoteDrive> Downloads<R> {
     /// # Errors
     /// Fails when the item has no content, when the download fails, or when the store or the cache
     /// directory gives an error.
-    pub async fn ensure_cached(self: &Arc<Self>, node: &Node) -> Result<(), ContentError> {
-        let key = node
-            .content_key()
-            .ok_or(ContentError::NoContent)
-            .or_error()?;
+    pub async fn ensure_cached(
+        self: &Arc<Self>,
+        node: &Node,
+    ) -> Result<(), ContentError> {
+        let key = node.content_key().ok_or(ContentError::NoContent).or_error()?;
         let transfer = {
             let mut inflight = self.inflight();
             let cached = self.cached_file(node).or_error()?;
@@ -190,8 +202,7 @@ impl<R: RemoteDrive> Downloads<R> {
                 Ok(false) => {}
                 Ok(true) => return Ok(()),
             }
-            self.transfer(&mut inflight, Join::Keep, key, node)
-                .or_error()?
+            self.transfer(&mut inflight, Join::Keep, key, node).or_error()?
         };
         return transfer.finished().await.map_err(ContentError::Download);
     }
@@ -200,7 +211,10 @@ impl<R: RemoteDrive> Downloads<R> {
     ///
     /// # Errors
     /// Fails as [`Self::ensure_cached`] does.
-    pub fn ensure_cached_blocking(self: &Arc<Self>, node: &Node) -> Result<(), ContentError> {
+    pub fn ensure_cached_blocking(
+        self: &Arc<Self>,
+        node: &Node,
+    ) -> Result<(), ContentError> {
         return self.handle.block_on(self.ensure_cached(node));
     }
 
@@ -209,7 +223,10 @@ impl<R: RemoteDrive> Downloads<R> {
     ///
     /// # Errors
     /// Fails when the store gives an error, or when a content cannot be deleted from the disk.
-    pub fn evict(&self, keep: Option<Inode>) -> Result<(), ContentError> {
+    pub fn evict(
+        &self,
+        keep: Option<Inode>,
+    ) -> Result<(), ContentError> {
         let editing = self.editors.inodes();
         let store = self.store();
         // Pinned content is not subject to the budget.
@@ -239,16 +256,19 @@ impl<R: RemoteDrive> Downloads<R> {
     ///
     /// # Errors
     /// Fails when the store gives an error, or when a content cannot be deleted from the disk.
-    pub fn free(&self, inode: Inode) -> Result<(), ContentError> {
+    pub fn free(
+        &self,
+        inode: Inode,
+    ) -> Result<(), ContentError> {
         let editing = self.editors.inodes();
         // The running downloads too: they would bring the content back.
-        let subtree = locked(&self.store, |store| return store.subtree(inode)).or_error()?;
+        let subtree = locked(&self.store, |store| {
+            return store.subtree(inode);
+        })
+        .or_error()?;
         {
             let mut inflight = self.inflight();
-            for running in subtree
-                .iter()
-                .filter(|running| return !editing.contains(running))
-            {
+            for running in subtree.iter().filter(|running| return !editing.contains(running)) {
                 inflight.forget(*running);
             }
         }
@@ -293,12 +313,9 @@ impl<R: RemoteDrive> Downloads<R> {
             let entry = entry.or_error()?;
             let path = entry.path();
             // Interrupted downloads, and caches named by Drive ID before schema v3.
-            let by_inode = path
-                .file_name()
-                .and_then(|n| return n.to_str())
-                .is_some_and(|n| {
-                    return !n.is_empty() && n.bytes().all(|byte| return byte.is_ascii_digit());
-                });
+            let by_inode = path.file_name().and_then(|n| return n.to_str()).is_some_and(|n| {
+                return !n.is_empty() && n.bytes().all(|byte| return byte.is_ascii_digit());
+            });
             if !by_inode && path.is_file() {
                 fs::remove_file(path).or_error()?;
             }
@@ -322,15 +339,15 @@ impl<R: RemoteDrive> Downloads<R> {
     ///
     /// # Errors
     /// Fails when the item has no content, or when the store or the cache directory gives an error.
-    pub fn open(self: &Arc<Self>, node: &Node) -> Result<Content, ContentError> {
+    pub fn open(
+        self: &Arc<Self>,
+        node: &Node,
+    ) -> Result<Content, ContentError> {
         if node.has_local_content() {
             let opened = File::open(self.blob_path(node.inode)).or_error()?;
             return Ok(Content::Local(opened));
         }
-        let key = node
-            .content_key()
-            .ok_or(ContentError::NoContent)
-            .or_error()?;
+        let key = node.content_key().ok_or(ContentError::NoContent).or_error()?;
         let mut inflight = self.inflight();
         let cached = self.cached_file(node).or_error()?;
         match cached {
@@ -344,9 +361,7 @@ impl<R: RemoteDrive> Downloads<R> {
             return Ok(Content::Local(opened));
         }
         // A `Reader` at once: its drop gives the count back if the part file does not open.
-        let transfer = self
-            .transfer(&mut inflight, Join::Read, key, node)
-            .or_error()?;
+        let transfer = self.transfer(&mut inflight, Join::Read, key, node).or_error()?;
         let transfer = Reader(transfer);
         let file = File::open(&transfer.part_path).or_error()?;
         // Not before: the end of the download moves the part file under this lock.
@@ -359,7 +374,12 @@ impl<R: RemoteDrive> Downloads<R> {
     ///
     /// # Errors
     /// Fails when Drive refuses the request, or does not answer before the end of the wait.
-    pub fn read_range_blocking(&self, len: u64, node: &Node, offset: u64) -> io::Result<Vec<u8>> {
+    pub fn read_range_blocking(
+        &self,
+        len: u64,
+        node: &Node,
+        offset: u64,
+    ) -> io::Result<Vec<u8>> {
         return self.handle.block_on(async {
             let deadline = after(OFFLINE_WAIT);
             loop {
@@ -367,11 +387,7 @@ impl<R: RemoteDrive> Downloads<R> {
                     Err(error) => error,
                     Ok(data) => return Ok(data),
                 };
-                if !self
-                    .connectivity()
-                    .wait_before_retry(deadline, &error)
-                    .await
-                {
+                if !self.connectivity().wait_before_retry(deadline, &error).await {
                     return Err(io::Error::other(error.message));
                 }
             }
@@ -382,14 +398,20 @@ impl<R: RemoteDrive> Downloads<R> {
     ///
     /// # Errors
     /// Fails as [`Self::evict`] does.
-    pub fn set_max_bytes(&self, max: u64) -> Result<(), ContentError> {
+    pub fn set_max_bytes(
+        &self,
+        max: u64,
+    ) -> Result<(), ContentError> {
         self.max_bytes.store(max, Ordering::Relaxed);
         return self.evict(None);
     }
 
     /// Lets the downloads of `inodes` finish without readers. Only FUSE worker threads call it.
     /// A reader can have all its bytes before the rename. Content that becomes local waits for it.
-    pub fn settle_blocking(&self, inodes: &[Inode]) {
+    pub fn settle_blocking(
+        &self,
+        inodes: &[Inode],
+    ) {
         let running: Vec<Arc<Transfer>> = {
             let inflight = self.inflight();
             inodes
@@ -410,27 +432,41 @@ impl<R: RemoteDrive> Downloads<R> {
 
     /// Overrides how long a download survives without readers.
     #[must_use = "the delay applies only to the returned value"]
-    pub const fn with_cancel_grace(mut self, grace: Duration) -> Self {
+    pub const fn with_cancel_grace(
+        mut self,
+        grace: Duration,
+    ) -> Self {
         self.cancel_grace = grace;
         return self;
     }
 
     /// The cached content of `node`, if present and current.
-    fn cached_file(&self, node: &Node) -> Result<Option<File>, ContentError> {
-        let current = locked(&self.store, |store| return store.get(node.inode)).or_error()?;
+    fn cached_file(
+        &self,
+        node: &Node,
+    ) -> Result<Option<File>, ContentError> {
+        let current = locked(&self.store, |store| {
+            return store.get(node.inode);
+        })
+        .or_error()?;
         if !current.as_ref().is_some_and(Node::is_cached) {
             return Ok(None);
         }
         match File::open(self.blob_path(node.inode)) {
             Ok(file) => {
-                locked(&self.store, |store| return store.touch(node.inode)).or_error()?;
+                locked(&self.store, |store| {
+                    return store.touch(node.inode);
+                })
+                .or_error()?;
                 return Ok(Some(file));
             }
             // Removed behind our back: forget it and download again.
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return locked(&self.store, |store| return store.clear_cached(node.inode))
-                    .map(|()| return None)
-                    .map_err(Into::into);
+                return locked(&self.store, |store| {
+                    return store.clear_cached(node.inode);
+                })
+                .map(|()| return None)
+                .map_err(Into::into);
             }
             Err(error) => return Err(error.into()),
         }
@@ -454,7 +490,11 @@ impl<R: RemoteDrive> Downloads<R> {
                 Ok(size) => size,
             };
             written = match written.checked_add(size) {
-                None => return Err(io::Error::other("the content is too big")),
+                None => {
+                    return Err(io::Error::other(
+                        "the content is too big",
+                    ));
+                }
                 Some(total) => total,
             };
             tx.send_replace(Progress::Running(written));
@@ -467,14 +507,8 @@ impl<R: RemoteDrive> Downloads<R> {
                 Ok(()) => break,
             };
             // A reader waits, and a new try starts again from the first byte: only before it.
-            let retry =
-                transfer.readers.load(Ordering::SeqCst) > 0 && *tx.borrow() == Progress::Running(0);
-            if !retry
-                || !self
-                    .connectivity()
-                    .wait_before_retry(deadline, &error)
-                    .await
-            {
+            let retry = transfer.readers.load(Ordering::SeqCst) > 0 && *tx.borrow() == Progress::Running(0);
+            if !retry || !self.connectivity().wait_before_retry(deadline, &error).await {
                 return Err(error);
             }
         }
@@ -510,8 +544,14 @@ impl<R: RemoteDrive> Downloads<R> {
     }
 
     /// The content of `inode` is local work now, as the store says under the inflight lock.
-    fn local_now(&self, inode: Inode) -> Result<bool, ContentError> {
-        let found = locked(&self.store, |store| return store.get(inode)).or_error()?;
+    fn local_now(
+        &self,
+        inode: Inode,
+    ) -> Result<bool, ContentError> {
+        let found = locked(&self.store, |store| {
+            return store.get(inode);
+        })
+        .or_error()?;
         return Ok(found.is_some_and(|current| return current.has_local_content()));
     }
 
@@ -540,14 +580,12 @@ impl<R: RemoteDrive> Downloads<R> {
             }
             (Ok(size), true) => {
                 let blob = self.blob_path(node.inode);
-                fs::rename(&transfer.part_path, &blob)
-                    .map_err(local)
-                    .and_then(|()| {
-                        return self
-                            .store()
-                            .set_cached(node.inode, &transfer.content_key, size)
-                            .map_err(local);
-                    })
+                fs::rename(&transfer.part_path, &blob).map_err(local).and_then(|()| {
+                    return self
+                        .store()
+                        .set_cached(node.inode, &transfer.content_key, size)
+                        .map_err(local);
+                })
             }
         };
         drop(inflight);
@@ -651,9 +689,7 @@ impl Deref for Reader {
 impl Drop for Reader {
     fn drop(&mut self) {
         let transfer = &self.0;
-        if transfer.readers.fetch_sub(1, Ordering::SeqCst) != 1
-            || transfer.keep.load(Ordering::SeqCst)
-        {
+        if transfer.readers.fetch_sub(1, Ordering::SeqCst) != 1 || transfer.keep.load(Ordering::SeqCst) {
             return;
         }
         let transfer = Arc::clone(transfer);
@@ -711,7 +747,10 @@ impl Transfer {
     ///
     /// # Errors
     /// Fails when the download fails or is cancelled.
-    pub fn wait_until(&self, end: u64) -> io::Result<()> {
+    pub fn wait_until(
+        &self,
+        end: u64,
+    ) -> io::Result<()> {
         let mut rx = self.progress.clone();
         let state = self
             .handle
@@ -768,7 +807,10 @@ impl Transfer {
         }
     }
 
-    fn join(&self, join: Join) {
+    fn join(
+        &self,
+        join: Join,
+    ) {
         match join {
             Join::Keep => self.keep.store(true, Ordering::SeqCst),
             Join::Read => {
@@ -792,7 +834,10 @@ enum Join {
 struct Editors(Mutex<HashMap<Inode, usize>>);
 
 impl Editors {
-    fn closed(&self, inode: Inode) {
+    fn closed(
+        &self,
+        inode: Inode,
+    ) {
         let mut editors = lock(&self.0);
         let open = match editors.get_mut(&inode) {
             None => return,
@@ -808,7 +853,10 @@ impl Editors {
         return lock(&self.0).keys().copied().collect();
     }
 
-    fn opened(&self, inode: Inode) {
+    fn opened(
+        &self,
+        inode: Inode,
+    ) {
         let mut editors = lock(&self.0);
         let open = editors.entry(inode).or_default();
         *open = open.saturating_add(1);
@@ -823,7 +871,10 @@ struct Inflight(HashMap<Inode, Arc<Transfer>>);
 impl Inflight {
     /// Forgets the transfer of `inode`, so that it never lands in place.
     /// Without readers, it stops at once. Else, the last reader that leaves stops it.
-    fn forget(&mut self, inode: Inode) {
+    fn forget(
+        &mut self,
+        inode: Inode,
+    ) {
         let transfer = match self.0.remove(&inode) {
             None => return,
             Some(transfer) => transfer,
@@ -834,16 +885,25 @@ impl Inflight {
         }
     }
 
-    fn get(&self, inode: Inode) -> Option<&Arc<Transfer>> {
+    fn get(
+        &self,
+        inode: Inode,
+    ) -> Option<&Arc<Transfer>> {
         return self.0.get(&inode);
     }
 
-    fn insert(&mut self, transfer: Arc<Transfer>) {
+    fn insert(
+        &mut self,
+        transfer: Arc<Transfer>,
+    ) {
         self.0.insert(transfer.inode, transfer);
     }
 
     /// Removes `transfer`. False when it is not current any more: forgotten or replaced.
-    fn remove(&mut self, transfer: &Arc<Transfer>) -> bool {
+    fn remove(
+        &mut self,
+        transfer: &Arc<Transfer>,
+    ) -> bool {
         let current = self
             .get(transfer.inode)
             .is_some_and(|running| return Arc::ptr_eq(running, transfer));
@@ -875,7 +935,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// A cancelled download is expected (nobody reads it any more): only failures are warnings.
-fn log_failure(error: &RemoteError, name: &str) {
+fn log_failure(
+    error: &RemoteError,
+    name: &str,
+) {
     if error.cause == RemoteCause::Cancelled {
         tracing::debug!(file = %name, "{error}");
         return;
@@ -894,7 +957,10 @@ fn remove_if_exists(path: &Path) -> io::Result<()> {
 fn remove_part(path: &Path) {
     match remove_if_exists(path) {
         Err(error) => {
-            tracing::warn!("cannot delete {}: {error}", path.display());
+            tracing::warn!(
+                "cannot delete {}: {error}",
+                path.display()
+            );
         }
         Ok(()) => {}
     }
@@ -933,7 +999,10 @@ mod tests {
 
     impl Fixture {
         /// Waits for the end of a download.
-        fn end_of(&self, transfer: &Transfer) -> Result<(), RemoteError> {
+        fn end_of(
+            &self,
+            transfer: &Transfer,
+        ) -> Result<(), RemoteError> {
             return self
                 .runtime
                 .block_on(async { return time::timeout(LIMIT, transfer.finished()).await })
@@ -950,15 +1019,18 @@ mod tests {
             });
         }
 
-        fn node(&self, name: &str) -> Node {
+        fn node(
+            &self,
+            name: &str,
+        ) -> Node {
             let store = self.store.lock().unwrap();
-            return store
-                .lookup(&LocalName::new(name), ROOT_INODE)
-                .unwrap()
-                .unwrap();
+            return store.lookup(&LocalName::new(name), ROOT_INODE).unwrap().unwrap();
         }
 
-        fn read_all(&self, name: &str) -> Vec<u8> {
+        fn read_all(
+            &self,
+            name: &str,
+        ) -> Vec<u8> {
             let node = self.node(name);
             match self.downloads.open(&node).unwrap() {
                 Content::Downloading { file, transfer } => {
@@ -982,7 +1054,10 @@ mod tests {
 
         /// Waits until the content of `name` is cached. The commit comes after the last byte.
         /// A download that ends without a cached content stops the test at once, with its reason.
-        fn wait_done(&self, name: &str) {
+        fn wait_done(
+            &self,
+            name: &str,
+        ) {
             let node = self.node(name);
             let transfer = self
                 .transfers
@@ -1005,14 +1080,24 @@ mod tests {
         }
 
         /// Waits until the download of `name` made room in the cache: its last step.
-        fn wait_evicted(&self, name: &str) {
+        fn wait_evicted(
+            &self,
+            name: &str,
+        ) {
             let transfer = self.transfers.lock().unwrap().get(name).cloned().unwrap();
             let mut progress = transfer.progress.clone();
             // The task of the download holds the sender: it goes away with the task.
             let ended = self.runtime.block_on(async {
-                return time::timeout(LIMIT, progress.wait_for(|_| return false)).await;
+                return time::timeout(
+                    LIMIT,
+                    progress.wait_for(|_| return false),
+                )
+                .await;
             });
-            assert!(ended.unwrap().is_err(), "{name}: the task is over");
+            assert!(
+                ended.unwrap().is_err(),
+                "{name}: the task is over"
+            );
         }
     }
 
@@ -1040,7 +1125,11 @@ mod tests {
         let node = fixture.node("video");
         let OpenDownload { file, transfer } = downloading(fixture.downloads.open(&node).unwrap());
         fixture.downloads.discard(node.inode).unwrap();
-        fs::write(fixture.downloads.blob_path(node.inode), b"new").unwrap();
+        fs::write(
+            fixture.downloads.blob_path(node.inode),
+            b"new",
+        )
+        .unwrap();
         gate.add_permits(10);
         // The reader still gets the whole content it opened.
         transfer.wait_until(16).unwrap();
@@ -1093,15 +1182,13 @@ mod tests {
         let _outcome: Result<(), ContentError> = fixture.runtime.block_on(pinned).unwrap();
         fixture.end_of(&reader).unwrap();
         let left = fs::read_dir(fixture.dir.path().join("blobs")).unwrap();
-        assert_eq!(left.count(), 0, "no content, no part file");
+        assert_eq!(
+            left.count(),
+            0,
+            "no content, no part file"
+        );
         for node in [&deleted, &freed] {
-            let current = fixture
-                .store
-                .lock()
-                .unwrap()
-                .get(node.inode)
-                .unwrap()
-                .unwrap();
+            let current = fixture.store.lock().unwrap().get(node.inode).unwrap().unwrap();
             assert!(!current.is_cached(), "{}", node.name);
         }
     }
@@ -1109,7 +1196,11 @@ mod tests {
     #[test]
     fn a_download_with_all_its_bytes_survives_a_slow_commit() {
         let gate = Arc::new(Barrier::new(2));
-        let mut fixture = fixture(FakeDrive::default(), &[file("a", b"aaaaaaaa")], 1 << 20);
+        let mut fixture = fixture(
+            FakeDrive::default(),
+            &[file("a", b"aaaaaaaa")],
+            1 << 20,
+        );
         Arc::get_mut(&mut fixture.downloads).unwrap().commit_gate = Some(Arc::clone(&gate));
         let transfer = downloading(fixture.downloads.open(&fixture.node("a")).unwrap()).transfer;
         let download = Arc::clone(&transfer.0);
@@ -1124,13 +1215,14 @@ mod tests {
 
     #[test]
     fn a_range_read_waits_for_the_network() {
-        let fixture = fixture(FakeDrive::default(), &[file("a", b"data")], 1 << 20);
+        let fixture = fixture(
+            FakeDrive::default(),
+            &[file("a", b"data")],
+            1 << 20,
+        );
         fixture.drive.fail_downloads(true);
         let back = fixture.network_returns();
-        let data = fixture
-            .downloads
-            .read_range_blocking(2, &fixture.node("a"), 1)
-            .unwrap();
+        let data = fixture.downloads.read_range_blocking(2, &fixture.node("a"), 1).unwrap();
         back.join().unwrap();
         assert_eq!(data, b"at");
     }
@@ -1154,14 +1246,20 @@ mod tests {
     fn a_smaller_budget_applies_at_once() {
         let fixture = fixture(
             FakeDrive::default(),
-            &[file("a", b"aaaaaaaa"), file("b", b"bbbbbbbb")],
+            &[
+                file("a", b"aaaaaaaa"),
+                file("b", b"bbbbbbbb"),
+            ],
             1 << 20,
         );
         for name in ["a", "b"] {
             fixture.read_all(name);
             fixture.wait_done(name);
         }
-        assert_eq!(fixture.store.lock().unwrap().cache_usage().unwrap(), 16);
+        assert_eq!(
+            fixture.store.lock().unwrap().cache_usage().unwrap(),
+            16
+        );
         fixture.downloads.set_max_bytes(8).unwrap();
         assert_eq!(fixture.downloads.max_bytes(), 8);
         assert!(fixture.store.lock().unwrap().cache_usage().unwrap() <= 8);
@@ -1169,7 +1267,11 @@ mod tests {
 
     #[test]
     fn content_open_for_writing_is_kept() {
-        let fixture = fixture(FakeDrive::default(), &[file("a", b"aaaaaaaa")], 1 << 20);
+        let fixture = fixture(
+            FakeDrive::default(),
+            &[file("a", b"aaaaaaaa")],
+            1 << 20,
+        );
         let node = fixture.node("a");
         fixture
             .runtime
@@ -1191,7 +1293,11 @@ mod tests {
 
     #[test]
     fn corrupted_content_is_rejected() {
-        let fixture = fixture(FakeDrive::default(), &[file("a", b"data")], 1 << 20);
+        let fixture = fixture(
+            FakeDrive::default(),
+            &[file("a", b"data")],
+            1 << 20,
+        );
         let mut node = fixture.node("a");
         node.md5 = Some(md5_sum(b"other"));
         let transfer = downloading(fixture.downloads.open(&node).unwrap()).transfer;
@@ -1223,22 +1329,21 @@ mod tests {
             &[file("a.txt", b"hello world")],
             1 << 20,
         );
-        assert_eq!(fixture.read_all("a.txt"), b"hello world");
+        assert_eq!(
+            fixture.read_all("a.txt"),
+            b"hello world"
+        );
         fixture.wait_done("a.txt");
         let node = fixture.node("a.txt");
         assert!(matches!(
             fixture.downloads.open(&node).unwrap(),
             Content::Local(_)
         ));
-        assert_eq!(fixture.read_all("a.txt"), b"hello world");
-        assert!(
-            fixture
-                .dir
-                .path()
-                .join("blobs")
-                .join(node.inode.to_string())
-                .exists()
+        assert_eq!(
+            fixture.read_all("a.txt"),
+            b"hello world"
         );
+        assert!(fixture.dir.path().join("blobs").join(node.inode.to_string()).exists());
     }
 
     #[test]
@@ -1265,12 +1370,19 @@ mod tests {
                 .is_cached()
         );
         // A later open starts a fresh download that completes.
-        assert_eq!(fixture.read_all("video"), b"0123456789abcdef");
+        assert_eq!(
+            fixture.read_all("video"),
+            b"0123456789abcdef"
+        );
     }
 
     #[test]
     fn failed_downloads_wait_for_the_network_while_a_reader_waits() {
-        let fixture = fixture(FakeDrive::default(), &[file("a", b"data")], 1 << 20);
+        let fixture = fixture(
+            FakeDrive::default(),
+            &[file("a", b"data")],
+            1 << 20,
+        );
         fixture.drive.fail_downloads(true);
         let node = fixture.node("a");
         let transfer = downloading(fixture.downloads.open(&node).unwrap()).transfer;
@@ -1280,11 +1392,18 @@ mod tests {
         assert_eq!(fixture.read_all("a"), b"data");
     }
 
-    const fn file<'file>(name: &'file str, content: &'file [u8]) -> TestFile<'file> {
+    const fn file<'file>(
+        name: &'file str,
+        content: &'file [u8],
+    ) -> TestFile<'file> {
         return TestFile { content, name };
     }
 
-    fn fixture(drive: FakeDrive, files: &[TestFile<'_>], max_bytes: u64) -> Fixture {
+    fn fixture(
+        drive: FakeDrive,
+        files: &[TestFile<'_>],
+        max_bytes: u64,
+    ) -> Fixture {
         for TestFile { content, name } in files {
             drive.create_file(content, name, &ROOT_ID);
         }
@@ -1294,7 +1413,9 @@ mod tests {
             .build()
             .unwrap();
         let drive = Arc::new(drive);
-        let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+        let store = Arc::new(Mutex::new(
+            Store::open_in_memory().unwrap(),
+        ));
         runtime.block_on(initial_load(&*drive, &store)).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let downloads = Arc::new(
@@ -1346,14 +1467,7 @@ mod tests {
         fixture.wait_evicted("a");
         let cached = |name: &str| {
             let inode = fixture.node(name).inode;
-            return fixture
-                .store
-                .lock()
-                .unwrap()
-                .get(inode)
-                .unwrap()
-                .unwrap()
-                .is_cached();
+            return fixture.store.lock().unwrap().get(inode).unwrap().unwrap().is_cached();
         };
         assert!(!cached("c"), "oldest entry evicted");
         assert!(cached("a") && cached("b"));
@@ -1404,7 +1518,11 @@ mod tests {
 
     #[test]
     fn pinning_reports_download_failures() {
-        let fixture = fixture(FakeDrive::default(), &[file("a", b"data")], 1 << 20);
+        let fixture = fixture(
+            FakeDrive::default(),
+            &[file("a", b"data")],
+            1 << 20,
+        );
         fixture.drive.fail_downloads(true);
         let node = fixture.node("a");
         let err = fixture
@@ -1418,18 +1536,27 @@ mod tests {
     fn readers_only_wait_for_the_bytes_they_need() {
         let gate = Arc::new(Semaphore::new(0));
         let drive = FakeDrive::with_gate(Arc::clone(&gate), 4);
-        let fixture = fixture(drive, &[file("big", b"0123456789abcdef")], 1 << 20);
+        let fixture = fixture(
+            drive,
+            &[file("big", b"0123456789abcdef")],
+            1 << 20,
+        );
         let node = fixture.node("big");
         let OpenDownload { file, transfer } = downloading(fixture.downloads.open(&node).unwrap());
         // A second reader joins the same transfer.
-        drop(downloading(fixture.downloads.open(&node).unwrap()));
+        drop(downloading(
+            fixture.downloads.open(&node).unwrap(),
+        ));
 
         gate.add_permits(1);
         transfer.wait_until(4).unwrap();
         let mut head = [0_u8; 4];
         file.read_exact_at(&mut head, 0).unwrap();
         assert_eq!(&head, b"0123");
-        assert_eq!(transfer.progress(), Progress::Running(4));
+        assert_eq!(
+            transfer.progress(),
+            Progress::Running(4)
+        );
 
         gate.add_permits(3);
         transfer.wait_until(16).unwrap();
@@ -1441,14 +1568,21 @@ mod tests {
 
     #[test]
     fn remote_edits_invalidate_the_cached_copy() {
-        let fixture = fixture(FakeDrive::default(), &[file("a", b"v1")], 1 << 20);
+        let fixture = fixture(
+            FakeDrive::default(),
+            &[file("a", b"v1")],
+            1 << 20,
+        );
         assert_eq!(fixture.read_all("a"), b"v1");
         fixture.wait_done("a");
         let id = fixture.node("a").file_id;
         fixture.drive.update_content(b"version 2", &id);
         fixture
             .runtime
-            .block_on(poll_changes(&*fixture.drive, &fixture.store))
+            .block_on(poll_changes(
+                &*fixture.drive,
+                &fixture.store,
+            ))
             .unwrap();
         assert_eq!(fixture.read_all("a"), b"version 2");
     }
@@ -1457,7 +1591,11 @@ mod tests {
     fn settling_lets_a_download_without_readers_finish() {
         let gate = Arc::new(Semaphore::new(1));
         let drive = FakeDrive::with_gate(Arc::clone(&gate), 4);
-        let fixture = fixture(drive, &[file("a", b"0123456789")], 1 << 20);
+        let fixture = fixture(
+            drive,
+            &[file("a", b"0123456789")],
+            1 << 20,
+        );
         let node = fixture.node("a");
         let transfer = downloading(fixture.downloads.open(&node).unwrap()).transfer;
         let runtime = fixture.runtime.handle().clone();
@@ -1469,9 +1607,7 @@ mod tests {
             runtime.block_on(download.cancel_without_readers());
             gate.add_permits(8);
         });
-        fixture
-            .downloads
-            .settle_blocking(&[node.inode, Inode::new(999)]);
+        fixture.downloads.settle_blocking(&[node.inode, Inode::new(999)]);
         release.join().unwrap();
         assert_eq!(
             fs::read(fixture.downloads.blob_path(node.inode)).unwrap(),
@@ -1486,7 +1622,11 @@ mod tests {
     #[should_panic(expected = "a: the download failed: download cancelled")]
     fn wait_done_reports_why_a_download_did_not_land() {
         let gate = Arc::new(Barrier::new(2));
-        let mut fixture = fixture(FakeDrive::default(), &[file("a", b"aaaaaaaa")], 1 << 20);
+        let mut fixture = fixture(
+            FakeDrive::default(),
+            &[file("a", b"aaaaaaaa")],
+            1 << 20,
+        );
         Arc::get_mut(&mut fixture.downloads).unwrap().commit_gate = Some(Arc::clone(&gate));
         assert_eq!(fixture.read_all("a"), b"aaaaaaaa");
         // Forgotten without readers: cancelled at once. The gate stays closed, so the commit

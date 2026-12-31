@@ -86,12 +86,12 @@ of these attributes:
 A `#[cfg_attr(…)]` that gives one of them counts too.
 
 For another case, for example the order of `drop`, write
-`// order-check: keep` just above the type, the `match` or the struct
+`// hardening: keep` just above the type, the `match` or the struct
 literal. Write the reason on the line above it.
 
 ```rust
 // The guard drops before the data.
-// order-check: keep
+// hardening: keep
 struct Locked {
     guard: Guard,
     data: Data,
