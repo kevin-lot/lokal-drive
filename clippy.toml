@@ -3,3 +3,5 @@ allow-expect-in-tests = true
 allow-indexing-slicing-in-tests = true
 allow-panic-in-tests = true
 allow-unwrap-in-tests = true
+# One argument on each line makes the functions longer.
+too-many-lines-threshold = 200
