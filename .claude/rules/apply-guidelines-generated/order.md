@@ -66,7 +66,7 @@ A different order needs one of these reasons, and no other reason:
 
 For the cases of a `switch`, a `when` or a `match`, write the reason in a comment, and below it the mark
 of the language: `// ignore: hardening/sorted_cases` in Dart, `@Suppress("hardening:sorted_cases")` in
-Kotlin, `// order-check: keep` in Rust.
+Kotlin, `// hardening: keep` in Rust.
 
 ## When in doubt
 
