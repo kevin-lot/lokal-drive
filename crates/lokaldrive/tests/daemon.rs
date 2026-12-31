@@ -233,7 +233,7 @@ mod tests {
         let bus = zbus::connection::Builder::address(address).build().await.unwrap();
         let rule = zbus::MatchRule::builder()
             .msg_type(Type::Signal)
-            .interface("org.lokaldrive.Daemon1")
+            .interface("me.kevinlot.LokalDrive.Daemon1")
             .build()
             .unwrap();
         return zbus::MessageStream::for_match_rule(rule, &bus, None).await.unwrap();

@@ -65,7 +65,7 @@ install -D --mode=0644 --preserve-timestamps packaging/files/lokaldrive.xml \
   %{buildroot}%{_datadir}/mime/packages/lokaldrive.xml
 install -D --mode=0644 --preserve-timestamps \
   --target-directory=%{buildroot}%{_datadir}/applications \
-  packaging/files/lokaldrive-open.desktop packaging/files/org.lokaldrive.LokalDrive.desktop
+  packaging/files/lokaldrive-open.desktop packaging/files/me.kevinlot.LokalDrive.desktop
 install -D --mode=0644 --preserve-timestamps \
   --target-directory=%{buildroot}%{_datadir}/icons/hicolor/scalable/emblems \
   crates/lokaldrive/integrations/emblems/*.svg
@@ -88,7 +88,7 @@ install -D --mode=0644 --preserve-timestamps \
 %{_userunitdir}/lokaldrive.service
 %{_datadir}/mime/packages/lokaldrive.xml
 %{_datadir}/applications/lokaldrive-open.desktop
-%{_datadir}/applications/org.lokaldrive.LokalDrive.desktop
+%{_datadir}/applications/me.kevinlot.LokalDrive.desktop
 %{_datadir}/icons/hicolor/scalable/emblems/emblem-lokaldrive-*.svg
 
 %files nautilus

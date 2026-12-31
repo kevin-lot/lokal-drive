@@ -331,7 +331,7 @@ impl Parts {
         });
     }
 
-    /// Publishes the D-Bus interface (`org.lokaldrive.Daemon1`), and gives it for its signals.
+    /// Publishes the D-Bus interface (`Api`), and gives it for its signals.
     async fn serve(
         &self,
         bus: &zbus::Connection,

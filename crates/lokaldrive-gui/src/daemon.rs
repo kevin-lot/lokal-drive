@@ -1,4 +1,4 @@
-//! Client of the daemon's D-Bus interface (`org.lokaldrive.Daemon1`).
+//! Client of the daemon's D-Bus interface (`me.kevinlot.LokalDrive.Daemon1`).
 //! The window follows the signals of the daemon, of the bus and of systemd: it does not poll.
 
 use std::collections::HashMap;

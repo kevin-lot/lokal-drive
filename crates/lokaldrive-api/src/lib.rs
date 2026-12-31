@@ -6,9 +6,9 @@ use serde::Deserialize;
 use serde::Serialize;
 
 /// The name that the daemon takes on the session bus.
-pub const BUS_NAME: &str = "org.lokaldrive.Daemon";
-pub const INTERFACE: &str = "org.lokaldrive.Daemon1";
-pub const OBJECT_PATH: &str = "/org/lokaldrive/Daemon";
+pub const BUS_NAME: &str = "me.kevinlot.LokalDrive.Daemon";
+pub const INTERFACE: &str = "me.kevinlot.LokalDrive.Daemon1";
+pub const OBJECT_PATH: &str = "/me/kevinlot/LokalDrive/Daemon";
 
 /// The state of the Google login.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]

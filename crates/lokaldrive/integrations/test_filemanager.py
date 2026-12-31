@@ -249,7 +249,7 @@ class Menu(unittest.TestCase):
         bus, path, interface, _, _ = self.bus.calls[0]
         self.assertEqual(
             (bus, path, interface),
-            ("org.lokaldrive.Daemon", "/org/lokaldrive/Daemon", "org.lokaldrive.Daemon1"),
+            ("me.kevinlot.LokalDrive.Daemon", "/me/kevinlot/LokalDrive/Daemon", "me.kevinlot.LokalDrive.Daemon1"),
         )
         self.assertTrue(all(f.invalidated for f in files))
 
@@ -286,7 +286,7 @@ class Refresh(unittest.TestCase):
         self.gi.shown[outside.path] = outside
         with states({}):
             self.extension.update_file_info(outside)
-        self.bus.emit("NameOwnerChanged", "org.lokaldrive.Daemon", "", ":1.2")
+        self.bus.emit("NameOwnerChanged", "me.kevinlot.LokalDrive.Daemon", "", ":1.2")
         self.assertEqual((a.invalidated, b.invalidated), (False, False), "not mounted yet")
         self.bus.emit("StatusChanged", "{}")
         self.assertEqual((a.invalidated, b.invalidated, outside.invalidated), (True, True, False))
@@ -296,13 +296,13 @@ class Refresh(unittest.TestCase):
 
     def test_a_stop_of_the_daemon_refreshes_every_file_shown_at_once(self):
         (a,) = self.show("/drive/a.txt")
-        self.bus.emit("NameOwnerChanged", "org.lokaldrive.Daemon", ":1.1", "")
+        self.bus.emit("NameOwnerChanged", "me.kevinlot.LokalDrive.Daemon", ":1.1", "")
         self.assertTrue(a.invalidated)
 
     def test_files_that_the_file_manager_forgot_are_forgotten(self):
         self.show("/drive/a.txt")
         del self.gi.shown["/drive/a.txt"]
-        self.bus.emit("NameOwnerChanged", "org.lokaldrive.Daemon", ":1.1", "")
+        self.bus.emit("NameOwnerChanged", "me.kevinlot.LokalDrive.Daemon", ":1.1", "")
         self.assertEqual(self.extension._shown, {})
 
     def test_it_subscribes_to_the_daemon_and_to_its_restarts(self):
@@ -310,17 +310,17 @@ class Refresh(unittest.TestCase):
             [s[:5] for s in self.bus.subscriptions],
             [
                 (
-                    "org.lokaldrive.Daemon",
-                    "org.lokaldrive.Daemon1",
+                    "me.kevinlot.LokalDrive.Daemon",
+                    "me.kevinlot.LokalDrive.Daemon1",
                     "StatesChanged",
-                    "/org/lokaldrive/Daemon",
+                    "/me/kevinlot/LokalDrive/Daemon",
                     None,
                 ),
                 (
-                    "org.lokaldrive.Daemon",
-                    "org.lokaldrive.Daemon1",
+                    "me.kevinlot.LokalDrive.Daemon",
+                    "me.kevinlot.LokalDrive.Daemon1",
                     "StatusChanged",
-                    "/org/lokaldrive/Daemon",
+                    "/me/kevinlot/LokalDrive/Daemon",
                     None,
                 ),
                 (
@@ -328,7 +328,7 @@ class Refresh(unittest.TestCase):
                     "org.freedesktop.DBus",
                     "NameOwnerChanged",
                     "/org/freedesktop/DBus",
-                    "org.lokaldrive.Daemon",
+                    "me.kevinlot.LokalDrive.Daemon",
                 ),
             ],
         )

@@ -137,7 +137,7 @@ pub(crate) struct Api {
     pub uploader: Option<Arc<Uploader<DriveClient>>>,
 }
 
-#[interface(name = "org.lokaldrive.Daemon1")]
+#[interface(name = "me.kevinlot.LokalDrive.Daemon1")]
 impl Api {
     /// Sends the local deletions held back by the safety limit, if they are not more than
     /// `count`: the number the user saw (`deletions_paused` of `Status`).

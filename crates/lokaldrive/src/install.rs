@@ -77,7 +77,7 @@ const FILE_MANAGERS: &[FileManager] = &[
 /// One extension for Nautilus and Nemo: they share the API, not the module name.
 const FILE_MANAGER_EXTENSION: &str = include_str!("../integrations/filemanager.py");
 /// Named after the window's application id, so the desktop shows the window under this entry.
-const LAUNCHER_FILE: &str = "org.lokaldrive.LokalDrive.desktop";
+const LAUNCHER_FILE: &str = "me.kevinlot.LokalDrive.desktop";
 const LINK_EXTENSIONS: &[&str] = &[
     "gdoc",
     "gsheet",
