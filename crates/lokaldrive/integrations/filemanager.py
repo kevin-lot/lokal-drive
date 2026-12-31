@@ -51,11 +51,11 @@ FileManager = _file_manager()
 
 from gi.repository import Gio, GLib, GObject  # noqa: E402
 
-BUS_NAME = "org.lokaldrive.Daemon"
+BUS_NAME = "me.kevinlot.LokalDrive.Daemon"
 DBUS_INTERFACE = "org.freedesktop.DBus"
 DBUS_PATH = "/org/freedesktop/DBus"
-INTERFACE = "org.lokaldrive.Daemon1"
-OBJECT_PATH = "/org/lokaldrive/Daemon"
+INTERFACE = "me.kevinlot.LokalDrive.Daemon1"
+OBJECT_PATH = "/me/kevinlot/LokalDrive/Daemon"
 # The shown paths are checked again when there are more than this.
 PRUNE_AT = 4096
 XATTR_STATE = "user.lokaldrive.state"

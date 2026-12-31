@@ -50,7 +50,7 @@ assets = [
     ["../../packaging/files/lokaldrive.service", "usr/lib/systemd/user/", "644"],
     ["../../packaging/files/lokaldrive.xml", "usr/share/mime/packages/", "644"],
     ["../../packaging/files/lokaldrive-open.desktop", "usr/share/applications/", "644"],
-    ["../../packaging/files/org.lokaldrive.LokalDrive.desktop", "usr/share/applications/", "644"],
+    ["../../packaging/files/me.kevinlot.LokalDrive.desktop", "usr/share/applications/", "644"],
     ["integrations/emblems/*.svg", "usr/share/icons/hicolor/scalable/emblems/", "644"],
     ["../../README.md", "usr/share/doc/lokaldrive/", "644"],
     ["../../TRADEMARKS.md", "usr/share/doc/lokaldrive/", "644"],

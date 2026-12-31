@@ -37,7 +37,7 @@ use crate::daemon::Events;
 use crate::daemon::StatusError;
 use crate::sidebar::WindowPage;
 
-const APP_ID: AppId = AppId("org.lokaldrive.LokalDrive");
+const APP_ID: AppId = AppId("me.kevinlot.LokalDrive");
 /// A status slower than this shows "not responding" while the call goes on.
 const STATUS_SLOW: Duration = Duration::from_secs(3);
 /// Shown under the sidebar's title: the version of the release, else 0.0.0 (`LOKALDRIVE_BUILD`,

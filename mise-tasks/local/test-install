@@ -53,7 +53,7 @@ check_install() {
   check "libraries of lokaldrive" libraries_found /usr/bin/lokaldrive
   check "libraries of lokaldrive-gui" libraries_found /usr/bin/lokaldrive-gui
   check "desktop files" desktop-file-validate /usr/share/applications/lokaldrive-open.desktop \
-    /usr/share/applications/org.lokaldrive.LokalDrive.desktop
+    /usr/share/applications/me.kevinlot.LokalDrive.desktop
   check "systemd user service" systemd-analyze verify /usr/lib/systemd/user/lokaldrive.service
   # `python3` has no long form of `-m`.
   # options-check: keep

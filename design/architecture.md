@@ -19,8 +19,8 @@ How Lokal Drive is built, and the rules for new code.
 ## The daemon
 
 One process does the work. The other programs are its clients. They use the D-Bus interface
-`org.lokaldrive.Daemon1` (`dbus.rs`) and the extended attributes of the files. No client changes
-the store directly.
+`me.kevinlot.LokalDrive.Daemon1` (`dbus.rs`) and the extended attributes of the files. No client
+changes the store directly. The decision [0010](decision/0010-names-on-dbus.md) gives the names.
 
 The daemon starts in this order (`mount.rs`):
 
