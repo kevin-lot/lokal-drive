@@ -9,7 +9,6 @@ use std::fmt::Display;
 use std::fs;
 use std::fs::File;
 use std::fs::Metadata;
-use std::fs::OpenOptions;
 use std::io;
 use std::os::unix::fs::FileExt as _;
 use std::os::unix::fs::MetadataExt as _;
@@ -61,7 +60,7 @@ use lokaldrive_core::api::RemoteDrive;
 use lokaldrive_core::api::google_doc_content;
 use lokaldrive_core::cache::Content;
 use lokaldrive_core::cache::Downloads;
-use lokaldrive_core::cache::Edit;
+use lokaldrive_core::cache::Hold;
 use lokaldrive_core::cache::Reader;
 use lokaldrive_core::naming;
 use lokaldrive_core::naming::LocalName;
@@ -499,15 +498,9 @@ impl<R: RemoteDrive> LokalFs<R> {
         })
         .errno()
         .or_error()?;
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(self.shared.downloads.blob_path(node.inode))
-            .errno()
-            .or_error()?;
-        return Ok(CreatedFile { file, node });
+        let hold = self.shared.downloads.hold_empty(node.inode).errno().or_error()?;
+        let copy = LocalCopy::open(hold, node.inode).or_error()?;
+        return Ok(CreatedFile { copy, node });
     }
 
     fn create_folder(
@@ -622,11 +615,12 @@ impl<R: RemoteDrive> LokalFs<R> {
                 return Err(Errno::EINVAL);
             }
         }
-        self.settle_before_trash(newparent, &src).or_error()?;
+        // The contents stay until the rename makes them local.
+        let mut holds = self.hold_for_trash(newparent, &src).or_error()?;
         let to_backup = src.kind == NodeKind::File && naming::is_ignored(&new_local);
         if to_backup {
             // The copy stays here when a new file takes its place on Drive.
-            self.prepare_local(false, &src).or_error()?;
+            holds.push(self.hold(&src).or_error()?);
         }
         let dst = match self.child(newname, newparent) {
             Err(Errno::ENOENT) => None,
@@ -653,6 +647,7 @@ impl<R: RemoteDrive> LokalFs<R> {
             }
             Some(dst) => self.replace(&dst, &new_local, newparent, &src).or_error()?,
         }
+        drop(holds);
         self.local_changed(src.inode);
         return Ok(());
     }
@@ -664,7 +659,12 @@ impl<R: RemoteDrive> LokalFs<R> {
         size: u64,
     ) -> Result<(), Errno> {
         editable(node).or_error()?;
-        self.set_length(fh, node, size).or_error()?;
+        let handle = fh.and_then(|fh| return self.handle(fh));
+        let copy = match handle.as_deref().and_then(OpenFile::writable) {
+            None => Arc::new(self.local_copy(size == 0, node).or_error()?),
+            Some(copy) => Arc::clone(copy),
+        };
+        copy.file.set_len(size).errno().or_error()?;
         locked(&self.shared.store, |store| {
             return store.local_write(node.inode, SystemTime::now(), size);
         })
@@ -794,6 +794,34 @@ impl<R: RemoteDrive> LokalFs<R> {
             .is_some_and(|name| return self.shared.reveal.hides(name, parent));
     }
 
+    /// Holds the content of `node`, with a download if it is not here.
+    fn hold(
+        &self,
+        node: &Node,
+    ) -> Result<Hold, Errno> {
+        return self.shared.downloads.hold(node.inode).map_err(|error| {
+            tracing::warn!(
+                file = node.name.as_str(),
+                "cannot fetch before writing: {error}"
+            );
+            return Errno::EIO;
+        });
+    }
+
+    /// A move to the desktop trash makes the contents local: downloads still running under
+    /// `src` must land first, or the trash copies would have no content.
+    fn hold_for_trash(
+        &self,
+        newparent: INodeNo,
+        src: &Node,
+    ) -> Result<Vec<Hold>, Errno> {
+        let inodes = locked(&self.shared.store, |store| {
+            return entering_trash(inode_of(newparent), src, store);
+        })
+        .or_error()?;
+        return Ok(self.shared.downloads.hold_settled(&inodes));
+    }
+
     /// The kernel knows `node` in `parent`.
     fn learn(
         &self,
@@ -853,6 +881,28 @@ impl<R: RemoteDrive> LokalFs<R> {
     ) {
         self.shared.served().remove(&inode);
         self.local_change();
+    }
+
+    /// The local copy of `node`, open to change it. With `discard` (a truncation to zero), its
+    /// content is not downloaded.
+    fn local_copy(
+        &self,
+        discard: bool,
+        node: &Node,
+    ) -> Result<LocalCopy, Errno> {
+        if !discard {
+            let hold = self.hold(node).or_error()?;
+            return LocalCopy::open(hold, node.inode);
+        }
+        // Local work first, so that no new download starts for it; then the empty content, which a
+        // download still running never replaces.
+        locked(&self.shared.store, |store| {
+            return store.local_write(node.inode, SystemTime::now(), 0);
+        })
+        .errno()
+        .or_error()?;
+        let hold = self.shared.downloads.hold_empty(node.inode).errno().or_error()?;
+        return LocalCopy::open(hold, node.inode);
     }
 
     /// A visible node (shortcuts only when their target is in the visible tree).
@@ -928,17 +978,8 @@ impl<R: RemoteDrive> LokalFs<R> {
         truncate: bool,
     ) -> Result<OpenFile, Errno> {
         editable(node).or_error()?;
-        // Before the download: its content must stay until the first write makes it local.
-        let edit = self.shared.downloads.edit(node.inode);
-        self.prepare_local(truncate, node).or_error()?;
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(self.shared.downloads.blob_path(node.inode))
-            .errno()
-            .or_error()?;
+        let copy = self.local_copy(truncate, node).or_error()?;
         if truncate {
-            file.set_len(0).errno().or_error()?;
             locked(&self.shared.store, |store| {
                 return store.local_write(node.inode, SystemTime::now(), 0);
             })
@@ -946,14 +987,7 @@ impl<R: RemoteDrive> LokalFs<R> {
             .or_error()?;
         }
         self.shared.served().remove(&node.inode);
-        return Ok(OpenFile::Writable(Arc::new(
-            LocalCopy {
-                _edit: edit,
-                detached: AtomicBool::new(false),
-                file,
-                inode: node.inode,
-            },
-        )));
+        return Ok(OpenFile::Writable(Arc::new(copy)));
     }
 
     /// Opens the item for the process `pid`. An indexer does not start a download, and a
@@ -982,47 +1016,6 @@ impl<R: RemoteDrive> LokalFs<R> {
             }
         }
         return self.open_content(&node);
-    }
-
-    /// Makes the local copy of `node` the one to write: download it first, unless its content
-    /// is about to be discarded (truncation to zero).
-    fn prepare_local(
-        &self,
-        discard: bool,
-        node: &Node,
-    ) -> Result<(), Errno> {
-        if node.has_local_content() {
-            return Ok(());
-        }
-        if discard {
-            // Local work first, so that no new download starts for it; then the empty
-            // content, which a download still running never replaces.
-            locked(&self.shared.store, |store| {
-                return store.local_write(node.inode, SystemTime::now(), 0);
-            })
-            .errno()
-            .or_error()?;
-            self.shared.downloads.discard(node.inode).errno().or_error()?;
-            return Ok(());
-        }
-        self.shared
-            .downloads
-            .ensure_cached_blocking(node)
-            .map_err(|error| {
-                tracing::warn!(
-                    file = node.name.as_str(),
-                    "cannot fetch before writing: {error}"
-                );
-                return Errno::EIO;
-            })
-            .or_error()?;
-        // Most recently used: the eviction will not pick it while it is being edited.
-        locked(&self.shared.store, |store| {
-            return store.touch(node.inode);
-        })
-        .eio()
-        .or_error()?;
-        return Ok(());
     }
 
     /// Serves a read from a block that comes directly from Drive, and keeps the block.
@@ -1169,7 +1162,7 @@ impl<R: RemoteDrive> LokalFs<R> {
         match (src.kind, dst.kind) {
             (NodeKind::File, NodeKind::File) => {
                 // Atomic save: the new content becomes a new version of the target.
-                self.prepare_local(false, src).or_error()?;
+                let hold = self.hold(src).or_error()?;
                 locked(&self.shared.store, |store| {
                     return store
                         .replace_content(src.inode, dst.inode)
@@ -1177,6 +1170,7 @@ impl<R: RemoteDrive> LokalFs<R> {
                 })
                 .errno()
                 .or_error()?;
+                drop(hold);
                 self.shared.downloads.drop_blobs(&[dst.inode]);
                 return Ok(());
             }
@@ -1316,26 +1310,6 @@ impl<R: RemoteDrive> LokalFs<R> {
         return self.attributes(ino);
     }
 
-    /// Resizes the local copy: through the open handle when there is one.
-    fn set_length(
-        &self,
-        fh: Option<FileHandle>,
-        node: &Node,
-        size: u64,
-    ) -> Result<(), Errno> {
-        let handle = fh.and_then(|fh| return self.handle(fh));
-        match handle.as_deref() {
-            None | Some(OpenFile::Downloading(_) | OpenFile::Local(_) | OpenFile::Memory(_)) => {}
-            Some(OpenFile::Writable(copy)) => return copy.file.set_len(size).errno(),
-        }
-        self.prepare_local(size == 0, node).or_error()?;
-        return OpenOptions::new()
-            .write(true)
-            .open(self.shared.downloads.blob_path(node.inode))
-            .and_then(|file| return file.set_len(size))
-            .errno();
-    }
-
     /// Asks the daemon to change the pin of `ino`, and answers the request.
     fn set_pin(
         &self,
@@ -1351,23 +1325,6 @@ impl<R: RemoteDrive> LokalFs<R> {
             }
             Err(error) => reply.error(error),
         }
-    }
-
-    /// A move to the desktop trash makes the contents local: downloads still running under
-    /// `src` must land first, or the trash copies would have no content.
-    fn settle_before_trash(
-        &self,
-        newparent: INodeNo,
-        src: &Node,
-    ) -> Result<(), Errno> {
-        let inodes = locked(&self.shared.store, |store| {
-            return entering_trash(inode_of(newparent), src, store);
-        })
-        .or_error()?;
-        if !inodes.is_empty() {
-            self.shared.downloads.settle_blocking(&inodes);
-        }
-        return Ok(());
     }
 
     /// Puts the content on the disk, then the row that tells the uploader to send it.
@@ -1447,16 +1404,9 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         let created = self.create_file(name, parent);
         match created {
             Err(error) => reply.error(error),
-            Ok(CreatedFile { file, node }) => {
+            Ok(CreatedFile { copy, node }) => {
                 let attr = self.attr(&node);
-                let fh = self.register(OpenFile::Writable(Arc::new(
-                    LocalCopy {
-                        _edit: self.shared.downloads.edit(node.inode),
-                        detached: AtomicBool::new(false),
-                        file,
-                        inode: node.inode,
-                    },
-                )));
+                let fh = self.register(OpenFile::Writable(Arc::new(copy)));
                 reply.created(
                     &self.ttl(&node),
                     &attr,
@@ -2145,7 +2095,7 @@ impl Block {
 
 /// A new empty file, open for writing.
 struct CreatedFile {
-    file: File,
+    copy: LocalCopy,
     node: Node,
 }
 
@@ -2176,8 +2126,8 @@ struct Download {
 
 /// The local copy of a file, open for writing.
 struct LocalCopy {
-    /// Keeps the content from the eviction until the first write makes it local.
-    _edit: Edit,
+    /// Keeps the content until the first write makes it local.
+    _hold: Hold,
     /// The file was deleted or replaced here: the writes stay in the open file.
     detached: AtomicBool,
     file: File,
@@ -2196,6 +2146,19 @@ impl LocalCopy {
 
     fn is_detached(&self) -> bool {
         return self.detached.load(Ordering::SeqCst);
+    }
+
+    fn open(
+        hold: Hold,
+        inode: Inode,
+    ) -> Result<Self, Errno> {
+        let file = hold.open().errno().or_error()?;
+        return Ok(Self {
+            _hold: hold,
+            detached: AtomicBool::new(false),
+            file,
+            inode,
+        });
     }
 
     fn set_attributes(

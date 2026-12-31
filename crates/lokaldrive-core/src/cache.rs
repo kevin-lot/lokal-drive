@@ -2,7 +2,6 @@
 //! A download writes a `.part` file, checks its md5, then renames it: open readers keep the inode.
 
 use std::collections::HashMap;
-use std::collections::HashSet;
 use std::fmt::Display;
 use std::fs;
 use std::fs::File;
@@ -40,6 +39,7 @@ use crate::api::RemoteDrive;
 use crate::api::RemoteError;
 use crate::connectivity::Connectivity;
 use crate::connectivity::after;
+use crate::store::CachedEntry;
 use crate::store::Inode;
 use crate::store::Node;
 use crate::store::StateError;
@@ -95,8 +95,9 @@ pub struct Downloads<R> {
     #[cfg(test)]
     commit_gate: Option<Arc<Barrier>>,
     dir: PathBuf,
-    editors: Arc<Editors>,
     handle: Handle,
+    /// The contents that nothing deletes to make room.
+    holds: Arc<Holds>,
     inflight: Arc<Mutex<Inflight>>,
     /// Budget of evictable content; changed live by the preferences.
     max_bytes: AtomicU64,
@@ -107,8 +108,8 @@ pub struct Downloads<R> {
 
 impl<R: RemoteDrive> Downloads<R> {
     /// Path of the local content of `inode`. An inode never changes and is never used again.
-    #[must_use = "it only builds the path, and does not touch the file"]
-    pub fn blob_path(
+    /// Outside this crate, a [`Hold`] gives the file: the eviction cannot delete it then.
+    pub(crate) fn blob_path(
         &self,
         inode: Inode,
     ) -> PathBuf {
@@ -119,23 +120,6 @@ impl<R: RemoteDrive> Downloads<R> {
     #[must_use = "it only gives the state of the connection"]
     pub fn connectivity(&self) -> &Connectivity {
         return self.remote.connectivity();
-    }
-
-    /// Replaces the content of `inode` with an empty file: a truncation without a file handle.
-    /// The running download is forgotten under the same lock, so it never replaces the new content.
-    ///
-    /// # Errors
-    /// Fails when the file cannot be created in the cache directory.
-    pub fn discard(
-        &self,
-        inode: Inode,
-    ) -> io::Result<()> {
-        let mut inflight = self.inflight();
-        inflight.forget(inode);
-        let created = File::create(self.blob_path(inode));
-        drop(inflight);
-        created.or_error()?;
-        return Ok(());
     }
 
     /// Bytes already written by the download behind `transfer`.
@@ -166,20 +150,6 @@ impl<R: RemoteDrive> Downloads<R> {
         drop(inflight);
     }
 
-    /// Keeps the content of `inode` while the returned value lives: a file open for writing.
-    /// Before the first write, the eviction could delete the content under the open file.
-    #[must_use = "the eviction can delete the content as soon as this value is dropped"]
-    pub fn edit(
-        &self,
-        inode: Inode,
-    ) -> Edit {
-        self.editors.opened(inode);
-        return Edit {
-            editors: Arc::clone(&self.editors),
-            inode,
-        };
-    }
-
     /// Makes sure the current content of `node` is cached, downloading it to completion
     /// even without readers (pinned files).
     ///
@@ -207,52 +177,25 @@ impl<R: RemoteDrive> Downloads<R> {
         return transfer.finished().await.map_err(ContentError::Download);
     }
 
-    /// [`Self::ensure_cached`] for FUSE worker threads (outside the async runtime).
-    ///
-    /// # Errors
-    /// Fails as [`Self::ensure_cached`] does.
-    pub fn ensure_cached_blocking(
-        self: &Arc<Self>,
-        node: &Node,
-    ) -> Result<(), ContentError> {
-        return self.handle.block_on(self.ensure_cached(node));
-    }
-
     /// Deletes the least recently used content that is not pinned, until the cache fits its budget.
-    /// Open files keep working, because their descriptors outlive the unlink.
     ///
     /// # Errors
     /// Fails when the store gives an error, or when a content cannot be deleted from the disk.
-    pub fn evict(
-        &self,
-        keep: Option<Inode>,
-    ) -> Result<(), ContentError> {
-        let editing = self.editors.inodes();
+    pub fn evict(&self) -> Result<(), ContentError> {
         let store = self.store();
         // Pinned content is not subject to the budget.
-        let mut usage = store.evictable_usage().or_error()?;
-        if usage <= self.max_bytes.load(Ordering::Relaxed) {
+        let usage = store.evictable_usage().or_error()?;
+        let fits = |freed: u64| return usage.saturating_sub(freed) <= self.max_bytes();
+        if fits(0) {
             return Ok(());
         }
         let entries = store.cached_lru().or_error()?;
-        for entry in entries {
-            if usage <= self.max_bytes.load(Ordering::Relaxed) {
-                break;
-            }
-            if Some(entry.inode) == keep || editing.contains(&entry.inode) {
-                continue;
-            }
-            remove_if_exists(&self.blob_path(entry.inode)).or_error()?;
-            store.clear_cached(entry.inode).or_error()?;
-            usage = usage.saturating_sub(entry.size);
-            tracing::debug!(file_id = %entry.file_id, "evicted from cache");
-        }
+        let deleted = self.delete_contents(fits, entries, &store);
         drop(store);
-        return Ok(());
+        return deleted;
     }
 
     /// Deletes the cached content of `inode` and of all the items below it ("free up space").
-    /// Open files keep working, because their descriptors outlive the unlink.
     ///
     /// # Errors
     /// Fails when the store gives an error, or when a content cannot be deleted from the disk.
@@ -260,33 +203,88 @@ impl<R: RemoteDrive> Downloads<R> {
         &self,
         inode: Inode,
     ) -> Result<(), ContentError> {
-        let editing = self.editors.inodes();
+        let mut inflight = self.inflight();
+        let store = self.store();
+        let subtree = store.subtree(inode).or_error()?;
         // The running downloads too: they would bring the content back.
-        let subtree = locked(&self.store, |store| {
-            return store.subtree(inode);
+        for running in subtree {
+            if !self.holds.has(running) {
+                inflight.forget(running);
+            }
+        }
+        let entries = store.cached_in_subtree(inode).or_error()?;
+        let deleted = self.delete_contents(|_| return false, entries, &store);
+        drop(store);
+        drop(inflight);
+        return deleted;
+    }
+
+    /// Downloads the content of `inode` if it is not here, and holds it: to change it. Only FUSE
+    /// worker threads call it.
+    ///
+    /// # Errors
+    /// Fails when the item is unknown, or as [`Self::ensure_cached`] does.
+    pub fn hold(
+        self: &Arc<Self>,
+        inode: Inode,
+    ) -> Result<Hold, ContentError> {
+        // Before the content is looked for: from here, nothing deletes it.
+        let hold = self.new_hold(inode);
+        let found = locked(&self.store, |store| {
+            return store.get(inode);
         })
         .or_error()?;
-        {
-            let mut inflight = self.inflight();
-            for running in subtree.iter().filter(|running| return !editing.contains(running)) {
-                inflight.forget(*running);
+        let node = found.ok_or(StateError::UnknownNode(inode)).or_error()?;
+        if node.has_local_content() {
+            return Ok(hold);
+        }
+        self.handle.block_on(self.ensure_cached(&node)).or_error()?;
+        return Ok(hold);
+    }
+
+    /// Replaces the content of `inode` with an empty file, and holds it: a new file, or a
+    /// truncation. The running download is forgotten: it never replaces the new content.
+    ///
+    /// # Errors
+    /// Fails when the file cannot be created in the cache directory.
+    pub fn hold_empty(
+        &self,
+        inode: Inode,
+    ) -> io::Result<Hold> {
+        let hold = self.new_hold(inode);
+        let mut inflight = self.inflight();
+        inflight.forget(inode);
+        let created = File::create(&hold.path);
+        drop(inflight);
+        created.or_error()?;
+        return Ok(hold);
+    }
+
+    /// Lets the downloads of `inodes` finish without readers, and holds the contents that are here:
+    /// they become local. A reader can have all its bytes before the content is in its place.
+    /// Only FUSE worker threads call it.
+    pub fn hold_settled(
+        &self,
+        inodes: &[Inode],
+    ) -> Vec<Hold> {
+        let holds = inodes.iter().map(|inode| return self.new_hold(*inode)).collect();
+        let running: Vec<Arc<Transfer>> = {
+            let inflight = self.inflight();
+            inodes
+                .iter()
+                .filter_map(|inode| return inflight.get(*inode).cloned())
+                .collect()
+        };
+        for transfer in running {
+            transfer.keep.store(true, Ordering::SeqCst);
+            match self.handle.block_on(transfer.finished()) {
+                Err(error) => {
+                    tracing::warn!(inode = %transfer.inode, "download not finished: {error}");
+                }
+                Ok(()) => {}
             }
         }
-        let store = self.store();
-        let entries = store.cached_in_subtree(inode).or_error()?;
-        for entry in entries {
-            if editing.contains(&entry.inode) {
-                continue;
-            }
-            let found = store.get(entry.inode).or_error()?;
-            if found.is_some_and(|n| return n.has_local_content()) {
-                continue; // never lose local work
-            }
-            remove_if_exists(&self.blob_path(entry.inode)).or_error()?;
-            store.clear_cached(entry.inode).or_error()?;
-        }
-        drop(store);
-        return Ok(());
+        return holds;
     }
 
     /// Budget of evictable content.
@@ -325,8 +323,8 @@ impl<R: RemoteDrive> Downloads<R> {
             #[cfg(test)]
             commit_gate: None,
             dir,
-            editors: Arc::default(),
             handle,
+            holds: Arc::default(),
             inflight: Arc::default(),
             max_bytes: AtomicU64::new(max_bytes),
             next_part: AtomicU64::new(0),
@@ -354,7 +352,7 @@ impl<R: RemoteDrive> Downloads<R> {
             None => {}
             Some(file) => return Ok(Content::Local(file)),
         }
-        // Made local after the caller read `node` (`discard`): no download.
+        // Made local after the caller read `node` (`hold_empty`): no download.
         let is_local = self.local_now(node.inode).or_error()?;
         if is_local {
             let opened = File::open(self.blob_path(node.inode)).or_error()?;
@@ -403,31 +401,7 @@ impl<R: RemoteDrive> Downloads<R> {
         max: u64,
     ) -> Result<(), ContentError> {
         self.max_bytes.store(max, Ordering::Relaxed);
-        return self.evict(None);
-    }
-
-    /// Lets the downloads of `inodes` finish without readers. Only FUSE worker threads call it.
-    /// A reader can have all its bytes before the rename. Content that becomes local waits for it.
-    pub fn settle_blocking(
-        &self,
-        inodes: &[Inode],
-    ) {
-        let running: Vec<Arc<Transfer>> = {
-            let inflight = self.inflight();
-            inodes
-                .iter()
-                .filter_map(|inode| return inflight.get(*inode).cloned())
-                .collect()
-        };
-        for transfer in running {
-            transfer.keep.store(true, Ordering::SeqCst);
-            match self.handle.block_on(transfer.finished()) {
-                Err(error) => {
-                    tracing::warn!(inode = %transfer.inode, "download not finished: {error}");
-                }
-                Ok(()) => {}
-            }
-        }
+        return self.evict();
     }
 
     /// Overrides how long a download survives without readers.
@@ -470,6 +444,37 @@ impl<R: RemoteDrive> Downloads<R> {
             }
             Err(error) => return Err(error.into()),
         }
+    }
+
+    /// Deletes the contents of `entries` in their order, until `enough` accepts the bytes freed.
+    /// A content that is held, or that Drive does not have, stays. The caller has the lock of the
+    /// store: a hold that comes later finds that the content is not here, and downloads it.
+    /// Open files keep working, because their descriptors outlive the unlink.
+    fn delete_contents<F>(
+        &self,
+        enough: F,
+        entries: Vec<CachedEntry>,
+        store: &Store,
+    ) -> Result<(), ContentError>
+    where
+        F: Fn(u64) -> bool,
+    {
+        let mut freed = 0_u64;
+        for entry in entries {
+            if enough(freed) {
+                break;
+            }
+            let found = store.get(entry.inode).or_error()?;
+            let is_local = found.is_some_and(|node| return node.has_local_content());
+            if is_local || self.holds.has(entry.inode) {
+                continue;
+            }
+            remove_if_exists(&self.blob_path(entry.inode)).or_error()?;
+            store.clear_cached(entry.inode).or_error()?;
+            freed = freed.saturating_add(entry.size);
+            tracing::debug!(file_id = %entry.file_id, "deleted from the cache");
+        }
+        return Ok(());
     }
 
     /// Streams the content into the part file, publishing progress; returns the size.
@@ -555,6 +560,18 @@ impl<R: RemoteDrive> Downloads<R> {
         return Ok(found.is_some_and(|current| return current.has_local_content()));
     }
 
+    fn new_hold(
+        &self,
+        inode: Inode,
+    ) -> Hold {
+        self.holds.add(inode);
+        return Hold {
+            holds: Arc::clone(&self.holds),
+            inode,
+            path: self.blob_path(inode),
+        };
+    }
+
     async fn run(
         self: Arc<Self>,
         node: Node,
@@ -567,7 +584,7 @@ impl<R: RemoteDrive> Downloads<R> {
             () = transfer.cancel.notified() => Err(cancelled()),
         };
         let mut inflight = self.inflight();
-        // Forgotten (`discard`) or replaced by a newer version: the open files keep its bytes,
+        // Forgotten (`hold_empty`) or replaced by a newer version: the open files keep its bytes,
         // but it never takes the place of the content.
         let current = inflight.remove(&transfer);
         let outcome = match (result, current) {
@@ -599,12 +616,15 @@ impl<R: RemoteDrive> Downloads<R> {
             Ok(()) => {}
         }
         tx.send_replace(Progress::Done);
-        match self.evict(Some(node.inode)) {
+        // The new content stays, also when it is larger than the budget.
+        let hold = self.new_hold(node.inode);
+        match self.evict() {
             Err(error) => {
                 tracing::warn!("cache eviction failed: {error}");
             }
             Ok(()) => {}
         }
+        drop(hold);
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {
@@ -661,16 +681,29 @@ impl<R: RemoteDrive> Downloads<R> {
     }
 }
 
-/// A file open for writing: its content stays (`Downloads::edit`).
+/// A content that stays on this device while this value lives: the only way to change it. Keep it
+/// until the store has the change.
 #[derive(Debug)]
-pub struct Edit {
-    editors: Arc<Editors>,
+#[must_use = "the cache can delete the content as soon as this value is dropped"]
+pub struct Hold {
+    holds: Arc<Holds>,
     inode: Inode,
+    path: PathBuf,
 }
 
-impl Drop for Edit {
+impl Hold {
+    /// Opens the content for reading and writing.
+    ///
+    /// # Errors
+    /// Fails when the file cannot be opened in the cache directory.
+    pub fn open(&self) -> io::Result<File> {
+        return OpenOptions::new().read(true).write(true).open(&self.path);
+    }
+}
+
+impl Drop for Hold {
     fn drop(&mut self) {
-        self.editors.closed(self.inode);
+        self.holds.remove(self.inode);
     }
 }
 
@@ -829,38 +862,41 @@ enum Join {
     Read,
 }
 
-/// The inodes open for writing, with their number of open files.
+/// The inodes of the contents that are held, with their number of [`Hold`].
 #[derive(Debug, Default)]
-struct Editors(Mutex<HashMap<Inode, usize>>);
+struct Holds(Mutex<HashMap<Inode, usize>>);
 
-impl Editors {
-    fn closed(
+impl Holds {
+    fn add(
         &self,
         inode: Inode,
     ) {
-        let mut editors = lock(&self.0);
-        let open = match editors.get_mut(&inode) {
+        let mut holds = lock(&self.0);
+        let count = holds.entry(inode).or_default();
+        *count = count.saturating_add(1);
+        drop(holds);
+    }
+
+    fn has(
+        &self,
+        inode: Inode,
+    ) -> bool {
+        return lock(&self.0).contains_key(&inode);
+    }
+
+    fn remove(
+        &self,
+        inode: Inode,
+    ) {
+        let mut holds = lock(&self.0);
+        let count = match holds.get_mut(&inode) {
             None => return,
-            Some(open) => open,
+            Some(count) => count,
         };
-        *open = open.saturating_sub(1);
-        if *open == 0 {
-            editors.remove(&inode);
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+            holds.remove(&inode);
         }
-    }
-
-    fn inodes(&self) -> HashSet<Inode> {
-        return lock(&self.0).keys().copied().collect();
-    }
-
-    fn opened(
-        &self,
-        inode: Inode,
-    ) {
-        let mut editors = lock(&self.0);
-        let open = editors.entry(inode).or_default();
-        *open = open.saturating_add(1);
-        drop(editors);
     }
 }
 
@@ -1124,7 +1160,7 @@ mod tests {
         let Gated { fixture, gate } = gated(&[file("video", b"0123456789abcdef")]);
         let node = fixture.node("video");
         let OpenDownload { file, transfer } = downloading(fixture.downloads.open(&node).unwrap());
-        fixture.downloads.discard(node.inode).unwrap();
+        drop(fixture.downloads.hold_empty(node.inode).unwrap());
         fs::write(
             fixture.downloads.blob_path(node.inode),
             b"new",
@@ -1266,6 +1302,30 @@ mod tests {
     }
 
     #[test]
+    fn a_file_opened_during_an_eviction_is_kept() {
+        let fixture = fixture(
+            FakeDrive::default(),
+            &[file("a", b"aaaaaaaa")],
+            1 << 20,
+        );
+        let node = fixture.node("a");
+        fixture
+            .runtime
+            .block_on(fixture.downloads.ensure_cached(&node))
+            .unwrap();
+        // The eviction starts, and waits for the store.
+        let store = fixture.store.lock().unwrap();
+        let downloads = Arc::clone(&fixture.downloads);
+        let eviction = thread::spawn(move || return downloads.set_max_bytes(0));
+        thread::sleep(Duration::from_millis(50));
+        let hold = fixture.downloads.new_hold(node.inode);
+        drop(store);
+        eviction.join().unwrap().unwrap();
+        assert!(fixture.downloads.blob_path(node.inode).exists());
+        drop(hold);
+    }
+
+    #[test]
     fn content_open_for_writing_is_kept() {
         let fixture = fixture(
             FakeDrive::default(),
@@ -1278,16 +1338,16 @@ mod tests {
             .block_on(fixture.downloads.ensure_cached(&node))
             .unwrap();
         let blob = fixture.downloads.blob_path(node.inode);
-        let first = fixture.downloads.edit(node.inode);
-        let second = fixture.downloads.edit(node.inode);
+        let first = fixture.downloads.hold(node.inode).unwrap();
+        let second = fixture.downloads.hold(node.inode).unwrap();
         fixture.downloads.free(ROOT_INODE).unwrap();
         fixture.downloads.set_max_bytes(0).unwrap();
         assert!(blob.exists());
         drop(first);
-        fixture.downloads.evict(None).unwrap();
+        fixture.downloads.evict().unwrap();
         assert!(blob.exists(), "still open once");
         drop(second);
-        fixture.downloads.evict(None).unwrap();
+        fixture.downloads.evict().unwrap();
         assert!(!blob.exists());
     }
 
@@ -1607,14 +1667,14 @@ mod tests {
             runtime.block_on(download.cancel_without_readers());
             gate.add_permits(8);
         });
-        fixture.downloads.settle_blocking(&[node.inode, Inode::new(999)]);
+        drop(fixture.downloads.hold_settled(&[node.inode, Inode::new(999)]));
         release.join().unwrap();
         assert_eq!(
             fs::read(fixture.downloads.blob_path(node.inode)).unwrap(),
             b"0123456789"
         );
         // Nothing to wait for: returns at once.
-        fixture.downloads.settle_blocking(&[node.inode]);
+        drop(fixture.downloads.hold_settled(&[node.inode]));
     }
 
     /// A download cancelled after its last byte: `wait_done` gives the reason at once.
@@ -1631,7 +1691,7 @@ mod tests {
         assert_eq!(fixture.read_all("a"), b"aaaaaaaa");
         // Forgotten without readers: cancelled at once. The gate stays closed, so the commit
         // cannot win the race.
-        fixture.downloads.discard(fixture.node("a").inode).unwrap();
+        drop(fixture.downloads.hold_empty(fixture.node("a").inode).unwrap());
         fixture.wait_done("a");
     }
 }

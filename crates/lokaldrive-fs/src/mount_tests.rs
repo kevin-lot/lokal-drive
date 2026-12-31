@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
@@ -51,6 +52,7 @@ use lokaldrive_core::testing::local_names;
 use lokaldrive_core::upload::Uploader;
 use lokaldrive_core::upload::UploaderConfig;
 use lokaldrive_core::values::FileId;
+use lokaldrive_exit::OrError as _;
 use lokaldrive_paths::MountPoint;
 use nix::fcntl::OFlag;
 use nix::poll::PollFd;
@@ -59,6 +61,7 @@ use nix::poll::poll;
 use nix::sys::inotify::AddWatchFlags;
 use nix::sys::inotify::InitFlags;
 use nix::sys::inotify::Inotify;
+use nix::unistd::truncate;
 use tokio::runtime;
 use tokio::runtime::Runtime;
 use tokio::sync::Semaphore;
@@ -81,6 +84,8 @@ use crate::unmount::Unmounted;
 use crate::unmount::unmount;
 
 const DIRECT_ROUNDS: u32 = 20;
+/// Files that a test changes while the cache deletes what it can.
+const EVICTED_ROUNDS: u32 = 60;
 /// The kernel sends the events at once: this wait ends only in a test that fails.
 const EVENT_WAIT: u16 = 10_000;
 /// The same for a use of the folder.
@@ -284,6 +289,19 @@ impl Drop for Mounted {
             }
         }
     }
+}
+
+/// Each change of a content that Drive has: append, cut, and put it in the place of another file.
+fn change_each_way<P>(path: &P) -> io::Result<()>
+where
+    P: Fn(&str) -> PathBuf,
+{
+    fs::OpenOptions::new()
+        .append(true)
+        .open(path("append"))?
+        .write_all(b"+")?;
+    truncate(&path("cut"), 4).or_error()?;
+    return fs::rename(path("from"), path("to"));
 }
 
 /// What a folder watcher sees: the kind of the event, and the name of the item.
@@ -1128,6 +1146,61 @@ fn atomic_saves_keep_the_drive_identity() {
 
 #[test]
 #[ignore = "mounts a FUSE filesystem"]
+fn a_backup_copy_stays_when_the_cache_is_full() {
+    let drive = FakeDrive::default();
+    drive.create_file(b"v0", "a.txt", &ROOT_ID);
+    let mounted = Mounted::writable(drive);
+    let (file, copy) = (
+        mounted.path("a.txt"),
+        mounted.path("a.txt~"),
+    );
+    fs::rename(&file, &copy).unwrap();
+    // Between the two steps of the save.
+    mounted.downloads.set_max_bytes(0).unwrap();
+    fs::write(&file, b"v1").unwrap();
+    assert_eq!(read(&copy), b"v0");
+    assert_eq!(read(&file), b"v1");
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_changed_content_stays_when_the_cache_is_full() {
+    let drive = FakeDrive::default();
+    for round in 0..EVICTED_ROUNDS {
+        for kind in ["append", "cut", "from", "to"] {
+            drive.create_file(
+                b"0123456789",
+                &format!("{kind}{round}"),
+                &ROOT_ID,
+            );
+        }
+    }
+    let mounted = Mounted::writable(drive);
+    let done = AtomicBool::new(false);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(Ordering::SeqCst) {
+                mounted.downloads.set_max_bytes(0).unwrap();
+            }
+        });
+        for round in 0..EVICTED_ROUNDS {
+            let path = |kind: &str| return mounted.path(&format!("{kind}{round}"));
+            let changed = change_each_way(&path);
+            done.fetch_or(changed.is_err(), Ordering::SeqCst);
+            changed.unwrap();
+        }
+        done.store(true, Ordering::SeqCst);
+    });
+    for round in 0..EVICTED_ROUNDS {
+        let content = |kind: &str| return read(&mounted.path(&format!("{kind}{round}")));
+        assert_eq!(content("append"), b"0123456789+");
+        assert_eq!(content("cut"), b"0123");
+        assert_eq!(content("to"), b"0123456789");
+    }
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
 fn backup_saves_keep_the_drive_identity() {
     let drive = FakeDrive::default();
     let id = drive.create_file(b"v0", "a.txt", &ROOT_ID);
@@ -1433,7 +1506,7 @@ fn pin_state_is_exposed_as_xattrs() {
 
     read(&mounted.path("b.txt"));
     // The reader has its bytes before the end of the download.
-    mounted.downloads.settle_blocking(&[mounted.node("b.txt").inode]);
+    drop(mounted.downloads.hold_settled(&[mounted.node("b.txt").inode]));
     assert_eq!(
         get("b.txt", "user.lokaldrive.state"),
         "cached"

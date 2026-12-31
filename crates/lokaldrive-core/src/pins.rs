@@ -189,7 +189,7 @@ impl<R: RemoteDrive> PinKeeper<R> {
         })
         .or_error()?;
         match pin {
-            Pin::Inherit => self.downloads.evict(None).or_error()?,
+            Pin::Inherit => self.downloads.evict().or_error()?,
             Pin::OnlineOnly => self.downloads.free(inode).or_error()?,
             Pin::Pinned => {}
         }
