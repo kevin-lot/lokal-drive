@@ -457,11 +457,7 @@ fn local_changes(status: &Status) -> Option<String> {
     if status.read_only {
         return None;
     }
-    let nothing = status.pending_folders == 0
-        && status.pending_uploads == 0
-        && status.pending_renames == 0
-        && status.pending_deletions == 0;
-    if nothing {
+    if status.pending() == 0 {
         return Some("all sent to Drive".to_owned());
     }
     return Some(format!(
