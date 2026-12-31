@@ -16,6 +16,9 @@ use std::time::Duration;
 use std::time::Instant;
 use std::time::SystemTime;
 
+use lokaldrive_api::BUS_NAME;
+use lokaldrive_api::Login;
+use lokaldrive_api::OBJECT_PATH;
 use lokaldrive_core::api::Quota;
 use lokaldrive_core::api::RemoteDrive as _;
 use lokaldrive_core::cache::Downloads;
@@ -66,7 +69,6 @@ use crate::config::ConfigError;
 use crate::console;
 use crate::dbus;
 use crate::dbus::Api;
-use crate::dbus::Login;
 use crate::dbus::SyncFailure;
 use crate::dbus::SyncState;
 use crate::events::Events;
@@ -350,11 +352,11 @@ impl Parts {
         };
         let server = bus.object_server();
         server
-            .at(dbus::OBJECT_PATH, api)
+            .at(OBJECT_PATH, api)
             .await
             .map_err(MountError::Publish)
             .or_error()?;
-        return server.interface(dbus::OBJECT_PATH).await.map_err(MountError::Publish);
+        return server.interface(OBJECT_PATH).await.map_err(MountError::Publish);
     }
 
     /// The tasks that follow the changes: the D-Bus signals, the notifications and the tray.
@@ -588,10 +590,7 @@ async fn claim_bus_name() -> Result<zbus::Connection, MountError> {
         .map_err(MountError::NoSessionBus)
         .or_error()?;
     match bus
-        .request_name_with_flags(
-            dbus::BUS_NAME,
-            RequestNameFlags::DO_NOT_QUEUE,
-        )
+        .request_name_with_flags(BUS_NAME, RequestNameFlags::DO_NOT_QUEUE)
         .await
     {
         Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => return Ok(bus),

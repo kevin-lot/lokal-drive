@@ -1,0 +1,318 @@
+//! What the daemon and its clients say to each other on D-Bus: the names, and the types in JSON.
+//! After an upgrade, the two sides can have different versions until the daemon restarts.
+
+use lokaldrive_paths::MountPoint;
+use serde::Deserialize;
+use serde::Serialize;
+
+/// The name that the daemon takes on the session bus.
+pub const BUS_NAME: &str = "org.lokaldrive.Daemon";
+pub const INTERFACE: &str = "org.lokaldrive.Daemon1";
+pub const OBJECT_PATH: &str = "/org/lokaldrive/Daemon";
+
+/// The state of the Google login.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Login {
+    /// Google refuses it (7 days in Testing mode, or removed): the user must sign in again.
+    Expired,
+    #[default]
+    Ready,
+    /// It cannot be read yet: the session's keyring is starting.
+    Waiting,
+}
+
+/// An item that could not be sent or downloaded. In JSON it is `[name, message]`.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(from = "[String; 2]", into = "[String; 2]")]
+pub struct FailedItem {
+    pub message: String,
+    pub name: String,
+}
+
+impl From<[String; 2]> for FailedItem {
+    fn from([name, message]: [String; 2]) -> Self {
+        return Self { message, name };
+    }
+}
+
+/// What the window shows and edits. Sizes in bytes, the interval in seconds.
+/// A missing field is an error: its default value would replace the setting of the user.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+pub struct Prefs {
+    pub cache_max_bytes: u64,
+    pub max_delete: u64,
+    /// Absolute path.
+    pub mount_point: MountPoint,
+    pub poll_interval_secs: u64,
+    pub read_only: bool,
+    /// The saved folder or writing setting differs from the running one. The daemon ignores it
+    /// in the preferences that it receives.
+    #[serde(default)]
+    pub restart_needed: bool,
+    pub thumbnail_max_bytes: u64,
+}
+
+/// The state of the daemon. A field that the other version does not send has its default value.
+/// Times in seconds since the Unix epoch.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(default)]
+pub struct Status {
+    pub cache_bytes: u64,
+    pub cache_max_bytes: u64,
+    /// Conflict copies created recently (names).
+    pub conflicts: Vec<String>,
+    /// Deletions held back by the safety limit.
+    pub deletions_paused: Option<usize>,
+    /// Temporary copies (not kept), which the cache budget applies to.
+    pub evictable_bytes: u64,
+    pub items: u64,
+    pub last_error: Option<String>,
+    pub last_full_sync: Option<u64>,
+    pub last_sync: Option<u64>,
+    pub login: Login,
+    pub mount_point: MountPoint,
+    pub online: bool,
+    pub pending_deletions: u64,
+    pub pending_folders: u64,
+    pub pending_renames: u64,
+    pub pending_upload_bytes: u64,
+    pub pending_uploads: u64,
+    /// The pinned files that could not be downloaded.
+    pub pin_failures: Vec<FailedItem>,
+    pub pinned_bytes: u64,
+    pub pinned_files: u64,
+    pub pinned_missing_bytes: u64,
+    pub pinned_missing_files: u64,
+    pub quota_limit: Option<u64>,
+    pub quota_used: Option<u64>,
+    pub read_only: bool,
+    /// The local changes that could not be sent.
+    pub upload_failures: Vec<FailedItem>,
+}
+
+impl Status {
+    /// The local changes that wait to be sent to Drive.
+    #[must_use = "it only adds the numbers"]
+    pub const fn pending(&self) -> u64 {
+        return self
+            .pending_uploads
+            .saturating_add(self.pending_renames)
+            .saturating_add(self.pending_deletions)
+            .saturating_add(self.pending_folders);
+    }
+}
+
+/// The ID of an item of the Drive trash. A client only sends it back: the daemon checks it.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct TrashId(String);
+
+impl TrashId {
+    #[must_use = "it only gives the text of the ID"]
+    pub fn as_str(&self) -> &str {
+        return &self.0;
+    }
+
+    pub fn new<T>(text: T) -> Self
+    where
+        T: Into<String>,
+    {
+        return Self(text.into());
+    }
+}
+
+/// An item of the Drive trash.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct TrashItem {
+    pub folder: bool,
+    pub id: TrashId,
+    /// RFC 3339.
+    pub modified_time: Option<String>,
+    pub name: String,
+    /// Only the owner can delete an item for good.
+    pub owned: bool,
+    pub size: Option<u64>,
+    /// RFC 3339; `None` in My Drive (Drive gives it for shared drives only).
+    pub trashed_time: Option<String>,
+}
+
+impl From<FailedItem> for [String; 2] {
+    fn from(item: FailedItem) -> Self {
+        return [item.name, item.message];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+
+    use super::*;
+
+    #[test]
+    fn a_status_of_another_version_is_read() {
+        let status: Status = serde_json::from_value(parsed(
+            r#"{
+            "future_field": [1, 2],
+            "mount_point": "/home/u/Drive",
+            "online": true,
+            "pending_deletions": 1,
+            "pending_uploads": 2
+        }"#,
+        ))
+        .unwrap();
+        let expected = Status {
+            mount_point: MountPoint::new("/home/u/Drive"),
+            online: true,
+            pending_deletions: 1,
+            pending_uploads: 2,
+            ..Status::default()
+        };
+        assert_eq!(status, expected);
+        assert_eq!(status.pending(), 3);
+    }
+
+    #[test]
+    fn an_item_of_the_trash_keeps_its_json() {
+        let item = TrashItem {
+            folder: false,
+            id: TrashId::new("abc"),
+            modified_time: Some("2026-11-10T10:00:00.000Z".to_owned()),
+            name: "a.txt".to_owned(),
+            owned: true,
+            size: Some(3),
+            trashed_time: None,
+        };
+        let json = parsed(
+            r#"{
+            "folder": false,
+            "id": "abc",
+            "modified_time": "2026-11-10T10:00:00.000Z",
+            "name": "a.txt",
+            "owned": true,
+            "size": 3,
+            "trashed_time": null
+        }"#,
+        );
+        assert_eq!(
+            serde_json::to_value(&item).unwrap(),
+            json
+        );
+        assert_eq!(
+            serde_json::from_value::<TrashItem>(json).unwrap(),
+            item
+        );
+    }
+
+    fn parsed(text: &str) -> Value {
+        return serde_json::from_str(text).unwrap();
+    }
+
+    #[test]
+    fn the_preferences_keep_their_json_and_need_each_setting() {
+        let prefs = Prefs {
+            cache_max_bytes: 5,
+            max_delete: 50,
+            mount_point: MountPoint::new("/home/u/Drive"),
+            poll_interval_secs: 60,
+            read_only: true,
+            restart_needed: false,
+            thumbnail_max_bytes: 7,
+        };
+        let mut json = parsed(
+            r#"{
+            "cache_max_bytes": 5,
+            "max_delete": 50,
+            "mount_point": "/home/u/Drive",
+            "poll_interval_secs": 60,
+            "read_only": true,
+            "restart_needed": false,
+            "thumbnail_max_bytes": 7
+        }"#,
+        );
+        assert_eq!(
+            serde_json::to_value(&prefs).unwrap(),
+            json
+        );
+        let fields = json.as_object_mut().unwrap();
+        fields.remove("restart_needed").unwrap();
+        assert_eq!(
+            serde_json::from_value::<Prefs>(json.clone()).unwrap(),
+            prefs
+        );
+        json.as_object_mut().unwrap().remove("max_delete").unwrap();
+        serde_json::from_value::<Prefs>(json).unwrap_err();
+    }
+
+    #[test]
+    fn the_status_keeps_its_json() {
+        let status = Status {
+            cache_bytes: 1,
+            cache_max_bytes: 2,
+            conflicts: vec!["a (conflict).txt".to_owned()],
+            deletions_paused: Some(60),
+            evictable_bytes: 3,
+            items: 4,
+            last_error: Some("timeout".to_owned()),
+            last_full_sync: Some(5),
+            last_sync: Some(6),
+            login: Login::Expired,
+            mount_point: MountPoint::new("/home/u/Drive"),
+            online: true,
+            pending_deletions: 7,
+            pending_folders: 8,
+            pending_renames: 9,
+            pending_upload_bytes: 10,
+            pending_uploads: 11,
+            pin_failures: vec![FailedItem {
+                message: "quota exceeded".to_owned(),
+                name: "a.txt".to_owned(),
+            }],
+            pinned_bytes: 12,
+            pinned_files: 13,
+            pinned_missing_bytes: 14,
+            pinned_missing_files: 15,
+            quota_limit: None,
+            quota_used: Some(16),
+            read_only: false,
+            upload_failures: Vec::new(),
+        };
+        let json = parsed(
+            r#"{
+            "cache_bytes": 1,
+            "cache_max_bytes": 2,
+            "conflicts": ["a (conflict).txt"],
+            "deletions_paused": 60,
+            "evictable_bytes": 3,
+            "items": 4,
+            "last_error": "timeout",
+            "last_full_sync": 5,
+            "last_sync": 6,
+            "login": "expired",
+            "mount_point": "/home/u/Drive",
+            "online": true,
+            "pending_deletions": 7,
+            "pending_folders": 8,
+            "pending_renames": 9,
+            "pending_upload_bytes": 10,
+            "pending_uploads": 11,
+            "pin_failures": [["a.txt", "quota exceeded"]],
+            "pinned_bytes": 12,
+            "pinned_files": 13,
+            "pinned_missing_bytes": 14,
+            "pinned_missing_files": 15,
+            "quota_limit": null,
+            "quota_used": 16,
+            "read_only": false,
+            "upload_failures": []
+        }"#,
+        );
+        assert_eq!(
+            serde_json::to_value(&status).unwrap(),
+            json
+        );
+        assert_eq!(
+            serde_json::from_value::<Status>(json).unwrap(),
+            status
+        );
+    }
+}

@@ -11,14 +11,13 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
+use lokaldrive_api::Prefs;
 use lokaldrive_core::cache::ContentError;
 use lokaldrive_core::cache::Downloads;
 use lokaldrive_core::upload::Uploader;
 use lokaldrive_exit::OrError as _;
 use lokaldrive_gdrive::files::DriveClient;
 use lokaldrive_paths::MountPoint;
-use serde::Deserialize;
-use serde::Serialize;
 use toml_edit::DocumentMut;
 use toml_edit::Item;
 use toml_edit::TableLike;
@@ -114,21 +113,6 @@ impl Live {
         let mount_point = config.mount_point().or_error()?;
         return Ok(mount_point != self.mount_point || config.read_only == self.writable);
     }
-}
-
-/// What the window shows and edits. Sizes in bytes, the interval in seconds.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Prefs {
-    pub cache_max_bytes: u64,
-    pub max_delete: usize,
-    /// Absolute path.
-    pub mount_point: MountPoint,
-    pub poll_interval_secs: u64,
-    pub read_only: bool,
-    /// The saved folder or writing setting differs from the running one (answer only).
-    #[serde(default)]
-    pub restart_needed: bool,
-    pub thumbnail_max_bytes: u64,
 }
 
 /// `lokaldrive setup`: the folder and writing chosen before the first start (the window's
@@ -248,7 +232,7 @@ fn prefs_of(config: &Config) -> Result<Prefs, SettingsError> {
     let thumbnail_max_bytes = config.thumbnail_max_bytes().or_error()?;
     return Ok(Prefs {
         cache_max_bytes,
-        max_delete: config.safety.max_delete,
+        max_delete: u64::try_from(config.safety.max_delete).unwrap_or(u64::MAX),
         mount_point,
         poll_interval_secs: poll_interval.as_secs(),
         read_only: config.read_only,

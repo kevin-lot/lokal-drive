@@ -11,5 +11,3 @@ notifications, the commands and the menu of the file manager go through D-Bus.
   files are cut.
 - **Time limit of `GetCapabilities`.** The daemon asks the desktop what its notifications can do, and
   waits with no limit. Give up after 2 s.
-- **One definition of `Status`, `Prefs` and `TrashItem`.** The daemon and the window each have their
-  own copy. Move them to a small shared crate.

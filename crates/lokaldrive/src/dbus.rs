@@ -19,6 +19,15 @@ use std::time::Duration;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
+use lokaldrive_api::BUS_NAME;
+use lokaldrive_api::FailedItem;
+use lokaldrive_api::INTERFACE;
+use lokaldrive_api::Login;
+use lokaldrive_api::OBJECT_PATH;
+use lokaldrive_api::Prefs;
+use lokaldrive_api::Status;
+use lokaldrive_api::TrashId;
+use lokaldrive_api::TrashItem;
 use lokaldrive_core::api::Quota;
 use lokaldrive_core::api::RemoteCause;
 use lokaldrive_core::api::RemoteDrive as _;
@@ -37,10 +46,9 @@ use lokaldrive_core::values::FileId;
 use lokaldrive_exit::OrError as _;
 use lokaldrive_gdrive::files::DriveClient;
 use lokaldrive_gdrive::trash;
+use lokaldrive_gdrive::trash::TrashedItem;
 use lokaldrive_paths::MountPoint;
 use lokaldrive_paths::SyncedPath;
-use serde::Deserialize;
-use serde::Serialize;
 use tokio::sync::Notify;
 use tokio::task;
 use zbus::DBusError as _;
@@ -49,15 +57,9 @@ use zbus::interface;
 use zbus::object_server::SignalEmitter;
 
 use crate::settings::Live;
-use crate::settings::Prefs;
-
-pub(crate) const BUS_NAME: &str = "org.lokaldrive.Daemon";
-pub(crate) const OBJECT_PATH: &str = "/org/lokaldrive/Daemon";
 
 /// How long the command line waits for the daemon: a stuck daemon must not hang it.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
-/// The interface of `Api`.
-const INTERFACE: &str = "org.lokaldrive.Daemon1";
 
 /// Why a command cannot use the daemon.
 #[derive(Debug, thiserror::Error)]
@@ -106,18 +108,6 @@ impl DaemonError {
             Some(message) => return Self::Refused(message),
         }
     }
-}
-
-/// The state of the Google login.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Login {
-    /// Google refuses it (7 days in Testing mode, or removed): the user must sign in again.
-    Expired,
-    #[default]
-    Ready,
-    /// It cannot be read yet: the session's keyring is starting.
-    Waiting,
 }
 
 /// Why the daemon cannot give its status.
@@ -240,7 +230,7 @@ impl Api {
         return outcome.map_err(failed);
     }
 
-    /// Saves and applies the preferences (JSON, see `settings::Prefs`); answers whether a
+    /// Saves and applies the preferences (JSON, see `Prefs`); answers whether a
     /// restart is needed for the rest (the folder, writing).
     async fn set_settings(
         &self,
@@ -260,7 +250,7 @@ impl Api {
         return restart;
     }
 
-    /// The preferences, as JSON (see `settings::Prefs`).
+    /// The preferences, as JSON (see `Prefs`).
     fn settings(&self) -> fdo::Result<String> {
         let prefs = self.settings.current().map_err(failed).or_error()?;
         return serde_json::to_string(&prefs).map_err(failed);
@@ -286,9 +276,10 @@ impl Api {
         status: &str,
     ) -> zbus::Result<()>;
 
-    /// The items of the Drive trash, as JSON (see `lokaldrive_gdrive::trash::TrashedItem`).
+    /// The items of the Drive trash, as JSON (see `TrashItem`).
     async fn trash(&self) -> fdo::Result<String> {
-        let items = trash::list(&self.remote).await.map_err(failed).or_error()?;
+        let listed = trash::list(&self.remote).await.map_err(failed).or_error()?;
+        let items: Vec<TrashItem> = listed.into_iter().map(trash_item).collect();
         return serde_json::to_string(&items).map_err(failed);
     }
 }
@@ -320,67 +311,6 @@ impl Daemon {
     }
 }
 
-/// An item that could not be sent or downloaded. In JSON it is `[name, message]`: after an
-/// upgrade, a window and a daemon of two versions can talk to each other.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(from = "[String; 2]", into = "[String; 2]")]
-pub(crate) struct FailedItem {
-    pub message: String,
-    pub name: String,
-}
-
-impl From<ItemFailure> for FailedItem {
-    fn from(failure: ItemFailure) -> Self {
-        return Self {
-            message: failure.message,
-            name: failure.name,
-        };
-    }
-}
-
-impl From<[String; 2]> for FailedItem {
-    fn from([name, message]: [String; 2]) -> Self {
-        return Self { message, name };
-    }
-}
-
-/// Snapshot returned by `Status`, serialised as JSON so the interface can evolve freely.
-#[derive(Debug, Default, Serialize, Deserialize)]
-pub(crate) struct Status {
-    pub cache_bytes: u64,
-    pub cache_max_bytes: u64,
-    /// Conflict copies created recently.
-    pub conflicts: Vec<String>,
-    /// Deletions held back by the safety limit.
-    pub deletions_paused: Option<usize>,
-    pub evictable_bytes: u64,
-    pub items: u64,
-    pub last_error: Option<String>,
-    pub last_full_sync: Option<u64>,
-    pub last_sync: Option<u64>,
-    /// Absent from an older daemon, which runs until its restart.
-    #[serde(default)]
-    pub login: Login,
-    pub mount_point: MountPoint,
-    pub online: bool,
-    pub pending_deletions: u64,
-    pub pending_folders: u64,
-    pub pending_renames: u64,
-    pub pending_upload_bytes: u64,
-    pub pending_uploads: u64,
-    /// The pinned files that could not be downloaded.
-    pub pin_failures: Vec<FailedItem>,
-    pub pinned_bytes: u64,
-    pub pinned_files: u64,
-    pub pinned_missing_bytes: u64,
-    pub pinned_missing_files: u64,
-    pub quota_limit: Option<u64>,
-    pub quota_used: Option<u64>,
-    pub read_only: bool,
-    /// The local changes that could not be sent.
-    pub upload_failures: Vec<FailedItem>,
-}
-
 /// The failure of a poll.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct SyncFailure {
@@ -408,12 +338,6 @@ impl SyncState {
             Some(RemoteCause::LoginNotReady) => return Login::Waiting,
             Some(RemoteCause::LoginRefused) => return Login::Expired,
         }
-    }
-}
-
-impl From<FailedItem> for [String; 2] {
-    fn from(item: FailedItem) -> Self {
-        return [item.name, item.message];
     }
 }
 
@@ -518,6 +442,13 @@ const fn call_timeout() -> Duration {
 
 fn failed(error: impl Display) -> fdo::Error {
     return fdo::Error::Failed(error.to_string());
+}
+
+fn failed_item(failure: ItemFailure) -> FailedItem {
+    return FailedItem {
+        message: failure.message,
+        name: failure.name,
+    };
 }
 
 /// The IDs that the window sends, all of them correct: nothing is done with a part of them.
@@ -642,7 +573,7 @@ fn status_snapshot(api: &Api) -> Result<Status, StateError> {
         pending_renames: pending.renames,
         pending_upload_bytes: pending.upload_bytes,
         pending_uploads: pending.uploads,
-        pin_failures: report.failures.into_iter().map(Into::into).collect(),
+        pin_failures: report.failures.into_iter().map(failed_item).collect(),
         pinned_bytes: pins.bytes,
         pinned_files: pins.files,
         pinned_missing_bytes: pins.missing_bytes,
@@ -650,8 +581,20 @@ fn status_snapshot(api: &Api) -> Result<Status, StateError> {
         quota_limit: quota.and_then(|quota| return quota.limit),
         quota_used: quota.map(|quota| return quota.used),
         read_only: api.uploader.is_none(),
-        upload_failures: uploads.failures.into_iter().map(Into::into).collect(),
+        upload_failures: uploads.failures.into_iter().map(failed_item).collect(),
     });
+}
+
+fn trash_item(item: TrashedItem) -> TrashItem {
+    return TrashItem {
+        folder: item.folder,
+        id: TrashId::new(item.id.as_str()),
+        modified_time: item.modified_time,
+        name: item.name.to_string(),
+        owned: item.owned,
+        size: item.size,
+        trashed_time: item.trashed_time,
+    };
 }
 
 fn unix_secs(time: SystemTime) -> u64 {
@@ -678,6 +621,9 @@ fn unless_silent(
 
 #[cfg(test)]
 mod tests {
+    use lokaldrive_core::values::DriveName;
+    use zbus::object_server::Interface as _;
+
     use super::*;
 
     #[test]
@@ -698,18 +644,6 @@ mod tests {
         assert!(
             matches!(other, DaemonError::Call(_)),
             "{other}"
-        );
-    }
-
-    #[test]
-    fn a_failed_item_is_a_name_and_a_message_in_json() {
-        let json = r#"["a.txt","quota exceeded"]"#;
-        let item: FailedItem = serde_json::from_str(json).unwrap();
-        assert_eq!(item.name, "a.txt");
-        assert_eq!(item.message, "quota exceeded");
-        assert_eq!(
-            serde_json::to_string(&item).unwrap(),
-            json
         );
     }
 
@@ -767,6 +701,29 @@ mod tests {
     }
 
     #[test]
+    fn an_item_of_the_trash_goes_to_the_clients_with_all_its_fields() {
+        let sent = trash_item(TrashedItem {
+            folder: true,
+            id: FileId::new("abc").unwrap(),
+            modified_time: Some("2026-11-10T10:00:00.000Z".to_owned()),
+            name: DriveName::new("Projet"),
+            owned: false,
+            size: Some(3),
+            trashed_time: Some("2026-11-20T10:00:00.000Z".to_owned()),
+        });
+        let expected = TrashItem {
+            folder: true,
+            id: TrashId::new("abc"),
+            modified_time: Some("2026-11-10T10:00:00.000Z".to_owned()),
+            name: "Projet".to_owned(),
+            owned: false,
+            size: Some(3),
+            trashed_time: Some("2026-11-20T10:00:00.000Z".to_owned()),
+        };
+        assert_eq!(sent, expected);
+    }
+
+    #[test]
     fn every_kind_of_local_change_counts_as_pending() {
         let stats = PendingStats {
             deletions: 1,
@@ -794,6 +751,11 @@ mod tests {
         );
         let relative = normalise(Path::new("x")).unwrap();
         assert!(relative.as_path().is_absolute() && relative.as_path().ends_with("x"));
+    }
+
+    #[test]
+    fn the_daemon_serves_the_interface_that_its_clients_call() {
+        assert_eq!(Api::name(), INTERFACE);
     }
 
     #[test]

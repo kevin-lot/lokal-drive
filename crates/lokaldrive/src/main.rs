@@ -26,6 +26,9 @@ use std::process::ExitCode;
 use std::process::Stdio;
 use std::time::SystemTime;
 
+use lokaldrive_api::FailedItem;
+use lokaldrive_api::Login;
+use lokaldrive_api::Status;
 use lokaldrive_exit::OrError as _;
 use lokaldrive_fs::mount_check;
 use lokaldrive_fs::mount_check::CheckError;
@@ -54,7 +57,6 @@ use tokio::time::error::Elapsed;
 use crate::cli::Command;
 use crate::config::ConfigError;
 use crate::dbus::DaemonError;
-use crate::dbus::FailedItem;
 use crate::install::InstallError;
 use crate::mount::MountError;
 use crate::settings::SettingsError;
@@ -237,7 +239,7 @@ async fn authorize(
     });
 }
 
-fn connection(status: &dbus::Status) -> String {
+fn connection(status: &Status) -> String {
     if status.online {
         return format!(
             "online, last sync {}",
@@ -285,7 +287,7 @@ async fn daemon_client() -> Result<DriveClient, CommandError> {
     return DriveClient::from_source(http, source).map_err(CommandError::Drive);
 }
 
-async fn daemon_status(daemon: &dbus::Daemon) -> Result<dbus::Status, CommandError> {
+async fn daemon_status(daemon: &dbus::Daemon) -> Result<Status, CommandError> {
     let json = daemon.status().await.map_err(DaemonError::from_call).or_error()?;
     let status = serde_json::from_str(&json).map_err(DaemonError::Status).or_error()?;
     return Ok(status);
@@ -451,7 +453,7 @@ async fn load_credentials(store: CredentialStore) -> Result<LoginPlace, CommandE
 }
 
 /// What is waiting to be sent; nothing when mounted read-only.
-fn local_changes(status: &dbus::Status) -> Option<String> {
+fn local_changes(status: &Status) -> Option<String> {
     if status.read_only {
         return None;
     }
@@ -584,7 +586,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn pinned_missing(status: &dbus::Status) -> String {
+fn pinned_missing(status: &Status) -> String {
     if status.pinned_missing_files == 0 {
         return "all on this device".to_owned();
     }
@@ -596,7 +598,7 @@ fn pinned_missing(status: &dbus::Status) -> String {
 }
 
 /// What needs the attention of the user: conflicts, and changes that are not synchronized.
-fn print_problems(status: &dbus::Status) {
+fn print_problems(status: &Status) {
     if !status.conflicts.is_empty() {
         console::line("Conflicts    (both sides edited; your version was kept as a copy)");
         for name in &status.conflicts {
@@ -631,7 +633,7 @@ fn print_report(report: &install::Report) {
     }
 }
 
-fn print_status(status: &dbus::Status) {
+fn print_status(status: &Status) {
     console::line(&format!(
         "Mounted at   {} ({})",
         status.mount_point,
@@ -645,7 +647,7 @@ fn print_status(status: &dbus::Status) {
         "Connection   {}",
         connection(status)
     ));
-    if status.login == dbus::Login::Expired {
+    if status.login == Login::Expired {
         console::line("LOGIN        Google login expired: run `lokaldrive login` to reconnect");
     }
     console::line(&format!(

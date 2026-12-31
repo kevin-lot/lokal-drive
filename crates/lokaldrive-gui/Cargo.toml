@@ -3,6 +3,7 @@ adw = { features = ["v1_5"], package = "libadwaita", version = "0.9" }
 futures-channel = "0.3"
 futures-util = { default-features = false, version = "0.3" }
 gtk = { features = ["v4_14"], package = "gtk4", version = "0.11" }
+lokaldrive-api = { path = "../lokaldrive-api" }
 lokaldrive-exit = { path = "../lokaldrive-exit" }
 lokaldrive-login = { path = "../lokaldrive-login" }
 lokaldrive-paths = { path = "../lokaldrive-paths" }

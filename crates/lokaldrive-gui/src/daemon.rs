@@ -8,20 +8,22 @@ use futures_util::StreamExt as _;
 use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
+use lokaldrive_api::BUS_NAME;
+use lokaldrive_api::FailedItem;
+use lokaldrive_api::INTERFACE;
+use lokaldrive_api::OBJECT_PATH;
+use lokaldrive_api::Prefs;
+use lokaldrive_api::Status;
+use lokaldrive_api::TrashId;
+use lokaldrive_api::TrashItem;
 use lokaldrive_exit::OrError as _;
 use lokaldrive_exit::OrNone as _;
-use lokaldrive_paths::MountPoint;
 use lokaldrive_paths::SyncedPath;
-use serde::Deserialize;
-use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::console::log;
 
-const BUS_NAME: &str = "org.lokaldrive.Daemon";
 const DBUS: &str = "org.freedesktop.DBus";
-const INTERFACE: &str = "org.lokaldrive.Daemon1";
-const OBJECT_PATH: &str = "/org/lokaldrive/Daemon";
 /// The signals that the window follows.
 const SIGNALS: [Signal; 4] = [
     Signal {
@@ -88,18 +90,6 @@ pub(crate) enum Event {
     Status(Box<Status>),
 }
 
-/// The state of the Google login, as the daemon's `Status` gives it.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Login {
-    /// Google refuses it (7 days in Testing mode, or removed): the user must sign in again.
-    Expired,
-    #[default]
-    Ready,
-    /// The daemon waits for the session's keyring to read it.
-    Waiting,
-}
-
 /// Why the daemon's status is missing.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum StatusError {
@@ -141,6 +131,17 @@ impl Attention {
             ))
             .saturating_add(self.pin_failures.len())
             .saturating_add(self.upload_failures.len());
+    }
+}
+
+impl From<&Status> for Attention {
+    fn from(status: &Status) -> Self {
+        return Self {
+            conflicts: status.conflicts.clone(),
+            deletions_paused: status.deletions_paused,
+            pin_failures: status.pin_failures.clone(),
+            upload_failures: status.upload_failures.clone(),
+        };
     }
 }
 
@@ -419,112 +420,6 @@ impl Events {
     }
 }
 
-/// An item that could not be sent or downloaded. In the JSON of the daemon it is
-/// `[name, message]`.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(from = "[String; 2]")]
-pub(crate) struct FailedItem {
-    pub message: String,
-    pub name: String,
-}
-
-impl From<[String; 2]> for FailedItem {
-    fn from([name, message]: [String; 2]) -> Self {
-        return Self { message, name };
-    }
-}
-
-/// The preferences, as the daemon's `Settings` gives them. Sizes in bytes (decimal units in
-/// `config.toml`), the interval in seconds.
-#[derive(Debug, Default, Clone, Deserialize, PartialEq, Eq, Serialize)]
-pub(crate) struct Prefs {
-    pub cache_max_bytes: u64,
-    pub max_delete: u64,
-    pub mount_point: MountPoint,
-    pub poll_interval_secs: u64,
-    pub read_only: bool,
-    /// The saved folder or writing setting waits for a restart (answer only).
-    #[serde(default, skip_serializing)]
-    pub restart_needed: bool,
-    pub thumbnail_max_bytes: u64,
-}
-
-/// The part of the daemon's `Status` the window shows. Unknown fields are ignored.
-#[derive(Debug, Default, Clone, Deserialize, PartialEq, Eq)]
-#[serde(default)]
-pub(crate) struct Status {
-    pub cache_max_bytes: u64,
-    /// Conflict copies created recently (names).
-    pub conflicts: Vec<String>,
-    /// Deletions held back by the safety limit.
-    pub deletions_paused: Option<usize>,
-    /// Temporary copies (not kept), which the cache budget applies to.
-    pub evictable_bytes: u64,
-    pub last_error: Option<String>,
-    /// Seconds since the Unix epoch.
-    pub last_sync: Option<u64>,
-    pub login: Login,
-    pub mount_point: MountPoint,
-    pub online: bool,
-    pub pending_deletions: u64,
-    pub pending_folders: u64,
-    pub pending_renames: u64,
-    pub pending_upload_bytes: u64,
-    pub pending_uploads: u64,
-    /// The kept files that could not be downloaded.
-    pub pin_failures: Vec<FailedItem>,
-    pub pinned_bytes: u64,
-    pub pinned_files: u64,
-    pub pinned_missing_bytes: u64,
-    pub pinned_missing_files: u64,
-    pub quota_limit: Option<u64>,
-    pub quota_used: Option<u64>,
-    pub read_only: bool,
-    /// The local changes that could not be sent.
-    pub upload_failures: Vec<FailedItem>,
-}
-
-impl Status {
-    #[must_use = "it only copies the items to look at"]
-    pub(crate) fn attention(&self) -> Attention {
-        return Attention {
-            conflicts: self.conflicts.clone(),
-            deletions_paused: self.deletions_paused,
-            pin_failures: self.pin_failures.clone(),
-            upload_failures: self.upload_failures.clone(),
-        };
-    }
-
-    #[must_use = "it only adds the numbers"]
-    pub(crate) const fn pending(&self) -> u64 {
-        return self
-            .pending_uploads
-            .saturating_add(self.pending_renames)
-            .saturating_add(self.pending_deletions)
-            .saturating_add(self.pending_folders);
-    }
-}
-
-/// The ID of an item of the Drive trash. The window only sends it back: the daemon checks it.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-pub(crate) struct TrashId(String);
-
-/// An item of the Drive trash, as the daemon's `Trash` gives it.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-pub(crate) struct TrashItem {
-    pub folder: bool,
-    pub id: TrashId,
-    /// RFC 3339.
-    #[serde(default)]
-    pub modified_time: Option<String>,
-    pub name: String,
-    /// Only the owner can delete an item for good.
-    pub owned: bool,
-    pub size: Option<u64>,
-    /// RFC 3339; only known in shared drives.
-    pub trashed_time: Option<String>,
-}
-
 /// The reply of a method, or the content of a signal, that is one JSON string.
 #[derive(glib::Variant)]
 struct JsonReply {
@@ -584,7 +479,7 @@ where
 
 /// The IDs as the only parameter of a method.
 fn ids_variant(ids: &[TrashId]) -> glib::Variant {
-    let texts: Vec<&str> = ids.iter().map(|id| return id.0.as_str()).collect();
+    let texts: Vec<&str> = ids.iter().map(|id| return id.as_str()).collect();
     return (texts,).to_variant();
 }
 
@@ -711,10 +606,7 @@ mod tests {
 
     #[test]
     fn ids_go_to_the_daemon_as_one_list_of_texts() {
-        let sent = ids_variant(&[
-            TrashId("a".to_owned()),
-            TrashId("b".to_owned()),
-        ]);
+        let sent = ids_variant(&[TrashId::new("a"), TrashId::new("b")]);
         assert_eq!(sent, (vec!["a", "b"],).to_variant());
         assert_eq!(sent.type_().as_str(), "(as)");
     }
@@ -784,26 +676,5 @@ mod tests {
             status_changed(&("not json",).to_variant()),
             None
         );
-    }
-
-    #[test]
-    fn status_reads_the_daemon_json_and_ignores_new_fields() {
-        let status: Status = serde_json::from_str(
-            r#"{"mount_point": "/home/u/GoogleDrive", "online": true, "pinned_bytes": 5,
-                "pending_uploads": 2, "pending_deletions": 1, "login": "waiting",
-                "pin_failures": [["a.txt", "quota exceeded"]], "future_field": [1, 2]}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            status.mount_point,
-            MountPoint::new("/home/u/GoogleDrive")
-        );
-        assert_eq!(status.pending(), 3);
-        assert_eq!(status.login, Login::Waiting);
-        let failed = FailedItem {
-            message: "quota exceeded".to_owned(),
-            name: "a.txt".to_owned(),
-        };
-        assert_eq!(status.pin_failures, [failed]);
     }
 }
