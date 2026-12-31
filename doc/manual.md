@@ -108,7 +108,8 @@ Drive does not change.
 Scripts can use the extended attributes `user.lokaldrive.pin` (read and write) and
 `user.lokaldrive.state` (read).
 When a state changes, the service sends the D-Bus signal `StatesChanged` with the paths of
-the files (interface `me.kevinlot.LokalDrive.Daemon1`). It sends `StatusChanged` with the new status.
+the files (interface `me.kevinlot.LokalDrive.Daemon1`). It sends `StatusChanged` with the new
+status.
 
 ## Configuration
 
