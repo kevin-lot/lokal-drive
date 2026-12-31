@@ -214,7 +214,8 @@ fn new_version(
     running: &Path,
 ) -> Option<Version> {
     match (version(program), version(running)) {
-        (Ok(installed), Ok(current)) => return (installed != current).then_some(installed),
+        (Ok(installed), Ok(current)) if installed == current => return None,
+        (Ok(installed), Ok(_)) => return Some(installed),
         (Err(_), _) | (_, Err(_)) => return None,
     }
 }

@@ -260,12 +260,7 @@ impl<R: RemoteDrive> Invalidator<R> {
             let current: BTreeMap<LocalName, NewItem> = children
                 .into_iter()
                 .filter_map(|node| return self.shared.new_item(node))
-                .filter_map(|item| {
-                    return Some((
-                        item.node.local_name.clone().or_none()?,
-                        item,
-                    ));
-                })
+                .filter_map(|item| return item.node.local_name.clone().map(|name| return (name, item)))
                 .collect();
             for (name, was) in &known {
                 if current.get(name).map(|item| return item.node.inode) != Some(was.inode) {
@@ -1723,23 +1718,23 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         _kill_suid_gid: bool,
         reply: ReplyOpen,
     ) {
-        if !matches!(flags.acc_mode(), OpenAccMode::O_RDONLY) {
-            let opened = self
-                .writable()
-                .and_then(|()| return self.node(ino))
-                .and_then(|node| return self.open_for_write(&node, flags.0 & O_TRUNC != 0));
+        if matches!(flags.acc_mode(), OpenAccMode::O_RDONLY) {
+            let opened = self.open_to_read(ino, caller(req));
             match opened {
                 Err(error) => reply.error(error),
-                Ok(file) => reply.opened(self.register(file), FopenFlags::empty()),
+                Ok(Opened { file, flags: cache }) => {
+                    reply.opened(self.register(file), cache);
+                }
             }
             return;
         }
-        let opened = self.open_to_read(ino, caller(req));
+        let opened = self
+            .writable()
+            .and_then(|()| return self.node(ino))
+            .and_then(|node| return self.open_for_write(&node, flags.0 & O_TRUNC != 0));
         match opened {
             Err(error) => reply.error(error),
-            Ok(Opened { file, flags: cache }) => {
-                reply.opened(self.register(file), cache);
-            }
+            Ok(file) => reply.opened(self.register(file), FopenFlags::empty()),
         }
     }
 

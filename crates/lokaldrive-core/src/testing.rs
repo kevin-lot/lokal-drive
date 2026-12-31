@@ -372,17 +372,17 @@ impl FakeDrive {
         let changes = state.log.get(start.min(end)..end).unwrap_or_default().to_vec();
         let last = end == state.log.len();
         drop(state);
-        if !last {
+        if last {
             return Ok(ChangesPage {
                 changes,
-                new_start_page_token: None,
-                next_page_token: Some(PageToken::at(end)),
+                new_start_page_token: Some(PageToken::at(end)),
+                next_page_token: None,
             });
         }
         return Ok(ChangesPage {
             changes,
-            new_start_page_token: Some(PageToken::at(end)),
-            next_page_token: None,
+            new_start_page_token: None,
+            next_page_token: Some(PageToken::at(end)),
         });
     }
 

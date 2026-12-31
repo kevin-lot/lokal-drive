@@ -153,15 +153,15 @@ async fn account(json: bool) -> Result<(), CommandError> {
         console::line(&answer.to_string());
         return Ok(());
     }
-    if !logged_in {
+    if logged_in {
         console::line(&format!(
-            "No Google login yet: run `lokaldrive login` (see {}).",
-            guide_hint()
+            "A Google login is stored in the {location}."
         ));
         return Ok(());
     }
     console::line(&format!(
-        "A Google login is stored in the {location}."
+        "No Google login yet: run `lokaldrive login` (see {}).",
+        guide_hint()
     ));
     return Ok(());
 }
@@ -531,11 +531,11 @@ async fn logout() -> Result<(), CommandError> {
         }
         forgotten = true;
     }
-    if !forgotten {
-        console::line("Not logged in.");
+    if forgotten {
+        console::line("Logged out.");
         return Ok(());
     }
-    console::line("Logged out.");
+    console::line("Not logged in.");
     return Ok(());
 }
 

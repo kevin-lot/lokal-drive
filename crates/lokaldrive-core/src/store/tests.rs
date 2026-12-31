@@ -54,6 +54,12 @@ struct ModelItem {
     parent: usize,
 }
 
+struct PinItem {
+    id: FileId,
+    is_folder: bool,
+    parent: FileId,
+}
+
 /// The names and the folder of an attached node.
 #[derive(Clone, Debug, PartialEq)]
 struct Placed {
@@ -780,11 +786,10 @@ proptest! {
     #[test]
     fn effective_pins_follow_the_tree(ops in prop::collection::vec(pin_op(), 1..40)) {
         let mut store = loaded(vec![]);
-        // (file id, is folder, parent id)
-        let mut items: Vec<(String, bool, String)> = Vec::new();
-        let folders = |known_items: &[(String, bool, String)]| -> Vec<String> {
+        let mut items: Vec<PinItem> = Vec::new();
+        let folders = |known_items: &[PinItem]| -> Vec<String> {
             return iter::once(ROOT.to_owned())
-                .chain(known_items.iter().filter(|i| return i.1).map(|i| return i.0.clone()))
+                .chain(known_items.iter().filter(|i| return i.is_folder).map(|i| return i.id.as_str().to_owned()))
                 .collect()
         };
         for (seq, op) in (1_u64..).zip(ops) {
@@ -793,7 +798,7 @@ proptest! {
                 PinOp::Create { is_folder, parent } => {
                     let parent = candidates[slot(candidates.len(), parent)].clone();
                     let id = format!("n{seq}");
-                    items.push((id.clone(), is_folder, parent.clone()));
+                    items.push(PinItem { id: file_id(&id), is_folder, parent: file_id(&parent) });
                     let mime = mime_of(is_folder);
                     Some(RemoteChange::Changed(item(&id, mime.as_str(), &id, &parent, seq)))
                 }
@@ -802,22 +807,23 @@ proptest! {
                     let index = slot(items.len(), target);
                     let parent = candidates[slot(candidates.len(), parent)].clone();
                     // Drive forbids cycles: never move a folder into itself or its subtree.
-                    let mut ancestor = Some(parent.clone());
+                    let mut ancestor = Some(file_id(&parent));
                     let mut cycle = false;
                     while let Some(current) = ancestor {
-                        if current == items[index].0 { cycle = true; break; }
-                        ancestor = items.iter().find(|i| return i.0 == current).map(|i| return i.2.clone());
+                        if current == items[index].id { cycle = true; break; }
+                        ancestor = items.iter().find(|i| return i.id == current).map(|i| return i.parent.clone());
                     }
                     (!cycle).then(|| {
-                        items[index].2 = parent.clone();
-                        let (id, is_folder, _) = &items[index];
-                        return RemoteChange::Changed(item(id, mime_of(*is_folder).as_str(), id, &parent, seq))
+                        items[index].parent = file_id(&parent);
+                        let moved = &items[index];
+                        let mime = mime_of(moved.is_folder);
+                        return RemoteChange::Changed(item(moved.id.as_str(), mime.as_str(), moved.id.as_str(), &parent, seq))
                     })
                 }
                 PinOp::Pin { pin, target } => {
-                    let (id, _, _) = &items[slot(items.len(), target)];
+                    let id = &items[slot(items.len(), target)].id;
                     let pin = [Pin::Inherit, Pin::Pinned, Pin::OnlineOnly][usize::from(pin)];
-                    match store.get_by_file_id(&file_id(id)).unwrap() {
+                    match store.get_by_file_id(id).unwrap() {
                         None => {}
                         Some(n) => {
                             let visible = store.path_of(n.inode).unwrap().is_some();
@@ -828,8 +834,8 @@ proptest! {
                     None
                 }
                 PinOp::Delete { target } => {
-                    let (id, _, _) = items.remove(slot(items.len(), target));
-                    Some(RemoteChange::Removed { file_id: file_id(&id) })
+                    let removed = items.remove(slot(items.len(), target));
+                    Some(RemoteChange::Removed { file_id: removed.id })
                 }
             };
             match change {
