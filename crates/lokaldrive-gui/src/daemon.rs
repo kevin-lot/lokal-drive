@@ -486,7 +486,7 @@ struct JsonReply {
 }
 
 /// `NameOwnerChanged`. The order of the fields is the one of D-Bus.
-// order-check: keep
+// hardening: keep
 #[derive(glib::Variant)]
 struct OwnerChange {
     name: String,
@@ -495,7 +495,7 @@ struct OwnerChange {
 }
 
 /// `PropertiesChanged`. The order of the fields is the one of D-Bus.
-// order-check: keep
+// hardening: keep
 #[derive(glib::Variant)]
 struct PropertiesChange {
     interface: String,
