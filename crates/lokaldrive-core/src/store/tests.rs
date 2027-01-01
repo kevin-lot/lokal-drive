@@ -203,7 +203,12 @@ fn a_folder_restored_on_drive_comes_back_with_its_content() {
             sub.inode,
         )
         .unwrap();
-    store.clear_tombstone(&file_id("projet")).unwrap();
+    store
+        .finish_deletion(
+            &file_id("projet"),
+            Some(DriveVersion::new(1)),
+        )
+        .unwrap();
 
     change(
         RemoteChange::Changed(folder("projet", "Projet", ROOT, 4)),
@@ -348,8 +353,18 @@ fn an_item_restored_on_drive_leaves_the_desktop_trash() {
             .unwrap();
     }
     // The uploader moved both to the Drive trash; then app.apk is restored there.
-    store.clear_tombstone(&file_id("apk")).unwrap();
-    store.clear_tombstone(&file_id("other")).unwrap();
+    store
+        .finish_deletion(
+            &file_id("apk"),
+            Some(DriveVersion::new(1)),
+        )
+        .unwrap();
+    store
+        .finish_deletion(
+            &file_id("other"),
+            Some(DriveVersion::new(1)),
+        )
+        .unwrap();
     let outcome = change(
         RemoteChange::Changed(file("apk", "app.apk", "docs", 4)),
         &mut store,
@@ -773,6 +788,7 @@ fn each_write_to_the_nodes_is_in_the_journal() {
         .finish_upload(
             file_f,
             &file("f", "f.pdf", "d", 4),
+            None,
             None,
         )
         .unwrap();
@@ -1773,6 +1789,7 @@ fn write_version_3(path: &Path) {
              ALTER TABLE nodes DROP COLUMN trashed_from;
              ALTER TABLE nodes DROP COLUMN sent_md5;
              ALTER TABLE nodes DROP COLUMN write_number;
+             ALTER TABLE tombstones DROP COLUMN version;
              PRAGMA user_version = 3;",
             files = files.inode,
             files_id = files.file_id,
