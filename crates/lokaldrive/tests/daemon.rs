@@ -100,6 +100,47 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "mounts a FUSE filesystem"]
+    async fn a_desktop_that_does_not_answer_blocks_neither_the_start_nor_the_stop() {
+        let google = fake_google().await;
+        let dir = tempfile::tempdir().unwrap();
+        let real_dir = fs::canonicalize(dir.path()).unwrap();
+        let home = real_dir.join("home");
+        let mount_point = real_dir.join("Drive");
+        sign_in(&home);
+        let SessionBus { _process, address } = session_bus(dir.path());
+        // It has the name of the notification server, and it gives no answer.
+        let desktop = zbus::connection::Builder::address(&*address).build().await.unwrap();
+        desktop.request_name("org.freedesktop.Notifications").await.unwrap();
+
+        let _unmount = Unmount(mount_point.clone());
+        let mut signals = daemon_signals(&address).await;
+        let daemon = lokaldrive(&address, &google.uri(), &home)
+            .arg("mount")
+            .arg(&mount_point)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut daemon = Process(daemon);
+        wait_for_mount(&mount_point, &mut signals).await;
+        task::block_in_place(|| {
+            // An eject shows a notification before the stop.
+            let ejected = run(
+                Command::new("fusermount3").arg("-u").arg(&mount_point),
+                Duration::from_secs(20),
+            );
+            assert!(
+                ejected.status.success(),
+                "{}",
+                text(&ejected)
+            );
+            let exit = wait_for_exit(&mut daemon);
+            assert!(exit.success(), "stopped with {exit}");
+        });
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "mounts a FUSE filesystem"]
     async fn a_folder_with_files_stops_the_daemon_for_good() {
         let google = fake_google().await;
         let dir = tempfile::tempdir().unwrap();

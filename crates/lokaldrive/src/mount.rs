@@ -17,7 +17,6 @@ use std::time::Instant;
 use std::time::SystemTime;
 
 use lokaldrive_api::BUS_NAME;
-use lokaldrive_api::Login;
 use lokaldrive_api::OBJECT_PATH;
 use lokaldrive_core::api::Quota;
 use lokaldrive_core::api::RemoteDrive as _;
@@ -73,8 +72,8 @@ use crate::dbus::SyncFailure;
 use crate::dbus::SyncState;
 use crate::events::Events;
 use crate::install::InstallError;
-use crate::notify::Notifier;
-use crate::notify::Snapshot;
+use crate::notify;
+use crate::notify::Notifications;
 use crate::settings;
 use crate::tray;
 use crate::upgrade;
@@ -372,14 +371,15 @@ impl Parts {
     ) -> Vec<AbortHandle> {
         let (updated, _) = watch::channel(());
         return vec![
-            tokio::spawn(notify_loop(
-                Arc::clone(&self.keeper),
-                Notifier::new(bus).await,
-                Arc::clone(&self.sync),
-                updated.subscribe(),
-                Arc::clone(&self.upgrade_waits),
-                self.uploader.clone(),
-            ))
+            tokio::spawn(
+                Notifications::new(bus).await.run(notify::Sources {
+                    keeper: Arc::clone(&self.keeper),
+                    sync: Arc::clone(&self.sync),
+                    updated: updated.subscribe(),
+                    upgrade_waits: Arc::clone(&self.upgrade_waits),
+                    uploader: self.uploader.clone(),
+                }),
+            )
             .abort_handle(),
             tokio::spawn(tray::run(tray::Sources {
                 keeper: Arc::clone(&self.keeper),
@@ -815,34 +815,6 @@ fn mount_type<'table>(
         });
 }
 
-/// Shows desktop notifications when something needs the user's attention.
-async fn notify_loop(
-    keeper: Arc<PinKeeper<DriveClient>>,
-    notifier: Notifier,
-    sync: Arc<Mutex<SyncState>>,
-    mut updated: watch::Receiver<()>,
-    upgrade_waits: Arc<AtomicBool>,
-    uploader: Option<Arc<Uploader<DriveClient>>>,
-) {
-    let watch = async {
-        let mut before = Snapshot::default();
-        while updated.changed().await.is_ok() {
-            let uploads = uploader.as_ref().map_or_default(|uploader| return uploader.report());
-            let now = Snapshot {
-                conflicts: uploads.conflicts,
-                deletions_paused: uploads.deletions_paused.map(|held| return held.count),
-                login_expired: sync.lock().unwrap_or_else(PoisonError::into_inner).login() == Login::Expired,
-                pin_failures: keeper.report().failures.len(),
-                upgrade_waits: upgrade_waits.load(Ordering::Acquire),
-                upload_failures: uploads.failures.len(),
-            };
-            notifier.report(&before, &now).await;
-            before = now;
-        }
-    };
-    tokio::join!(notifier.handle_actions(), watch);
-}
-
 /// The `\ooo` escape at the start of `field`.
 fn octal_escape(field: &[u8]) -> Option<DecodedByte<'_>> {
     let (digits, rest) = field
@@ -986,7 +958,6 @@ async fn serve_until_end(mounted: Mounted) -> Result<(), MountError> {
         mut stop,
     } = mounted;
     let notifier = session.notifier();
-    let notifier_for_eject = Notifier::new(&bus).await;
     // Stopped with the daemon. The uploader's pending changes are in the local state: they
     // are sent at the next start.
     let mut tasks = parts.spawn_followers(api, &bus, &mount_point).await;
@@ -1038,7 +1009,7 @@ async fn serve_until_end(mounted: Mounted) -> Result<(), MountError> {
             console::line(&format!(
                 "{mount_point} was unmounted from outside: stopping.",
             ));
-            notifier_for_eject.ejected().await;
+            Notifications::new(&bus).await.ejected().await;
             drop(bus);
             return join(session).await;
         }

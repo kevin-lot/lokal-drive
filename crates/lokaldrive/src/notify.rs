@@ -3,24 +3,38 @@
 
 use std::collections::HashMap;
 use std::env;
+use std::future;
 use std::process::Child;
 use std::process::Command;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use futures_util::StreamExt as _;
+use lokaldrive_api::Login;
 use lokaldrive_core::naming::LocalName;
+use lokaldrive_core::pins::PinKeeper;
+use lokaldrive_core::upload::Uploader;
 use lokaldrive_exit::OrNone as _;
+use lokaldrive_gdrive::files::DriveClient;
 use serde::Deserialize;
+use tokio::sync::watch;
 use tokio::task;
+use tokio::time;
 use zbus::Proxy;
 use zbus::Type;
 use zbus::Variant;
+use zbus::proxy::SignalStream;
 
+use crate::dbus::SyncState;
 use crate::upgrade;
 
+/// The start and the stop of the daemon give the desktop this long to answer.
+const ANSWER_LIMIT: Duration = Duration::from_secs(2);
 /// The bus name and the interface of the notification server.
 const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
 const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
@@ -96,21 +110,26 @@ impl Event {
     }
 }
 
-/// Sends notifications; failures (no notification server) are only logged.
-pub(crate) struct Notifier {
-    /// The notifications with a button, by their id.
-    actions: Arc<Mutex<HashMap<NotificationId, Action>>>,
+/// The notifications of the daemon, and the clicks on their buttons. Failures are only logged.
+pub(crate) struct Notifications {
+    /// The shown notifications with a button.
+    actions: HashMap<NotificationId, Action>,
+    /// The signal of a click. Without a notification server, it never comes.
+    clicks: Option<SignalStream<'static>>,
     fr: bool,
-    /// The server reads markup in the body (`body-markup`).
+    /// The last `lokaldrive login` that a click started.
+    login: Option<Child>,
+    /// The server reads markup in the body (`body-markup`), or did not tell.
     markup: bool,
     /// The notification server of the desktop. The `proxy` macro of zbus does not pass the lints.
     proxy: Option<Proxy<'static>>,
 }
 
-impl Notifier {
+impl Notifications {
     /// The daemon stopped because its folder was ejected from the file manager.
     pub(crate) async fn ejected(&self) {
-        self.send(
+        let shown = self.show(
+            &[],
             pick(
                 "The folder was ejected. Start Lokal Drive again from the applications menu.",
                 self.fr,
@@ -121,48 +140,15 @@ impl Notifier {
                 self.fr,
                 "Lokal Drive arrêté",
             ),
-        )
-        .await;
-    }
-
-    /// Does the action of a notification when its button is clicked. Runs until the bus closes.
-    pub(crate) async fn handle_actions(&self) {
-        let proxy = match &self.proxy {
-            None => return,
-            Some(proxy) => proxy,
-        };
-        let mut clicks = match proxy.receive_signal("ActionInvoked").await {
-            Err(error) => {
-                tracing::debug!("cannot follow notification actions: {error}");
-                return;
-            }
-            Ok(clicks) => clicks,
-        };
-        let mut login: Option<Child> = None;
-        while let Some(signal) = clicks.next().await {
-            let InvokedAction { id, key } = match signal.body().deserialize() {
-                Err(error) => {
-                    tracing::debug!("cannot read a notification action: {error}");
-                    continue;
-                }
-                Ok(click) => click,
-            };
-            let action = self
-                .actions
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(&id)
-                .copied()
-                .filter(|action| return action.has(&key));
-            match action {
-                None => {}
-                Some(Action::Login) => start_login(&mut login),
-                Some(Action::Restart) => restart_service().await,
-            }
+        );
+        // The stop does not wait for the desktop.
+        match time::timeout(ANSWER_LIMIT, shown).await {
+            Err(_) => tracing::debug!("the desktop does not answer"),
+            Ok(_) => {}
         }
-        return;
     }
 
+    /// It asks the desktop nothing: the start and the stop of the daemon cannot wait for an answer.
     pub(crate) async fn new(connection: &zbus::Connection) -> Self {
         let created = Proxy::new(
             connection,
@@ -178,37 +164,85 @@ impl Notifier {
             }
             Ok(proxy) => Some(proxy),
         };
-        let markup = match &proxy {
-            None => false,
-            Some(server) => server
-                .call("GetCapabilities", &())
-                .await
-                .is_ok_and(|capabilities: Vec<String>| {
-                    return capabilities.iter().any(|name| return name == "body-markup");
-                }),
-        };
         return Self {
-            actions: Arc::default(),
+            actions: HashMap::new(),
+            clicks: None,
             fr: french(),
-            markup,
+            login: None,
+            markup: true,
             proxy,
         };
     }
 
-    pub(crate) async fn report(
-        &self,
+    /// Shows the new problems and does the actions of the clicks, until the daemon stops.
+    pub(crate) async fn run(
+        mut self,
+        mut sources: Sources,
+    ) {
+        self.meet_desktop().await;
+        let mut before = Snapshot::default();
+        loop {
+            tokio::select! {
+                changed = sources.updated.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    let now = sources.snapshot();
+                    self.report(&before, &now).await;
+                    before = now;
+                }
+                click = next_click(&mut self.clicks) => self.act(&click).await,
+            }
+        }
+    }
+
+    /// Does the action of the button that the user clicked.
+    async fn act(
+        &mut self,
+        click: &InvokedAction,
+    ) {
+        let action = self
+            .actions
+            .get(&click.id)
+            .copied()
+            .filter(|action| return action.has(&click.key));
+        match action {
+            None => {}
+            Some(Action::Login) => {
+                start_login(&mut self.login);
+            }
+            Some(Action::Restart) => {
+                restart_service().await;
+            }
+        }
+    }
+
+    /// Follows the clicks, and asks what the desktop can do.
+    async fn meet_desktop(&mut self) {
+        let proxy = match &self.proxy {
+            None => return,
+            Some(proxy) => proxy,
+        };
+        match proxy.receive_signal("ActionInvoked").await {
+            Err(error) => {
+                tracing::debug!("cannot follow notification actions: {error}");
+            }
+            Ok(clicks) => self.clicks = Some(clicks),
+        }
+        self.markup = reads_markup(proxy).await;
+    }
+
+    async fn report(
+        &mut self,
         before: &Snapshot,
         now: &Snapshot,
     ) {
         for event in events(before, self.fr, now) {
             let buttons = event.action.map_or_default(|action| return action.buttons(self.fr));
-            let shown = self.send_with(buttons, &event.body, &event.summary).await;
+            let shown = self.show(buttons, &event.body, &event.summary).await;
             match (shown, event.action) {
                 (Some(id), Some(action)) => {
-                    self.actions
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .insert(id, action);
+                    self.actions.insert(id, action);
                 }
                 (None, _) | (_, None) => {}
             }
@@ -216,16 +250,8 @@ impl Notifier {
         return;
     }
 
-    async fn send(
-        &self,
-        body: &str,
-        summary: &str,
-    ) {
-        self.send_with(&[], body, summary).await;
-    }
-
     /// Shows a notification; its id, when shown.
-    async fn send_with(
+    async fn show(
         &self,
         actions: &[&str],
         body: &str,
@@ -255,7 +281,7 @@ impl Notifier {
     }
 }
 
-/// What the notifier compares between two checks.
+/// What the notifications compare between two checks.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct Snapshot {
     pub conflicts: Vec<LocalName>,
@@ -266,6 +292,34 @@ pub(crate) struct Snapshot {
     /// A new version is installed, and its start waits for the end of the use of the folder.
     pub upgrade_waits: bool,
     pub upload_failures: usize,
+}
+
+/// Where the notifications read the problems of the daemon.
+pub(crate) struct Sources {
+    pub keeper: Arc<PinKeeper<DriveClient>>,
+    pub sync: Arc<Mutex<SyncState>>,
+    /// Something changed in the status.
+    pub updated: watch::Receiver<()>,
+    pub upgrade_waits: Arc<AtomicBool>,
+    pub uploader: Option<Arc<Uploader<DriveClient>>>,
+}
+
+impl Sources {
+    fn snapshot(&self) -> Snapshot {
+        let uploads = self
+            .uploader
+            .as_ref()
+            .map_or_default(|uploader| return uploader.report());
+        let login = self.sync.lock().unwrap_or_else(PoisonError::into_inner).login();
+        return Snapshot {
+            conflicts: uploads.conflicts,
+            deletions_paused: uploads.deletions_paused.map(|held| return held.count),
+            login_expired: login == Login::Expired,
+            pin_failures: self.keeper.report().failures.len(),
+            upgrade_waits: self.upgrade_waits.load(Ordering::Acquire),
+            upload_failures: uploads.failures.len(),
+        };
+    }
 }
 
 /// A click on the button of a notification. The order of the fields is the one of D-Bus.
@@ -413,6 +467,40 @@ fn body_text(
         return body.to_owned();
     }
     return body.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+}
+
+/// The next click on a button. A click that comes during another one waits in the stream.
+async fn next_click(clicks: &mut Option<SignalStream<'static>>) -> InvokedAction {
+    let stream = match clicks {
+        None => return future::pending().await,
+        Some(stream) => stream,
+    };
+    while let Some(signal) = stream.next().await {
+        match signal.body().deserialize() {
+            Err(error) => {
+                tracing::debug!("cannot read a notification action: {error}");
+            }
+            Ok(click) => return click,
+        }
+    }
+    // The bus closed: no click can come.
+    return future::pending().await;
+}
+
+/// Whether the server reads markup. Without an answer, yes: a file name then never becomes a link.
+async fn reads_markup(server: &Proxy<'static>) -> bool {
+    let capabilities = server.call("GetCapabilities", &());
+    match time::timeout(ANSWER_LIMIT, capabilities).await {
+        Err(_) => {
+            tracing::debug!("the desktop does not tell what it can do");
+            return true;
+        }
+        Ok(answer) => {
+            return answer.is_ok_and(|names: Vec<String>| {
+                return names.iter().any(|name| return name == "body-markup");
+            });
+        }
+    }
 }
 
 /// The same restart as the one of the *Preferences* tab.
