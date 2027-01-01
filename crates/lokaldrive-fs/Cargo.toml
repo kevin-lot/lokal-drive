@@ -1,5 +1,5 @@
 [dependencies]
-fuser = "0.23"
+fuser = { features = ["tokio"], version = "0.23" }
 lokaldrive-core = { path = "../lokaldrive-core" }
 lokaldrive-exit = { path = "../lokaldrive-exit" }
 lokaldrive-paths = { path = "../lokaldrive-paths" }
@@ -7,14 +7,14 @@ nix = { features = ["fs", "process", "user"], version = "0.32" }
 rustix = { features = ["fs"], version = "1" }
 tempfile = "3"
 thiserror = "2"
-tokio = { features = ["rt", "sync"], version = "1" }
+tokio = { features = ["macros", "rt", "sync", "time"], version = "1" }
 tracing = "0.1"
 
 [dev-dependencies]
 fuser = "0.23"
 lokaldrive-core = { features = ["testing"], path = "../lokaldrive-core" }
 nix = { features = ["inotify", "poll"], version = "0.32" }
-tokio = { features = ["rt-multi-thread", "time"], version = "1" }
+tokio = { features = ["rt-multi-thread"], version = "1" }
 xattr = "1"
 
 [lints]

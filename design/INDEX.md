@@ -13,6 +13,7 @@
 - [decision/0010-names-on-dbus.md](decision/0010-names-on-dbus.md)
 - [decision/0011-restart-of-a-daemon-that-cannot-continue.md](decision/0011-restart-of-a-daemon-that-cannot-continue.md)
 - [decision/0012-one-status-for-all-the-readers.md](decision/0012-one-status-for-all-the-readers.md)
+- [decision/0013-requests-as-tasks.md](decision/0013-requests-as-tasks.md)
 - [development.md](development.md)
 - [roadmap.md](roadmap.md)
 - [security-audit.md](security-audit.md)

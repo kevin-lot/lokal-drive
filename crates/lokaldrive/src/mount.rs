@@ -91,7 +91,6 @@ use crate::upgrade::Timing;
 use crate::upgrade::Upgrade;
 
 const ENOTCONN: i32 = 107;
-const FUSE_THREADS: usize = 8;
 /// Long kernel cache lifetime: remote changes are invalidated explicitly.
 const KERNEL_TTL: Duration = Duration::from_secs(3600);
 /// The type of Lokal Drive's mounts in `/proc/self/mountinfo` (FUSE, subtype `lokaldrive`).
@@ -599,13 +598,22 @@ pub(crate) async fn run(
     let invalidator = fs.invalidator();
     // Before the mount: a signal that kills the process would leave a dead mount.
     let mut stop = StopSignals::new().or_error()?;
-    let session = mount(fs, &mount_point, writable).or_error()?;
+    // The mount waits for an answer of the filesystem, which runs on this runtime.
+    let target = mount_point.clone();
+    let session = task::spawn_blocking(move || return mount(fs, &target, writable))
+        .await
+        .map_err(MountError::Task)
+        .or_error()?
+        .or_error()?;
     let announced = tokio::select! {
         result = announce_mount(&api, &invalidator, &mount_point) => Some(result),
         () = stop.received() => None,
     };
     match announced {
-        None => return unmount(&mount_point, session).await,
+        None => {
+            stop_requests(&invalidator).await.or_error()?;
+            return unmount(&mount_point, session).await;
+        }
         Some(result) => result.or_error()?,
     }
     let ended = serve_until_end(Mounted {
@@ -793,9 +801,9 @@ fn lock_state() -> Result<File, MountError> {
     }
 }
 
-/// Mounts `fs` at `mount_point`, served by its own threads.
+/// Mounts `fs` at `mount_point`, served by this runtime.
 fn mount(
-    fs: impl fuser::Filesystem + 'static,
+    fs: LokalFs<DriveClient>,
     mount_point: &MountPoint,
     writable: bool,
 ) -> Result<fuser::BackgroundSession, MountError> {
@@ -813,15 +821,18 @@ fn mount(
         fuser::MountOption::NoSuid,
         fuser::MountOption::DefaultPermissions,
     ]);
-    fuse_config.n_threads = Some(FUSE_THREADS);
-    let session = fuser::spawn_mount(fs, mount_point.as_path(), &fuse_config)
-        .map_err(|source| {
-            return MountError::Mount {
-                path: mount_point.clone(),
-                source,
-            };
-        })
-        .or_error()?;
+    let session = fuser::spawn_mount(
+        fs.on_runtime(Handle::current()),
+        mount_point.as_path(),
+        &fuse_config,
+    )
+    .map_err(|source| {
+        return MountError::Mount {
+            path: mount_point.clone(),
+            source,
+        };
+    })
+    .or_error()?;
     console::line(&format!(
         "My Drive is mounted {access_word} at {mount_point} (Ctrl+C to unmount).",
     ));
@@ -964,11 +975,7 @@ async fn serve_until_end(mounted: Mounted) -> Result<(), MountError> {
     systemd::tell(&[sd_notify::NotifyState::Stopping]);
     // The pending changes are in the local state: they are sent at the next start.
     tasks.stop().await;
-    // The end of a task does not stop a replay that runs, and the replay keeps the mount busy.
-    task::spawn_blocking(move || replay.stop())
-        .await
-        .map_err(MountError::Task)
-        .or_error()?;
+    stop_requests(&replay).await.or_error()?;
     match stop {
         Stop::Ejected => {
             // Unmounted from outside (the file manager's eject button): stop for good, with
@@ -1012,6 +1019,15 @@ async fn serve_until_end(mounted: Mounted) -> Result<(), MountError> {
             return unmount(&mount_point, session).await;
         }
     }
+}
+
+/// Ends what would delay the unmount: the waits of the requests, and the replay, which keeps the
+/// mount busy. The end of a task does not stop them.
+async fn stop_requests(invalidator: &Invalidator<DriveClient>) -> Result<(), MountError> {
+    let stopped = invalidator.clone();
+    return task::spawn_blocking(move || stopped.stop())
+        .await
+        .map_err(MountError::Task);
 }
 
 /// Undoes the octal escapes of `/proc/self/mountinfo` (`\040` for a space…).
