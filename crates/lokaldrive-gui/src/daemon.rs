@@ -184,17 +184,21 @@ impl Daemon {
         ids: &[TrashId],
     ) -> Result<(), CallError> {
         // A call has a time limit: a large trash goes in parts.
+        let mut deleted = Ok(());
         for part in ids.chunks(DELETED_PER_CALL) {
-            self.call(
-                "DeleteForever",
-                Some(&ids_variant(part)),
-                None,
-                60_000,
-            )
-            .await
-            .or_error()?;
+            let called = self
+                .call(
+                    "DeleteForever",
+                    Some(&ids_variant(part)),
+                    None,
+                    60_000,
+                )
+                .await
+                .map(drop);
+            // A part that fails does not stop the others: the window shows the first error.
+            deleted = deleted.and(called);
         }
-        return Ok(());
+        return deleted;
     }
 
     /// Follows the daemon from now on. Subscribe first, then read the state: no change is lost.
