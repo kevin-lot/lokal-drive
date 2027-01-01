@@ -1041,19 +1041,14 @@ async fn a_rename_of_another_device_during_an_upload_stays() {
 async fn an_older_answer_does_not_hide_a_change_of_another_device() {
     let fixture = fixture().await;
     fixture.cache(&["Documents", "a.txt"]).await;
-    fixture.write(
-        b"mine",
-        fixture.inode(&["Documents", "a.txt"]),
-    );
     let docs = fixture.inode(&["Documents"]);
-    let new = fixture.create(NodeKind::File, "new.txt", docs);
-    for (inode, name) in [
-        (
-            fixture.inode(&["Documents", "a.txt"]),
-            "a.txt",
-        ),
-        (new, "new.txt"),
-    ] {
+    for name in ["a.txt", "new.txt"] {
+        // Created only now: two files to send go at the same time, in any order.
+        let known = fixture.find(&["Documents", name]);
+        let inode = known.map_or_else(
+            || return fixture.create(NodeKind::File, name, docs),
+            |node| return node.inode,
+        );
         fixture.write(b"mine", inode);
         fixture.overtake_next_upload(b"of the phone", name);
         fixture.uploader.pass().await;
