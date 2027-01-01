@@ -263,6 +263,7 @@ impl<R: RemoteDrive> Downloads<R> {
     /// Lets the downloads of `inodes` finish without readers, and holds the contents that are here:
     /// they become local. A reader can have all its bytes before the content is in its place.
     /// Only FUSE worker threads call it.
+    #[must_use = "the cache can delete the contents as soon as these values are dropped"]
     pub fn hold_settled(
         &self,
         inodes: &[Inode],
