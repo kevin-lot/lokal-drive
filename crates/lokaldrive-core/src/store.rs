@@ -838,8 +838,8 @@ impl Store {
         }
         let found = tx
             .query_row(
-                "SELECT inode, name, parent_file_id, kind, ignored, write_number FROM nodes \
-                 WHERE file_id = ?1",
+                "SELECT inode, name, parent_file_id, kind, ignored, write_number, \
+                 local_only OR dirty_meta FROM nodes WHERE file_id = ?1",
                 [&item.id],
                 |row| {
                     return Ok(SentNode {
@@ -848,6 +848,7 @@ impl Store {
                         kind: row.get(3).or_error()?,
                         name: row.get(1).or_error()?,
                         parent_file_id: row.get(2).or_error()?,
+                        placed_here: row.get(6).or_error()?,
                         write_number: row.get(5).or_error()?,
                     });
                 },
@@ -860,6 +861,7 @@ impl Store {
             kind,
             name,
             parent_file_id,
+            placed_here,
             write_number: last_number,
         } = match found {
             // Deleted while the request was in flight: its tombstone waits.
@@ -870,11 +872,11 @@ impl Store {
         let key = item.content_key();
         // A backup copy keeps its content here.
         let still_dirty = is_file && (ignored || inode != sent_inode || Some(last_number) != write_number);
-        // Renamed or moved locally while the request was in flight: a place that Drive never had.
+        // Renamed or moved locally: a place that the user chose here, and that Drive never had.
         let is_place_of = |state: &RemoteItem| {
             return name == state.name && parent_file_id.as_ref() == state.parents.first();
         };
-        let meta_changed = !is_place_of(item) && !known.is_some_and(is_place_of);
+        let meta_changed = placed_here && !is_place_of(item) && !known.is_some_and(is_place_of);
         db.write_nodes(
             "UPDATE nodes SET md5 = ?3, version = ?4, mime_type = ?5, \
              created_ns = ?6, local_only = 0, dirty_content = ?7, dirty_meta = ?8, \
@@ -2017,6 +2019,8 @@ struct SentNode {
     kind: i64,
     name: DriveName,
     parent_file_id: Option<FileId>,
+    /// Created, renamed or moved on this device: its place is to send.
+    placed_here: bool,
     write_number: WriteNumber,
 }
 

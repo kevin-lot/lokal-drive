@@ -991,6 +991,25 @@ async fn an_item_deleted_on_drive_after_a_lost_answer_is_sent_as_new() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_rename_of_another_device_before_an_upload_stays() {
+    let fixture = fixture().await;
+    fixture.cache(&["Documents", "a.txt"]).await;
+    let node = fixture.node(&["Documents", "a.txt"]);
+    fixture.write(b"mine", node.inode);
+    // No poll read it yet.
+    fixture.drive.rename(&node.file_id, "phone.txt");
+    fixture.uploader.pass().await;
+    fixture.poll().await;
+    fixture.uploader.pass().await;
+    assert_eq!(
+        fixture.node(&["Documents", "phone.txt"]).inode,
+        node.inode
+    );
+    let item = fixture.drive.item(&node.file_id).unwrap();
+    assert_eq!(item.name, DriveName::new("phone.txt"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_rename_of_another_device_during_an_upload_stays() {
     let fixture = fixture().await;
     let docs = fixture.inode(&["Documents"]);
