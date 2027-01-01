@@ -112,6 +112,8 @@ const UNLIMITED_BYTES: u64 = 1 << 50;
 
 /// What the filesystem asks of the daemon.
 pub trait Hooks: Send + Sync + 'static {
+    /// A file open for writing closed: a newer content of Drive can take its place now.
+    fn closed_for_writing(&self);
     /// Something changed locally: the uploader should run soon.
     fn local_change(&self);
     /// `setfattr -n user.lokaldrive.pin`: same as `lokaldrive pin|unpin|free`.
@@ -407,13 +409,14 @@ impl<R: RemoteDrive> LokalFs<R> {
         node: &Node,
     ) -> FileAttr {
         let Times { created, modified } = self.times(node);
+        let size = self.shared.downloads.opened_size(node).unwrap_or(node.size);
         return FileAttr {
             atime: modified,
-            blocks: node.size.div_ceil(512),
+            blocks: size.div_ceil(512),
             crtime: created,
             ctime: modified,
             mtime: modified,
-            size: node.size,
+            size,
             ..self.attr_of(node.inode, node.kind)
         };
     }
@@ -948,6 +951,13 @@ impl<R: RemoteDrive> LokalFs<R> {
     ) -> Result<Opened, Errno> {
         let key = node.content_key();
         match self.shared.downloads.open(node) {
+            Ok(Content::Edited(file)) => {
+                self.shared.served().remove(&node.inode);
+                return Ok(Opened {
+                    file: OpenFile::Local(file),
+                    flags: FopenFlags::empty(),
+                });
+            }
             Ok(Content::Local(file)) => {
                 let unchanged = self.shared.served().insert(node.inode, key.clone()) == Some(key);
                 return Ok(Opened {
@@ -1003,7 +1013,9 @@ impl<R: RemoteDrive> LokalFs<R> {
         pid: Pid,
     ) -> Result<Opened, Errno> {
         let node = self.node(ino).or_error()?;
-        let remote_only = node.kind == NodeKind::File && !node.is_cached() && !node.has_local_content();
+        let is_here =
+            node.is_cached() || node.has_local_content() || self.shared.downloads.opened_size(&node).is_some();
+        let remote_only = node.kind == NodeKind::File && !is_here;
         if remote_only {
             let refused = match background_reader(pid) {
                 Some(BackgroundReader::Indexer) => true,
@@ -1371,6 +1383,10 @@ impl<R: RemoteDrive> LokalFs<R> {
     ) -> Duration {
         if node.kind == NodeKind::Shortcut {
             return SHORTCUT_TTL.min(self.options.ttl);
+        }
+        // The size changes when the file closes: the kernel asks again.
+        if self.shared.downloads.opened_size(node).is_some() {
+            return Duration::ZERO;
         }
         return self.options.ttl;
     }
@@ -1802,12 +1818,19 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
     ) {
         let handle = self.handles().remove(&fh);
         self.shared.used();
-        match handle.as_deref() {
-            None | Some(OpenFile::Downloading(_) | OpenFile::Local(_) | OpenFile::Memory(_)) => {}
-            Some(OpenFile::Writable(copy)) => self.local_changed(copy.inode),
-        }
+        let written = handle
+            .as_deref()
+            .and_then(OpenFile::writable)
+            .map(|copy| return copy.inode);
         // Before the reply: the next operation on the file must not find it open.
         drop(handle);
+        match written {
+            None => {}
+            Some(inode) => {
+                self.local_changed(inode);
+                self.hooks.closed_for_writing();
+            }
+        }
         reply.ok();
     }
 
@@ -2135,7 +2158,7 @@ struct LocalCopy {
     _hold: Hold,
     /// The file was deleted or replaced here: the writes stay in the open file.
     detached: AtomicBool,
-    file: File,
+    file: Arc<File>,
     inode: Inode,
 }
 

@@ -86,6 +86,8 @@ use crate::unmount::unmount;
 const DIRECT_ROUNDS: u32 = 20;
 /// Files that a test changes while the cache deletes what it can.
 const EVICTED_ROUNDS: u32 = 60;
+/// Short, so that the cache deletes contents during each change.
+const EVICTION_PAUSE: Duration = Duration::from_micros(50);
 /// The kernel sends the events at once: this wait ends only in a test that fails.
 const EVENT_WAIT: u16 = 10_000;
 /// The same for a use of the folder.
@@ -175,6 +177,7 @@ impl Mounted {
         );
         let hooks = Arc::new(TestHooks {
             changes: AtomicUsize::new(0),
+            closes: AtomicUsize::new(0),
             store: Arc::clone(&store),
         });
         let mount_point = mount_point.unwrap_or_else(|| {
@@ -264,7 +267,7 @@ impl Mounted {
                 drop(file);
                 transfer
             }
-            Content::Local(_) => panic!("{name}: no download runs"),
+            Content::Edited(_) | Content::Local(_) => panic!("{name}: no download runs"),
         };
     }
 
@@ -314,10 +317,15 @@ struct NameEvent {
 /// Records local changes; pins go straight to the store.
 struct TestHooks {
     changes: AtomicUsize,
+    closes: AtomicUsize,
     store: Arc<Mutex<Store>>,
 }
 
 impl Hooks for TestHooks {
+    fn closed_for_writing(&self) {
+        self.closes.fetch_add(1, Ordering::SeqCst);
+    }
+
     fn local_change(&self) {
         self.changes.fetch_add(1, Ordering::SeqCst);
     }
@@ -442,6 +450,134 @@ fn a_file_open_for_writing_keeps_its_content() {
     assert_eq!(
         read(&mounted.path("notes.txt")),
         b"NEW content"
+    );
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_file_open_for_writing_keeps_its_content_until_it_closes() {
+    let drive = FakeDrive::default();
+    let id = drive.create_file(b"first", "a.txt", &ROOT_ID);
+    let mounted = Mounted::writable(drive);
+    let path = mounted.path("a.txt");
+    let writer = append(&path);
+    mounted.drive.update_content(b"of the phone", &id);
+    mounted.sync();
+    // One file has one content: also for the readers and for a second writer.
+    assert_eq!(read(&path), b"first");
+    assert_eq!(
+        append(&path).metadata().unwrap().len(),
+        5
+    );
+    wait_closes(1, &mounted);
+
+    drop(writer);
+    wait_closes(2, &mounted);
+    assert_eq!(read(&path), b"of the phone");
+    assert_eq!(fs::metadata(&path).unwrap().len(), 12);
+    mounted.push();
+    assert_eq!(mounted.ls(""), ["a.txt"]);
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_file_open_for_writing_moves_with_its_content() {
+    let drive = FakeDrive::default();
+    let names = ["backup", "replacing", "trashed"];
+    let ids = names.map(|name| return drive.create_file(b"first", name, &ROOT_ID));
+    drive.create_file(b"target", "target", &ROOT_ID);
+    let mounted = Mounted::writable(drive);
+    fs::create_dir_all(mounted.path(".Trash-1000/files")).unwrap();
+    let writers = names.map(|name| return append(&mounted.path(name)));
+    for id in &ids {
+        mounted.drive.update_content(b"of the phone", id);
+    }
+    mounted.sync();
+    for (name, to) in [
+        ("backup", "backup~"),
+        ("replacing", "target"),
+        ("trashed", ".Trash-1000/files/trashed"),
+    ] {
+        fs::rename(mounted.path(name), mounted.path(to)).unwrap();
+        assert_eq!(
+            read(&mounted.path(to)),
+            b"first",
+            "{to}"
+        );
+    }
+    drop(writers);
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_file_goes_to_the_desktop_trash_with_the_size_of_its_content() {
+    let drive = FakeDrive::default();
+    let id = drive.create_file(b"first", "a.txt", &ROOT_ID);
+    let mounted = Mounted::writable(drive);
+    fs::create_dir_all(mounted.path(".Trash-1000/files")).unwrap();
+    read(&mounted.path("a.txt"));
+    drop(mounted.downloads.hold_settled(&[mounted.node("a.txt").inode]));
+    mounted.drive.update_content(b"of the phone", &id);
+    mounted.sync();
+    let trashed = mounted.path(".Trash-1000/files/a.txt");
+    fs::rename(mounted.path("a.txt"), &trashed).unwrap();
+    assert_eq!(fs::metadata(&trashed).unwrap().len(), 5);
+    assert_eq!(read(&trashed), b"first");
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_file_removed_on_drive_while_it_is_open_for_writing_comes_back() {
+    let drive = FakeDrive::default();
+    let id = drive.create_file(b"first", "a.txt", &ROOT_ID);
+    let mounted = Mounted::writable(drive);
+    let mut writer = append(&mounted.path("a.txt"));
+    // The size of this version must not stay on the content that is here.
+    mounted.drive.update_content(b"of the phone", &id);
+    mounted.sync();
+    mounted.drive.put_in_trash(&id);
+    mounted.sync();
+    assert_eq!(read(&mounted.path("a.txt")), b"first");
+    writer.write_all(b"+mine").unwrap();
+    drop(writer);
+    mounted.push();
+    let back = mounted.remote_child("a.txt", &ROOT_ID).unwrap();
+    assert_eq!(
+        mounted.drive.content(&back.id).unwrap(),
+        b"first+mine"
+    );
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_write_after_a_change_of_another_device_makes_a_conflict_copy() {
+    let drive = FakeDrive::default();
+    let id = drive.create_file(b"first", "a.txt", &ROOT_ID);
+    let mounted = Mounted::writable(drive);
+    let path = mounted.path("a.txt");
+    let mut writer = append(&path);
+    mounted.drive.update_content(b"of the phone", &id);
+    mounted.sync();
+    read(&path);
+    writer.write_all(b"+mine").unwrap();
+    drop(writer);
+    mounted.push();
+    let mut contents: Vec<_> = mounted
+        .ls("")
+        .iter()
+        .map(|name| return read(&mounted.path(name)))
+        .collect();
+    contents.sort();
+    assert_eq!(
+        contents,
+        [
+            b"first+mine".to_vec(),
+            b"of the phone".to_vec()
+        ]
+    );
+    assert_eq!(
+        mounted.drive.content(&id).unwrap(),
+        b"of the phone"
     );
 }
 
@@ -1011,6 +1147,10 @@ fn access(writable: bool) -> MountOption {
     return MountOption::RO;
 }
 
+fn append(path: &Path) -> fs::File {
+    return fs::OpenOptions::new().append(true).open(path).unwrap();
+}
+
 #[test]
 #[ignore = "mounts a FUSE filesystem"]
 fn an_item_that_leaves_a_renamed_folder_wakes_the_folder_watchers() {
@@ -1200,6 +1340,8 @@ fn a_changed_content_stays_when_the_cache_is_full() {
         scope.spawn(|| {
             while !done.load(Ordering::SeqCst) {
                 mounted.downloads.set_max_bytes(0).unwrap();
+                // Without a pause, this loop takes the lock of the store again before the others.
+                thread::sleep(EVICTION_PAUSE);
             }
         });
         for round in 0..EVICTED_ROUNDS {
@@ -1959,4 +2101,19 @@ fn truncation_touch_and_errors() {
             .kind(),
         ErrorKind::AlreadyExists
     );
+}
+
+/// The kernel tells the close of a file after `close` returns.
+fn wait_closes(
+    count: usize,
+    mounted: &Mounted,
+) {
+    let start = Instant::now();
+    while mounted.hooks.closes.load(Ordering::SeqCst) < count {
+        assert!(
+            start.elapsed() < USE_WAIT,
+            "no close in time"
+        );
+        thread::yield_now();
+    }
 }
