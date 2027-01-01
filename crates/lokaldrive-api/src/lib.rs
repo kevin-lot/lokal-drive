@@ -10,6 +10,24 @@ pub const BUS_NAME: &str = "me.kevinlot.LokalDrive.Daemon";
 pub const INTERFACE: &str = "me.kevinlot.LokalDrive.Daemon1";
 pub const OBJECT_PATH: &str = "/me/kevinlot/LokalDrive/Daemon";
 
+/// What names the exact deletions held back. A client only sends it back: the daemon checks it.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct DeletionList(String);
+
+impl DeletionList {
+    #[must_use = "it only gives the text"]
+    pub fn as_str(&self) -> &str {
+        return &self.0;
+    }
+
+    pub fn new<T>(text: T) -> Self
+    where
+        T: Into<String>,
+    {
+        return Self(text.into());
+    }
+}
+
 /// The state of the Google login.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -64,6 +82,8 @@ pub struct Status {
     pub conflicts: Vec<String>,
     /// Deletions held back by the safety limit.
     pub deletions_paused: Option<usize>,
+    /// What names these deletions, to confirm them.
+    pub deletions_paused_list: Option<DeletionList>,
     /// Temporary copies (not kept), which the cache budget applies to.
     pub evictable_bytes: u64,
     pub items: u64,
@@ -250,6 +270,7 @@ mod tests {
             cache_max_bytes: 2,
             conflicts: vec!["a (conflict).txt".to_owned()],
             deletions_paused: Some(60),
+            deletions_paused_list: Some(DeletionList::new("abc")),
             evictable_bytes: 3,
             items: 4,
             last_error: Some("timeout".to_owned()),
@@ -282,6 +303,7 @@ mod tests {
             "cache_max_bytes": 2,
             "conflicts": ["a (conflict).txt"],
             "deletions_paused": 60,
+            "deletions_paused_list": "abc",
             "evictable_bytes": 3,
             "items": 4,
             "last_error": "timeout",

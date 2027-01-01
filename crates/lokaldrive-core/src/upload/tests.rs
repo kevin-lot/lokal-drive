@@ -63,6 +63,12 @@ impl Fixture {
         self.downloads.ensure_cached(&node).await.unwrap();
     }
 
+    /// The user confirms the deletions that the last report shows.
+    fn confirm_shown(&self) -> bool {
+        let shown = self.uploader.report().deletions_paused.unwrap();
+        return self.uploader.confirm_deletions(shown.list).unwrap();
+    }
+
     fn create(
         &self,
         kind: NodeKind,
@@ -90,6 +96,11 @@ impl Fixture {
         path: &[&str],
     ) -> Option<Node> {
         return self.store.lock().unwrap().resolve(&local_names(path)).unwrap();
+    }
+
+    /// The number of deletions that wait for the user.
+    fn held(&self) -> Option<usize> {
+        return self.uploader.report().deletions_paused.map(|held| return held.count);
     }
 
     fn inode(
@@ -279,52 +290,46 @@ async fn a_change_on_drive_leaves_the_backup_copy_as_it_is() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_confirmation_covers_only_the_deletions_it_counted() {
+async fn a_confirmation_covers_only_the_deletions_shown() {
     let fixture = fixture().await;
+    let deleted = |names: &[&str]| {
+        return names
+            .iter()
+            .map(|name| {
+                let node = fixture.node(&["Documents", name]);
+                fixture.store.lock().unwrap().delete_local(node.inode).unwrap();
+                return node.file_id;
+            })
+            .collect::<Vec<_>>();
+    };
+    let is_trashed = |id: &FileId| return fixture.drive.item(id).unwrap().trashed;
     let docs = fixture.inode(&["Documents"]);
-    let names = ["w", "x", "y", "z"];
-    for name in names {
+    for name in ["s", "t", "u", "v", "w", "x", "y"] {
         let inode = fixture.create(NodeKind::File, name, docs);
         fixture.write(name.as_bytes(), inode);
     }
     fixture.uploader.pass().await;
-    let nodes: Vec<_> = names.iter().map(|n| return fixture.node(&["Documents", n])).collect();
-    let delete = |node: &Node| {
-        fixture.store.lock().unwrap().delete_local(node.inode).unwrap();
-    };
-    nodes[1..].iter().for_each(delete);
+    let mut first = deleted(&["s", "t", "u"]);
     fixture.uploader.pass().await;
-    assert_eq!(
-        fixture.uploader.report().deletions_paused,
-        Some(3)
-    );
+    assert_eq!(fixture.held(), Some(3));
 
-    // The user confirms the 3 deletions shown; one more comes before the next pass.
-    fixture.uploader.confirm_deletions(3);
-    delete(&nodes[0]);
+    // One more comes before the user confirms the 3 deletions shown.
+    first.extend(deleted(&["v"]));
+    assert!(!fixture.confirm_shown());
     fixture.uploader.pass().await;
-    assert_eq!(
-        fixture.uploader.report().deletions_paused,
-        Some(4)
-    );
+    assert_eq!(fixture.held(), Some(4), "the new list");
     assert!(
-        nodes
-            .iter()
-            .all(|n| return !fixture.drive.item(&n.file_id).unwrap().trashed),
+        !first.iter().any(is_trashed),
         "nothing trashed yet"
     );
 
-    fixture.uploader.confirm_deletions(4);
+    // More come after the confirmation: they wait for their own.
+    assert!(fixture.confirm_shown());
+    let second = deleted(&["w", "x", "y"]);
     fixture.uploader.pass().await;
-    assert_eq!(
-        fixture.uploader.report().deletions_paused,
-        None
-    );
-    assert!(
-        nodes
-            .iter()
-            .all(|n| return fixture.drive.item(&n.file_id).unwrap().trashed)
-    );
+    assert_eq!(fixture.held(), Some(3));
+    assert!(first.iter().all(is_trashed));
+    assert!(!second.iter().any(is_trashed));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -463,10 +468,7 @@ async fn a_folder_moved_to_the_desktop_trash_counts_as_one_deletion() {
     fixture.move_to_trash(&["Documents", "Projet"]).unwrap();
     fixture.uploader.pass().await;
     // Below the limit of 2: Drive trashes the folder with its content.
-    assert_eq!(
-        fixture.uploader.report().deletions_paused,
-        None
-    );
+    assert_eq!(fixture.held(), None);
     assert!(fixture.drive.item(&project_id).unwrap().trashed);
     let inside = fixture.node(&[".Trash-1000", "files", "Projet", "x"]);
     assert!(inside.ignored && inside.edits.local_only);
@@ -499,17 +501,10 @@ async fn a_higher_deletion_limit_applies_at_once() {
         fixture.store.lock().unwrap().delete_local(node.inode).unwrap();
     }
     fixture.uploader.pass().await;
-    assert_eq!(
-        fixture.uploader.report().deletions_paused,
-        Some(3),
-        "limit of 2"
-    );
+    assert_eq!(fixture.held(), Some(3), "limit of 2");
     fixture.uploader.set_max_delete(10);
     fixture.uploader.pass().await;
-    assert_eq!(
-        fixture.uploader.report().deletions_paused,
-        None
-    );
+    assert_eq!(fixture.held(), None);
     assert_eq!(fixture.pending().deletions, 0);
 }
 
@@ -726,6 +721,31 @@ async fn a_new_file_changed_after_two_lost_answers_makes_no_conflict() {
         fixture.drive.content(&id).unwrap(),
         b"v3"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_network_keeps_the_confirmation() {
+    let fixture = fixture().await;
+    let docs = fixture.inode(&["Documents"]);
+    let names = ["x", "y", "z"];
+    for name in names {
+        let inode = fixture.create(NodeKind::File, name, docs);
+        fixture.write(name.as_bytes(), inode);
+    }
+    fixture.uploader.pass().await;
+    for name in names {
+        let inode = fixture.inode(&["Documents", name]);
+        fixture.store.lock().unwrap().delete_local(inode).unwrap();
+    }
+    fixture.uploader.pass().await;
+    assert!(fixture.confirm_shown());
+    fixture.drive.fail_uploads(true);
+    fixture.uploader.pass().await;
+    assert_eq!(fixture.pending().deletions, 3);
+    fixture.drive.fail_uploads(false);
+    fixture.uploader.pass().await;
+    assert_eq!(fixture.held(), None);
+    assert_eq!(fixture.pending().deletions, 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1210,21 +1230,15 @@ async fn deletions_go_to_the_trash_and_mass_deletions_wait_for_confirmation() {
         fixture.store.lock().unwrap().delete_local(node.inode).unwrap();
     }
     fixture.uploader.pass().await;
-    assert_eq!(
-        fixture.uploader.report().deletions_paused,
-        Some(3)
-    );
+    assert_eq!(fixture.held(), Some(3));
     assert!(
         ids.iter().all(|id| return !fixture.drive.item(id).unwrap().trashed),
         "nothing trashed yet"
     );
 
-    fixture.uploader.confirm_deletions(3);
+    assert!(fixture.confirm_shown());
     fixture.uploader.pass().await;
-    assert_eq!(
-        fixture.uploader.report().deletions_paused,
-        None
-    );
+    assert_eq!(fixture.held(), None);
     assert!(
         ids.iter().all(|id| return fixture.drive.item(id).unwrap().trashed),
         "in the Drive trash"

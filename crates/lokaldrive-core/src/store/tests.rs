@@ -1789,6 +1789,7 @@ fn write_version_3(path: &Path) {
              ALTER TABLE nodes DROP COLUMN trashed_from;
              ALTER TABLE nodes DROP COLUMN sent_md5;
              ALTER TABLE nodes DROP COLUMN write_number;
+             ALTER TABLE tombstones DROP COLUMN confirmed;
              ALTER TABLE tombstones DROP COLUMN version;
              PRAGMA user_version = 3;",
             files = files.inode,

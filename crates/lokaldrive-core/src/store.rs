@@ -22,6 +22,8 @@ use std::time::UNIX_EPOCH;
 
 use lokaldrive_exit::OrError as _;
 use lokaldrive_exit::OrNone as _;
+use md5::Digest as _;
+use md5::Md5;
 use rusqlite::Connection;
 use rusqlite::OptionalExtension as _;
 use rusqlite::Params;
@@ -142,7 +144,9 @@ const SCHEMA_6: &str = "ALTER TABLE nodes ADD COLUMN sent_md5 TEXT;";
 const SCHEMA_7: &str = "ALTER TABLE nodes ADD COLUMN write_number INTEGER NOT NULL DEFAULT 0;";
 /// The deletions sent: a tombstone with a version stays until a newer state of the item comes.
 const SCHEMA_8: &str = "ALTER TABLE tombstones ADD COLUMN version INTEGER;";
-const SCHEMA_VERSION: i64 = 8;
+/// The deletions that the user confirmed.
+const SCHEMA_9: &str = "ALTER TABLE tombstones ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0;";
+const SCHEMA_VERSION: i64 = 9;
 /// SQL prefix: the table `sub` holds the inode `?1` and every inode below it.
 const SUBTREE: &str = "WITH RECURSIVE sub(inode) AS (SELECT ?1 UNION ALL \
      SELECT n.inode FROM nodes n JOIN sub ON n.parent_inode = sub.inode)";
@@ -264,6 +268,36 @@ pub struct CachedEntry {
     pub file_id: FileId,
     pub inode: Inode,
     pub size: u64,
+}
+
+/// The deletions that wait for the user: their number, and what names this exact list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeldDeletions {
+    pub count: usize,
+    /// The md5 of the IDs: another list has another one, also after a restart.
+    pub list: Md5Sum,
+}
+
+impl HeldDeletions {
+    /// The deletions of `tombstones` that the user did not confirm yet.
+    #[must_use = "it only counts the deletions"]
+    pub fn of(tombstones: &[Tombstone]) -> Self {
+        let mut ids: Vec<&str> = tombstones
+            .iter()
+            .filter(|tombstone| return !tombstone.confirmed)
+            .map(|tombstone| return tombstone.file_id.as_str())
+            .collect();
+        ids.sort_unstable();
+        let mut hasher = Md5::new();
+        for id in &ids {
+            hasher.update(id);
+            hasher.update([0]);
+        }
+        return Self {
+            count: ids.len(),
+            list: Md5Sum::from_bytes(hasher.finalize().into()),
+        };
+    }
 }
 
 /// The number of a node. It names the node in the mount and in the cache.
@@ -632,6 +666,28 @@ impl Store {
             )
             .or_error()?;
         return Ok(());
+    }
+
+    /// Confirms all the deletions of the list `shown`, the one that the user saw. Gives `false`, and
+    /// confirms nothing, when the list is not the same any more.
+    ///
+    /// # Errors
+    /// Fails when the database gives an error.
+    pub fn confirm_deletions(
+        &self,
+        shown: Md5Sum,
+    ) -> Result<bool, StateError> {
+        let waiting = self.tombstones().or_error()?;
+        if HeldDeletions::of(&waiting).list != shown {
+            return Ok(false);
+        }
+        self.conn
+            .execute(
+                "UPDATE tombstones SET confirmed = 1 WHERE version IS NULL",
+                [],
+            )
+            .or_error()?;
+        return Ok(true);
     }
 
     /// Creates a file or folder under `parent` with the exact name typed locally.
@@ -1658,13 +1714,16 @@ impl Store {
     pub fn tombstones(&self) -> Result<Vec<Tombstone>, StateError> {
         let mut stmt = self
             .conn
-            .prepare_cached("SELECT file_id, name FROM tombstones WHERE version IS NULL ORDER BY deleted_at, file_id")
+            .prepare_cached(
+                "SELECT confirmed, file_id, name FROM tombstones WHERE version IS NULL ORDER BY deleted_at, file_id",
+            )
             .or_error()?;
         let rows = stmt
             .query_map([], |row| {
                 return Ok(Tombstone {
-                    file_id: row.get(0).or_error()?,
-                    name: row.get(1).or_error()?,
+                    confirmed: row.get(0).or_error()?,
+                    file_id: row.get(1).or_error()?,
+                    name: row.get(2).or_error()?,
                 });
             })
             .or_error()?;
@@ -1767,6 +1826,8 @@ impl Store {
 /// A local deletion waiting to be sent to Drive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tombstone {
+    /// The user accepted it, above the safety limit.
+    pub confirmed: bool,
     pub file_id: FileId,
     pub name: DriveName,
 }
@@ -3475,6 +3536,7 @@ fn upgrade_schema(
         (6, SCHEMA_6),
         (7, SCHEMA_7),
         (8, SCHEMA_8),
+        (9, SCHEMA_9),
     ] {
         if version < target {
             tx.execute_batch(step).or_error()?;

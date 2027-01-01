@@ -112,15 +112,6 @@ pub async fn delete_forever(
     }
 }
 
-/// Deletes everything in the trash for good. Irreversible.
-///
-/// # Errors
-/// Fails when the request fails.
-pub async fn empty(client: &DriveClient) -> Result<(), DriveError> {
-    let url = client.api_url("files/trash").or_error()?;
-    return client.send(None, Method::DELETE, &[], url).await.map(drop);
-}
-
 /// The items trashed themselves, most recent first (by trashing time when Drive gives it,
 /// else by modification time).
 ///
@@ -277,15 +268,8 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        Mock::given(method("DELETE"))
-            .and(path("/drive/v3/files/trash"))
-            .respond_with(ResponseTemplate::new(204))
-            .expect(1)
-            .mount(&server)
-            .await;
         let client = client(&server).await;
         restore(&client, &file_id("abc")).await.unwrap();
         delete_forever(&client, &file_id("abc")).await.unwrap();
-        empty(&client).await.unwrap();
     }
 }

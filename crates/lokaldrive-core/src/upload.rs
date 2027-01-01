@@ -41,6 +41,7 @@ use crate::connectivity::RetryDelay;
 use crate::naming;
 use crate::naming::LocalName;
 use crate::store::ApplyOutcome;
+use crate::store::HeldDeletions;
 use crate::store::Inode;
 use crate::store::Node;
 use crate::store::StateError;
@@ -71,7 +72,7 @@ pub struct PassReport {
     /// Conflict copies created (local names), most recent passes first.
     pub conflicts: Vec<LocalName>,
     /// Local deletions held back by the safety limit, awaiting confirmation.
-    pub deletions_paused: Option<usize>,
+    pub deletions_paused: Option<HeldDeletions>,
     /// The kind of the failures of the last pass: it sets the wait before the next pass.
     pub failed: PassFailures,
     /// The items that the last pass could not send.
@@ -85,8 +86,6 @@ pub struct Uploader<R> {
     /// Woken when what the report shows changes: the daemon shows it.
     changed: Arc<Notify>,
     config: UploaderConfig,
-    /// Number of pending deletions the user confirmed (0: none).
-    deletions_confirmed: AtomicUsize,
     downloads: Arc<Downloads<R>>,
     /// Starts as `config.max_delete`; changed live by the preferences.
     max_delete: AtomicUsize,
@@ -101,14 +100,21 @@ pub struct Uploader<R> {
 }
 
 impl<R: RemoteDrive> Uploader<R> {
-    /// Lets the next pass send up to `count` deletions over the safety limit. `count` is the number
-    /// that the user saw: more deletions need a new confirmation (`lokaldrive resume --confirm`).
+    /// Sends the deletions of the list `shown` over the safety limit: the one that the user saw.
+    /// Gives `false` when another deletion came since: the next pass shows the new list.
+    ///
+    /// # Errors
+    /// Fails when the store gives an error.
     pub fn confirm_deletions(
         &self,
-        count: usize,
-    ) {
-        self.deletions_confirmed.store(count, Ordering::SeqCst);
+        shown: Md5Sum,
+    ) -> Result<bool, StateError> {
+        let confirmed = locked(&self.store, |store| {
+            return store.confirm_deletions(shown);
+        })
+        .or_error()?;
         self.wake();
+        return Ok(confirmed);
     }
 
     pub fn new(
@@ -122,7 +128,6 @@ impl<R: RemoteDrive> Uploader<R> {
         return Self {
             changed,
             config,
-            deletions_confirmed: AtomicUsize::new(0),
             downloads,
             max_delete,
             passing: Semaphore::new(1),
@@ -463,16 +468,19 @@ impl<R: RemoteDrive> Uploader<R> {
             return store.tombstones();
         })
         .or_error()?;
-        let confirmed = self.deletions_confirmed.swap(0, Ordering::SeqCst);
-        if tombstones.len() > self.max_delete.load(Ordering::Relaxed) && tombstones.len() > confirmed {
+        let held = HeldDeletions::of(&tombstones);
+        let is_held = held.count > self.max_delete.load(Ordering::Relaxed);
+        if is_held {
             tracing::warn!(
-                count = tombstones.len(),
+                count = held.count,
                 "deletions paused: run `lokaldrive resume --confirm` to send them"
             );
-            report.deletions_paused = Some(tombstones.len());
-            return Ok(());
+            report.deletions_paused = Some(held);
         }
-        let results: Vec<_> = stream::iter(tombstones)
+        let sent = tombstones
+            .into_iter()
+            .filter(|tombstone| return tombstone.confirmed || !is_held);
+        let results: Vec<_> = stream::iter(sent)
             .map(|tombstone| {
                 return async move {
                     let result = self.remote.trash(&tombstone.file_id).await;
