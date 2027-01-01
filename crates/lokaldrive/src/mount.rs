@@ -291,7 +291,7 @@ impl Parts {
         .or_error()?;
         let downloads = Arc::new(cache);
         // The budget may have shrunk since the last run.
-        match downloads.evict(None) {
+        match downloads.evict() {
             Err(error) => {
                 tracing::warn!("cannot trim the cache: {error}");
             }
