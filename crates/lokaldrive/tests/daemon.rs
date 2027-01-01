@@ -13,6 +13,7 @@ mod tests {
     use std::io::Write as _;
     use std::os::unix::fs::PermissionsExt as _;
     use std::os::unix::fs::symlink;
+    use std::os::unix::net::UnixDatagram;
     use std::path::Path;
     use std::path::PathBuf;
     use std::process::Child;
@@ -333,6 +334,49 @@ mod tests {
             assert!(
                 !mounted(&mount_point),
                 "still mounted after the stop"
+            );
+        });
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "mounts a FUSE filesystem"]
+    async fn the_text_of_systemd_follows_a_change_without_a_poll() {
+        let google = fake_google().await;
+        let dir = tempfile::tempdir().unwrap();
+        let real_dir = fs::canonicalize(dir.path()).unwrap();
+        let home = real_dir.join("home");
+        let mount_point = real_dir.join("Drive");
+        sign_in(&home);
+        // The next poll comes after the end of the test.
+        fs::write(
+            home.join("config/lokaldrive/config.toml"),
+            "poll_interval = \"1h\"\nread_only = false\n",
+        )
+        .unwrap();
+        let SessionBus { _process, address } = session_bus(dir.path());
+        let notify_path = real_dir.join("notify");
+        let systemd = UnixDatagram::bind(&notify_path).unwrap();
+
+        let _unmount = Unmount(mount_point.clone());
+        let daemon = lokaldrive(&address, &google.uri(), &home)
+            .arg("mount")
+            .arg(&mount_point)
+            .env("NOTIFY_SOCKET", &notify_path)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let _daemon = Process(daemon);
+        task::block_in_place(|| {
+            wait_for_notice(
+                "STATUS=online, 0 local changes to send",
+                &systemd,
+            );
+            // This Google takes no upload: the change stays.
+            fs::write(mount_point.join("new.txt"), "new").unwrap();
+            wait_for_notice(
+                "STATUS=online, 1 local changes to send",
+                &systemd,
             );
         });
     }
@@ -679,6 +723,23 @@ mod tests {
             mounted(mount_point),
             "the folder is ready"
         );
+    }
+
+    /// Waits for a message of the daemon to systemd that contains `part`.
+    fn wait_for_notice(
+        part: &str,
+        systemd: &UnixDatagram,
+    ) {
+        systemd.set_read_timeout(Some(LIMIT)).unwrap();
+        let mut buffer = [0_u8; 4096];
+        loop {
+            let size = systemd
+                .recv(&mut buffer)
+                .unwrap_or_else(|error| panic!("no message with {part:?}: {error}"));
+            if String::from_utf8_lossy(&buffer[..size]).contains(part) {
+                return;
+            }
+        }
     }
 
     /// Waits for `StatesChanged` with `hello` and a status with one kept file.

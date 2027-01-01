@@ -10,6 +10,62 @@ pub const BUS_NAME: &str = "me.kevinlot.LokalDrive.Daemon";
 pub const INTERFACE: &str = "me.kevinlot.LokalDrive.Daemon1";
 pub const OBJECT_PATH: &str = "/me/kevinlot/LokalDrive/Daemon";
 
+/// The link to Google, as the clients show it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Link {
+    Expired,
+    Offline,
+    Online,
+    Waiting,
+}
+
+/// The state of the Google login.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Login {
+    /// Google refuses it (7 days in Testing mode, or removed): the user must sign in again.
+    Expired,
+    #[default]
+    Ready,
+    /// It cannot be read yet: the session's keyring is starting.
+    Waiting,
+}
+
+/// Why the daemon must start again.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestartCause {
+    /// A part of it stopped.
+    Failure,
+    /// A new version is installed.
+    Upgrade,
+}
+
+/// What needs the user.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Attention {
+    pub conflicts: Vec<String>,
+    pub deletions_paused: Option<usize>,
+    pub deletions_paused_list: Option<DeletionList>,
+    pub pin_failures: Vec<FailedItem>,
+    pub upload_failures: Vec<FailedItem>,
+}
+
+impl Attention {
+    /// Number of things to look at.
+    #[must_use = "it only counts the items"]
+    pub fn count(&self) -> usize {
+        return self
+            .conflicts
+            .len()
+            .saturating_add(usize::from(
+                self.deletions_paused.is_some(),
+            ))
+            .saturating_add(self.pin_failures.len())
+            .saturating_add(self.upload_failures.len());
+    }
+}
+
 /// What names the exact deletions held back. A client only sends it back: the daemon checks it.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct DeletionList(String);
@@ -26,18 +82,6 @@ impl DeletionList {
     {
         return Self(text.into());
     }
-}
-
-/// The state of the Google login.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Login {
-    /// Google refuses it (7 days in Testing mode, or removed): the user must sign in again.
-    Expired,
-    #[default]
-    Ready,
-    /// It cannot be read yet: the session's keyring is starting.
-    Waiting,
 }
 
 /// An item that could not be sent or downloaded. In JSON it is `[name, message]`.
@@ -107,11 +151,38 @@ pub struct Status {
     pub quota_limit: Option<u64>,
     pub quota_used: Option<u64>,
     pub read_only: bool,
+    /// A restart waits for the end of the use of the folder, for too long.
+    pub restart_waits: Option<RestartCause>,
     /// The local changes that could not be sent.
     pub upload_failures: Vec<FailedItem>,
 }
 
 impl Status {
+    #[must_use = "it only reads the problems"]
+    pub fn attention(&self) -> Attention {
+        return Attention {
+            conflicts: self.conflicts.clone(),
+            deletions_paused: self.deletions_paused,
+            deletions_paused_list: self.deletions_paused_list.clone(),
+            pin_failures: self.pin_failures.clone(),
+            upload_failures: self.upload_failures.clone(),
+        };
+    }
+
+    /// The login comes before the network: without it, the network changes nothing.
+    #[must_use = "it only reads the link"]
+    pub const fn link(&self) -> Link {
+        match self.login {
+            Login::Expired => return Link::Expired,
+            Login::Ready => {}
+            Login::Waiting => return Link::Waiting,
+        }
+        if self.online {
+            return Link::Online;
+        }
+        return Link::Offline;
+    }
+
     /// The local changes that wait to be sent to Drive.
     #[must_use = "it only adds the numbers"]
     pub const fn pending(&self) -> u64 {
@@ -223,8 +294,66 @@ mod tests {
         );
     }
 
+    #[test]
+    fn attention_counts_every_problem() {
+        let failed = || {
+            return vec![FailedItem {
+                message: "quota".to_owned(),
+                name: "b".to_owned(),
+            }];
+        };
+        let status = Status {
+            conflicts: vec!["a (conflict).txt".to_owned()],
+            deletions_paused: Some(60),
+            pin_failures: failed(),
+            upload_failures: failed(),
+            ..Status::default()
+        };
+        assert_eq!(status.attention().count(), 4);
+        assert_eq!(Status::default().attention().count(), 0);
+    }
+
+    #[test]
+    fn every_kind_of_local_change_counts_as_pending() {
+        let status = Status {
+            pending_deletions: 1,
+            pending_folders: 2,
+            pending_renames: 3,
+            pending_upload_bytes: 100,
+            pending_uploads: 4,
+            ..Status::default()
+        };
+        assert_eq!(
+            status.pending(),
+            10,
+            "bytes are not changes"
+        );
+    }
+
     fn parsed(text: &str) -> Value {
         return serde_json::from_str(text).unwrap();
+    }
+
+    #[test]
+    fn the_login_comes_before_the_network() {
+        let link = |login: Login, online: bool| {
+            return Status {
+                login,
+                online,
+                ..Status::default()
+            }
+            .link();
+        };
+        assert_eq!(
+            link(Login::Expired, true),
+            Link::Expired
+        );
+        assert_eq!(
+            link(Login::Waiting, false),
+            Link::Waiting
+        );
+        assert_eq!(link(Login::Ready, false), Link::Offline);
+        assert_eq!(link(Login::Ready, true), Link::Online);
     }
 
     #[test]
@@ -295,6 +424,7 @@ mod tests {
             quota_limit: None,
             quota_used: Some(16),
             read_only: false,
+            restart_waits: Some(RestartCause::Upgrade),
             upload_failures: Vec::new(),
         };
         let json = parsed(
@@ -325,6 +455,7 @@ mod tests {
             "quota_limit": null,
             "quota_used": 16,
             "read_only": false,
+            "restart_waits": "upgrade",
             "upload_failures": []
         }"#,
         );

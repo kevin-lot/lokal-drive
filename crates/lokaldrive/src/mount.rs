@@ -19,6 +19,8 @@ use std::time::Instant;
 
 use lokaldrive_api::BUS_NAME;
 use lokaldrive_api::OBJECT_PATH;
+use lokaldrive_api::RestartCause;
+use lokaldrive_api::Status;
 use lokaldrive_core::api::Quota;
 use lokaldrive_core::api::RemoteDrive as _;
 use lokaldrive_core::cache::Downloads;
@@ -65,17 +67,18 @@ use crate::console;
 use crate::dbus::Api;
 use crate::dbus::SyncState;
 use crate::events::Events;
+use crate::events::StatusSignal;
 use crate::folder::Eject;
 use crate::folder::Folder;
 use crate::folder::Settled;
 use crate::install::InstallError;
-use crate::notify;
 use crate::notify::Desktop;
 use crate::notify::Notifications;
 use crate::poll;
 use crate::poll::Poll;
 use crate::settings;
 use crate::systemd;
+use crate::systemd::ServiceText;
 use crate::systemd::Watchdog;
 use crate::tasks::Restart;
 use crate::tasks::Stop;
@@ -257,7 +260,7 @@ impl Mounted {
             stop,
         } = self;
         let notifier = session.notifier();
-        let (updated, _) = watch::channel(());
+        let (status, _) = watch::channel(Arc::<Status>::default());
         tasks.start(stop);
         tasks.start(BusEnd { bus: bus.clone() });
         match Watchdog::new() {
@@ -266,30 +269,26 @@ impl Mounted {
         }
         tasks.start(Notifications::new(
             Desktop::new(&bus).await,
-            notify::Sources {
-                keeper: Arc::clone(&parts.keeper),
-                restart_waits: parts.restart_waits,
-                sync: Arc::clone(&parts.sync),
-                updated: updated.subscribe(),
-                uploader: parts.uploader.clone(),
-            },
+            status.subscribe(),
         ));
+        tasks.start(ServiceText {
+            status: status.subscribe(),
+        });
+        tasks.start(StatusSignal {
+            api: api.clone(),
+            status: status.subscribe(),
+        });
         tasks.start(TrayIcon {
-            keeper: Arc::clone(&parts.keeper),
             mount_point: mount_point.clone(),
-            remote: Arc::clone(&parts.remote),
-            store: Arc::clone(&parts.store),
-            sync: Arc::clone(&parts.sync),
-            updated: updated.subscribe(),
-            uploader: parts.uploader.clone(),
+            status: status.subscribe(),
         });
         tasks.start(Events {
             api,
             changed: Arc::clone(&parts.changed),
             mount_point: mount_point.clone(),
             online: parts.remote.connectivity().subscribe(),
+            status,
             store: Arc::clone(&parts.store),
-            updated,
         });
         tasks.start(Arc::clone(&parts.keeper));
         match &parts.uploader {
@@ -337,7 +336,7 @@ struct Parts {
     quota: Arc<Mutex<Option<Quota>>>,
     remote: Arc<DriveClient>,
     /// A restart waits for too long: the user must know.
-    restart_waits: Arc<Mutex<Option<Restart>>>,
+    restart_waits: Arc<Mutex<Option<RestartCause>>>,
     store: Arc<Mutex<Store>>,
     sync: Arc<Mutex<SyncState>>,
     /// `None` when mounted read-only.
@@ -449,6 +448,7 @@ impl Parts {
             mounted: AtomicBool::new(false),
             quota: Arc::clone(&self.quota),
             remote: Arc::clone(&self.remote),
+            restart_waits: Arc::clone(&self.restart_waits),
             settings,
             store: Arc::clone(&self.store),
             sync: Arc::clone(&self.sync),
@@ -1058,7 +1058,7 @@ async fn unmount(
 async fn wait_for_stop(
     changed: &Notify,
     folder: &Folder,
-    restart_waits: &Mutex<Option<Restart>>,
+    restart_waits: &Mutex<Option<RestartCause>>,
     tasks: &mut Tasks,
     timing: Timing,
 ) -> Stop {
@@ -1075,7 +1075,7 @@ async fn wait_for_stop(
             () = folder.release(&mut settled) => return Stop::Restart(restart),
             () = &mut notice, if !told => {
                 told = true;
-                *restart_waits.lock().unwrap_or_else(PoisonError::into_inner) = Some(restart);
+                *restart_waits.lock().unwrap_or_else(PoisonError::into_inner) = Some(restart.cause());
                 changed.notify_one();
             }
             stop = tasks.next_stop() => match stop {

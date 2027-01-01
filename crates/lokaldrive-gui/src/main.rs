@@ -24,13 +24,12 @@ use std::time::Duration;
 use adw::prelude::*;
 use futures_channel::oneshot;
 use gtk::glib;
-use lokaldrive_api::Login;
+use lokaldrive_api::Link;
 use lokaldrive_api::Status;
 use lokaldrive_exit::OrNone as _;
 
 use crate::availability::tr;
 use crate::console::log;
-use crate::daemon::Attention;
 use crate::daemon::Daemon;
 use crate::daemon::Event;
 use crate::daemon::Events;
@@ -123,34 +122,36 @@ fn add_page(
 
 /// What the banner shows, when the link to Google needs saying.
 fn banner(status: &Status) -> Option<BannerText> {
-    if status.login == Login::Expired {
-        return Some(BannerText {
-            button: Some(tr("Sign in again", "Se reconnecter")),
-            title: tr(
-                "Google login expired: changes wait until you sign in again",
-                "Connexion Google expirée : les modifications attendent que vous vous reconnectiez",
-            ),
-        });
+    match status.link() {
+        Link::Expired => {
+            return Some(BannerText {
+                button: Some(tr("Sign in again", "Se reconnecter")),
+                title: tr(
+                    "Google login expired: changes wait until you sign in again",
+                    "Connexion Google expirée : les modifications attendent que vous vous reconnectiez",
+                ),
+            });
+        }
+        Link::Offline => {
+            return Some(BannerText {
+                button: None,
+                title: tr(
+                    "Offline: files on this device stay available, changes are sent later",
+                    "Hors ligne : les fichiers sur cet appareil restent disponibles, les modifications partiront plus tard",
+                ),
+            });
+        }
+        Link::Online => return None,
+        Link::Waiting => {
+            return Some(BannerText {
+                button: None,
+                title: tr(
+                    "Waiting for your session's keyring to connect to Google; files on this device are available",
+                    "En attente du trousseau de la session pour se connecter à Google ; les fichiers sur cet appareil sont disponibles",
+                ),
+            });
+        }
     }
-    if status.login == Login::Waiting {
-        return Some(BannerText {
-            button: None,
-            title: tr(
-                "Waiting for your session's keyring to connect to Google; files on this device are available",
-                "En attente du trousseau de la session pour se connecter à Google ; les fichiers sur cet appareil sont disponibles",
-            ),
-        });
-    }
-    if !status.online {
-        return Some(BannerText {
-            button: None,
-            title: tr(
-                "Offline: files on this device stay available, changes are sent later",
-                "Hors ligne : les fichiers sur cet appareil restent disponibles, les modifications partiront plus tard",
-            ),
-        });
-    }
-    return None;
 }
 
 fn build_window(app: &adw::Application) {
@@ -428,7 +429,7 @@ async fn start(ui: Ui) {
         show_status(&status, &ui);
         page.update(&status);
         ui.sidebar.set_badge(
-            Attention::from(&status).count(),
+            status.attention().count(),
             WindowPage::Status,
         );
         status = match next_status(&mut events, &mut tree.follower, &ui).await {
@@ -539,6 +540,8 @@ async fn wait_for_start(
 
 #[cfg(test)]
 mod tests {
+    use lokaldrive_api::Login;
+
     use super::*;
 
     #[test]

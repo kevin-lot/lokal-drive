@@ -1,5 +1,5 @@
-//! The change events of the daemon. The file managers and the window get D-Bus signals. The
-//! tray and the notifications get an internal signal. Nothing polls.
+//! The change events of the daemon. The file managers get the changed files. Each reader of the
+//! state gets the same `Status`. Nothing polls.
 
 use std::collections::HashMap;
 use std::future;
@@ -8,9 +8,12 @@ use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::time::Duration;
 
+use lokaldrive_api::Status;
 use lokaldrive_core::naming::LocalName;
 use lokaldrive_core::store::Inode;
+use lokaldrive_core::store::StateError;
 use lokaldrive_core::store::Store;
+use lokaldrive_exit::OrError as _;
 use lokaldrive_paths::MountPoint;
 use lokaldrive_paths::SyncedPath;
 use tokio::sync::Notify;
@@ -44,17 +47,34 @@ pub(crate) struct Events {
     pub mount_point: MountPoint,
     pub online: watch::Receiver<bool>,
     pub store: Arc<Mutex<Store>>,
-    /// For the tray and the notifications.
-    pub updated: watch::Sender<()>,
+    /// For the readers of the state: each one is a `Task` with a receiver.
+    pub status: watch::Sender<Arc<Status>>,
 }
 
 impl Events {
+    /// Reads the state, and gives it to the readers if it changed.
+    async fn publish(&self) -> Result<(), StateError> {
+        let now = dbus::current_status(&*self.api.get().await).or_error()?;
+        self.status.send_if_modified(|last| {
+            if **last == now {
+                return false;
+            }
+            *last = Arc::new(now);
+            return true;
+        });
+        return Ok(());
+    }
+
     async fn send_states(
         &self,
         shown: &mut Shown,
     ) {
         let paths = read_changes(&self.mount_point, shown, &self.store).await;
         let emitter = self.api.signal_emitter();
+        // Without its bus, no client follows the files: each signal would be one more error in the log.
+        if emitter.connection().is_closed() {
+            return;
+        }
         for signal in paths.chunks(PATHS_PER_SIGNAL) {
             let signal = signal.iter().map(ToString::to_string).collect();
             match Api::states_changed(emitter, signal).await {
@@ -66,29 +86,6 @@ impl Events {
         }
         return;
     }
-
-    /// Sends the status if it changed, and wakes the tray and the notifications.
-    async fn send_status(
-        &self,
-        sent_status: &mut String,
-    ) {
-        let status = dbus::status_json(&*self.api.get().await);
-        match status {
-            Err(error) => tracing::warn!("cannot read the status: {error}"),
-            Ok(status) if status == *sent_status => {}
-            Ok(status) => {
-                let emitter = self.api.signal_emitter();
-                match Api::status_changed(emitter, &status).await {
-                    Err(error) => {
-                        tracing::warn!("cannot send StatusChanged: {error}");
-                    }
-                    Ok(()) => {}
-                }
-                *sent_status = status;
-            }
-        }
-        self.updated.send_replace(());
-    }
 }
 
 impl Task for Events {
@@ -98,12 +95,13 @@ impl Task for Events {
 
     async fn run(mut self) -> Option<Stop> {
         let mut shown = Shown::default();
-        let mut sent_status = String::new();
         // The folder is mounted now: the clients that wait for a start get the status at once.
-        self.send_status(&mut sent_status).await;
+        match self.publish().await {
+            Err(error) => return Some(Stop::state(error)),
+            Ok(()) => {}
+        }
         let mut clock = StatusClock::new(Instant::now());
-        // Without its bus, no client follows the daemon: each signal would be one more error in the log.
-        while !self.api.signal_emitter().connection().is_closed() {
+        loop {
             let due = clock.due;
             let woken = tokio::select! {
                 () = self.changed.notified() => Wake::Changed,
@@ -114,13 +112,59 @@ impl Task for Events {
                 () = until(due) => Wake::StatusDue,
             };
             if woken == Wake::StatusDue {
-                self.send_status(&mut sent_status).await;
+                match self.publish().await {
+                    Err(error) => return Some(Stop::state(error)),
+                    Ok(()) => {}
+                }
                 clock.sent(Instant::now());
                 continue;
             }
             time::sleep(BATCH).await;
             self.send_states(&mut shown).await;
             clock.changed(Instant::now());
+        }
+    }
+}
+
+/// Sends each new state on D-Bus, for the window and the file managers.
+pub(crate) struct StatusSignal {
+    pub api: InterfaceRef<Api>,
+    pub status: watch::Receiver<Arc<Status>>,
+}
+
+impl StatusSignal {
+    async fn send(
+        &self,
+        status: &Status,
+    ) {
+        let text = match serde_json::to_string(status) {
+            Err(error) => {
+                tracing::warn!("cannot write the status: {error}");
+                return;
+            }
+            Ok(text) => text,
+        };
+        match Api::status_changed(self.api.signal_emitter(), &text).await {
+            Err(error) => {
+                tracing::warn!("cannot send StatusChanged: {error}");
+            }
+            Ok(()) => {}
+        }
+    }
+}
+
+impl Task for StatusSignal {
+    fn name(&self) -> &'static str {
+        return "status signal";
+    }
+
+    async fn run(mut self) -> Option<Stop> {
+        while self.status.changed().await.is_ok() {
+            if self.api.signal_emitter().connection().is_closed() {
+                return None;
+            }
+            let now = Arc::clone(&self.status.borrow_and_update());
+            self.send(&now).await;
         }
         return None;
     }

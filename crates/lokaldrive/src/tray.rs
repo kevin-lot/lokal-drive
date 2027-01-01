@@ -5,23 +5,14 @@ use std::env;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::PoisonError;
 use std::thread;
 
 use ksni::TrayMethods as _;
-use lokaldrive_api::Login;
-use lokaldrive_core::api::RemoteDrive as _;
-use lokaldrive_core::pins::PinKeeper;
-use lokaldrive_core::store::Store;
-use lokaldrive_core::store::locked;
-use lokaldrive_core::upload::Uploader;
-use lokaldrive_gdrive::files::DriveClient;
+use lokaldrive_api::Link;
+use lokaldrive_api::Status;
 use lokaldrive_paths::MountPoint;
 use tokio::sync::watch;
 
-use crate::dbus;
-use crate::dbus::SyncState;
 use crate::notify::french;
 use crate::notify::pick;
 use crate::tasks::Stop;
@@ -30,14 +21,8 @@ use crate::tasks::Task;
 /// Shows the icon and keeps it up to date. At login, the tray host often starts after the service:
 /// the icon then waits for the host. Other errors, for example no session bus, are only logged.
 pub(crate) struct TrayIcon {
-    pub keeper: Arc<PinKeeper<DriveClient>>,
     pub mount_point: MountPoint,
-    pub remote: Arc<DriveClient>,
-    pub store: Arc<Mutex<Store>>,
-    pub sync: Arc<Mutex<SyncState>>,
-    /// Changes after each batch of events (`events.rs`).
-    pub updated: watch::Receiver<()>,
-    pub uploader: Option<Arc<Uploader<DriveClient>>>,
+    pub status: watch::Receiver<Arc<Status>>,
 }
 
 impl Task for TrayIcon {
@@ -46,10 +31,14 @@ impl Task for TrayIcon {
     }
 
     async fn run(mut self) -> Option<Stop> {
+        // No icon before the first state: it would show a state that is not true.
+        if self.status.changed().await.is_err() {
+            return None;
+        }
         let tray = Tray {
             fr: french(),
-            mount_point: self.mount_point.clone(),
-            state: State::default(),
+            mount_point: self.mount_point,
+            status: Arc::clone(&self.status.borrow_and_update()),
         };
         let handle = match tray.assume_sni_available(true).spawn().await {
             Err(error) => {
@@ -58,91 +47,19 @@ impl Task for TrayIcon {
             }
             Ok(handle) => handle,
         };
-        let mut shown = None;
-        loop {
-            let state = read(&self);
-            if shown.as_ref() != Some(&state) {
-                let next = state.clone();
-                handle.update(move |shown_tray| shown_tray.state = next).await;
-                shown = Some(state);
-            }
-            if self.updated.changed().await.is_err() {
-                return None;
-            }
+        while self.status.changed().await.is_ok() {
+            let now = Arc::clone(&self.status.borrow_and_update());
+            // It sends only what changes on the screen.
+            handle.update(move |shown| shown.status = now).await;
         }
-    }
-}
-
-/// What the icon shows.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct State {
-    /// Conflicts, failures, held-back deletions: something in the window's Status tab.
-    pub attention: usize,
-    pub login_expired: bool,
-    pub online: bool,
-    pub pending: u64,
-    pub waiting_for_keyring: bool,
-}
-
-impl State {
-    /// One line for the menu and the tooltip.
-    #[must_use = "it only builds the text to show"]
-    pub(crate) fn summary(
-        &self,
-        fr: bool,
-    ) -> String {
-        if self.login_expired {
-            return pick(
-                "Google login expired: open Lokal Drive to sign in again",
-                fr,
-                "Connexion Google expirée : ouvrez Lokal Drive pour vous reconnecter",
-            )
-            .to_owned();
-        }
-        let link = self.link(fr);
-        let pending = match (self.pending, fr) {
-            (0, false) => "all sent".to_owned(),
-            (0, true) => "tout est envoyé".to_owned(),
-            (1, false) => "1 change to send".to_owned(),
-            (1, true) => "1 modification à envoyer".to_owned(),
-            (count, false) => format!("{count} changes to send"),
-            (count, true) => format!("{count} modifications à envoyer"),
-        };
-        let problems = match (self.attention, fr) {
-            (0, _) => String::new(),
-            (count, true) => format!(" · {count} à regarder"),
-            (count, false) => format!(" · {count} to look at"),
-        };
-        return format!("{link} · {pending}{problems}");
-    }
-
-    /// The state of the link to Google, the login aside.
-    fn link(
-        &self,
-        fr: bool,
-    ) -> &'static str {
-        if self.waiting_for_keyring {
-            return pick(
-                "Waiting for the keyring",
-                fr,
-                "En attente du trousseau",
-            );
-        }
-        if self.online {
-            return pick("Online", fr, "En ligne");
-        }
-        return pick("Offline", fr, "Hors ligne");
-    }
-
-    const fn needs_attention(&self) -> bool {
-        return self.login_expired || self.attention > 0;
+        return None;
     }
 }
 
 struct Tray {
     fr: bool,
     mount_point: MountPoint,
-    state: State,
+    status: Arc<Status>,
 }
 
 impl Tray {
@@ -200,7 +117,7 @@ impl ksni::Tray for Tray {
         return vec![
             StandardItem {
                 enabled: false,
-                label: self.state.summary(self.fr),
+                label: summary(self.fr, &self.status),
                 ..StandardItem::default()
             }
             .into(),
@@ -226,7 +143,7 @@ impl ksni::Tray for Tray {
     }
 
     fn status(&self) -> ksni::Status {
-        if self.state.needs_attention() {
+        if needs_attention(&self.status) {
             return ksni::Status::NeedsAttention;
         }
         return ksni::Status::Active;
@@ -238,7 +155,7 @@ impl ksni::Tray for Tray {
 
     fn tool_tip(&self) -> ksni::ToolTip {
         return ksni::ToolTip {
-            description: self.state.summary(self.fr),
+            description: summary(self.fr, &self.status),
             title: "Lokal Drive".to_owned(),
             ..ksni::ToolTip::default()
         };
@@ -257,34 +174,24 @@ impl ksni::Tray for Tray {
     }
 }
 
-fn read(sources: &TrayIcon) -> State {
-    let uploads = sources
-        .uploader
-        .as_ref()
-        .map_or_default(|uploader| return uploader.report());
-    let pending = match locked(&sources.store, |store| {
-        return store.pending_stats();
-    }) {
-        Err(error) => {
-            tracing::warn!("cannot read the pending changes: {error}");
-            0
-        }
-        Ok(stats) => dbus::pending_count(&stats),
-    };
-    let attention = [
-        uploads.conflicts.len(),
-        uploads.failures.len(),
-        usize::from(uploads.deletions_paused.is_some()),
-        sources.keeper.report().failures.len(),
-    ];
-    let login = sources.sync.lock().unwrap_or_else(PoisonError::into_inner).login();
-    return State {
-        attention: attention.into_iter().sum(),
-        login_expired: login == Login::Expired,
-        online: sources.remote.connectivity().is_online(),
-        pending,
-        waiting_for_keyring: login == Login::Waiting,
-    };
+const fn link_text(
+    fr: bool,
+    link: Link,
+) -> &'static str {
+    match (link, fr) {
+        (Link::Expired, false) => return "Google login expired: open Lokal Drive to sign in again",
+        (Link::Expired, true) => return "Connexion Google expirée : ouvrez Lokal Drive pour vous reconnecter",
+        (Link::Offline, false) => return "Offline",
+        (Link::Offline, true) => return "Hors ligne",
+        (Link::Online, false) => return "Online",
+        (Link::Online, true) => return "En ligne",
+        (Link::Waiting, false) => return "Waiting for the keyring",
+        (Link::Waiting, true) => return "En attente du trousseau",
+    }
+}
+
+fn needs_attention(status: &Status) -> bool {
+    return status.link() == Link::Expired || status.attention().count() > 0;
 }
 
 /// Starts `command` and reaps it in the background.
@@ -302,42 +209,71 @@ fn spawn(mut command: Command) {
     }
 }
 
+/// One line for the menu and the tooltip.
+fn summary(
+    fr: bool,
+    status: &Status,
+) -> String {
+    let link = link_text(fr, status.link());
+    // Nothing else matters until the user signs in again.
+    if status.link() == Link::Expired {
+        return link.to_owned();
+    }
+    let pending = match (status.pending(), fr) {
+        (0, false) => "all sent".to_owned(),
+        (0, true) => "tout est envoyé".to_owned(),
+        (1, false) => "1 change to send".to_owned(),
+        (1, true) => "1 modification à envoyer".to_owned(),
+        (count, false) => format!("{count} changes to send"),
+        (count, true) => format!("{count} modifications à envoyer"),
+    };
+    let problems = match (status.attention().count(), fr) {
+        (0, _) => String::new(),
+        (count, true) => format!(" · {count} à regarder"),
+        (count, false) => format!(" · {count} to look at"),
+    };
+    return format!("{link} · {pending}{problems}");
+}
+
 #[cfg(test)]
 mod tests {
+    use lokaldrive_api::Login;
+
     use super::*;
 
     #[test]
     fn the_summary_tells_the_link_the_changes_and_problems() {
-        let quiet = State {
+        let quiet = Status {
             online: true,
-            ..State::default()
+            ..Status::default()
         };
         assert_eq!(
-            quiet.summary(false),
+            summary(false, &quiet),
             "Online · all sent"
         );
         assert_eq!(
-            quiet.summary(true),
+            summary(true, &quiet),
             "En ligne · tout est envoyé"
         );
-        assert!(!quiet.needs_attention());
+        assert!(!needs_attention(&quiet));
 
-        let busy = State {
-            attention: 2,
-            pending: 3,
-            ..State::default()
+        let busy = Status {
+            conflicts: vec!["a (conflict).txt".to_owned()],
+            deletions_paused: Some(60),
+            pending_uploads: 3,
+            ..Status::default()
         };
         assert_eq!(
-            busy.summary(false),
+            summary(false, &busy),
             "Offline · 3 changes to send · 2 to look at"
         );
-        assert!(busy.needs_attention());
+        assert!(needs_attention(&busy));
 
-        let expired = State {
-            login_expired: true,
-            ..State::default()
+        let expired = Status {
+            login: Login::Expired,
+            ..Status::default()
         };
-        assert!(expired.summary(true).starts_with("Connexion Google expirée"));
-        assert!(expired.needs_attention());
+        assert!(summary(true, &expired).starts_with("Connexion Google expirée"));
+        assert!(needs_attention(&expired));
     }
 }
