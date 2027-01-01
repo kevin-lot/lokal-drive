@@ -79,6 +79,13 @@ pub(crate) enum CallError {
     ReplyType,
 }
 
+impl CallError {
+    /// Whether no answer came in time.
+    fn is_timeout(&self) -> bool {
+        return matches!(self, Self::Refused(error) if error.matches(gio::IOErrorEnum::TimedOut));
+    }
+}
+
 /// A change that the window follows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Event {
@@ -183,10 +190,8 @@ impl Daemon {
         &self,
         ids: &[TrashId],
     ) -> Result<(), CallError> {
-        // A call has a time limit: a large trash goes in parts.
-        let mut deleted = Ok(());
-        for part in ids.chunks(DELETED_PER_CALL) {
-            let called = self
+        return in_parts(ids, async |part| {
+            return self
                 .call(
                     "DeleteForever",
                     Some(&ids_variant(part)),
@@ -195,10 +200,8 @@ impl Daemon {
                 )
                 .await
                 .map(drop);
-            // A part that fails does not stop the others: the window shows the first error.
-            deleted = deleted.and(called);
-        }
-        return deleted;
+        })
+        .await;
     }
 
     /// Follows the daemon from now on. Subscribe first, then read the state: no change is lost.
@@ -488,6 +491,27 @@ fn ids_variant(ids: &[TrashId]) -> glib::Variant {
     return (texts,).to_variant();
 }
 
+/// Calls `send` with each part of `ids`: a call has a time limit. A refused part does not stop the
+/// others, and the first error is given. Without an answer in time, the others would wait too.
+async fn in_parts<F>(
+    ids: &[TrashId],
+    send: F,
+) -> Result<(), CallError>
+where
+    F: AsyncFn(&[TrashId]) -> Result<(), CallError>,
+{
+    let mut done = Ok(());
+    for part in ids.chunks(DELETED_PER_CALL) {
+        let answer = send(part).await;
+        let silent = answer.as_ref().is_err_and(CallError::is_timeout);
+        done = done.and(answer);
+        if silent {
+            break;
+        }
+    }
+    return done;
+}
+
 /// `NameOwnerChanged`: an empty owner means that the daemon left.
 fn owner_changed(parameters: &glib::Variant) -> Option<Event> {
     let change = parameters.get::<OwnerChange>().or_none()?;
@@ -550,7 +574,23 @@ fn unit_failed(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use super::*;
+
+    /// Sends 120 IDs, and the first part fails: the size of each part sent, and the error.
+    fn send_parts(failure: fn() -> glib::Error) -> (Vec<usize>, CallError) {
+        let ids: Vec<TrashId> = (0_u8..120).map(|id| return TrashId::new(format!("id{id}"))).collect();
+        let sent = RefCell::new(Vec::new());
+        let done = glib::MainContext::new().block_on(in_parts(&ids, async |part| {
+            sent.borrow_mut().push(part.len());
+            if sent.borrow().len() == 1 {
+                return Err(CallError::Refused(failure()));
+            }
+            return Ok(());
+        }));
+        return (sent.into_inner(), done.unwrap_err());
+    }
 
     #[test]
     fn a_crashing_or_given_up_service_is_a_failure() {
@@ -581,6 +621,22 @@ mod tests {
         );
         assert_eq!(unit("activating", "start"), None);
         assert_eq!(unit("active", "running"), None);
+    }
+
+    #[test]
+    fn a_refused_part_does_not_stop_the_others() {
+        let refused = || return glib::Error::new(gio::DBusError::Failed, "refused");
+        let (sent, error) = send_parts(refused);
+        assert_eq!(sent, [50, 50, 20]);
+        assert_eq!(error.to_string(), "refused");
+    }
+
+    #[test]
+    fn a_silent_daemon_stops_the_parts() {
+        let silent = || return glib::Error::new(gio::IOErrorEnum::TimedOut, "no answer");
+        let (sent, error) = send_parts(silent);
+        assert_eq!(sent, [50]);
+        assert_eq!(error.to_string(), "no answer");
     }
 
     #[test]
