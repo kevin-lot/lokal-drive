@@ -510,6 +510,23 @@ fn a_file_open_for_writing_moves_with_its_content() {
 
 #[test]
 #[ignore = "mounts a FUSE filesystem"]
+fn a_file_goes_to_the_desktop_trash_with_the_size_of_its_content() {
+    let drive = FakeDrive::default();
+    let id = drive.create_file(b"first", "a.txt", &ROOT_ID);
+    let mounted = Mounted::writable(drive);
+    fs::create_dir_all(mounted.path(".Trash-1000/files")).unwrap();
+    read(&mounted.path("a.txt"));
+    drop(mounted.downloads.hold_settled(&[mounted.node("a.txt").inode]));
+    mounted.drive.update_content(b"of the phone", &id);
+    mounted.sync();
+    let trashed = mounted.path(".Trash-1000/files/a.txt");
+    fs::rename(mounted.path("a.txt"), &trashed).unwrap();
+    assert_eq!(fs::metadata(&trashed).unwrap().len(), 5);
+    assert_eq!(read(&trashed), b"first");
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
 fn a_file_removed_on_drive_while_it_is_open_for_writing_comes_back() {
     let drive = FakeDrive::default();
     let id = drive.create_file(b"first", "a.txt", &ROOT_ID);

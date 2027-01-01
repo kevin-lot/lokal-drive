@@ -1398,7 +1398,7 @@ impl Store {
             add_tombstone(&tx, &src.file_id, &src.name).or_error()?;
         }
         let base = edit_base(&dst);
-        keep_opened(&db, source).or_error()?;
+        keep_content(&db, source).or_error()?;
         db.write_nodes(
             "DELETE FROM nodes WHERE inode = ?1",
             [target],
@@ -2781,7 +2781,7 @@ fn keep_as_backup(
     new_parent: Inode,
     node: &Node,
 ) -> Result<(), StateError> {
-    keep_opened(db, node.inode).or_error()?;
+    keep_content(db, node.inode).or_error()?;
     // As dirty, the content is never evicted, and a change on Drive does not replace it.
     db.write_nodes(
         "UPDATE nodes SET parent_inode = ?2, local_name = ?3, base_name = ?3, ignored = 1, \
@@ -2797,23 +2797,19 @@ fn keep_as_backup(
     return refresh_pinned(db, node.inode);
 }
 
-/// The content of `inode`, if it is open for writing, becomes local work with its own size: the row can
-/// have the size of a newer content of Drive.
-fn keep_opened(
+/// The content of the file `inode` becomes local work, with its own size: the row can have the size
+/// of a newer content of Drive.
+fn keep_content(
     db: &Db<'_>,
     inode: Inode,
 ) -> Result<(), StateError> {
-    let size = match db.holds.opened_size(inode) {
-        None => return Ok(()),
-        Some(size) => size,
-    };
     db.write_nodes(
-        "UPDATE nodes SET size = ?2, last_write = ?3, write_number = write_number + 1, \
+        "UPDATE nodes SET size = COALESCE(cached_size, size), last_write = ?2, \
+         write_number = write_number + 1, \
          base_key = COALESCE(cached_key, md5, 'v' || version), dirty_content = 1 \
-         WHERE inode = ?1 AND kind = ?4 AND dirty_content = 0 AND local_only = 0",
+         WHERE inode = ?1 AND kind = ?3 AND dirty_content = 0 AND local_only = 0",
         params![
             inode,
-            size,
             WriteTime::now(),
             NodeKind::File.to_db()
         ],
@@ -2822,8 +2818,8 @@ fn keep_opened(
     return Ok(());
 }
 
-/// [`keep_opened`] for `top` and everything below it.
-fn keep_opened_below(
+/// [`keep_content`] for the contents open for writing in `top` and below it.
+fn keep_opened(
     db: &Db<'_>,
     top: Inode,
 ) -> Result<(), StateError> {
@@ -2836,7 +2832,7 @@ fn keep_opened_below(
             )
             .or_error()?;
         if inside {
-            keep_opened(db, inode).or_error()?;
+            keep_content(db, inode).or_error()?;
         }
     }
     return Ok(());
@@ -2895,8 +2891,8 @@ fn leave_drive(
             add_tombstone(db, file_id, name).or_error()?;
         }
     }
-    keep_opened_below(db, top).or_error()?;
     for node in &subtree {
+        keep_content(db, node.inode).or_error()?;
         let local_id = new_local_id(db).or_error()?;
         db.write_nodes(
             "UPDATE nodes SET file_id = ?2, local_only = 1, ignored = 1, dirty_meta = 0, \
@@ -3160,7 +3156,7 @@ fn remove(
     if node.inode == ROOT_INODE || node.edits.local_only {
         return Ok(());
     }
-    keep_opened_below(db, node.inode).or_error()?;
+    keep_opened(db, node.inode).or_error()?;
     // Removed on Drive while holding local work: keep it, it will be uploaded as new.
     let pending_work = has_pending_work(db, node.inode).or_error()?;
     if pending_work {

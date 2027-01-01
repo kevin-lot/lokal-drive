@@ -1013,7 +1013,9 @@ impl<R: RemoteDrive> LokalFs<R> {
         pid: Pid,
     ) -> Result<Opened, Errno> {
         let node = self.node(ino).or_error()?;
-        let remote_only = node.kind == NodeKind::File && !node.is_cached() && !node.has_local_content();
+        let is_here =
+            node.is_cached() || node.has_local_content() || self.shared.downloads.opened_size(&node).is_some();
+        let remote_only = node.kind == NodeKind::File && !is_here;
         if remote_only {
             let refused = match background_reader(pid) {
                 Some(BackgroundReader::Indexer) => true,

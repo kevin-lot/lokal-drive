@@ -574,6 +574,34 @@ impl<R: RemoteDrive> Downloads<R> {
         return lock(&self.inflight);
     }
 
+    /// Puts a whole download in the place of the content of `inode`. Gives `false`, and changes
+    /// nothing, when this content is local work now, or when the item is gone.
+    fn land(
+        &self,
+        inode: Inode,
+        size: u64,
+        transfer: &Transfer,
+    ) -> Result<bool, RemoteError> {
+        // One lock for the check and the change: a rename can make the content local at any time.
+        let store = self.store();
+        let found = store.get(inode).map_err(local).or_error()?;
+        if found.is_none_or(|node| return node.has_local_content()) {
+            return Ok(false);
+        }
+        fs::rename(
+            &transfer.part_path,
+            self.blob_path(inode),
+        )
+        .map_err(local)
+        .or_error()?;
+        store
+            .set_cached(inode, &transfer.content_key, size)
+            .map_err(local)
+            .or_error()?;
+        drop(store);
+        return Ok(true);
+    }
+
     /// The content of `inode` is local work now, as the store says under the inflight lock.
     fn local_now(
         &self,
@@ -611,36 +639,28 @@ impl<R: RemoteDrive> Downloads<R> {
             () = transfer.cancel.notified() => Err(cancelled()),
         };
         let mut inflight = self.inflight();
-        // Forgotten (`hold_empty`), replaced by a newer version, or too late for a writer: the open
-        // files keep its bytes, but it never takes the place of the content.
-        let current = inflight.remove(&transfer) && self.holds.opened(node.inode).is_none();
-        let outcome = match (result, current) {
+        // Forgotten (by a writer) or replaced by a newer version: the open files keep its bytes, but
+        // it never takes the place of the content.
+        let current = inflight.remove(&transfer);
+        let landed = match (result, current) {
             (Err(error), _) => Err(error),
-            (Ok(_), false) => {
-                drop(inflight);
-                remove_part(&transfer.part_path);
-                tx.send_replace(Progress::Done);
-                return;
-            }
-            (Ok(size), true) => {
-                let blob = self.blob_path(node.inode);
-                fs::rename(&transfer.part_path, &blob).map_err(local).and_then(|()| {
-                    return self
-                        .store()
-                        .set_cached(node.inode, &transfer.content_key, size)
-                        .map_err(local);
-                })
-            }
+            (Ok(_), false) => Ok(false),
+            (Ok(size), true) => self.land(node.inode, size, &transfer),
         };
         drop(inflight);
-        match outcome {
+        match landed {
             Err(error) => {
                 log_failure(&error, &node.shown_name());
                 remove_part(&transfer.part_path);
                 tx.send_replace(Progress::Failed(error));
                 return;
             }
-            Ok(()) => {}
+            Ok(false) => {
+                remove_part(&transfer.part_path);
+                tx.send_replace(Progress::Done);
+                return;
+            }
+            Ok(true) => {}
         }
         tx.send_replace(Progress::Done);
         // The new content stays, also when it is larger than the budget.
@@ -727,10 +747,11 @@ impl Hold {
     /// Fails when the file cannot be opened in the cache directory.
     pub fn open(&self) -> io::Result<Arc<File>> {
         // A download takes its place under this lock: before the opening, or never.
-        let inflight = lock(&self.inflight);
-        let file = self.holds.open(self.inode, &self.path);
+        let mut inflight = lock(&self.inflight);
+        let file = self.holds.open(self.inode, &self.path).or_error()?;
+        inflight.forget(self.inode);
         drop(inflight);
-        return file;
+        return Ok(file);
     }
 }
 
@@ -1002,6 +1023,7 @@ mod tests {
     use std::os::unix::fs::FileExt as _;
     use std::thread;
     use std::thread::JoinHandle;
+    use std::time::SystemTime;
 
     use tokio::runtime;
     use tokio::runtime::Runtime;
@@ -1286,6 +1308,58 @@ mod tests {
         drop((hold, reader));
         assert_eq!(fixture.read_all("a"), b"of the phone");
         fixture.wait_done("a");
+    }
+
+    #[test]
+    fn a_download_does_not_replace_a_content_written_then_closed() {
+        let gate = Arc::new(Semaphore::new(10));
+        let fixture = fixture(
+            FakeDrive::with_gate(Arc::clone(&gate), 4),
+            &[
+                file("closed", b"first"),
+                file("local", b"first"),
+            ],
+            1 << 20,
+        );
+        for name in ["closed", "local"] {
+            fixture.read_all(name);
+            fixture.wait_done(name);
+        }
+        let hold = fixture.downloads.hold(fixture.node("closed").inode).unwrap();
+        gate.forget_permits(10);
+        for name in ["closed", "local"] {
+            fixture.drive.update_content(
+                b"of the phone",
+                &fixture.node(name).file_id,
+            );
+        }
+        fixture
+            .runtime
+            .block_on(poll_changes(
+                &*fixture.drive,
+                &fixture.store,
+            ))
+            .unwrap();
+        let readers = ["closed", "local"].map(|name| {
+            return downloading(fixture.downloads.open(&fixture.node(name)).unwrap()).transfer;
+        });
+        // One is written and closed, the other becomes local without an opening.
+        let writer = hold.open().unwrap();
+        writer.write_all_at(b"F", 0).unwrap();
+        drop((writer, hold));
+        for name in ["closed", "local"] {
+            let inode = fixture.node(name).inode;
+            locked(&fixture.store, |store| {
+                return store.local_write(inode, SystemTime::now(), 5);
+            })
+            .unwrap();
+        }
+        gate.add_permits(20);
+        for reader in &readers {
+            fixture.end_of(reader).unwrap();
+        }
+        assert_eq!(fixture.read_all("closed"), b"First");
+        assert_eq!(fixture.read_all("local"), b"first");
     }
 
     #[test]
