@@ -240,16 +240,26 @@ impl<R: RemoteDrive> Downloads<R> {
     ) -> Result<Hold, ContentError> {
         // Before the content is looked for: from here, nothing deletes it.
         let hold = self.new_hold(inode);
-        let found = locked(&self.store, |store| {
-            return store.get(inode);
-        })
-        .or_error()?;
-        let node = found.ok_or(StateError::UnknownNode(inode)).or_error()?;
-        if node.has_local_content() {
-            return Ok(hold);
+        loop {
+            let found = locked(&self.store, |store| {
+                return store.get(inode);
+            })
+            .or_error()?;
+            let node = found.ok_or(StateError::UnknownNode(inode)).or_error()?;
+            if node.has_local_content() {
+                return Ok(hold);
+            }
+            match self.handle.block_on(self.ensure_cached(&node)) {
+                Err(ContentError::Download(error)) if error.cause == RemoteCause::Cancelled => {}
+                Err(error) => return Err(error),
+                Ok(()) => {
+                    if self.has_answer(&node).or_error()? {
+                        return Ok(hold);
+                    }
+                }
+            }
+            // Another writer stopped this download, and closed: the content of now is to find again.
         }
-        self.handle.block_on(self.ensure_cached(&node)).or_error()?;
-        return Ok(hold);
     }
 
     /// Replaces the content of `inode` with an empty file, and holds it: a new file, or a
@@ -580,6 +590,23 @@ impl<R: RemoteDrive> Downloads<R> {
             }
         }
         return Ok(written);
+    }
+
+    /// The content that `node` asked for is in its place, or a writer has the content now. A newer
+    /// version of Drive does not count: a file that always changes must open too.
+    fn has_answer(
+        &self,
+        node: &Node,
+    ) -> Result<bool, ContentError> {
+        let found = locked(&self.store, |store| {
+            return store.get(node.inode);
+        })
+        .or_error()?;
+        let is_landed = found.is_some_and(|current| return current.cached_key == node.content_key());
+        if is_landed {
+            return Ok(true);
+        }
+        return self.belongs_to_writer(node.inode);
     }
 
     fn inflight(&self) -> MutexGuard<'_, Inflight> {
@@ -1179,6 +1206,15 @@ mod tests {
         transfer: Reader,
     }
 
+    /// Two programs that open the same file for writing. Drive has a newer version: `second` waits
+    /// for it, and `first` has the content from before.
+    struct TwoWriters {
+        first: Hold,
+        fixture: Fixture,
+        gate: Arc<Semaphore>,
+        second: JoinHandle<Result<Hold, ContentError>>,
+    }
+
     /// A file on Drive before the test.
     struct TestFile<'file> {
         content: &'file [u8],
@@ -1408,37 +1444,35 @@ mod tests {
 
     #[test]
     fn a_second_writer_gets_the_content_that_the_first_one_opens() {
-        let gate = Arc::new(Semaphore::new(10));
-        let fixture = fixture(
-            FakeDrive::with_gate(Arc::clone(&gate), 4),
-            &[file("a", b"first")],
-            1 << 20,
-        );
-        fixture.read_all("a");
-        fixture.wait_done("a");
-        let node = fixture.node("a");
-        let first = fixture.downloads.hold(node.inode).unwrap();
-        gate.forget_permits(10);
-        fixture.drive.update_content(b"of the phone", &node.file_id);
-        fixture
-            .runtime
-            .block_on(poll_changes(
-                &*fixture.drive,
-                &fixture.store,
-            ))
-            .unwrap();
-        let downloads = Arc::clone(&fixture.downloads);
-        let second = thread::spawn(move || return downloads.hold(node.inode));
-        // The second writer waits for the new version.
-        let start = Instant::now();
-        while fixture.downloads.inflight().get(node.inode).is_none() {
-            assert!(start.elapsed() < LIMIT);
-            thread::yield_now();
-        }
+        let TwoWriters {
+            first,
+            fixture: _fixture,
+            gate: _gate,
+            second,
+        } = two_writers();
         let written = first.open().unwrap();
-        written.write_all_at(b"F", 0).unwrap();
         let shared = second.join().unwrap().unwrap().open().unwrap();
         assert!(Arc::ptr_eq(&written, &shared));
+    }
+
+    #[test]
+    fn a_second_writer_opens_the_file_when_the_first_one_closes_at_once() {
+        let TwoWriters {
+            first,
+            fixture,
+            gate,
+            second,
+        } = two_writers();
+        drop(first.open().unwrap());
+        gate.add_permits(10);
+        let hold = second.join().unwrap().unwrap();
+        let content = fs::read(fixture.downloads.blob_path(fixture.node("a").inode)).unwrap();
+        drop(hold);
+        // The content from before only if the first writer still had it at this moment.
+        assert!(
+            [&b"first"[..], b"of the phone"].contains(&content.as_slice()),
+            "{content:?}"
+        );
     }
 
     #[test]
@@ -1856,5 +1890,40 @@ mod tests {
         // cannot win the race.
         drop(fixture.downloads.hold_empty(fixture.node("a").inode).unwrap());
         fixture.wait_done("a");
+    }
+
+    fn two_writers() -> TwoWriters {
+        let gate = Arc::new(Semaphore::new(10));
+        let fixture = fixture(
+            FakeDrive::with_gate(Arc::clone(&gate), 4),
+            &[file("a", b"first")],
+            1 << 20,
+        );
+        fixture.read_all("a");
+        fixture.wait_done("a");
+        let node = fixture.node("a");
+        let first = fixture.downloads.hold(node.inode).unwrap();
+        gate.forget_permits(10);
+        fixture.drive.update_content(b"of the phone", &node.file_id);
+        fixture
+            .runtime
+            .block_on(poll_changes(
+                &*fixture.drive,
+                &fixture.store,
+            ))
+            .unwrap();
+        let downloads = Arc::clone(&fixture.downloads);
+        let second = thread::spawn(move || return downloads.hold(node.inode));
+        let start = Instant::now();
+        while fixture.downloads.inflight().get(node.inode).is_none() {
+            assert!(start.elapsed() < LIMIT);
+            thread::yield_now();
+        }
+        return TwoWriters {
+            first,
+            fixture,
+            gate,
+            second,
+        };
     }
 }
