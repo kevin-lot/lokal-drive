@@ -39,7 +39,7 @@ When a case only returns the error or `None`, do not write a `match`: see
 [named-exit.md](named-exit.md).
 
 When `None` gives `None`, do not write a `match`: see
-[option-chain.md](option-chain.md).
+[visible-choice.md](visible-choice.md).
 
 ## Reason
 

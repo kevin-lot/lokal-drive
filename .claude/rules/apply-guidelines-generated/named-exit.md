@@ -22,6 +22,9 @@ Do not write a `match` that only returns the error or `None`. Keep the `match`
 when a case does something different: then it tells that the function handles
 this case.
 
+A `match` that changes an error into `None`, or `None` into an error, does
+something different: see [visible-choice.md](visible-choice.md).
+
 When more than one step gives the same error, write a small function with one
 `.or_error()?` for each step. It keeps the error of the library, and its caller
 converts the error one time:
