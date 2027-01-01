@@ -141,6 +141,11 @@ deletions.
   sent.
 - Each state that Drive gives has a version, which grows. The store refuses a state older than its
   own: the answers of Drive do not come in the order of its changes.
+- A state of Drive is a doubt when its item has a deletion to send, or a copy in the desktop trash:
+  it can be older than the deletion. The store notes the ID (`doubts`), and applies nothing. When
+  Drive has the deletion, the task of the polls reads the item again, and applies what Drive says.
+- A copy in the desktop trash keeps its local work, with the version that it started from. When
+  Drive restores the item, this work goes to Drive, with the usual rule for a conflict.
 - The uploader notes the Drive ID of a new item (`files.generateIds`) in the store before it sends
   the item. When the answer is lost, the next try looks for the item by this ID: no duplicate.
 - When the two sides changed, the local version becomes a conflict copy. The same md5 on the two

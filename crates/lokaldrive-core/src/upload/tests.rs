@@ -1850,3 +1850,151 @@ async fn writes_during_an_upload_trigger_another_one() {
     );
     assert!(!node.edits.local_only);
 }
+
+/// A page of changes read before the move to the desktop trash, and applied after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_page_leaves_a_trashed_folder_whole() {
+    for sent_first in [false, true] {
+        let fixture = fixture().await;
+        let file_a = fixture.node(&["Documents", "a.txt"]);
+        fixture.drive.update_content(b"v2", &file_a.file_id);
+        let token = locked(&fixture.store, |store| {
+            return store.change_token();
+        })
+        .unwrap()
+        .unwrap();
+        let page = fixture.drive.changes(&token).await.unwrap();
+        fixture.move_to_trash(&["Documents"]).unwrap();
+        if sent_first {
+            fixture.uploader.pass().await;
+        }
+        locked(&fixture.store, |store| {
+            return store.apply_changes(
+                &page.changes,
+                &page.new_start_page_token.unwrap(),
+            );
+        })
+        .unwrap();
+        fixture.uploader.pass().await;
+        let trashed = fixture.node(&[
+            ".Trash-1000",
+            "files",
+            "Documents",
+            "a.txt",
+        ]);
+        assert_eq!(
+            trashed.inode, file_a.inode,
+            "sent first: {sent_first}"
+        );
+    }
+}
+
+/// Drive reports the folder only.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_folder_comes_back_with_its_contents_and_its_local_work() {
+    let fixture = fixture().await;
+    fixture.cache(&["Documents", "a.txt"]).await;
+    let docs = fixture.inode(&["Documents"]);
+    for name in ["new.txt", ".~lock.new.txt"] {
+        let inode = fixture.create(NodeKind::File, name, docs);
+        fixture.write(b"draft", inode);
+    }
+    fixture.move_to_trash(&["Documents"]).unwrap();
+    fixture.uploader.pass().await;
+    fixture.drive.untrash(&fixture.docs_id);
+    fixture.poll().await;
+
+    assert!(fixture.node(&["Documents", "a.txt"]).is_cached());
+    assert!(
+        fixture.node(&["Documents", ".~lock.new.txt"]).ignored,
+        "never sent to Drive"
+    );
+    fixture.uploader.pass().await;
+    assert_eq!(
+        fixture.remote_names(&fixture.docs_id),
+        ["a.txt", "new.txt"]
+    );
+    let sent = fixture.node(&["Documents", "new.txt"]);
+    assert_eq!(
+        fixture.drive.content(&sent.file_id).unwrap(),
+        b"draft"
+    );
+}
+
+#[tokio::test]
+async fn an_item_restored_before_the_answer_to_its_deletion_comes_back() {
+    let fixture = fixture().await;
+    let file_a = fixture.node(&["Documents", "a.txt"]);
+    locked(&fixture.store, |store| {
+        return store.delete_local(file_a.inode);
+    })
+    .unwrap();
+    let answer = fixture.drive.trash(&file_a.file_id).await.unwrap();
+    fixture.drive.untrash(&file_a.file_id);
+    fixture.poll().await;
+    assert_eq!(
+        fixture.find(&["Documents", "a.txt"]),
+        None,
+        "the deletion wins until its answer"
+    );
+
+    locked(&fixture.store, |store| {
+        return store.finish_deletion(&file_a.file_id, answer);
+    })
+    .unwrap();
+    fixture.poll().await;
+    assert_eq!(
+        fixture.node(&["Documents", "a.txt"]).file_id,
+        file_a.file_id
+    );
+    assert_eq!(
+        locked(&fixture.store, |store| {
+            return store.doubts();
+        })
+        .unwrap(),
+        []
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn text_of_the_desktop_trash_goes_to_drive_with_the_restored_file() {
+    for changed_on_drive in [false, true] {
+        for edited_in_trash in [false, true] {
+            let fixture = fixture().await;
+            fixture.cache(&["Documents", "a.txt"]).await;
+            let file_a = fixture.node(&["Documents", "a.txt"]);
+            if !edited_in_trash {
+                fixture.write(b"edited", file_a.inode);
+            }
+            fixture.move_to_trash(&["Documents", "a.txt"]).unwrap();
+            if edited_in_trash {
+                fixture.write(b"edited", file_a.inode);
+            }
+            fixture.uploader.pass().await;
+            if changed_on_drive {
+                fixture.drive.update_content(b"phone", &file_a.file_id);
+            }
+            fixture.drive.untrash(&file_a.file_id);
+            fixture.poll().await;
+            fixture.uploader.pass().await;
+
+            let mut contents: Vec<Vec<u8>> = fixture
+                .drive
+                .children(&fixture.docs_id)
+                .iter()
+                .map(|item| return fixture.drive.content(&item.id).unwrap())
+                .collect();
+            contents.sort();
+            let mut expected = vec![b"edited".to_vec()];
+            expected.extend(changed_on_drive.then(|| return b"phone".to_vec()));
+            assert_eq!(
+                contents, expected,
+                "edited in the trash: {edited_in_trash}"
+            );
+            assert_eq!(
+                fixture.pending(),
+                PendingStats::default()
+            );
+        }
+    }
+}

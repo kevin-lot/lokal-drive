@@ -459,6 +459,7 @@ struct SyncLoop {
     remote: Arc<DriveClient>,
     state: Arc<Mutex<SyncState>>,
     store: Arc<Mutex<Store>>,
+    uploader: Option<Arc<Uploader<DriveClient>>>,
 }
 
 pub(crate) async fn run(
@@ -566,6 +567,7 @@ async fn apply(
     keeper: &PinKeeper<DriveClient>,
     notifier: &fuser::Notifier,
     outcome: ApplyOutcome,
+    uploader: Option<&Uploader<DriveClient>>,
 ) -> Result<(), MountError> {
     if outcome == ApplyOutcome::default() {
         return Ok(());
@@ -583,6 +585,11 @@ async fn apply(
         .or_error()?;
     // New or edited files may be in pinned folders.
     keeper.wake();
+    // A change of Drive can give local work back to send: a restored item, a file removed there.
+    match uploader {
+        None => {}
+        Some(sender) => sender.wake(),
+    }
     return Ok(());
 }
 
@@ -989,7 +996,7 @@ async fn serve_until_end(mounted: Mounted) -> Result<(), MountError> {
         Arc::clone(&parts.changed),
         invalidator.clone(),
         mount_point.clone(),
-        parts.uploader,
+        parts.uploader.clone(),
         parts.upgrade_waits,
     )
     .or_error()?;
@@ -1005,6 +1012,7 @@ async fn serve_until_end(mounted: Mounted) -> Result<(), MountError> {
         remote: parts.remote,
         state: parts.sync,
         store: parts.store,
+        uploader: parts.uploader,
     }));
     let end = wait_for_end(
         &mount_point,
@@ -1133,6 +1141,7 @@ async fn sync_loop(ctx: SyncLoop) -> Result<(), MountError> {
                     &ctx.keeper,
                     &ctx.notifier,
                     outcome,
+                    ctx.uploader.as_deref(),
                 )
                 .await
                 .or_error()?;
