@@ -113,6 +113,17 @@ const SCHEMA_1: &str = "CREATE TABLE nodes (
                 CREATE INDEX nodes_cache ON nodes(last_access) WHERE cached_key IS NOT NULL;
                 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                 PRAGMA user_version = 1;";
+
+/// The states to read again. A copy in the desktop trash says if its content is local work: for the
+/// older copies, each content that is here counts as local work.
+/// A file that left the trash kept its old item: it forgets it.
+const SCHEMA_10: &str = "CREATE TABLE doubts (file_id TEXT PRIMARY KEY);
+                 UPDATE nodes SET trashed_from = NULL WHERE ignored = 0;
+                 UPDATE nodes SET base_key = cached_key
+                     WHERE trashed_from IS NOT NULL AND cached_key IS NOT NULL;
+                 UPDATE nodes SET dirty_content = 0
+                     WHERE trashed_from IS NOT NULL AND cached_key IS NULL;";
+
 /// The pins.
 const SCHEMA_2: &str = "ALTER TABLE nodes ADD COLUMN pin INTEGER NOT NULL DEFAULT 0;
                  ALTER TABLE nodes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
@@ -147,15 +158,7 @@ const SCHEMA_7: &str = "ALTER TABLE nodes ADD COLUMN write_number INTEGER NOT NU
 const SCHEMA_8: &str = "ALTER TABLE tombstones ADD COLUMN version INTEGER;";
 /// The deletions that the user confirmed.
 const SCHEMA_9: &str = "ALTER TABLE tombstones ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0;";
-/// The states to read again. A copy in the desktop trash says if its content is local work: for the
-/// older copies, each content that is here counts as local work.
-/// A file that left the trash kept its old item: it forgets it.
-const SCHEMA_10: &str = "CREATE TABLE doubts (file_id TEXT PRIMARY KEY);
-                 UPDATE nodes SET trashed_from = NULL WHERE ignored = 0;
-                 UPDATE nodes SET base_key = cached_key
-                     WHERE trashed_from IS NOT NULL AND cached_key IS NOT NULL;
-                 UPDATE nodes SET dirty_content = 0
-                     WHERE trashed_from IS NOT NULL AND cached_key IS NULL;";
+
 const SCHEMA_VERSION: i64 = 10;
 /// SQL prefix: the table `sub` holds the inode `?1` and every inode below it.
 const SUBTREE: &str = "WITH RECURSIVE sub(inode) AS (SELECT ?1 UNION ALL \
@@ -2795,40 +2798,6 @@ fn inside_ignored_folders(conn: &Connection) -> Result<Vec<Inode>, StateError> {
     return rows.collect::<rusqlite::Result<_>>().map_err(Into::into);
 }
 
-/// Whether the place of `inode` makes it ignored: its name, or its folder.
-fn is_ignored_here(
-    conn: &Connection,
-    inode: Inode,
-) -> Result<bool, StateError> {
-    let found = node_by_inode(conn, inode).or_error()?;
-    let node = found.ok_or(StateError::UnknownNode(inode)).or_error()?;
-    if node.local_name.as_ref().is_some_and(naming::is_ignored) {
-        return Ok(true);
-    }
-    match node.parent_inode {
-        None => return Ok(false),
-        Some(parent) => return is_ignored_node(conn, parent),
-    }
-}
-
-/// Whether `inode` is ignored (never sent to Drive), itself or through an ancestor.
-fn is_ignored_node(
-    conn: &Connection,
-    inode: Inode,
-) -> Result<bool, StateError> {
-    let found = conn
-        .query_row(
-            "SELECT ignored FROM nodes WHERE inode = ?1",
-            [inode],
-            |row| {
-                return row.get(0);
-            },
-        )
-        .optional()
-        .or_error()?;
-    return Ok(found.unwrap_or(false));
-}
-
 /// Whether the deletion of `file_id` is still to send: its own, or the one of a folder that went to
 /// the desktop trash with it.
 fn is_deletion_waiting(
@@ -2865,6 +2834,40 @@ fn is_doubtful(
             |row| return row.get(0),
         )
         .map_err(Into::into);
+}
+
+/// Whether the place of `inode` makes it ignored: its name, or its folder.
+fn is_ignored_here(
+    conn: &Connection,
+    inode: Inode,
+) -> Result<bool, StateError> {
+    let found = node_by_inode(conn, inode).or_error()?;
+    let node = found.ok_or(StateError::UnknownNode(inode)).or_error()?;
+    if node.local_name.as_ref().is_some_and(naming::is_ignored) {
+        return Ok(true);
+    }
+    match node.parent_inode {
+        None => return Ok(false),
+        Some(parent) => return is_ignored_node(conn, parent),
+    }
+}
+
+/// Whether `inode` is ignored (never sent to Drive), itself or through an ancestor.
+fn is_ignored_node(
+    conn: &Connection,
+    inode: Inode,
+) -> Result<bool, StateError> {
+    let found = conn
+        .query_row(
+            "SELECT ignored FROM nodes WHERE inode = ?1",
+            [inode],
+            |row| {
+                return row.get(0);
+            },
+        )
+        .optional()
+        .or_error()?;
+    return Ok(found.unwrap_or(false));
 }
 
 /// Whether the folder `existing` moves to `parent`, one of its own subfolders.

@@ -266,9 +266,8 @@ where
         .await;
 }
 
-/// Reads the states in doubt again, and applies them. An error leaves them for the next poll: the
-/// changes that are applied already must reach the kernel. Only the task of the polls calls it: a
-/// state read by another task could come between a page of changes and its application.
+/// Reads the states in doubt again. Only the poll task calls it: another task could read a state
+/// between a page of changes and its application.
 async fn settle_doubts<R>(
     remote: &R,
     store: &Mutex<Store>,

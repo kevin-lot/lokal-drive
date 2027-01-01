@@ -1536,6 +1536,31 @@ fn resolve_and_unknown_nodes() {
     );
 }
 
+/// What the daemon does for an item restored on Drive: its state is in doubt, then read again.
+fn restore(
+    item: RemoteItem,
+    store: &mut Store,
+) -> ApplyOutcome {
+    let file_id = item.id.clone();
+    let doubted = change(
+        RemoteChange::Changed(item.clone()),
+        store,
+    );
+    assert_eq!(doubted, ApplyOutcome::default());
+    assert_eq!(
+        store.doubts().unwrap(),
+        slice::from_ref(&file_id)
+    );
+    let outcome = store
+        .settle_doubts(&[SettledDoubt {
+            change: Some(RemoteChange::Changed(item)),
+            file_id,
+        }])
+        .unwrap();
+    assert_eq!(store.doubts().unwrap(), []);
+    return outcome;
+}
+
 /// The position that `seed` gives in a list of `len` items.
 fn slot(
     len: usize,
@@ -1598,31 +1623,6 @@ fn state_survives_reopening_and_rejects_another_account() {
         store.load_initial(&PageToken::at(8_u8), vec![], &file_id("other-root")),
         Err(StateError::RootMismatch(roots)) if roots.actual == file_id("other-root") && roots.stored == *ROOT_ID
     ));
-}
-
-/// What the daemon does for an item restored on Drive: its state is in doubt, then read again.
-fn restore(
-    item: RemoteItem,
-    store: &mut Store,
-) -> ApplyOutcome {
-    let file_id = item.id.clone();
-    let doubted = change(
-        RemoteChange::Changed(item.clone()),
-        store,
-    );
-    assert_eq!(doubted, ApplyOutcome::default());
-    assert_eq!(
-        store.doubts().unwrap(),
-        slice::from_ref(&file_id)
-    );
-    let outcome = store
-        .settle_doubts(&[SettledDoubt {
-            change: Some(RemoteChange::Changed(item)),
-            file_id,
-        }])
-        .unwrap();
-    assert_eq!(store.doubts().unwrap(), []);
-    return outcome;
 }
 
 /// A content in the desktop trash of an older version can be local work: nothing says it.

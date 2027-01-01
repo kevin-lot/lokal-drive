@@ -450,6 +450,15 @@ impl<R: RemoteDrive> Downloads<R> {
         return self;
     }
 
+    /// The content of `inode` is local work, or open for writing: the content of Drive waits.
+    fn belongs_to_writer(
+        &self,
+        inode: Inode,
+    ) -> Result<bool, ContentError> {
+        let is_local = self.local_now(inode).or_error()?;
+        return Ok(is_local || self.holds.opened(inode).is_some());
+    }
+
     /// The cached content of `node`, if present and current.
     fn cached_file(
         &self,
@@ -482,19 +491,8 @@ impl<R: RemoteDrive> Downloads<R> {
         }
     }
 
-    /// The content of `inode` is local work, or open for writing: the content of Drive waits.
-    fn belongs_to_writer(
-        &self,
-        inode: Inode,
-    ) -> Result<bool, ContentError> {
-        let is_local = self.local_now(inode).or_error()?;
-        return Ok(is_local || self.holds.opened(inode).is_some());
-    }
-
     /// Deletes the contents of `entries` in their order, until `enough` accepts the bytes freed.
-    /// A content that is held, or that Drive does not have, stays. The caller has the lock of the
-    /// store: a hold that comes later finds that the content is not here, and downloads it.
-    /// Open files keep working, because their descriptors outlive the unlink.
+    /// The caller holds the store lock: a later hold finds no content, and downloads it.
     fn delete_contents<F>(
         &self,
         enough: F,
@@ -1209,6 +1207,12 @@ mod tests {
         transfer: Reader,
     }
 
+    /// A file on Drive before the test.
+    struct TestFile<'file> {
+        content: &'file [u8],
+        name: &'file str,
+    }
+
     /// Two programs that open the same file for writing. Drive has a newer version: `second` waits
     /// for it, and `first` has the content from before.
     struct TwoWriters {
@@ -1216,12 +1220,6 @@ mod tests {
         fixture: Fixture,
         gate: Arc<Semaphore>,
         second: task::JoinHandle<Result<Hold, ContentError>>,
-    }
-
-    /// A file on Drive before the test.
-    struct TestFile<'file> {
-        content: &'file [u8],
-        name: &'file str,
     }
 
     #[test]
@@ -1259,63 +1257,6 @@ mod tests {
                 .unwrap()
                 .is_cached()
         );
-    }
-
-    #[test]
-    fn a_download_ending_after_its_file_is_gone_leaves_nothing() {
-        let Gated { fixture, gate } = gated(&[
-            file("deleted", b"0123456789abcdef"),
-            file("freed", b"fedcba9876543210"),
-        ]);
-        let deleted = fixture.node("deleted");
-        let freed = fixture.node("freed");
-        let reader = downloading(fixture.downloads.open(&deleted).unwrap()).transfer;
-        let opened = downloading(fixture.downloads.open(&freed).unwrap()).transfer;
-        let pinned = fixture.runtime.spawn({
-            let downloads = Arc::clone(&fixture.downloads);
-            let freed = freed.clone();
-            async move { return downloads.ensure_cached(&freed).await }
-        });
-        assert!(opened.wait_awaited());
-        drop(opened);
-        // Deleted while a reader reads it; freed ("online only") while it is pinned.
-        fixture.downloads.drop_blobs(&[deleted.inode]);
-        fixture.downloads.free(freed.inode).unwrap();
-        gate.add_permits(20);
-        fixture.runtime.block_on(reader.wait_until(16)).unwrap();
-        // Whether the forgotten download succeeds does not matter: only what it leaves.
-        let _outcome: Result<(), ContentError> = fixture.runtime.block_on(pinned).unwrap();
-        fixture.end_of(&reader).unwrap();
-        let left = fs::read_dir(fixture.dir.path().join("blobs")).unwrap();
-        assert_eq!(
-            left.count(),
-            0,
-            "no content, no part file"
-        );
-        for node in [&deleted, &freed] {
-            let current = fixture.store.lock().unwrap().get(node.inode).unwrap().unwrap();
-            assert!(!current.is_cached(), "{}", node.name);
-        }
-    }
-
-    #[test]
-    fn a_download_with_all_its_bytes_survives_a_slow_commit() {
-        let gate = Arc::new(Barrier::new(2));
-        let mut fixture = fixture(
-            FakeDrive::default(),
-            &[file("a", b"aaaaaaaa")],
-            1 << 20,
-        );
-        Arc::get_mut(&mut fixture.downloads).unwrap().commit_gate = Some(Arc::clone(&gate));
-        let transfer = downloading(fixture.downloads.open(&fixture.node("a")).unwrap()).transfer;
-        let download = Arc::clone(&transfer.0);
-        // The reader gets all the bytes and leaves; the commit (`sync_data`) is still running
-        // after the grace period.
-        fixture.runtime.block_on(gate.wait());
-        drop(transfer);
-        fixture.runtime.block_on(download.cancel_without_readers());
-        fixture.runtime.block_on(gate.wait());
-        fixture.wait_done("a");
     }
 
     #[test]
@@ -1420,6 +1361,87 @@ mod tests {
     }
 
     #[test]
+    fn a_download_ending_after_its_file_is_gone_leaves_nothing() {
+        let Gated { fixture, gate } = gated(&[
+            file("deleted", b"0123456789abcdef"),
+            file("freed", b"fedcba9876543210"),
+        ]);
+        let deleted = fixture.node("deleted");
+        let freed = fixture.node("freed");
+        let reader = downloading(fixture.downloads.open(&deleted).unwrap()).transfer;
+        let opened = downloading(fixture.downloads.open(&freed).unwrap()).transfer;
+        let pinned = fixture.runtime.spawn({
+            let downloads = Arc::clone(&fixture.downloads);
+            let freed = freed.clone();
+            async move { return downloads.ensure_cached(&freed).await }
+        });
+        assert!(opened.wait_awaited());
+        drop(opened);
+        // Deleted while a reader reads it; freed ("online only") while it is pinned.
+        fixture.downloads.drop_blobs(&[deleted.inode]);
+        fixture.downloads.free(freed.inode).unwrap();
+        gate.add_permits(20);
+        fixture.runtime.block_on(reader.wait_until(16)).unwrap();
+        // Whether the forgotten download succeeds does not matter: only what it leaves.
+        let _outcome: Result<(), ContentError> = fixture.runtime.block_on(pinned).unwrap();
+        fixture.end_of(&reader).unwrap();
+        let left = fs::read_dir(fixture.dir.path().join("blobs")).unwrap();
+        assert_eq!(
+            left.count(),
+            0,
+            "no content, no part file"
+        );
+        for node in [&deleted, &freed] {
+            let current = fixture.store.lock().unwrap().get(node.inode).unwrap().unwrap();
+            assert!(!current.is_cached(), "{}", node.name);
+        }
+    }
+
+    #[test]
+    fn a_download_with_all_its_bytes_survives_a_slow_commit() {
+        let gate = Arc::new(Barrier::new(2));
+        let mut fixture = fixture(
+            FakeDrive::default(),
+            &[file("a", b"aaaaaaaa")],
+            1 << 20,
+        );
+        Arc::get_mut(&mut fixture.downloads).unwrap().commit_gate = Some(Arc::clone(&gate));
+        let transfer = downloading(fixture.downloads.open(&fixture.node("a")).unwrap()).transfer;
+        let download = Arc::clone(&transfer.0);
+        // The reader gets all the bytes and leaves; the commit (`sync_data`) is still running
+        // after the grace period.
+        fixture.runtime.block_on(gate.wait());
+        drop(transfer);
+        fixture.runtime.block_on(download.cancel_without_readers());
+        fixture.runtime.block_on(gate.wait());
+        fixture.wait_done("a");
+    }
+
+    #[test]
+    fn a_file_opened_during_an_eviction_is_kept() {
+        let fixture = fixture(
+            FakeDrive::default(),
+            &[file("a", b"aaaaaaaa")],
+            1 << 20,
+        );
+        let node = fixture.node("a");
+        fixture
+            .runtime
+            .block_on(fixture.downloads.ensure_cached(&node))
+            .unwrap();
+        // The eviction starts, and waits for the store.
+        let store = fixture.store.lock().unwrap();
+        let downloads = Arc::clone(&fixture.downloads);
+        let eviction = thread::spawn(move || return downloads.set_max_bytes(0));
+        thread::sleep(Duration::from_millis(50));
+        let hold = fixture.downloads.new_hold(node.inode);
+        drop(store);
+        eviction.join().unwrap().unwrap();
+        assert!(fixture.downloads.blob_path(node.inode).exists());
+        drop(hold);
+    }
+
+    #[test]
     fn a_range_read_waits_for_the_network() {
         let fixture = fixture(
             FakeDrive::default(),
@@ -1505,30 +1527,6 @@ mod tests {
         fixture.downloads.set_max_bytes(8).unwrap();
         assert_eq!(fixture.downloads.max_bytes(), 8);
         assert!(fixture.store.lock().unwrap().cache_usage().unwrap() <= 8);
-    }
-
-    #[test]
-    fn a_file_opened_during_an_eviction_is_kept() {
-        let fixture = fixture(
-            FakeDrive::default(),
-            &[file("a", b"aaaaaaaa")],
-            1 << 20,
-        );
-        let node = fixture.node("a");
-        fixture
-            .runtime
-            .block_on(fixture.downloads.ensure_cached(&node))
-            .unwrap();
-        // The eviction starts, and waits for the store.
-        let store = fixture.store.lock().unwrap();
-        let downloads = Arc::clone(&fixture.downloads);
-        let eviction = thread::spawn(move || return downloads.set_max_bytes(0));
-        thread::sleep(Duration::from_millis(50));
-        let hold = fixture.downloads.new_hold(node.inode);
-        drop(store);
-        eviction.join().unwrap().unwrap();
-        assert!(fixture.downloads.blob_path(node.inode).exists());
-        drop(hold);
     }
 
     #[test]
@@ -1887,24 +1885,6 @@ mod tests {
         drop(fixture.runtime.block_on(fixture.downloads.hold_settled(&[node.inode])));
     }
 
-    /// A download cancelled after its last byte: `wait_done` gives the reason at once.
-    #[test]
-    #[should_panic(expected = "a: the download failed: download cancelled")]
-    fn wait_done_reports_why_a_download_did_not_land() {
-        let gate = Arc::new(Barrier::new(2));
-        let mut fixture = fixture(
-            FakeDrive::default(),
-            &[file("a", b"aaaaaaaa")],
-            1 << 20,
-        );
-        Arc::get_mut(&mut fixture.downloads).unwrap().commit_gate = Some(Arc::clone(&gate));
-        assert_eq!(fixture.read_all("a"), b"aaaaaaaa");
-        // Forgotten without readers: cancelled at once. The gate stays closed, so the commit
-        // cannot win the race.
-        drop(fixture.downloads.hold_empty(fixture.node("a").inode).unwrap());
-        fixture.wait_done("a");
-    }
-
     fn two_writers() -> TwoWriters {
         let gate = Arc::new(Semaphore::new(10));
         let fixture = fixture(
@@ -1940,5 +1920,23 @@ mod tests {
             gate,
             second,
         };
+    }
+
+    /// A download cancelled after its last byte: `wait_done` gives the reason at once.
+    #[test]
+    #[should_panic(expected = "a: the download failed: download cancelled")]
+    fn wait_done_reports_why_a_download_did_not_land() {
+        let gate = Arc::new(Barrier::new(2));
+        let mut fixture = fixture(
+            FakeDrive::default(),
+            &[file("a", b"aaaaaaaa")],
+            1 << 20,
+        );
+        Arc::get_mut(&mut fixture.downloads).unwrap().commit_gate = Some(Arc::clone(&gate));
+        assert_eq!(fixture.read_all("a"), b"aaaaaaaa");
+        // Forgotten without readers: cancelled at once. The gate stays closed, so the commit
+        // cannot win the race.
+        drop(fixture.downloads.hold_empty(fixture.node("a").inode).unwrap());
+        fixture.wait_done("a");
     }
 }

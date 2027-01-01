@@ -46,9 +46,9 @@ pub(crate) struct Events {
     pub changed: Arc<Notify>,
     pub mount_point: MountPoint,
     pub online: watch::Receiver<bool>,
-    pub store: Arc<Mutex<Store>>,
     /// For the readers of the state: each one is a `Task` with a receiver.
     pub status: watch::Sender<Arc<Status>>,
+    pub store: Arc<Mutex<Store>>,
 }
 
 impl Events {

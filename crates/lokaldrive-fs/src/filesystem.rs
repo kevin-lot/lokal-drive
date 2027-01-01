@@ -2064,12 +2064,6 @@ struct Attributes {
     ttl: Duration,
 }
 
-impl From<Attributes> for AttrResponse {
-    fn from(attributes: Attributes) -> Self {
-        return Self::new(attributes.ttl, attributes.attr);
-    }
-}
-
 /// A block of a file, fetched directly from Drive.
 struct Block {
     data: Vec<u8>,
@@ -2271,6 +2265,12 @@ impl<R> Shared<R> {
 struct Times {
     created: SystemTime,
     modified: SystemTime,
+}
+
+impl From<Attributes> for AttrResponse {
+    fn from(attributes: Attributes) -> Self {
+        return Self::new(attributes.ttl, attributes.attr);
+    }
 }
 
 impl<T> OrEio<T> for Result<T, StateError> {

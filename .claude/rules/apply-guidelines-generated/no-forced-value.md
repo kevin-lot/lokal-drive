@@ -19,7 +19,7 @@ In Dart and in Kotlin, the rule applies to the tests too.
 | The absent case | Dart | Kotlin | Rust |
 |---|---|---|---|
 | The function stops | `if (x == null) return …;` | `?: return …` | an error: [named-exit.md](named-exit.md) |
-| Another value is correct | `??` | `?:` | `unwrap_or`, `unwrap_or_else` |
+| Another value is correct | `??` | `?:` | `unwrap_or_default`, `unwrap_or_else` |
 | Each case has its code | a `switch` with a pattern | `when` | `match` |
 | It is a bug | `?? (throw StateError('…'))` | `?: error("…")` | an error |
 
