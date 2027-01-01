@@ -30,9 +30,8 @@ from tracked files.
 - Accept an advisory without a fix only in `.cargo/audit.toml` and `osv-scanner.toml`. Use the
   same ID in the two files. Give the reason and a review date (`effectiveUntil`).
 - Do not run `mise run local:install`: it needs sudo. The user runs it.
-- Never show or commit these secrets: the Google login (`credentials.json`, the keyring
-  entry), the OAuth client secret and the signing key (`REPO_SIGNING_KEY`). The repository and
-  its CI logs are public.
+- Never show or commit the Google login, the OAuth client secret or the signing key. The
+  repository and its CI logs are public.
 - The title of a pull request is a Conventional Commit that the user understands: the notes of
   the next GitHub release list these titles.
 - Each merge to `main` publishes a release, and the CI creates its tag: never push a tag. `feat`

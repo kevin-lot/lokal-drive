@@ -90,7 +90,7 @@ the same run made.
 
 Each commit of `main` is a release. `release.yml` creates its tag from the Conventional Commits, runs
 the full CI, creates the GitHub release, then publishes the dnf and apt repositories. The packages of
-a release do not use the Cargo cache. The decision [0007](decision/0007-release-for-each-commit.md)
+a release do not use the Cargo cache. The decision [0014](decision/0014-release-in-the-ci.md)
 gives the reasons.
 
 GitHub writes the release notes from the titles of the pull requests. Thus each title is a

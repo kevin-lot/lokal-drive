@@ -7,7 +7,7 @@
 
 `dnf upgrade` and `apt upgrade` replace `/usr/bin/lokaldrive`, but they do not restart the service.
 The old version runs until the end of the session, without the fixes, and nothing tells the user.
-With decision [0007](0007-release-for-each-commit.md), each commit of `main` is a release, so this
+With decision [0014](0014-release-in-the-ci.md), each commit of `main` is a release, so this
 occurs often. Some computers also install the upgrades with no user in front of them.
 
 A restart at a bad time has these risks:
