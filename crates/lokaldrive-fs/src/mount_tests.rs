@@ -86,6 +86,8 @@ use crate::unmount::unmount;
 const DIRECT_ROUNDS: u32 = 20;
 /// Files that a test changes while the cache deletes what it can.
 const EVICTED_ROUNDS: u32 = 60;
+/// Short, so that the cache deletes contents during each change.
+const EVICTION_PAUSE: Duration = Duration::from_micros(50);
 /// The kernel sends the events at once: this wait ends only in a test that fails.
 const EVENT_WAIT: u16 = 10_000;
 /// The same for a use of the folder.
@@ -1200,6 +1202,8 @@ fn a_changed_content_stays_when_the_cache_is_full() {
         scope.spawn(|| {
             while !done.load(Ordering::SeqCst) {
                 mounted.downloads.set_max_bytes(0).unwrap();
+                // Without a pause, this loop takes the lock of the store again before the others.
+                thread::sleep(EVICTION_PAUSE);
             }
         });
         for round in 0..EVICTED_ROUNDS {
