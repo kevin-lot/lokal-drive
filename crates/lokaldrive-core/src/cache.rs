@@ -492,9 +492,7 @@ impl<R: RemoteDrive> Downloads<R> {
     }
 
     /// Deletes the contents of `entries` in their order, until `enough` accepts the bytes freed.
-    /// A content that is held, or that Drive does not have, stays. The caller has the lock of the
-    /// store: a hold that comes later finds that the content is not here, and downloads it.
-    /// Open files keep working, because their descriptors outlive the unlink.
+    /// The caller holds the store lock: a later hold finds no content, and downloads it.
     fn delete_contents<F>(
         &self,
         enough: F,
