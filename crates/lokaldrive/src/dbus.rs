@@ -19,7 +19,10 @@ use std::time::Duration;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
+use futures_util::stream;
+use futures_util::stream::StreamExt as _;
 use lokaldrive_api::BUS_NAME;
+use lokaldrive_api::DeletionList;
 use lokaldrive_api::FailedItem;
 use lokaldrive_api::INTERFACE;
 use lokaldrive_api::Login;
@@ -43,6 +46,7 @@ use lokaldrive_core::store::UnknownPinError;
 use lokaldrive_core::store::locked;
 use lokaldrive_core::upload::Uploader;
 use lokaldrive_core::values::FileId;
+use lokaldrive_core::values::Md5Sum;
 use lokaldrive_exit::OrError as _;
 use lokaldrive_gdrive::files::DriveClient;
 use lokaldrive_gdrive::trash;
@@ -60,6 +64,8 @@ use crate::settings::Live;
 
 /// How long the command line waits for the daemon: a stuck daemon must not hang it.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// Items of the Drive trash deleted at the same time.
+const TRASH_PARALLEL: usize = 8;
 
 /// Why a command cannot use the daemon.
 #[derive(Debug, thiserror::Error)]
@@ -139,19 +145,25 @@ pub(crate) struct Api {
 
 #[interface(name = "me.kevinlot.LokalDrive.Daemon1")]
 impl Api {
-    /// Sends the local deletions held back by the safety limit, if they are not more than
-    /// `count`: the number the user saw (`deletions_paused` of `Status`).
+    /// Sends the local deletions held back by the safety limit: those of the list that the user saw
+    /// (`deletions_paused_list` of `Status`). It fails, and sends nothing, when the list changed.
     fn confirm_deletions(
         &self,
-        count: u64,
+        list: &str,
     ) -> fdo::Result<()> {
-        match &self.uploader {
-            None => return Err(failed("mounted read-only")),
-            Some(uploader) => {
-                uploader.confirm_deletions(usize::try_from(count).unwrap_or(usize::MAX));
-                return Ok(());
-            }
+        let uploader = self
+            .uploader
+            .as_ref()
+            .ok_or_else(|| return failed("mounted read-only"))
+            .or_error()?;
+        let shown = Md5Sum::new(list).map_err(failed).or_error()?;
+        let confirmed = uploader.confirm_deletions(shown).map_err(failed).or_error()?;
+        if !confirmed {
+            return Err(failed(
+                "the list of the deletions changed: check it again",
+            ));
         }
+        return Ok(());
     }
 
     /// Deletes items of the Drive trash for good. Irreversible: the window confirms first.
@@ -160,18 +172,15 @@ impl Api {
         ids: Vec<String>,
     ) -> fdo::Result<()> {
         let file_ids = file_ids(&ids).or_error()?;
-        for file_id in &file_ids {
-            trash::delete_forever(&self.remote, file_id)
-                .await
-                .map_err(failed)
-                .or_error()?;
-        }
-        return Ok(());
-    }
-
-    /// Deletes everything in the Drive trash for good. Irreversible: the window confirms first.
-    async fn empty_trash(&self) -> fdo::Result<()> {
-        return trash::empty(&self.remote).await.map_err(failed);
+        // One that fails does not stop the others.
+        let results: Vec<_> = stream::iter(file_ids)
+            .map(|file_id| {
+                return async move { return trash::delete_forever(&self.remote, &file_id).await };
+            })
+            .buffer_unordered(TRASH_PARALLEL)
+            .collect()
+            .await;
+        return results.into_iter().collect::<Result<(), _>>().map_err(failed);
     }
 
     /// Takes items out of the Drive trash; they come back with the next check for changes.
@@ -292,9 +301,9 @@ pub(crate) struct Daemon {
 impl Daemon {
     pub(crate) async fn confirm_deletions(
         &self,
-        count: u64,
+        list: &DeletionList,
     ) -> zbus::Result<()> {
-        return self.proxy.call("ConfirmDeletions", &(count,)).await;
+        return self.proxy.call("ConfirmDeletions", &(list.as_str(),)).await;
     }
 
     pub(crate) async fn set_pin(
@@ -559,7 +568,10 @@ fn status_snapshot(api: &Api) -> Result<Status, StateError> {
         cache_bytes,
         cache_max_bytes: api.settings.downloads.max_bytes(),
         conflicts: uploads.conflicts.iter().map(ToString::to_string).collect(),
-        deletions_paused: uploads.deletions_paused,
+        deletions_paused: uploads.deletions_paused.map(|held| return held.count),
+        deletions_paused_list: uploads
+            .deletions_paused
+            .map(|held| return DeletionList::new(held.list.to_string())),
         evictable_bytes,
         items,
         last_error: sync.last_error.as_ref().map(|failure| return failure.message.clone()),

@@ -7,6 +7,7 @@ use std::slice;
 
 use adw::prelude::*;
 use gtk::glib;
+use lokaldrive_api::TrashId;
 use lokaldrive_api::TrashItem;
 
 use crate::availability::either;
@@ -139,10 +140,11 @@ impl TrashPage {
 
     async fn empty_all(
         self: &Rc<Self>,
-        count: usize,
+        ids: &[TrashId],
     ) {
         let body = format!(
-            "{count} {}",
+            "{} {}",
+            ids.len(),
             tr(
                 "items and their content will be deleted for good. This cannot be undone.",
                 "éléments et leur contenu seront supprimés définitivement. C'est irréversible.",
@@ -160,7 +162,7 @@ impl TrashPage {
         {
             return;
         }
-        match self.daemon.empty_trash().await {
+        match self.daemon.delete_forever(ids).await {
             Err(error) => {
                 toast::show(&error.to_string(), &self.toasts);
             }
@@ -274,10 +276,17 @@ impl TrashPage {
             .css_classes(["destructive-action"])
             .build();
         let this = Rc::clone(self);
-        let count = items.len();
+        // The items of the list, and no other. Only its owner can delete an item for good.
+        let ids: Rc<[TrashId]> = items
+            .iter()
+            .filter(|item| return item.owned)
+            .map(|item| return item.id.clone())
+            .collect();
+        empty_all.set_sensitive(!ids.is_empty());
         empty_all.connect_clicked(move |_| {
+            let ids = Rc::clone(&ids);
             let this = Rc::clone(&this);
-            glib::spawn_future_local(async move { this.empty_all(count).await });
+            glib::spawn_future_local(async move { this.empty_all(&ids).await });
         });
         group.set_header_suffix(Some(&empty_all));
         for item in items {

@@ -752,20 +752,20 @@ fn prompt_line(prompt: &str) -> Result<String, CommandError> {
     return Ok(line);
 }
 
-/// Confirms the deletions held back by the safety limit: the number that the status shows
-/// now, and no deletion that comes after.
+/// Confirms the deletions held back by the safety limit: those that the status shows now, and no
+/// deletion that comes after.
 async fn resume() -> Result<(), CommandError> {
     let daemon = dbus::connect().await.or_error()?;
     let status = daemon_status(&daemon).await.or_error()?;
-    let count = match status.deletions_paused {
+    let (count, list) = match status.deletions_paused.zip(status.deletions_paused_list) {
         None => {
             console::line("No deletions wait for confirmation.");
             return Ok(());
         }
-        Some(count) => count,
+        Some(shown) => shown,
     };
     daemon
-        .confirm_deletions(u64::try_from(count).unwrap_or(u64::MAX))
+        .confirm_deletions(&list)
         .await
         .map_err(DaemonError::from_call)
         .or_error()?;

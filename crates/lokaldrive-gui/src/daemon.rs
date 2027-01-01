@@ -9,6 +9,7 @@ use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
 use lokaldrive_api::BUS_NAME;
+use lokaldrive_api::DeletionList;
 use lokaldrive_api::FailedItem;
 use lokaldrive_api::INTERFACE;
 use lokaldrive_api::OBJECT_PATH;
@@ -24,6 +25,7 @@ use serde::de::DeserializeOwned;
 use crate::console::log;
 
 const DBUS: &str = "org.freedesktop.DBus";
+const DELETED_PER_CALL: usize = 50;
 /// The signals that the window follows.
 const SIGNALS: [Signal; 4] = [
     Signal {
@@ -77,6 +79,13 @@ pub(crate) enum CallError {
     ReplyType,
 }
 
+impl CallError {
+    /// Whether no answer came in time.
+    fn is_timeout(&self) -> bool {
+        return matches!(self, Self::Refused(error) if error.matches(gio::IOErrorEnum::TimedOut));
+    }
+}
+
 /// A change that the window follows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Event {
@@ -115,6 +124,7 @@ impl StatusError {
 pub(crate) struct Attention {
     pub conflicts: Vec<String>,
     pub deletions_paused: Option<usize>,
+    pub deletions_paused_list: Option<DeletionList>,
     pub pin_failures: Vec<FailedItem>,
     pub upload_failures: Vec<FailedItem>,
 }
@@ -139,6 +149,7 @@ impl From<&Status> for Attention {
         return Self {
             conflicts: status.conflicts.clone(),
             deletions_paused: status.deletions_paused,
+            deletions_paused_list: status.deletions_paused_list.clone(),
             pin_failures: status.pin_failures.clone(),
             upload_failures: status.upload_failures.clone(),
         };
@@ -151,17 +162,16 @@ pub(crate) struct Daemon {
 }
 
 impl Daemon {
-    /// Sends the deletions held back by the safety limit to the Drive trash: `count`, the
-    /// number shown. More deletions that came since stay paused.
+    /// Sends the deletions held back by the safety limit to the Drive trash: those of `list`, the
+    /// one shown. It fails when another deletion came since.
     pub(crate) async fn confirm_deletions(
         &self,
-        count: usize,
+        list: &DeletionList,
     ) -> Result<(), CallError> {
-        let count = u64::try_from(count).unwrap_or(u64::MAX);
         return self
             .call(
                 "ConfirmDeletions",
-                Some(&(count,).to_variant()),
+                Some(&(list.as_str(),).to_variant()),
                 None,
                 10_000,
             )
@@ -175,25 +185,23 @@ impl Daemon {
             .map(|bus| return Self { bus });
     }
 
-    /// Irreversible: confirmed by the user first.
+    /// Irreversible: confirmed by the user first. Only these items go.
     pub(crate) async fn delete_forever(
         &self,
         ids: &[TrashId],
     ) -> Result<(), CallError> {
-        return self
-            .call(
-                "DeleteForever",
-                Some(&ids_variant(ids)),
-                None,
-                60_000,
-            )
-            .await
-            .map(drop);
-    }
-
-    /// Irreversible: confirmed by the user first.
-    pub(crate) async fn empty_trash(&self) -> Result<(), CallError> {
-        return self.call("EmptyTrash", None, None, 120_000).await.map(drop);
+        return in_parts(ids, async |part| {
+            return self
+                .call(
+                    "DeleteForever",
+                    Some(&ids_variant(part)),
+                    None,
+                    60_000,
+                )
+                .await
+                .map(drop);
+        })
+        .await;
     }
 
     /// Follows the daemon from now on. Subscribe first, then read the state: no change is lost.
@@ -483,6 +491,27 @@ fn ids_variant(ids: &[TrashId]) -> glib::Variant {
     return (texts,).to_variant();
 }
 
+/// Calls `send` with each part of `ids`: a call has a time limit. A refused part does not stop the
+/// others, and the first error is given. Without an answer in time, the others would wait too.
+async fn in_parts<F>(
+    ids: &[TrashId],
+    send: F,
+) -> Result<(), CallError>
+where
+    F: AsyncFn(&[TrashId]) -> Result<(), CallError>,
+{
+    let mut done = Ok(());
+    for part in ids.chunks(DELETED_PER_CALL) {
+        let answer = send(part).await;
+        let silent = answer.as_ref().is_err_and(CallError::is_timeout);
+        done = done.and(answer);
+        if silent {
+            break;
+        }
+    }
+    return done;
+}
+
 /// `NameOwnerChanged`: an empty owner means that the daemon left.
 fn owner_changed(parameters: &glib::Variant) -> Option<Event> {
     let change = parameters.get::<OwnerChange>().or_none()?;
@@ -545,7 +574,23 @@ fn unit_failed(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use super::*;
+
+    /// Sends 120 IDs, and the first part fails: the size of each part sent, and the error.
+    fn send_parts(failure: fn() -> glib::Error) -> (Vec<usize>, CallError) {
+        let ids: Vec<TrashId> = (0_u8..120).map(|id| return TrashId::new(format!("id{id}"))).collect();
+        let sent = RefCell::new(Vec::new());
+        let done = glib::MainContext::new().block_on(in_parts(&ids, async |part| {
+            sent.borrow_mut().push(part.len());
+            if sent.borrow().len() == 1 {
+                return Err(CallError::Refused(failure()));
+            }
+            return Ok(());
+        }));
+        return (sent.into_inner(), done.unwrap_err());
+    }
 
     #[test]
     fn a_crashing_or_given_up_service_is_a_failure() {
@@ -576,6 +621,22 @@ mod tests {
         );
         assert_eq!(unit("activating", "start"), None);
         assert_eq!(unit("active", "running"), None);
+    }
+
+    #[test]
+    fn a_refused_part_does_not_stop_the_others() {
+        let refused = || return glib::Error::new(gio::DBusError::Failed, "refused");
+        let (sent, error) = send_parts(refused);
+        assert_eq!(sent, [50, 50, 20]);
+        assert_eq!(error.to_string(), "refused");
+    }
+
+    #[test]
+    fn a_silent_daemon_stops_the_parts() {
+        let silent = || return glib::Error::new(gio::IOErrorEnum::TimedOut, "no answer");
+        let (sent, error) = send_parts(silent);
+        assert_eq!(sent, [50]);
+        assert_eq!(error.to_string(), "no answer");
     }
 
     #[test]

@@ -137,7 +137,10 @@ deletions.
   file takes the Drive file of the copy, so its shares and its versions stay. When the copy is
   deleted and no new file came, the Drive file goes to the trash.
 - A deletion goes to the Drive trash. Above the limit of the preferences, the deletions wait for
-  the user.
+  the user, who confirms the exact list shown. The store keeps the confirmation until each one is
+  sent.
+- Each state that Drive gives has a version, which grows. The store refuses a state older than its
+  own: the answers of Drive do not come in the order of its changes.
 - The uploader notes the Drive ID of a new item (`files.generateIds`) in the store before it sends
   the item. When the answer is lost, the next try looks for the item by this ID: no duplicate.
 - When the two sides changed, the local version becomes a conflict copy. The same md5 on the two

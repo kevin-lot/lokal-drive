@@ -823,7 +823,7 @@ async fn notify_loop(
             let uploads = uploader.as_ref().map_or_default(|uploader| return uploader.report());
             let now = Snapshot {
                 conflicts: uploads.conflicts,
-                deletions_paused: uploads.deletions_paused,
+                deletions_paused: uploads.deletions_paused.map(|held| return held.count),
                 login_expired: sync.lock().unwrap_or_else(PoisonError::into_inner).login() == Login::Expired,
                 pin_failures: keeper.report().failures.len(),
                 upgrade_waits: upgrade_waits.load(Ordering::Acquire),
