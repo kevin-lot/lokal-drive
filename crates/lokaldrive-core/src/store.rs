@@ -149,7 +149,9 @@ const SCHEMA_8: &str = "ALTER TABLE tombstones ADD COLUMN version INTEGER;";
 const SCHEMA_9: &str = "ALTER TABLE tombstones ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0;";
 /// The states to read again. A copy in the desktop trash says if its content is local work: for the
 /// older copies, each content that is here counts as local work.
+/// A file that left the trash kept its old item: it forgets it.
 const SCHEMA_10: &str = "CREATE TABLE doubts (file_id TEXT PRIMARY KEY);
+                 UPDATE nodes SET trashed_from = NULL WHERE ignored = 0;
                  UPDATE nodes SET base_key = cached_key
                      WHERE trashed_from IS NOT NULL AND cached_key IS NOT NULL;
                  UPDATE nodes SET dirty_content = 0
@@ -1420,11 +1422,14 @@ impl Store {
         }
         let base = edit_base(&dst);
         keep_content(&db, source).or_error()?;
-        // In the desktop trash, the new file stands for the same item of Drive.
+        // In the desktop trash, the new file stands for the same item of Drive. A file that leaves
+        // the trash stands for no other item.
+        let in_trash = is_ignored_node(&db, parent).or_error()?;
         db.write_nodes(
-            "UPDATE nodes SET trashed_from = COALESCE( \
-                 (SELECT trashed_from FROM nodes WHERE inode = ?2), trashed_from) WHERE inode = ?1",
-            [source, target],
+            "UPDATE nodes SET trashed_from = CASE WHEN ?3 THEN COALESCE( \
+                 (SELECT trashed_from FROM nodes WHERE inode = ?2), trashed_from) ELSE NULL END \
+             WHERE inode = ?1",
+            params![source, target, in_trash],
         )
         .or_error()?;
         db.write_nodes(

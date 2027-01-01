@@ -1851,6 +1851,38 @@ async fn writes_during_an_upload_trigger_another_one() {
     assert!(!node.edits.local_only);
 }
 
+/// `mv -f` from the desktop trash over a file of Drive.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_leaves_the_desktop_trash_forgets_its_old_item() {
+    let fixture = fixture().await;
+    let id_b = fixture.drive.create_file(b"b", "b.txt", &fixture.docs_id);
+    fixture.poll().await;
+    fixture.cache(&["Documents", "a.txt"]).await;
+    let file_a = fixture.node(&["Documents", "a.txt"]);
+    let file_b = fixture.inode(&["Documents", "b.txt"]);
+    fixture.move_to_trash(&["Documents", "a.txt"]).unwrap();
+    fixture.uploader.pass().await;
+    locked(&fixture.store, |store| {
+        return store.replace_content(file_a.inode, file_b);
+    })
+    .unwrap();
+    fixture.uploader.pass().await;
+
+    fixture.drive.untrash(&file_a.file_id);
+    fixture.poll().await;
+    assert_eq!(
+        fixture.node(&["Documents", "a.txt"]).file_id,
+        file_a.file_id
+    );
+    assert_eq!(
+        fixture.node(&["Documents", "b.txt"]).file_id,
+        id_b
+    );
+    fixture.move_to_trash(&["Documents", "b.txt"]).unwrap();
+    fixture.uploader.pass().await;
+    assert!(fixture.drive.item(&id_b).unwrap().trashed);
+}
+
 /// A page of changes read before the move to the desktop trash, and applied after it.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_older_page_leaves_a_trashed_folder_whole() {
