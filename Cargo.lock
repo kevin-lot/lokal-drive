@@ -765,6 +765,7 @@ dependencies = [
  "nix",
  "parking_lot",
  "smallvec",
+ "tokio",
  "zerocopy",
 ]
 

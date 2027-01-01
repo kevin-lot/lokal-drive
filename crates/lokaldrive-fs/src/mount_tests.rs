@@ -14,6 +14,7 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::path::PathBuf;
+use std::process::Child;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -21,6 +22,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 use std::time::Instant;
@@ -90,8 +92,20 @@ const EVICTED_ROUNDS: u32 = 60;
 const EVICTION_PAUSE: Duration = Duration::from_micros(50);
 /// The kernel sends the events at once: this wait ends only in a test that fails.
 const EVENT_WAIT: u16 = 10_000;
-/// The same for a use of the folder.
+/// The kernel reads a file of this size in the background.
+const READAHEAD: usize = 256 * 1024;
+/// As [`EVENT_WAIT`], for a use of the folder.
 const USE_WAIT: Duration = Duration::from_secs(10);
+/// More than the threads of the daemon, and than the requests that the kernel sends at once.
+const WAITS: u32 = 64;
+const WAITS_PAUSE: Duration = Duration::from_millis(500);
+
+/// A program that waits for the content of `notes.txt`, which comes with the permits of `gate`.
+struct Blocked {
+    gate: Arc<Semaphore>,
+    mounted: Mounted,
+    program: Child,
+}
 
 struct Mounted {
     dir: tempfile::TempDir,
@@ -205,8 +219,8 @@ impl Mounted {
             access(writable),
             MountOption::DefaultPermissions,
         ]);
-        config.n_threads = Some(4);
-        let session = fuser::spawn_mount(fs, mount_point.as_path(), &config).unwrap();
+        let served = fs.on_runtime(runtime.handle().clone());
+        let session = fuser::spawn_mount(served, mount_point.as_path(), &config).unwrap();
         invalidator.mounted();
         let notifier = session.notifier();
         return Self {
@@ -288,10 +302,28 @@ impl Drop for Mounted {
         match self.session.take() {
             None => {}
             Some(session) => {
+                self.invalidator.stop();
                 session.umount_and_join().unwrap();
             }
         }
     }
+}
+
+/// Runs `script` in a shell, with the path of the file in `$0`, until it waits.
+fn blocked(script: &str) -> Blocked {
+    let gate = Arc::new(Semaphore::new(0));
+    let drive = FakeDrive::with_gate(Arc::clone(&gate), 4);
+    drive.create_file(b"text", "notes.txt", &ROOT_ID);
+    let mounted = Mounted::writable(drive);
+    let transfer = mounted.transfer("notes.txt");
+    let program = Command::new("sh")
+        .arg("-c")
+        .arg(script)
+        .arg(mounted.path("notes.txt"))
+        .spawn()
+        .unwrap();
+    assert!(transfer.wait_awaited());
+    return Blocked { gate, mounted, program };
 }
 
 /// Each change of a content that Drive has: append, cut, and put it in the place of another file.
@@ -546,6 +578,112 @@ fn a_file_removed_on_drive_while_it_is_open_for_writing_comes_back() {
         mounted.drive.content(&back.id).unwrap(),
         b"first+mine"
     );
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_kill_ends_the_wait_of_a_program() {
+    let Blocked {
+        gate: _gate,
+        mounted: _mounted,
+        mut program,
+    } = blocked("printf + >> \"$0\"");
+    program.kill().unwrap();
+    let started = Instant::now();
+    while program.try_wait().unwrap().is_none() {
+        assert!(started.elapsed() < USE_WAIT);
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_rename_acts_on_the_state_after_its_wait() {
+    let gate = Arc::new(Semaphore::new(0));
+    let drive = FakeDrive::with_gate(Arc::clone(&gate), 4);
+    drive.create_file(b"new", "from.txt", &ROOT_ID);
+    let replaced = drive.create_file(b"old", "to.txt", &ROOT_ID);
+    let mounted = Mounted::writable(drive);
+    let transfer = mounted.transfer("from.txt");
+    thread::scope(|scope| {
+        let rename = scope.spawn(|| {
+            return fs::rename(
+                mounted.path("from.txt"),
+                mounted.path("to.txt"),
+            );
+        });
+        assert!(transfer.wait_awaited());
+        // The file to replace goes away on Drive during the wait.
+        mounted.drive.delete(&replaced);
+        mounted
+            .runtime
+            .block_on(poll_changes(
+                &*mounted.drive,
+                &mounted.store,
+            ))
+            .unwrap();
+        gate.add_permits(1000);
+        rename.join().unwrap().unwrap();
+    });
+    assert_eq!(mounted.ls(""), ["to.txt"]);
+    assert_eq!(read(&mounted.path("to.txt")), b"new");
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_signal_that_the_program_handles_does_not_end_its_wait() {
+    let Blocked {
+        gate,
+        mounted,
+        mut program,
+    } = blocked("trap : USR1; printf + >> \"$0\"");
+    let sent = Command::new("kill")
+        .args(["-USR1", &program.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    thread::sleep(WAITS_PAUSE);
+    assert_eq!(program.try_wait().unwrap(), None);
+    gate.add_permits(1000);
+    assert!(program.wait().unwrap().success());
+    assert_eq!(
+        read(&mounted.path("notes.txt")),
+        b"text+"
+    );
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_stop_ends_a_change_that_waits_for_a_request() {
+    let Blocked {
+        gate: _gate,
+        mounted,
+        mut program,
+    } = blocked(
+        "ls \"${0%/*}\" > /dev/null; mkdir -p \"${0%/*}/.Trash-1000/files\"; mv \"$0\" \"${0%/*}/.Trash-1000/files/notes.txt\"",
+    );
+    // The kernel locks the folder during the move: the change from Drive waits for this lock.
+    mounted.drive.create_file(b"new", "new.txt", &ROOT_ID);
+    thread::scope(|scope| {
+        let change = scope.spawn(|| mounted.sync());
+        thread::sleep(WAITS_PAUSE);
+        assert!(!change.is_finished());
+        mounted.invalidator.stop();
+        change.join().unwrap();
+    });
+    program.wait().unwrap();
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn a_stop_ends_the_waits() {
+    let Blocked {
+        gate: _gate,
+        mounted,
+        mut program,
+    } = blocked("printf + >> \"$0\"");
+    mounted.invalidator.stop();
+    assert!(!program.wait().unwrap().success());
 }
 
 #[test]
@@ -1125,7 +1263,7 @@ fn a_truncation_by_path_wins_over_a_running_download() {
         .unwrap();
     gate.add_permits(64);
     // The download ends: its part file goes away.
-    transfer.wait_until(u64::MAX).unwrap();
+    mounted.runtime.block_on(transfer.wait_until(u64::MAX)).unwrap();
     let blobs = mounted.dir.path().join("blobs");
     let has_part = fs::read_dir(blobs).unwrap().any(|entry| {
         return entry
@@ -1615,6 +1753,54 @@ fn name_events(
     }
     seen.sort();
     return seen;
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
+fn many_waits_do_not_freeze_the_folder() {
+    // Only the first download gets its content: the others wait for the gate.
+    let gate = Arc::new(Semaphore::new(1));
+    let drive = FakeDrive::with_gate(Arc::clone(&gate), READAHEAD);
+    let here = vec![b'h'; READAHEAD];
+    let waited = vec![b'w'; READAHEAD];
+    drive.create_file(&here, "here.txt", &ROOT_ID);
+    for file in 0..WAITS {
+        drive.create_file(
+            &waited,
+            &format!("read{file}"),
+            &ROOT_ID,
+        );
+        drive.create_file(
+            &waited,
+            &format!("write{file}"),
+            &ROOT_ID,
+        );
+    }
+    let mounted = Mounted::writable(drive);
+    assert_eq!(read(&mounted.path("here.txt")), here);
+    let (sender, receiver) = mpsc::channel();
+    thread::scope(|scope| {
+        for file in 0..WAITS {
+            let reader = mounted.path(&format!("read{file}"));
+            scope.spawn(move || return read(&reader));
+            let writer = mounted.path(&format!("write{file}"));
+            scope.spawn(move || return fs::OpenOptions::new().append(true).open(writer).unwrap());
+        }
+        // Without this pause, the requests of this thread can come before the waits.
+        thread::sleep(WAITS_PAUSE);
+        scope.spawn(|| {
+            // A change from Drive comes too, through the replay.
+            mounted.drive.create_file(b"new", "new.txt", &ROOT_ID);
+            mounted.sync();
+            let names = mounted.ls("").len();
+            // The content is here, and the kernel does not have it.
+            sender.send((names, read(&mounted.path("here.txt")))).unwrap();
+        });
+        let answer = receiver.recv_timeout(USE_WAIT);
+        // Before the check: else the threads of a test that fails never end.
+        gate.add_permits(1000);
+        assert_eq!(answer, Ok((130, here)));
+    });
 }
 
 #[test]

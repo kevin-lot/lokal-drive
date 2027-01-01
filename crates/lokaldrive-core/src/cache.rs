@@ -32,6 +32,7 @@ use tokio::sync::Notify;
 #[cfg(test)]
 use tokio::sync::Semaphore;
 use tokio::sync::watch;
+use tokio::task;
 use tokio::time;
 
 use crate::api::RemoteCause;
@@ -229,12 +230,11 @@ impl<R: RemoteDrive> Downloads<R> {
         return deleted;
     }
 
-    /// Downloads the content of `inode` if it is not here, and holds it: to change it. Only FUSE
-    /// worker threads call it.
+    /// Downloads the content of `inode` if it is not here, and holds it: to change it.
     ///
     /// # Errors
     /// Fails when the item is unknown, or as [`Self::ensure_cached`] does.
-    pub fn hold(
+    pub async fn hold(
         self: &Arc<Self>,
         inode: Inode,
     ) -> Result<Hold, ContentError> {
@@ -249,7 +249,7 @@ impl<R: RemoteDrive> Downloads<R> {
             if node.has_local_content() {
                 return Ok(hold);
             }
-            match self.handle.block_on(self.ensure_cached(&node)) {
+            match self.ensure_cached(&node).await {
                 Err(ContentError::Download(error)) if error.cause == RemoteCause::Cancelled => {}
                 Err(error) => return Err(error),
                 Ok(()) => {
@@ -282,9 +282,8 @@ impl<R: RemoteDrive> Downloads<R> {
 
     /// Lets the downloads of `inodes` finish without readers, and holds the contents that are here:
     /// they become local. A reader can have all its bytes before the content is in its place.
-    /// Only FUSE worker threads call it.
     #[must_use = "the cache can delete the contents as soon as these values are dropped"]
-    pub fn hold_settled(
+    pub async fn hold_settled(
         &self,
         inodes: &[Inode],
     ) -> Vec<Hold> {
@@ -298,7 +297,7 @@ impl<R: RemoteDrive> Downloads<R> {
         };
         for transfer in running {
             transfer.keep.store(true, Ordering::SeqCst);
-            match self.handle.block_on(transfer.finished()) {
+            match transfer.finished().await {
                 Err(error) => {
                     tracing::warn!(inode = %transfer.inode, "download not finished: {error}");
                 }
@@ -406,29 +405,27 @@ impl<R: RemoteDrive> Downloads<R> {
         return self.holds.opened_size(node.inode);
     }
 
-    /// Reads a byte range straight from Drive, bypassing the cache (FUSE worker threads only).
+    /// Reads a byte range straight from Drive, bypassing the cache.
     /// Used to serve reads far ahead of a running download, such as seeking in a video.
     ///
     /// # Errors
     /// Fails when Drive refuses the request, or does not answer before the end of the wait.
-    pub fn read_range_blocking(
+    pub async fn read_range(
         &self,
         len: u64,
         node: &Node,
         offset: u64,
     ) -> io::Result<Vec<u8>> {
-        return self.handle.block_on(async {
-            let deadline = after(OFFLINE_WAIT);
-            loop {
-                let error = match self.remote.read_range(&node.file_id, len, offset).await {
-                    Err(error) => error,
-                    Ok(data) => return Ok(data),
-                };
-                if !self.connectivity().wait_before_retry(deadline, &error).await {
-                    return Err(io::Error::other(error.message));
-                }
+        let deadline = after(OFFLINE_WAIT);
+        loop {
+            let error = match self.remote.read_range(&node.file_id, len, offset).await {
+                Err(error) => error,
+                Ok(data) => return Ok(data),
+            };
+            if !self.connectivity().wait_before_retry(deadline, &error).await {
+                return Err(io::Error::other(error.message));
             }
-        });
+        }
     }
 
     /// Changes the cache budget; a smaller one deletes the oldest content at once.
@@ -577,7 +574,13 @@ impl<R: RemoteDrive> Downloads<R> {
             }
         }
         // The rename must never expose a blob whose data is not on disk.
-        writer.sync_data().map_err(local).or_error()?;
+        // It can take seconds, and the folder needs the threads of the runtime.
+        task::spawn_blocking(move || return writer.sync_data())
+            .await
+            .map_err(local)
+            .or_error()?
+            .map_err(local)
+            .or_error()?;
         match &node.md5 {
             None => {}
             Some(expected) => {
@@ -868,22 +871,21 @@ impl Transfer {
         });
     }
 
-    /// Blocks until bytes `[0, end)` are on disk, or until the download ends.
-    /// Call it only from a thread outside the async runtime: a FUSE worker thread.
+    /// Waits until bytes `[0, end)` are on disk, or until the download ends.
     ///
     /// # Errors
     /// Fails when the download fails or is cancelled.
-    pub fn wait_until(
+    pub async fn wait_until(
         &self,
         end: u64,
     ) -> io::Result<()> {
         let mut rx = self.progress.clone();
-        let state = self
-            .handle
-            .block_on(rx.wait_for(|progress| match progress {
+        let state = rx
+            .wait_for(|progress| match progress {
                 Progress::Done | Progress::Failed(_) => return true,
                 Progress::Running(written) => return *written >= end,
-            }))
+            })
+            .await
             .map_or_else(
                 |_| return Progress::Failed(RemoteError::transient(ABANDONED)),
                 |progress| return progress.clone(),
@@ -1067,6 +1069,7 @@ mod tests {
 
     use tokio::runtime;
     use tokio::runtime::Runtime;
+    use tokio::task;
 
     use super::*;
     use crate::naming::LocalName;
@@ -1131,7 +1134,7 @@ mod tests {
                         .lock()
                         .unwrap()
                         .insert(name.to_owned(), Arc::clone(&transfer.0));
-                    transfer.wait_until(node.size).unwrap();
+                    self.runtime.block_on(transfer.wait_until(node.size)).unwrap();
                     let mut out = vec![0; usize::try_from(node.size).unwrap()];
                     file.read_exact_at(&mut out, 0).unwrap();
                     return out;
@@ -1212,7 +1215,7 @@ mod tests {
         first: Hold,
         fixture: Fixture,
         gate: Arc<Semaphore>,
-        second: JoinHandle<Result<Hold, ContentError>>,
+        second: task::JoinHandle<Result<Hold, ContentError>>,
     }
 
     /// A file on Drive before the test.
@@ -1234,7 +1237,7 @@ mod tests {
         .unwrap();
         gate.add_permits(10);
         // The reader still gets the whole content it opened.
-        transfer.wait_until(16).unwrap();
+        fixture.runtime.block_on(transfer.wait_until(16)).unwrap();
         let mut all = [0_u8; 16];
         file.read_exact_at(&mut all, 0).unwrap();
         assert_eq!(&all, b"0123456789abcdef");
@@ -1279,7 +1282,7 @@ mod tests {
         fixture.downloads.drop_blobs(&[deleted.inode]);
         fixture.downloads.free(freed.inode).unwrap();
         gate.add_permits(20);
-        reader.wait_until(16).unwrap();
+        fixture.runtime.block_on(reader.wait_until(16)).unwrap();
         // Whether the forgotten download succeeds does not matter: only what it leaves.
         let _outcome: Result<(), ContentError> = fixture.runtime.block_on(pinned).unwrap();
         fixture.end_of(&reader).unwrap();
@@ -1327,7 +1330,7 @@ mod tests {
         fixture.wait_done("a");
         // The writer comes between the start of the download and its end.
         let node = fixture.node("a");
-        let hold = fixture.downloads.hold(node.inode).unwrap();
+        let hold = fixture.runtime.block_on(fixture.downloads.hold(node.inode)).unwrap();
         gate.forget_permits(10);
         fixture.drive.update_content(b"of the phone", &node.file_id);
         fixture
@@ -1376,7 +1379,10 @@ mod tests {
             fixture.read_all(name);
             fixture.wait_done(name);
         }
-        let hold = fixture.downloads.hold(fixture.node("closed").inode).unwrap();
+        let hold = fixture
+            .runtime
+            .block_on(fixture.downloads.hold(fixture.node("closed").inode))
+            .unwrap();
         gate.forget_permits(10);
         for name in ["closed", "local"] {
             fixture.drive.update_content(
@@ -1422,7 +1428,10 @@ mod tests {
         );
         fixture.drive.fail_downloads(true);
         let back = fixture.network_returns();
-        let data = fixture.downloads.read_range_blocking(2, &fixture.node("a"), 1).unwrap();
+        let data = fixture
+            .runtime
+            .block_on(fixture.downloads.read_range(2, &fixture.node("a"), 1))
+            .unwrap();
         back.join().unwrap();
         assert_eq!(data, b"at");
     }
@@ -1438,7 +1447,7 @@ mod tests {
         assert!(Arc::ptr_eq(&again.0, &observer));
         fixture.runtime.block_on(observer.cancel_without_readers());
         gate.add_permits(10);
-        again.wait_until(16).unwrap();
+        fixture.runtime.block_on(again.wait_until(16)).unwrap();
         fixture.wait_done("video");
     }
 
@@ -1446,12 +1455,12 @@ mod tests {
     fn a_second_writer_gets_the_content_that_the_first_one_opens() {
         let TwoWriters {
             first,
-            fixture: _fixture,
+            fixture,
             gate: _gate,
             second,
         } = two_writers();
         let written = first.open().unwrap();
-        let shared = second.join().unwrap().unwrap().open().unwrap();
+        let shared = fixture.runtime.block_on(second).unwrap().unwrap().open().unwrap();
         assert!(Arc::ptr_eq(&written, &shared));
     }
 
@@ -1465,7 +1474,7 @@ mod tests {
         } = two_writers();
         drop(first.open().unwrap());
         gate.add_permits(10);
-        let hold = second.join().unwrap().unwrap();
+        let hold = fixture.runtime.block_on(second).unwrap().unwrap();
         let content = fs::read(fixture.downloads.blob_path(fixture.node("a").inode)).unwrap();
         drop(hold);
         // The content from before only if the first writer still had it at this moment.
@@ -1535,8 +1544,8 @@ mod tests {
         // The end of the download holds the content too.
         fixture.wait_evicted("a");
         let blob = fixture.downloads.blob_path(node.inode);
-        let first = fixture.downloads.hold(node.inode).unwrap();
-        let second = fixture.downloads.hold(node.inode).unwrap();
+        let first = fixture.runtime.block_on(fixture.downloads.hold(node.inode)).unwrap();
+        let second = fixture.runtime.block_on(fixture.downloads.hold(node.inode)).unwrap();
         fixture.downloads.free(ROOT_INODE).unwrap();
         fixture.downloads.set_max_bytes(0).unwrap();
         assert!(blob.exists());
@@ -1558,7 +1567,7 @@ mod tests {
         let mut node = fixture.node("a");
         node.md5 = Some(md5_sum(b"other"));
         let transfer = downloading(fixture.downloads.open(&node).unwrap()).transfer;
-        let err = transfer.wait_until(u64::MAX).unwrap_err();
+        let err = fixture.runtime.block_on(transfer.wait_until(u64::MAX)).unwrap_err();
         assert!(err.to_string().contains("checksum mismatch"));
         assert!(
             !fixture
@@ -1644,7 +1653,7 @@ mod tests {
         let node = fixture.node("a");
         let transfer = downloading(fixture.downloads.open(&node).unwrap()).transfer;
         let back = fixture.network_returns();
-        transfer.wait_until(4).unwrap();
+        fixture.runtime.block_on(transfer.wait_until(4)).unwrap();
         back.join().unwrap();
         assert_eq!(fixture.read_all("a"), b"data");
     }
@@ -1806,7 +1815,7 @@ mod tests {
         ));
 
         gate.add_permits(1);
-        transfer.wait_until(4).unwrap();
+        fixture.runtime.block_on(transfer.wait_until(4)).unwrap();
         let mut head = [0_u8; 4];
         file.read_exact_at(&mut head, 0).unwrap();
         assert_eq!(&head, b"0123");
@@ -1816,7 +1825,7 @@ mod tests {
         );
 
         gate.add_permits(3);
-        transfer.wait_until(16).unwrap();
+        fixture.runtime.block_on(transfer.wait_until(16)).unwrap();
         let mut tail = [0_u8; 4];
         file.read_exact_at(&mut tail, 12).unwrap();
         assert_eq!(&tail, b"cdef");
@@ -1864,14 +1873,18 @@ mod tests {
             runtime.block_on(download.cancel_without_readers());
             gate.add_permits(8);
         });
-        drop(fixture.downloads.hold_settled(&[node.inode, Inode::new(999)]));
+        drop(
+            fixture
+                .runtime
+                .block_on(fixture.downloads.hold_settled(&[node.inode, Inode::new(999)])),
+        );
         release.join().unwrap();
         assert_eq!(
             fs::read(fixture.downloads.blob_path(node.inode)).unwrap(),
             b"0123456789"
         );
         // Nothing to wait for: returns at once.
-        drop(fixture.downloads.hold_settled(&[node.inode]));
+        drop(fixture.runtime.block_on(fixture.downloads.hold_settled(&[node.inode])));
     }
 
     /// A download cancelled after its last byte: `wait_done` gives the reason at once.
@@ -1902,7 +1915,7 @@ mod tests {
         fixture.read_all("a");
         fixture.wait_done("a");
         let node = fixture.node("a");
-        let first = fixture.downloads.hold(node.inode).unwrap();
+        let first = fixture.runtime.block_on(fixture.downloads.hold(node.inode)).unwrap();
         gate.forget_permits(10);
         fixture.drive.update_content(b"of the phone", &node.file_id);
         fixture
@@ -1913,7 +1926,9 @@ mod tests {
             ))
             .unwrap();
         let downloads = Arc::clone(&fixture.downloads);
-        let second = thread::spawn(move || return downloads.hold(node.inode));
+        let second = fixture
+            .runtime
+            .spawn(async move { return downloads.hold(node.inode).await });
         let start = Instant::now();
         while fixture.downloads.inflight().get(node.inode).is_none() {
             assert!(start.elapsed() < LIMIT);

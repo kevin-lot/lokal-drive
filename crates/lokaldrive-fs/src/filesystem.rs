@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::fmt::Display;
-use std::fs;
 use std::fs::File;
 use std::fs::Metadata;
 use std::io;
@@ -30,8 +30,8 @@ use fuser::Errno;
 use fuser::FileAttr;
 use fuser::FileHandle;
 use fuser::FileType;
-use fuser::Filesystem;
 use fuser::FopenFlags;
+use fuser::Generation;
 use fuser::INodeNo;
 use fuser::InitFlags;
 use fuser::KernelConfig;
@@ -40,20 +40,21 @@ use fuser::Notifier;
 use fuser::OpenAccMode;
 use fuser::OpenFlags;
 use fuser::RenameFlags;
-use fuser::ReplyAttr;
-use fuser::ReplyCreate;
-use fuser::ReplyData;
-use fuser::ReplyDirectory;
-use fuser::ReplyDirectoryPlus;
-use fuser::ReplyEmpty;
-use fuser::ReplyEntry;
-use fuser::ReplyOpen;
-use fuser::ReplyStatfs;
-use fuser::ReplyWrite;
-use fuser::ReplyXattr;
-use fuser::Request;
 use fuser::TimeOrNow;
 use fuser::WriteFlags;
+use fuser::asynchronous::AsyncAdapter;
+use fuser::asynchronous::AsyncFilesystem;
+use fuser::asynchronous::AttrResponse;
+use fuser::asynchronous::DirEntList;
+use fuser::asynchronous::DirEntListBuilder;
+use fuser::asynchronous::DirEntPlusList;
+use fuser::asynchronous::DirEntPlusListBuilder;
+use fuser::asynchronous::EntryResponse;
+use fuser::asynchronous::OpenResponse;
+use fuser::asynchronous::ReadResponse;
+use fuser::asynchronous::RequestContext;
+use fuser::asynchronous::StatfsResponse;
+use fuser::asynchronous::WriteData;
 use lokaldrive_core::api::NodeKind;
 use lokaldrive_core::api::Quota;
 use lokaldrive_core::api::RemoteDrive;
@@ -79,10 +80,14 @@ use lokaldrive_exit::OrError as _;
 use lokaldrive_exit::OrNone as _;
 use lokaldrive_paths::MountPoint;
 use nix::unistd::Gid;
-use nix::unistd::Pid;
 use nix::unistd::Uid;
+use tokio::runtime::Handle;
+use tokio::sync;
 use tokio::sync::watch;
+use tokio::task;
 
+use crate::caller::BackgroundReader;
+use crate::caller::Caller;
 use crate::reveal;
 use crate::reveal::Arrival;
 use crate::reveal::Change;
@@ -218,9 +223,11 @@ impl<R: RemoteDrive> Invalidator<R> {
         *self.shared.quota.lock().unwrap_or_else(PoisonError::into_inner) = Some(quota);
     }
 
-    /// Stops the replay through the mount, and waits for the pass that runs. Call it before
-    /// the unmount: the pass keeps the mount busy.
+    /// Ends the waits of the requests and the replay through the mount. Call it before the unmount:
+    /// it waits for the pass that runs, which keeps the mount busy.
     pub fn stop(&self) {
+        // First: the pass can need a folder that the kernel locks for a request that waits.
+        self.shared.stopping.send_replace(true);
         self.shared.reveal.stop();
     }
 
@@ -399,9 +406,50 @@ impl<R: RemoteDrive> LokalFs<R> {
                 quota: Mutex::default(),
                 reveal: Reveal::default(),
                 served: Mutex::default(),
+                stopping: watch::Sender::new(false),
                 store,
             }),
         };
+    }
+
+    /// The filesystem to mount. Each request is a task of `runtime`: a wait keeps no thread.
+    pub fn on_runtime(
+        self,
+        runtime: Handle,
+    ) -> AsyncAdapter<Self> {
+        return AsyncAdapter::with_runtime(self, runtime);
+    }
+
+    /// Renames in the store. The contents that it needs are held.
+    fn apply_rename(
+        &self,
+        rename: &Rename,
+    ) -> Result<(), Errno> {
+        let Rename {
+            dst,
+            needs: _needs,
+            newname,
+            newparent,
+            src,
+            to_backup,
+        } = rename;
+        match dst {
+            None => {
+                locked(&self.shared.store, |store| {
+                    return store.rename_local(src.inode, newname, inode_of(*newparent));
+                })
+                .errno()
+                .or_error()?;
+            }
+            Some(dst) if dst.inode == src.inode => return Ok(()),
+            // The old backup copy goes away. Its Drive file is not that of `src`.
+            Some(dst) if *to_backup && dst.kind == NodeKind::File => {
+                self.replace_entry(dst, newname, *newparent, src).or_error()?;
+            }
+            Some(dst) => self.replace(dst, newname, *newparent, src).or_error()?,
+        }
+        self.local_changed(src.inode);
+        return Ok(());
     }
 
     fn attr(
@@ -473,6 +521,16 @@ impl<R: RemoteDrive> LokalFs<R> {
             attr: self.attr(&node),
             ttl: self.ttl(&node),
         });
+    }
+
+    fn caller<'request>(
+        &self,
+        context: &'request RequestContext,
+    ) -> Caller<'request> {
+        return Caller::new(
+            context,
+            self.shared.stopping.subscribe(),
+        );
     }
 
     /// The visible child `name` of `parent`.
@@ -594,69 +652,33 @@ impl<R: RemoteDrive> LokalFs<R> {
         return Ok(());
     }
 
-    fn do_rename(
+    /// Waits for the contents first. Then it reads the store again, and acts with no other wait.
+    async fn do_rename(
         &self,
+        caller: &Caller<'_>,
         flags: RenameFlags,
         name: &OsStr,
         newname: &OsStr,
         newparent: INodeNo,
         parent: INodeNo,
     ) -> Result<(), Errno> {
-        self.writable().or_error()?;
-        if flags.contains(RenameFlags::RENAME_EXCHANGE) || flags.contains(RenameFlags::RENAME_WHITEOUT) {
-            return Err(Errno::EINVAL);
-        }
-        let src = self.child(name, parent).or_error()?;
-        let new_local = local_name(newname).ok_or(Errno::EINVAL).or_error()?;
-        if src.kind == NodeKind::Directory {
-            // A folder cannot move inside itself.
-            let inside = locked(&self.shared.store, |store| {
-                return is_inside(inode_of(newparent), src.inode, store);
-            })
-            .or_error()?;
-            if inside {
-                return Err(Errno::EINVAL);
+        let mut held = Needs::default();
+        let mut holds = Vec::new();
+        loop {
+            let rename = self.plan_rename(flags, name, newname, newparent, parent).or_error()?;
+            if rename.needs == held {
+                self.apply_rename(&rename).or_error()?;
+                drop(holds);
+                return Ok(());
             }
+            holds = self.hold_all(caller, &rename).await.or_error()?;
+            held = rename.needs;
         }
-        // The contents stay until the rename makes them local.
-        let mut holds = self.hold_for_trash(newparent, &src).or_error()?;
-        let to_backup = src.kind == NodeKind::File && naming::is_ignored(&new_local);
-        if to_backup {
-            // The copy stays here when a new file takes its place on Drive.
-            holds.push(self.hold(&src).or_error()?);
-        }
-        let dst = match self.child(newname, newparent) {
-            Err(Errno::ENOENT) => None,
-            Err(error) => return Err(error),
-            Ok(dst) => Some(dst),
-        };
-        match dst {
-            None => {
-                locked(&self.shared.store, |store| {
-                    return store.rename_local(
-                        src.inode,
-                        &new_local,
-                        inode_of(newparent),
-                    );
-                })
-                .errno()
-                .or_error()?;
-            }
-            Some(dst) if dst.inode == src.inode => return Ok(()),
-            Some(_) if flags.contains(RenameFlags::RENAME_NOREPLACE) => return Err(Errno::EEXIST),
-            // The old backup copy goes away. Its Drive file is not that of `src`.
-            Some(dst) if to_backup && dst.kind == NodeKind::File => {
-                self.replace_entry(&dst, &new_local, newparent, &src).or_error()?;
-            }
-            Some(dst) => self.replace(&dst, &new_local, newparent, &src).or_error()?,
-        }
-        drop(holds);
-        self.local_changed(src.inode);
-        return Ok(());
     }
 
-    fn do_truncate(
+    async fn do_truncate(
         &self,
+        caller: &Caller<'_>,
         fh: Option<FileHandle>,
         node: &Node,
         size: u64,
@@ -664,7 +686,7 @@ impl<R: RemoteDrive> LokalFs<R> {
         editable(node).or_error()?;
         let handle = fh.and_then(|fh| return self.handle(fh));
         let copy = match handle.as_deref().and_then(OpenFile::writable) {
-            None => Arc::new(self.local_copy(size == 0, node).or_error()?),
+            None => Arc::new(self.local_copy(caller, size == 0, node).await.or_error()?),
             Some(copy) => Arc::clone(copy),
         };
         copy.file.set_len(size).errno().or_error()?;
@@ -730,6 +752,15 @@ impl<R: RemoteDrive> LokalFs<R> {
         return Ok(entries);
     }
 
+    /// What the kernel learns of an item that it finds, and how long it can keep it.
+    fn entry(
+        &self,
+        node: &Node,
+    ) -> EntryResponse {
+        let ttl = self.ttl(node);
+        return EntryResponse::new(ttl, ttl, self.attr(node), Generation(0));
+    }
+
     /// The visible node `name` in `parent`. The callers apply the reveal rules, each with its
     /// own errno.
     fn find(
@@ -750,10 +781,10 @@ impl<R: RemoteDrive> LokalFs<R> {
         &self,
         name: &OsStr,
         parent: INodeNo,
-        req: &Request,
+        caller: &Caller<'_>,
     ) -> Option<FileAttr> {
         let reveal = &self.shared.reveal;
-        if !reveal.is_revealer(caller(req)) {
+        if !reveal.is_revealer(caller.pid()) {
             return None;
         }
         let known = reveal
@@ -798,11 +829,13 @@ impl<R: RemoteDrive> LokalFs<R> {
     }
 
     /// Holds the content of `node`, with a download if it is not here.
-    fn hold(
+    async fn hold(
         &self,
+        caller: &Caller<'_>,
         node: &Node,
     ) -> Result<Hold, Errno> {
-        return self.shared.downloads.hold(node.inode).map_err(|error| {
+        let held = caller.wait(self.shared.downloads.hold(node.inode)).await.or_error()?;
+        return held.map_err(|error| {
             tracing::warn!(
                 file = node.name.as_str(),
                 "cannot fetch before writing: {error}"
@@ -811,18 +844,27 @@ impl<R: RemoteDrive> LokalFs<R> {
         });
     }
 
-    /// A move to the desktop trash makes the contents local: downloads still running under
-    /// `src` must land first, or the trash copies would have no content.
-    fn hold_for_trash(
+    async fn hold_all(
         &self,
-        newparent: INodeNo,
-        src: &Node,
+        caller: &Caller<'_>,
+        rename: &Rename,
     ) -> Result<Vec<Hold>, Errno> {
-        let inodes = locked(&self.shared.store, |store| {
-            return entering_trash(inode_of(newparent), src, store);
-        })
-        .or_error()?;
-        return Ok(self.shared.downloads.hold_settled(&inodes));
+        let mut holds = caller
+            .wait(self.shared.downloads.hold_settled(&rename.needs.settled))
+            .await
+            .or_error()?;
+        if rename.needs.content.is_some() {
+            holds.push(self.hold(caller, &rename.src).await.or_error()?);
+        }
+        return Ok(holds);
+    }
+
+    /// The replay of the changes from Drive makes this request.
+    fn is_replay(
+        &self,
+        context: &RequestContext,
+    ) -> bool {
+        return self.shared.reveal.is_revealer(self.caller(context).pid());
     }
 
     /// The kernel knows `node` in `parent`.
@@ -888,13 +930,14 @@ impl<R: RemoteDrive> LokalFs<R> {
 
     /// The local copy of `node`, open to change it. With `discard` (a truncation to zero), its
     /// content is not downloaded.
-    fn local_copy(
+    async fn local_copy(
         &self,
+        caller: &Caller<'_>,
         discard: bool,
         node: &Node,
     ) -> Result<LocalCopy, Errno> {
         if !discard || node.has_local_content() {
-            let hold = self.hold(node).or_error()?;
+            let hold = self.hold(caller, node).await.or_error()?;
             let copy = LocalCopy::open(hold, node.inode).or_error()?;
             if discard {
                 // The caller records the new size after that: a failure here changes nothing.
@@ -969,7 +1012,7 @@ impl<R: RemoteDrive> LokalFs<R> {
                 self.shared.served().remove(&node.inode);
                 return Ok(Opened {
                     file: OpenFile::Downloading(Box::new(Download {
-                        ahead: Mutex::default(),
+                        ahead: sync::Mutex::default(),
                         file,
                         node: node.clone(),
                         transfer,
@@ -987,13 +1030,14 @@ impl<R: RemoteDrive> LokalFs<R> {
         }
     }
 
-    fn open_for_write(
+    async fn open_for_write(
         &self,
+        caller: &Caller<'_>,
         node: &Node,
         truncate: bool,
     ) -> Result<OpenFile, Errno> {
         editable(node).or_error()?;
-        let copy = self.local_copy(truncate, node).or_error()?;
+        let copy = self.local_copy(caller, truncate, node).await.or_error()?;
         if truncate {
             locked(&self.shared.store, |store| {
                 return store.local_write(node.inode, SystemTime::now(), 0);
@@ -1005,19 +1049,19 @@ impl<R: RemoteDrive> LokalFs<R> {
         return Ok(OpenFile::Writable(Arc::new(copy)));
     }
 
-    /// Opens the item for the process `pid`. An indexer does not start a download, and a
+    /// Opens the item for `caller`. An indexer does not start a download, and a
     /// thumbnailer starts one only for a small file.
     fn open_to_read(
         &self,
+        caller: &Caller<'_>,
         ino: INodeNo,
-        pid: Pid,
     ) -> Result<Opened, Errno> {
         let node = self.node(ino).or_error()?;
         let is_here =
             node.is_cached() || node.has_local_content() || self.shared.downloads.opened_size(&node).is_some();
         let remote_only = node.kind == NodeKind::File && !is_here;
         if remote_only {
-            let refused = match background_reader(pid) {
+            let refused = match caller.background_reader() {
                 Some(BackgroundReader::Indexer) => true,
                 Some(BackgroundReader::Thumbnailer) => {
                     node.size > self.options.thumbnail_max_bytes.load(Ordering::Relaxed)
@@ -1035,26 +1079,77 @@ impl<R: RemoteDrive> LokalFs<R> {
         return self.open_content(&node);
     }
 
+    /// The rename as the store sees it now, or the reason to refuse it.
+    fn plan_rename(
+        &self,
+        flags: RenameFlags,
+        name: &OsStr,
+        newname: &OsStr,
+        newparent: INodeNo,
+        parent: INodeNo,
+    ) -> Result<Rename, Errno> {
+        self.writable().or_error()?;
+        if flags.contains(RenameFlags::RENAME_EXCHANGE) || flags.contains(RenameFlags::RENAME_WHITEOUT) {
+            return Err(Errno::EINVAL);
+        }
+        let src = self.child(name, parent).or_error()?;
+        let newname_local = local_name(newname).ok_or(Errno::EINVAL).or_error()?;
+        if src.kind == NodeKind::Directory {
+            // A folder cannot move inside itself.
+            let inside = locked(&self.shared.store, |store| {
+                return is_inside(inode_of(newparent), src.inode, store);
+            })
+            .or_error()?;
+            if inside {
+                return Err(Errno::EINVAL);
+            }
+        }
+        let dst = match self.child(newname, newparent) {
+            Err(Errno::ENOENT) => None,
+            Err(error) => return Err(error),
+            Ok(dst) => Some(dst),
+        };
+        let replaced = dst.as_ref().filter(|old| return old.inode != src.inode);
+        if replaced.is_some() && flags.contains(RenameFlags::RENAME_NOREPLACE) {
+            return Err(Errno::EEXIST);
+        }
+        // A move to the desktop trash makes the contents local: the downloads still running under
+        // `src` must land first, or the trash copies would have no content.
+        let settled = locked(&self.shared.store, |store| {
+            return entering_trash(inode_of(newparent), &src, store);
+        })
+        .or_error()?;
+        let to_backup = src.kind == NodeKind::File && naming::is_ignored(&newname_local);
+        // A backup copy stays here when a new file takes its place on Drive. An atomic save gives its
+        // content to the file that it replaces.
+        let replaces_file = replaced.is_some_and(|old| return old.kind == NodeKind::File);
+        let content = (src.kind == NodeKind::File && (to_backup || replaces_file)).then_some(src.inode);
+        return Ok(Rename {
+            dst,
+            needs: Needs { content, settled },
+            newname: newname_local,
+            newparent,
+            src,
+            to_backup,
+        });
+    }
+
     /// Serves a read from a block that comes directly from Drive, and keeps the block.
     /// The kernel reads a seek position in successive requests: the next reads use the same block.
-    fn read_ahead(
+    async fn read_ahead(
         &self,
-        ahead: &Mutex<Option<Block>>,
+        ahead: &sync::Mutex<Option<Block>>,
         node: &Node,
         offset: u64,
         size: u32,
     ) -> io::Result<Vec<u8>> {
         // Locked during the download: a second read of the same place then finds the block.
-        let mut block = ahead.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut block = ahead.lock().await;
         let kept = match block.take() {
             Some(kept) if kept.covers(offset, size, node.size) => kept,
             _ => {
                 let len = AHEAD_BLOCK.max(u64::from(size)).min(node.size.saturating_sub(offset));
-                let data = self
-                    .shared
-                    .downloads
-                    .read_range_blocking(len, node, offset)
-                    .or_error()?;
+                let data = self.shared.downloads.read_range(len, node, offset).await.or_error()?;
                 Block { data, start: offset }
             }
         };
@@ -1069,37 +1164,34 @@ impl<R: RemoteDrive> LokalFs<R> {
     }
 
     /// Serves a read from a file whose download goes on.
-    fn read_downloading(
+    async fn read_downloading(
         &self,
         download: &Download,
         offset: u64,
         size: u32,
     ) -> io::Result<Vec<u8>> {
-        let total = download.node.size;
-        let end = offset.saturating_add(u64::from(size)).min(total);
-        // Blocks this FUSE worker only, until the requested range has arrived.
-        let wait_and_read = || {
-            download.transfer.wait_until(end).or_error()?;
-            return read_at(&download.file, offset, size);
-        };
-        match Downloads::<R>::downloaded(&download.transfer) {
-            // Far ahead of the download (a seek): fetch that block directly, or wait for the
-            // download when that fails.
-            Some(done) if offset > done.saturating_add(AHEAD_THRESHOLD) => {
-                return self
-                    .read_ahead(
-                        &download.ahead,
-                        &download.node,
-                        offset,
-                        size,
-                    )
-                    .or_else(|error| {
-                        tracing::debug!("direct read failed, waiting for the download: {error}");
-                        return wait_and_read();
-                    });
+        let done = Downloads::<R>::downloaded(&download.transfer);
+        // Far ahead of the download (a seek): fetch that block directly, or wait for the download
+        // when that fails.
+        if done.is_some_and(|done| return offset > done.saturating_add(AHEAD_THRESHOLD)) {
+            match self
+                .read_ahead(
+                    &download.ahead,
+                    &download.node,
+                    offset,
+                    size,
+                )
+                .await
+            {
+                Err(error) => {
+                    tracing::debug!("direct read failed, waiting for the download: {error}");
+                }
+                Ok(bytes) => return Ok(bytes),
             }
-            _ => return wait_and_read(),
         }
+        let end = offset.saturating_add(u64::from(size)).min(download.node.size);
+        download.transfer.wait_until(end).await.or_error()?;
+        return read_at(&download.file, offset, size);
     }
 
     /// The target of the shortcut `ino`, as the text of a symlink.
@@ -1152,12 +1244,12 @@ impl<R: RemoteDrive> LokalFs<R> {
         directory: bool,
         name: &OsStr,
         parent: INodeNo,
-        req: &Request,
+        caller: &Caller<'_>,
     ) -> Result<(), Errno> {
         let reveal = &self.shared.reveal;
         let text = LocalName::new(name.to_string_lossy());
         // The replay of a removal on Drive never changes Drive.
-        if reveal.is_revealer(caller(req)) {
+        if reveal.is_revealer(caller.pid()) {
             reveal.ghost(&text, inode_of(parent)).ok_or(Errno::ENOENT).or_error()?;
             reveal.gone(&text, inode_of(parent));
             return Ok(());
@@ -1179,7 +1271,6 @@ impl<R: RemoteDrive> LokalFs<R> {
         match (src.kind, dst.kind) {
             (NodeKind::File, NodeKind::File) => {
                 // Atomic save: the new content becomes a new version of the target.
-                let hold = self.hold(src).or_error()?;
                 locked(&self.shared.store, |store| {
                     return store
                         .replace_content(src.inode, dst.inode)
@@ -1187,7 +1278,6 @@ impl<R: RemoteDrive> LokalFs<R> {
                 })
                 .errno()
                 .or_error()?;
-                drop(hold);
                 self.shared.downloads.drop_blobs(&[dst.inode]);
                 return Ok(());
             }
@@ -1247,22 +1337,16 @@ impl<R: RemoteDrive> LokalFs<R> {
         return Ok(());
     }
 
-    /// The reply to `mkdir`, `mknod` or `symlink` of the replay: the item exists already.
+    /// The answer to `mkdir`, `mknod` or `symlink` of the replay: the item exists already.
     fn revealed(
         &self,
         kind: FileType,
         name: &OsStr,
         parent: INodeNo,
-        reply: ReplyEntry,
-    ) {
-        match self.revealed_node(kind, name, parent) {
-            Err(error) => reply.error(error),
-            Ok(node) => reply.entry(
-                &self.ttl(&node),
-                &self.attr(&node),
-                fuser::Generation(0),
-            ),
-        }
+    ) -> Result<EntryResponse, Errno> {
+        return self
+            .revealed_node(kind, name, parent)
+            .map(|node| return self.entry(&node));
     }
 
     /// The hidden item that the replay creates. Any other name fails: Drive does not change.
@@ -1291,8 +1375,9 @@ impl<R: RemoteDrive> LokalFs<R> {
     }
 
     /// Changes the size and the time of the last change, and gives the item after that.
-    fn set_attributes(
+    async fn set_attributes(
         &self,
+        caller: &Caller<'_>,
         fh: Option<FileHandle>,
         ino: INodeNo,
         mtime: Option<TimeOrNow>,
@@ -1310,7 +1395,7 @@ impl<R: RemoteDrive> LokalFs<R> {
             None => {}
             Some(size) => {
                 self.writable().or_error()?;
-                self.do_truncate(fh, &node, size).or_error()?;
+                self.do_truncate(caller, fh, &node, size).await.or_error()?;
             }
         }
         match mtime {
@@ -1327,36 +1412,17 @@ impl<R: RemoteDrive> LokalFs<R> {
         return self.attributes(ino);
     }
 
-    /// Asks the daemon to change the pin of `ino`, and answers the request.
+    /// Asks the daemon to change the pin of `ino`.
     fn set_pin(
         &self,
         ino: INodeNo,
         pin: Pin,
-        reply: ReplyEmpty,
-    ) {
-        match self.node(ino).map(|node| return self.hooks.set_pin(node.inode, pin)) {
-            Ok(Ok(())) => reply.ok(),
-            Ok(Err(error)) => {
-                tracing::warn!("cannot change pin: {error}");
-                reply.error(Errno::EIO);
-            }
-            Err(error) => reply.error(error),
-        }
-    }
-
-    /// Puts the content on the disk, then the row that tells the uploader to send it.
-    fn sync(
-        &self,
-        copy: &LocalCopy,
     ) -> Result<(), Errno> {
-        copy.file.sync_data().errno().or_error()?;
-        if copy.is_detached() {
-            return Ok(());
-        }
-        return locked(&self.shared.store, |store| {
-            return store.sync();
-        })
-        .errno();
+        let node = self.node(ino).or_error()?;
+        return self.hooks.set_pin(node.inode, pin).map_err(|error| {
+            tracing::warn!("cannot change pin: {error}");
+            return Errno::EIO;
+        });
     }
 
     /// Modification and creation times; the root's are the mount time.
@@ -1408,10 +1474,10 @@ impl<R: RemoteDrive> LokalFs<R> {
     }
 }
 
-impl<R: RemoteDrive> Filesystem for LokalFs<R> {
-    fn create(
+impl<R: RemoteDrive> AsyncFilesystem for LokalFs<R> {
+    async fn create(
         &self,
-        _req: &Request,
+        _context: &RequestContext,
         parent: INodeNo,
         name: &OsStr,
         _mode: fuser::Mode,
@@ -1420,108 +1486,88 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         _kill_suid_gid: bool,
         _owner: fuser::Owner,
         _security_contexts: &[fuser::SecurityContext<'_>],
-        reply: ReplyCreate,
-    ) {
-        let created = self.create_file(name, parent);
-        match created {
-            Err(error) => reply.error(error),
-            Ok(CreatedFile { copy, node }) => {
-                let attr = self.attr(&node);
-                let fh = self.register(OpenFile::Writable(Arc::new(copy)));
-                reply.created(
-                    &self.ttl(&node),
-                    &attr,
-                    fuser::Generation(0),
-                    fh,
-                    FopenFlags::empty(),
-                );
-                self.learn(&node, parent);
-                self.local_change();
-            }
-        }
+    ) -> Result<(EntryResponse, OpenResponse), Errno> {
+        let CreatedFile { copy, node } = self.create_file(name, parent).or_error()?;
+        let entry = self.entry(&node);
+        let fh = self.register(OpenFile::Writable(Arc::new(copy)));
+        self.learn(&node, parent);
+        self.local_change();
+        return Ok((
+            entry,
+            OpenResponse::new(fh, FopenFlags::empty()),
+        ));
     }
 
-    fn flush(
+    async fn flush(
         &self,
-        _req: &Request,
+        _context: &RequestContext,
         _ino: INodeNo,
-        _fh: FileHandle,
+        _file_handle: FileHandle,
         _lock_owner: LockOwner,
-        reply: ReplyEmpty,
-    ) {
-        reply.ok();
+    ) -> Result<(), Errno> {
+        return Ok(());
     }
 
-    fn fsync(
+    async fn fsync(
         &self,
-        _req: &Request,
+        _context: &RequestContext,
         _ino: INodeNo,
-        fh: FileHandle,
+        file_handle: FileHandle,
         _datasync: bool,
-        reply: ReplyEmpty,
-    ) {
-        let handle = self.handle(fh);
-        let synced = match handle.as_deref().and_then(OpenFile::writable) {
-            None => Ok(()),
-            Some(copy) => self.sync(copy),
+    ) -> Result<(), Errno> {
+        let handle = self.handle(file_handle);
+        let copy = match handle.as_deref().and_then(OpenFile::writable) {
+            None => return Ok(()),
+            Some(copy) => Arc::clone(copy),
         };
-        reply_empty(reply, synced);
+        let store = Arc::clone(&self.shared.store);
+        return synced(move || return sync_copy(&copy, &store)).await;
     }
 
     /// A program that saves with a rename syncs the folder after it.
-    fn fsyncdir(
+    async fn fsyncdir(
         &self,
-        _req: &Request,
+        _context: &RequestContext,
         _ino: INodeNo,
-        _fh: FileHandle,
+        _file_handle: FileHandle,
         _datasync: bool,
-        reply: ReplyEmpty,
-    ) {
-        reply_empty(
-            reply,
-            locked(&self.shared.store, |store| {
+    ) -> Result<(), Errno> {
+        let store = Arc::clone(&self.shared.store);
+        return synced(move || {
+            return locked(&store, |store| {
                 return store.sync();
             })
-            .errno(),
-        );
+            .errno();
+        })
+        .await;
     }
 
-    fn getattr(
+    async fn getattr(
         &self,
-        _req: &Request,
+        _context: &RequestContext,
         ino: INodeNo,
-        _fh: Option<FileHandle>,
-        reply: ReplyAttr,
-    ) {
-        match self.attributes(ino) {
-            Err(error) => reply.error(error),
-            Ok(Attributes { attr, ttl }) => reply.attr(&ttl, &attr),
-        }
+        _file_handle: Option<FileHandle>,
+    ) -> Result<AttrResponse, Errno> {
+        return self.attributes(ino).map(Into::into);
     }
 
-    fn getxattr(
+    async fn getxattr(
         &self,
-        _req: &Request,
+        _context: &RequestContext,
         ino: INodeNo,
         name: &OsStr,
-        size: u32,
-        reply: ReplyXattr,
-    ) {
-        let node = match self.node(ino) {
-            Err(error) => return reply.error(error),
-            Ok(node) => node,
-        };
+    ) -> Result<Vec<u8>, Errno> {
+        let node = self.node(ino).or_error()?;
         let value = match name.to_str() {
             Some(XATTR_PIN) => node.pin.as_str(),
             Some(XATTR_STATE) => node.availability(),
-            _ => return reply.error(Errno::NO_XATTR),
+            _ => return Err(Errno::NO_XATTR),
         };
-        reply_xattr(reply, size, value.as_bytes());
+        return Ok(value.as_bytes().to_vec());
     }
 
-    fn init(
-        &mut self,
-        _req: &Request,
+    async fn init(
+        &self,
         config: &mut KernelConfig,
     ) -> io::Result<()> {
         // Each capability on its own: an unsupported one must not drop the others.
@@ -1541,6 +1587,16 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
                 }
                 Ok(()) => {}
             }
+        }
+        // The kernel keeps the next reads when this number of reads wait.
+        match config.set_max_background(u16::MAX) {
+            Err(refused) => {
+                tracing::debug!(
+                    refused,
+                    "the kernel keeps its number of background requests"
+                );
+            }
+            Ok(_) => {}
         }
         // The error is the nearest size that the kernel accepts.
         let readahead = config
@@ -1571,95 +1627,74 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         return Ok(());
     }
 
-    fn link(
+    async fn link(
         &self,
-        _req: &Request,
+        _context: &RequestContext,
         _ino: INodeNo,
         _newparent: INodeNo,
         _newname: &OsStr,
-        reply: ReplyEntry,
-    ) {
-        reply.error(Errno::EPERM);
+    ) -> Result<EntryResponse, Errno> {
+        return Err(Errno::EPERM);
     }
 
-    fn listxattr(
+    async fn listxattr(
         &self,
-        _req: &Request,
+        _context: &RequestContext,
         ino: INodeNo,
-        size: u32,
-        reply: ReplyXattr,
-    ) {
-        match self.node(ino) {
-            Err(error) => return reply.error(error),
-            Ok(_) => {}
-        }
-        let names = format!("{XATTR_PIN}\0{XATTR_STATE}\0");
-        reply_xattr(reply, size, names.as_bytes());
+    ) -> Result<Vec<OsString>, Errno> {
+        self.node(ino).or_error()?;
+        return Ok(vec![
+            OsString::from(XATTR_PIN),
+            OsString::from(XATTR_STATE),
+        ]);
     }
 
-    fn lookup(
+    async fn lookup(
         &self,
-        req: &Request,
+        context: &RequestContext,
         parent: INodeNo,
         name: &OsStr,
-        reply: ReplyEntry,
-    ) {
-        match self.ghost(name, parent, req) {
+    ) -> Result<EntryResponse, Errno> {
+        match self.ghost(name, parent, &self.caller(context)) {
             None => {}
             Some(attr) => {
                 // A ghost lives only for one system call of the replay.
-                return reply.entry(
-                    &Duration::ZERO,
-                    &attr,
-                    fuser::Generation(0),
-                );
+                return Ok(EntryResponse::new(
+                    Duration::ZERO,
+                    Duration::ZERO,
+                    attr,
+                    Generation(0),
+                ));
             }
         }
-        match self.child(name, parent) {
-            Err(error) => reply.error(error),
-            Ok(node) => {
-                self.learn(&node, parent);
-                reply.entry(
-                    &self.ttl(&node),
-                    &self.attr(&node),
-                    fuser::Generation(0),
-                );
-            }
-        }
+        let node = self.child(name, parent).or_error()?;
+        self.learn(&node, parent);
+        return Ok(self.entry(&node));
     }
 
-    fn mkdir(
+    async fn mkdir(
         &self,
-        req: &Request,
+        context: &RequestContext,
         parent: INodeNo,
         name: &OsStr,
         _mode: fuser::Mode,
         _umask: fuser::Mode,
         _owner: fuser::Owner,
         _security_contexts: &[fuser::SecurityContext<'_>],
-        reply: ReplyEntry,
-    ) {
-        if self.shared.reveal.is_revealer(caller(req)) {
-            return self.revealed(FileType::Directory, name, parent, reply);
+    ) -> Result<EntryResponse, Errno> {
+        if self.is_replay(context) {
+            return self.revealed(FileType::Directory, name, parent);
         }
-        let created = self.create_folder(name, parent);
-        match created {
-            Err(error) => reply.error(error),
-            Ok(node) => {
-                reply.entry(
-                    &self.ttl(&node),
-                    &self.attr(&node),
-                    fuser::Generation(0),
-                );
-                self.learn(&node, parent);
-                self.local_change();
-            }
-        }
+        let node = self.create_folder(name, parent).or_error()?;
+        let entry = self.entry(&node);
+        self.learn(&node, parent);
+        self.local_change();
+        return Ok(entry);
     }
 
-    fn mknod(
+    async fn mknod(
         &self,
-        req: &Request,
+        context: &RequestContext,
         parent: INodeNo,
         name: &OsStr,
         _kind: FileType,
@@ -1668,161 +1703,131 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
         _rdev: u32,
         _owner: fuser::Owner,
         _security_contexts: &[fuser::SecurityContext<'_>],
-        reply: ReplyEntry,
-    ) {
-        if self.shared.reveal.is_revealer(caller(req)) {
-            return self.revealed(
-                FileType::RegularFile,
-                name,
-                parent,
-                reply,
-            );
+    ) -> Result<EntryResponse, Errno> {
+        if self.is_replay(context) {
+            return self.revealed(FileType::RegularFile, name, parent);
         }
-        reply.error(Errno::EPERM);
+        return Err(Errno::EPERM);
     }
 
-    fn open(
+    async fn open(
         &self,
-        req: &Request,
+        context: &RequestContext,
         ino: INodeNo,
         flags: OpenFlags,
         _kill_suid_gid: bool,
-        reply: ReplyOpen,
-    ) {
+    ) -> Result<OpenResponse, Errno> {
+        let caller = self.caller(context);
         if matches!(flags.acc_mode(), OpenAccMode::O_RDONLY) {
-            let opened = self.open_to_read(ino, caller(req));
-            match opened {
-                Err(error) => reply.error(error),
-                Ok(Opened { file, flags: cache }) => {
-                    reply.opened(self.register(file), cache);
-                }
-            }
-            return;
+            let Opened { file, flags: cache } = self.open_to_read(&caller, ino).or_error()?;
+            return Ok(OpenResponse::new(
+                self.register(file),
+                cache,
+            ));
         }
-        let opened = self
-            .writable()
-            .and_then(|()| return self.node(ino))
-            .and_then(|node| return self.open_for_write(&node, flags.0 & O_TRUNC != 0));
-        match opened {
-            Err(error) => reply.error(error),
-            Ok(file) => reply.opened(self.register(file), FopenFlags::empty()),
-        }
+        self.writable().or_error()?;
+        let node = self.node(ino).or_error()?;
+        let truncates = flags.0 & O_TRUNC != 0_i32;
+        let file = self.open_for_write(&caller, &node, truncates).await.or_error()?;
+        return Ok(OpenResponse::new(
+            self.register(file),
+            FopenFlags::empty(),
+        ));
     }
 
-    fn read(
+    async fn read(
         &self,
-        _req: &Request,
+        context: &RequestContext,
         _ino: INodeNo,
-        fh: FileHandle,
+        file_handle: FileHandle,
         offset: u64,
         size: u32,
         _flags: OpenFlags,
         _lock_owner: Option<LockOwner>,
-        reply: ReplyData,
-    ) {
-        let handle = match self.handle(fh) {
-            None => return reply.error(Errno::EBADF),
-            Some(handle) => handle,
-        };
+    ) -> Result<ReadResponse, Errno> {
+        let handle = self.handle(file_handle).ok_or(Errno::EBADF).or_error()?;
         let data = match &*handle {
-            OpenFile::Downloading(download) => self.read_downloading(download, offset, size),
+            OpenFile::Downloading(download) => {
+                let reading = self.read_downloading(download, offset, size);
+                self.caller(context).wait(reading).await.or_error()?
+            }
             OpenFile::Local(file) => read_at(file, offset, size),
             OpenFile::Memory(bytes) => Ok(window(bytes, offset, size).to_vec()),
             OpenFile::Writable(copy) => read_at(&copy.file, offset, size),
         };
-        match data {
-            Err(error) => {
-                tracing::warn!("read failed: {error}");
-                reply.error(Errno::EIO);
-            }
-            Ok(bytes) => reply.data(&bytes),
-        }
+        return data.map(ReadResponse::new).map_err(|error| {
+            tracing::warn!("read failed: {error}");
+            return Errno::EIO;
+        });
     }
 
-    fn readdir(
+    async fn readdir(
         &self,
-        _req: &Request,
+        _context: &RequestContext,
         ino: INodeNo,
-        _fh: FileHandle,
+        _file_handle: FileHandle,
         offset: u64,
-        mut reply: ReplyDirectory,
-    ) {
-        let entries = match self.listing(ino, offset) {
-            Err(error) => return reply.error(error),
-            Ok(entries) => entries,
-        };
-        for entry in &entries {
-            let DirEntry { node, offset: next } = entry;
-            let kind = self.attr(node).kind;
-            if reply.add(
-                ino_of(node.inode),
-                *next,
+        mut builder: DirEntListBuilder,
+    ) -> Result<DirEntList, Errno> {
+        for entry in self.listing(ino, offset).or_error()? {
+            let kind = self.attr(&entry.node).kind;
+            let added = builder.add(
+                entry.offset,
+                entry.name(),
+                ino_of(entry.node.inode),
                 kind,
-                entry.name(),
-            ) {
+            );
+            if added.is_err() {
                 break;
             }
         }
-        reply.ok();
+        return Ok(builder.build());
     }
 
-    fn readdirplus(
+    async fn readdirplus(
         &self,
-        _req: &Request,
+        _context: &RequestContext,
         ino: INodeNo,
-        _fh: FileHandle,
+        _file_handle: FileHandle,
         offset: u64,
-        mut reply: ReplyDirectoryPlus,
-    ) {
-        let entries = match self.listing(ino, offset) {
-            Err(error) => return reply.error(error),
-            Ok(entries) => entries,
-        };
-        for entry in &entries {
-            let DirEntry { node, offset: next } = entry;
-            let attr = self.attr(node);
-            if reply.add(
-                *next,
+        mut builder: DirEntPlusListBuilder,
+    ) -> Result<DirEntPlusList, Errno> {
+        for entry in self.listing(ino, offset).or_error()? {
+            let added = builder.add(
+                entry.offset,
                 entry.name(),
-                &self.ttl(node),
-                &attr,
-                fuser::Generation(0),
-            ) {
+                &self.entry(&entry.node),
+            );
+            if added.is_err() {
                 break;
             }
         }
-        reply.ok();
+        return Ok(builder.build());
     }
 
-    fn readlink(
+    async fn readlink(
         &self,
-        _req: &Request,
+        _context: &RequestContext,
         ino: INodeNo,
-        reply: ReplyData,
-    ) {
-        match self.read_link(ino) {
-            Err(error) => reply.error(error),
-            Ok(target) => reply.data(target.as_bytes()),
-        }
+    ) -> Result<PathBuf, Errno> {
+        return self.read_link(ino).map(PathBuf::from);
     }
 
-    fn release(
+    async fn release(
         &self,
-        _req: &Request,
         _ino: INodeNo,
-        fh: FileHandle,
+        file_handle: FileHandle,
         _flags: OpenFlags,
         _lock_owner: Option<LockOwner>,
         _flush: bool,
-        reply: ReplyEmpty,
-    ) {
-        let handle = self.handles().remove(&fh);
+    ) -> Result<(), Errno> {
+        let handle = self.handles().remove(&file_handle);
         self.shared.used();
         let written = handle
             .as_deref()
             .and_then(OpenFile::writable)
             .map(|copy| return copy.inode);
-        // Before the reply: the next operation on the file must not find it open.
+        // Before the hook: it must not find the file open.
         drop(handle);
         match written {
             None => {}
@@ -1831,209 +1836,182 @@ impl<R: RemoteDrive> Filesystem for LokalFs<R> {
                 self.hooks.closed_for_writing();
             }
         }
-        reply.ok();
+        return Ok(());
     }
 
-    fn removexattr(
+    async fn removexattr(
         &self,
-        _req: &Request,
+        _context: &RequestContext,
         ino: INodeNo,
         name: &OsStr,
-        reply: ReplyEmpty,
-    ) {
+    ) -> Result<(), Errno> {
         if name.to_str() != Some(XATTR_PIN) {
-            return reply.error(Errno::NO_XATTR);
+            return Err(Errno::NO_XATTR);
         }
-        self.set_pin(ino, Pin::Inherit, reply);
+        return self.set_pin(ino, Pin::Inherit);
     }
 
-    fn rename(
+    async fn rename(
         &self,
-        req: &Request,
+        context: &RequestContext,
         parent: INodeNo,
         name: &OsStr,
-        newparent: INodeNo,
-        newname: &OsStr,
+        new_parent: INodeNo,
+        new_name: &OsStr,
         flags: RenameFlags,
         _owner: Option<fuser::Owner>,
-        reply: ReplyEmpty,
-    ) {
-        if self.shared.reveal.is_revealer(caller(req)) {
-            return reply_empty(
-                reply,
-                self.replayed_move(name, newname, newparent, parent),
-            );
+    ) -> Result<(), Errno> {
+        if self.is_replay(context) {
+            return self.replayed_move(name, new_name, new_parent, parent);
         }
-        let renamed = self.do_rename(flags, name, newname, newparent, parent);
-        if renamed.is_ok() {
-            self.shared.reveal.forget(
-                &LocalName::new(name.to_string_lossy()),
-                inode_of(parent),
-            );
-            match self.child(newname, newparent) {
-                Err(_) => {}
-                Ok(node) => {
-                    self.learn(&node, newparent);
-                }
-            }
+        self.do_rename(
+            &self.caller(context),
+            flags,
+            name,
+            new_name,
+            new_parent,
+            parent,
+        )
+        .await
+        .or_error()?;
+        self.shared.reveal.forget(
+            &LocalName::new(name.to_string_lossy()),
+            inode_of(parent),
+        );
+        match self.child(new_name, new_parent) {
+            Err(_) => {}
+            Ok(node) => self.learn(&node, new_parent),
         }
-        reply_empty(reply, renamed);
+        return Ok(());
     }
 
-    fn rmdir(
+    async fn rmdir(
         &self,
-        req: &Request,
+        context: &RequestContext,
         parent: INodeNo,
         name: &OsStr,
-        reply: ReplyEmpty,
-    ) {
-        reply_empty(
-            reply,
-            self.remove(true, name, parent, req),
+    ) -> Result<(), Errno> {
+        return self.remove(
+            true,
+            name,
+            parent,
+            &self.caller(context),
         );
     }
 
-    fn setattr(
+    async fn setattr(
         &self,
-        _req: &Request,
+        context: &RequestContext,
         ino: INodeNo,
         changes: fuser::SetAttr,
-        fh: Option<FileHandle>,
+        file_handle: Option<FileHandle>,
         _kill_suid_gid: bool,
-        reply: ReplyAttr,
-    ) {
+    ) -> Result<AttrResponse, Errno> {
         // Ownership and permissions are not stored on Drive: accepted and ignored.
-        let result = self.set_attributes(fh, ino, changes.mtime, changes.size);
-        match result {
-            Err(error) => reply.error(error),
-            Ok(Attributes { attr, ttl }) => reply.attr(&ttl, &attr),
-        }
+        return self
+            .set_attributes(
+                &self.caller(context),
+                file_handle,
+                ino,
+                changes.mtime,
+                changes.size,
+            )
+            .await
+            .map(Into::into);
     }
 
-    fn setxattr(
+    async fn setxattr(
         &self,
-        _req: &Request,
+        _context: &RequestContext,
         ino: INodeNo,
         name: &OsStr,
         value: &[u8],
         _flags: fuser::XattrFlags,
-        _position: u32,
         _kill_sgid: bool,
-        reply: ReplyEmpty,
-    ) {
+    ) -> Result<(), Errno> {
         if name.to_str() != Some(XATTR_PIN) {
-            return reply.error(Errno::EOPNOTSUPP);
+            return Err(Errno::EOPNOTSUPP);
         }
         let pin = str::from_utf8(value)
             .ok()
-            .and_then(|text| return text.trim_end_matches('\0').parse::<Pin>().ok());
-        let pin = match pin {
-            None => return reply.error(Errno::EINVAL),
-            Some(pin) => pin,
-        };
-        self.set_pin(ino, pin, reply);
+            .and_then(|text| return text.trim_end_matches('\0').parse::<Pin>().ok())
+            .ok_or(Errno::EINVAL)
+            .or_error()?;
+        return self.set_pin(ino, pin);
     }
 
-    fn statfs(
+    async fn statfs(
         &self,
-        _req: &Request,
+        _context: &RequestContext,
         _ino: INodeNo,
-        reply: ReplyStatfs,
-    ) {
-        let files = locked(&self.shared.store, |store| {
+    ) -> Result<StatfsResponse, Errno> {
+        let mut answer = StatfsResponse::default();
+        answer.bsize = BLOCK_SIZE;
+        answer.frsize = BLOCK_SIZE;
+        answer.files = locked(&self.shared.store, |store| {
             return store.attached_count();
         })
         .unwrap_or(0);
         let quota = *self.shared.quota.lock().unwrap_or_else(PoisonError::into_inner);
-        let (blocks, free) = match quota {
-            None => (0, 0),
+        match quota {
+            None => {}
             Some(known) => {
                 let limit = known.limit.unwrap_or(UNLIMITED_BYTES);
-                (
-                    whole_blocks(limit),
-                    whole_blocks(limit.saturating_sub(known.used)),
-                )
+                let free = whole_blocks(limit.saturating_sub(known.used));
+                answer.blocks = whole_blocks(limit);
+                answer.bavail = free;
+                answer.bfree = free;
             }
-        };
-        reply.statfs(
-            blocks,
-            free,
-            free,
-            files,
-            0,
-            BLOCK_SIZE,
-            255,
-            BLOCK_SIZE,
-        );
+        }
+        return Ok(answer);
     }
 
-    fn symlink(
+    async fn symlink(
         &self,
-        req: &Request,
+        context: &RequestContext,
         parent: INodeNo,
         link_name: &OsStr,
         _target: &Path,
         _owner: fuser::Owner,
         _security_contexts: &[fuser::SecurityContext<'_>],
-        reply: ReplyEntry,
-    ) {
-        if self.shared.reveal.is_revealer(caller(req)) {
-            return self.revealed(
-                FileType::Symlink,
-                link_name,
-                parent,
-                reply,
-            );
+    ) -> Result<EntryResponse, Errno> {
+        if self.is_replay(context) {
+            return self.revealed(FileType::Symlink, link_name, parent);
         }
         // Drive shortcuts point to items, not paths.
-        reply.error(Errno::EPERM);
+        return Err(Errno::EPERM);
     }
 
-    fn unlink(
+    async fn unlink(
         &self,
-        req: &Request,
+        context: &RequestContext,
         parent: INodeNo,
         name: &OsStr,
-        reply: ReplyEmpty,
-    ) {
-        reply_empty(
-            reply,
-            self.remove(false, name, parent, req),
+    ) -> Result<(), Errno> {
+        return self.remove(
+            false,
+            name,
+            parent,
+            &self.caller(context),
         );
     }
 
-    fn write(
+    async fn write(
         &self,
-        _req: &Request,
+        _context: &RequestContext,
         _ino: INodeNo,
-        fh: FileHandle,
+        file_handle: FileHandle,
         offset: u64,
-        data: &[u8],
+        data: WriteData,
         _write_flags: WriteFlags,
         _flags: OpenFlags,
         _lock_owner: Option<LockOwner>,
-        reply: ReplyWrite,
-    ) {
-        let handle = match self.handle(fh) {
-            None => return reply.error(Errno::EBADF),
-            Some(handle) => handle,
-        };
-        let copy = match &*handle {
-            OpenFile::Downloading(_) | OpenFile::Local(_) | OpenFile::Memory(_) => {
-                return reply.error(Errno::EBADF);
-            }
-            OpenFile::Writable(copy) => copy,
-        };
-        let result = copy
-            .file
-            .write_all_at(data, offset)
-            .errno()
-            .and_then(|()| return self.record_write(copy));
-        match (result, u32::try_from(data.len())) {
-            (Ok(()), Ok(written)) => reply.written(written),
-            (Ok(()), Err(_)) => reply.error(Errno::EOVERFLOW),
-            (Err(error), _) => reply.error(error),
-        }
+    ) -> Result<u32, Errno> {
+        let handle = self.handle(file_handle).ok_or(Errno::EBADF).or_error()?;
+        let copy = handle.writable().ok_or(Errno::EBADF).or_error()?;
+        copy.file.write_all_at(&data, offset).errno().or_error()?;
+        self.record_write(copy).or_error()?;
+        return u32::try_from(data.len()).map_err(|_error| return Errno::EOVERFLOW);
     }
 }
 
@@ -2064,15 +2042,6 @@ trait ToErrno<T> {
     fn errno(self) -> Result<T, Errno>;
 }
 
-/// Programs that read files on their own, without the user asking for a file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BackgroundReader {
-    /// Desktop search indexers: never trigger a download (they would fetch the whole Drive).
-    Indexer,
-    /// Thumbnail generators: allowed to download small files only.
-    Thumbnailer,
-}
-
 enum OpenFile {
     Downloading(Box<Download>),
     Local(File),
@@ -2093,6 +2062,12 @@ impl OpenFile {
 struct Attributes {
     attr: FileAttr,
     ttl: Duration,
+}
+
+impl From<Attributes> for AttrResponse {
+    fn from(attributes: Attributes) -> Self {
+        return Self::new(attributes.ttl, attributes.attr);
+    }
 }
 
 /// A block of a file, fetched directly from Drive.
@@ -2146,7 +2121,7 @@ impl DirEntry {
 /// A file open for reading while its download runs.
 struct Download {
     /// Last block fetched directly from Drive, for reads far ahead of the download.
-    ahead: Mutex<Option<Block>>,
+    ahead: sync::Mutex<Option<Block>>,
     file: File,
     node: Node,
     transfer: Reader,
@@ -2205,10 +2180,30 @@ impl LocalCopy {
     }
 }
 
+/// The contents that a rename waits for.
+#[derive(Default, PartialEq, Eq)]
+struct Needs {
+    /// A file whose content must be here.
+    content: Option<Inode>,
+    /// The items whose running downloads must end.
+    settled: Vec<Inode>,
+}
+
 /// An open file, and what the kernel does with its cache.
 struct Opened {
     file: OpenFile,
     flags: FopenFlags,
+}
+
+/// A rename that the store accepts.
+struct Rename {
+    dst: Option<Node>,
+    needs: Needs,
+    newname: LocalName,
+    newparent: INodeNo,
+    src: Node,
+    /// `src` becomes the backup copy of an editor, which stays here.
+    to_backup: bool,
 }
 
 /// State shared between the filesystem and the change poller.
@@ -2221,6 +2216,8 @@ struct Shared<R> {
     /// Content key last served for each inode: reopening identical content keeps the kernel
     /// page cache.
     served: Mutex<HashMap<Inode, Option<ContentKey>>>,
+    /// The daemon stops: no request waits for a content from now on.
+    stopping: watch::Sender<bool>,
     store: Arc<Mutex<Store>>,
 }
 
@@ -2311,41 +2308,12 @@ pub(crate) fn window(
         .unwrap_or(rest);
 }
 
-/// Classifies the process behind a request. Reads the program name from the command line:
-/// `comm` is truncated to 15 bytes.
-fn background_reader(pid: Pid) -> Option<BackgroundReader> {
-    let cmdline = fs::read(format!("/proc/{pid}/cmdline")).ok().or_none()?;
-    let program = cmdline.split(|byte| return *byte == 0).next().unwrap_or_default();
-    let name = program.rsplit(|byte| return *byte == b'/').next().unwrap_or_default();
-    return classify_program(&String::from_utf8_lossy(name));
-}
-
 /// The kernel may keep its pages when the content is the same.
 const fn cache_flags(unchanged: bool) -> FopenFlags {
     if unchanged {
         return FopenFlags::FOPEN_KEEP_CACHE;
     }
     return FopenFlags::empty();
-}
-
-/// The thread that made the request.
-fn caller(req: &Request) -> Pid {
-    return Pid::from_raw(i32::try_from(req.pid()).unwrap_or(0));
-}
-
-fn classify_program(program: &str) -> Option<BackgroundReader> {
-    if program.contains("thumbnail") || program == "tumblerd" {
-        return Some(BackgroundReader::Thumbnailer);
-    }
-    let indexer = [
-        "baloo",
-        "localsearch",
-        "tracker-extract",
-        "tracker-miner",
-    ]
-    .iter()
-    .any(|prefix| return program.starts_with(prefix));
-    return indexer.then_some(BackgroundReader::Indexer);
 }
 
 /// Only a regular file takes a write or a truncation.
@@ -2483,35 +2451,6 @@ fn relative_path(
     return parts.join("/");
 }
 
-fn reply_empty(
-    reply: ReplyEmpty,
-    result: Result<(), Errno>,
-) {
-    match result {
-        Err(error) => reply.error(error),
-        Ok(()) => reply.ok(),
-    }
-}
-
-/// Answers an xattr request with `value`, following the size-probe protocol.
-fn reply_xattr(
-    reply: ReplyXattr,
-    size: u32,
-    value: &[u8],
-) {
-    let len = match u32::try_from(value.len()) {
-        Err(_) => return reply.error(Errno::ERANGE),
-        Ok(len) => len,
-    };
-    if size == 0 {
-        return reply.size(len);
-    }
-    if len > size {
-        return reply.error(Errno::ERANGE);
-    }
-    reply.data(value);
-}
-
 fn store_errno(error: &StateError) -> Errno {
     match error {
         // Like moving to another filesystem: `mv` and file managers copy instead.
@@ -2523,6 +2462,33 @@ fn store_errno(error: &StateError) -> Errno {
         | StateError::Sqlite(_) => return internal(error),
         StateError::UnknownItem | StateError::UnknownNode(_) => return Errno::ENOENT,
     }
+}
+
+/// Puts the content on the disk, then the row that tells the uploader to send it.
+fn sync_copy(
+    copy: &LocalCopy,
+    store: &Mutex<Store>,
+) -> Result<(), Errno> {
+    copy.file.sync_data().errno().or_error()?;
+    if copy.is_detached() {
+        return Ok(());
+    }
+    return locked(store, |store| {
+        return store.sync();
+    })
+    .errno();
+}
+
+/// Waits for the disk on a thread for this: it can take seconds, and the folder needs the threads of
+/// the runtime.
+async fn synced<F>(sync: F) -> Result<(), Errno>
+where
+    F: FnOnce() -> Result<(), Errno> + Send + 'static,
+{
+    return task::spawn_blocking(sync)
+        .await
+        .map_err(|error| return internal(&error))
+        .or_error()?;
 }
 
 /// The full blocks of the filesystem in `bytes`.
@@ -2537,53 +2503,6 @@ mod tests {
 
     use super::relative_path;
     use super::window;
-
-    #[test]
-    fn background_readers_are_recognised() {
-        use super::BackgroundReader;
-        use super::classify_program;
-        for program in [
-            "gdk-pixbuf-thumbnailer",
-            "totem-video-thumbnailer",
-            "ffmpegthumbnailer",
-            "papers-thumbnailer",
-            "tumblerd",
-        ] {
-            assert_eq!(
-                classify_program(program),
-                Some(BackgroundReader::Thumbnailer),
-                "{program}"
-            );
-        }
-        for program in [
-            "localsearch-3",
-            "localsearch-extractor-3",
-            "tracker-extract-3",
-            "tracker-miner-fs-3",
-            "baloo_file_extractor",
-        ] {
-            assert_eq!(
-                classify_program(program),
-                Some(BackgroundReader::Indexer),
-                "{program}"
-            );
-        }
-        for program in [
-            "nautilus",
-            "nemo",
-            "thunar",
-            "eog",
-            "vlc",
-            "cp",
-            "rsync",
-        ] {
-            assert_eq!(
-                classify_program(program),
-                None,
-                "{program}"
-            );
-        }
-    }
 
     fn components(parts: &[&str]) -> Vec<LocalName> {
         return local_names(parts);
