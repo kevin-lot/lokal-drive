@@ -11,6 +11,7 @@
 - [decision/0008-restart-after-an-upgrade.md](decision/0008-restart-after-an-upgrade.md)
 - [decision/0009-restarts-after-a-failure.md](decision/0009-restarts-after-a-failure.md)
 - [decision/0010-names-on-dbus.md](decision/0010-names-on-dbus.md)
+- [decision/0011-restart-of-a-daemon-that-cannot-continue.md](decision/0011-restart-of-a-daemon-that-cannot-continue.md)
 - [development.md](development.md)
 - [roadmap.md](roadmap.md)
 - [security-audit.md](security-audit.md)

@@ -100,6 +100,47 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "mounts a FUSE filesystem"]
+    async fn a_desktop_that_does_not_answer_blocks_neither_the_start_nor_the_stop() {
+        let google = fake_google().await;
+        let dir = tempfile::tempdir().unwrap();
+        let real_dir = fs::canonicalize(dir.path()).unwrap();
+        let home = real_dir.join("home");
+        let mount_point = real_dir.join("Drive");
+        sign_in(&home);
+        let SessionBus { _process, address } = session_bus(dir.path());
+        // It has the name of the notification server, and it gives no answer.
+        let desktop = zbus::connection::Builder::address(&*address).build().await.unwrap();
+        desktop.request_name("org.freedesktop.Notifications").await.unwrap();
+
+        let _unmount = Unmount(mount_point.clone());
+        let mut signals = daemon_signals(&address).await;
+        let daemon = lokaldrive(&address, &google.uri(), &home)
+            .arg("mount")
+            .arg(&mount_point)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut daemon = Process(daemon);
+        wait_for_mount(&mount_point, &mut signals).await;
+        task::block_in_place(|| {
+            // An eject shows a notification before the stop.
+            let ejected = run(
+                Command::new("fusermount3").arg("-u").arg(&mount_point),
+                Duration::from_secs(20),
+            );
+            assert!(
+                ejected.status.success(),
+                "{}",
+                text(&ejected)
+            );
+            let exit = wait_for_exit(&mut daemon);
+            assert!(exit.success(), "stopped with {exit}");
+        });
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "mounts a FUSE filesystem"]
     async fn a_folder_with_files_stops_the_daemon_for_good() {
         let google = fake_google().await;
         let dir = tempfile::tempdir().unwrap();
@@ -224,6 +265,74 @@ mod tests {
             assert_eq!(
                 fs::read_to_string(&calls).unwrap(),
                 "--user daemon-reload\n--user --no-block restart lokaldrive.service\n"
+            );
+        });
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "mounts a FUSE filesystem"]
+    async fn the_end_of_the_bus_restarts_the_daemon_when_nothing_uses_the_folder() {
+        let google = fake_google().await;
+        let dir = tempfile::tempdir().unwrap();
+        let real_dir = fs::canonicalize(dir.path()).unwrap();
+        let home = real_dir.join("home");
+        let mount_point = real_dir.join("Drive");
+        sign_in(&home);
+        let SessionBus { _process: bus, address } = session_bus(dir.path());
+
+        let _unmount = Unmount(mount_point.clone());
+        let mut signals = daemon_signals(&address).await;
+        let daemon = lokaldrive(&address, &google.uri(), &home)
+            .arg("mount")
+            .arg(&mount_point)
+            .env("LOKALDRIVE_TEST_UPGRADE_MS", "200")
+            .env("RUST_LOG", "lokaldrive=debug")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut daemon = Process(daemon);
+        let log = log_lines(&mut daemon);
+        wait_for_mount(&mount_point, &mut signals).await;
+        task::block_in_place(|| {
+            let open = fs::File::open(mount_point.join("hello.txt")).unwrap();
+            drop(bus);
+            wait_for_line(
+                &log,
+                "the restart waits: cannot unmount the folder",
+            );
+
+            // The name on the new bus is free, but the first daemon still has the folder.
+            let other_dir = real_dir.join("other");
+            fs::create_dir_all(&other_dir).unwrap();
+            let other = session_bus(&other_dir);
+            let second = run(
+                lokaldrive(&other.address, &google.uri(), &home)
+                    .arg("mount")
+                    .arg(&mount_point),
+                Duration::from_secs(20),
+            );
+            assert!(
+                text(&second).contains("already running"),
+                "{}",
+                text(&second)
+            );
+            assert!(mounted(&mount_point), "a file is open");
+            assert_eq!(
+                io::read_to_string(&open).unwrap(),
+                "hello"
+            );
+
+            drop(open);
+            let exit = wait_for_exit(&mut daemon);
+            assert_eq!(
+                exit.code(),
+                Some(1_i32),
+                "systemd starts it again"
+            );
+            assert!(
+                !mounted(&mount_point),
+                "still mounted after the stop"
             );
         });
     }
