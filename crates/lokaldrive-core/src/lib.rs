@@ -13,6 +13,8 @@ pub mod testing;
 pub mod upload;
 pub mod values;
 
+mod holds;
+
 use std::fs;
 use std::fs::DirBuilder;
 use std::io;

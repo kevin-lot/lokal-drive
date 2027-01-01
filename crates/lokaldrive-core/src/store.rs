@@ -39,6 +39,7 @@ use crate::api::RemoteChange;
 use crate::api::RemoteItem;
 use crate::api::google_doc_content;
 use crate::api::google_doc_extension;
+use crate::holds::Holds;
 use crate::naming;
 use crate::naming::LocalName;
 use crate::values::ContentKey;
@@ -445,6 +446,8 @@ pub struct Roots {
 
 pub struct Store {
     conn: Connection,
+    /// The contents in use: a change of Drive must not lose them.
+    holds: Arc<Holds>,
     journal: Journal,
 }
 
@@ -460,7 +463,7 @@ impl Store {
         new_change_token: &PageToken,
     ) -> Result<ApplyOutcome, StateError> {
         let tx = self.conn.transaction().or_error()?;
-        let db = Db::new(&tx, &self.journal);
+        let db = Db::new(&tx, &self.holds, &self.journal);
         let root = root_file_id(&db).or_error()?;
         if root.is_none() {
             return Err(StateError::NotInitialised);
@@ -505,7 +508,7 @@ impl Store {
         changes: &[RemoteChange],
     ) -> Result<ApplyOutcome, StateError> {
         let tx = self.conn.transaction().or_error()?;
-        let db = Db::new(&tx, &self.journal);
+        let db = Db::new(&tx, &self.holds, &self.journal);
         let mut outcome = ApplyOutcome::default();
         for change in changes {
             apply_change(change, &db, &mut outcome).or_error()?;
@@ -646,7 +649,7 @@ impl Store {
         parent: Inode,
     ) -> Result<Node, StateError> {
         let tx = self.conn.transaction().or_error()?;
-        let db = Db::new(&tx, &self.journal);
+        let db = Db::new(&tx, &self.holds, &self.journal);
         let parent_file_id = visible_directory(&db, parent).or_error()?;
         let taken = name_taken(&db, local_name, parent).or_error()?;
         if taken {
@@ -699,7 +702,7 @@ impl Store {
         inode: Inode,
     ) -> Result<Node, StateError> {
         let tx = self.conn.transaction().or_error()?;
-        let db = Db::new(&tx, &self.journal);
+        let db = Db::new(&tx, &self.holds, &self.journal);
         let node = delete_node(&db, inode).or_error()?;
         tx.commit().or_error()?;
         return Ok(node);
@@ -824,7 +827,7 @@ impl Store {
         write_number: Option<WriteNumber>,
     ) -> Result<Option<ApplyOutcome>, StateError> {
         let tx = self.conn.transaction().or_error()?;
-        let db = Db::new(&tx, &self.journal);
+        let db = Db::new(&tx, &self.holds, &self.journal);
         let mut outcome = ApplyOutcome::default();
         let known = now.map_or(Some(item), |newer| {
             return newer.state().1;
@@ -917,7 +920,7 @@ impl Store {
         file_id: &FileId,
     ) -> Result<Node, StateError> {
         let tx = self.conn.transaction().or_error()?;
-        let db = Db::new(&tx, &self.journal);
+        let db = Db::new(&tx, &self.holds, &self.journal);
         let found = node_by_file_id(&db, file_id).or_error()?;
         let inode = found.ok_or(StateError::UnknownItem).or_error()?.inode;
         make_local_only(&db, inode).or_error()?;
@@ -946,6 +949,11 @@ impl Store {
         file_id: &FileId,
     ) -> Result<Option<Node>, StateError> {
         return node_by_file_id(&self.conn, file_id);
+    }
+
+    /// The contents in use. The cache shares them.
+    pub(crate) fn holds(&self) -> Arc<Holds> {
+        return Arc::clone(&self.holds);
     }
 
     /// Whether the initial listing has been loaded.
@@ -996,7 +1004,7 @@ impl Store {
         root_id: &FileId,
     ) -> Result<(), StateError> {
         let tx = self.conn.transaction().or_error()?;
-        let db = Db::new(&tx, &self.journal);
+        let db = Db::new(&tx, &self.holds, &self.journal);
         ensure_root(&db, root_id).or_error()?;
         let mut outcome = ApplyOutcome::default();
         for item in reachable_in_order(items, root_id) {
@@ -1302,7 +1310,7 @@ impl Store {
         new_parent: Inode,
     ) -> Result<(), StateError> {
         let tx = self.conn.transaction().or_error()?;
-        let db = Db::new(&tx, &self.journal);
+        let db = Db::new(&tx, &self.holds, &self.journal);
         rename_node(&db, inode, new_name, new_parent).or_error()?;
         tx.commit().or_error()?;
         return Ok(());
@@ -1319,7 +1327,7 @@ impl Store {
         target: Inode,
     ) -> Result<(), StateError> {
         let tx = self.conn.transaction().or_error()?;
-        let db = Db::new(&tx, &self.journal);
+        let db = Db::new(&tx, &self.holds, &self.journal);
         let get = |inode: Inode| {
             let found = node_by_inode(&tx, inode).or_error()?;
             return found.ok_or(StateError::UnknownNode(inode));
@@ -1334,6 +1342,7 @@ impl Store {
             add_tombstone(&tx, &src.file_id, &src.name).or_error()?;
         }
         let base = edit_base(&dst);
+        keep_opened(&db, source).or_error()?;
         db.write_nodes(
             "DELETE FROM nodes WHERE inode = ?1",
             [target],
@@ -1386,7 +1395,7 @@ impl Store {
         target: Inode,
     ) -> Result<(), StateError> {
         let tx = self.conn.transaction().or_error()?;
-        let db = Db::new(&tx, &self.journal);
+        let db = Db::new(&tx, &self.holds, &self.journal);
         delete_node(&db, target).or_error()?;
         rename_node(&db, source, new_name, new_parent).or_error()?;
         tx.commit().or_error()?;
@@ -1404,7 +1413,7 @@ impl Store {
         local_id: &FileId,
     ) -> Result<(), StateError> {
         let tx = self.conn.transaction().or_error()?;
-        let db = Db::new(&tx, &self.journal);
+        let db = Db::new(&tx, &self.holds, &self.journal);
         let changed = db
             .write_nodes(
                 "UPDATE nodes SET file_id = ?2 WHERE file_id = ?1",
@@ -1540,7 +1549,7 @@ impl Store {
         pin: Pin,
     ) -> Result<(), StateError> {
         let tx = self.conn.transaction().or_error()?;
-        let db = Db::new(&tx, &self.journal);
+        let db = Db::new(&tx, &self.holds, &self.journal);
         let visible = is_visible(&db, inode).or_error()?;
         if !visible {
             return Err(StateError::UnknownNode(inode));
@@ -1576,7 +1585,7 @@ impl Store {
         inode: Inode,
     ) -> Result<ApplyOutcome, StateError> {
         let tx = self.conn.transaction().or_error()?;
-        let db = Db::new(&tx, &self.journal);
+        let db = Db::new(&tx, &self.holds, &self.journal);
         let found = node_by_inode(&tx, inode).or_error()?;
         let node = found.ok_or(StateError::UnknownNode(inode)).or_error()?;
         let mut outcome = ApplyOutcome::default();
@@ -1709,8 +1718,8 @@ impl Store {
             .map_err(Into::into);
     }
 
-    const fn db(&self) -> Db<'_> {
-        return Db::new(&self.conn, &self.journal);
+    fn db(&self) -> Db<'_> {
+        return Db::new(&self.conn, &self.holds, &self.journal);
     }
 
     fn init(conn: Connection) -> Result<Self, StateError> {
@@ -1719,7 +1728,11 @@ impl Store {
         // The steps of the schema run before a reader of the journal exists: they write directly.
         let journal = Journal::default();
         upgrade_schema(&conn, &journal).or_error()?;
-        return Ok(Self { conn, journal });
+        return Ok(Self {
+            conn,
+            holds: Arc::default(),
+            journal,
+        });
     }
 
     /// The not ignored nodes that match `condition`, by inode. The detached ones are there too:
@@ -1835,6 +1848,7 @@ impl ToSql for WriteTime {
 /// A connection or a transaction, with the journal of its writes to the nodes.
 struct Db<'store> {
     conn: &'store Connection,
+    holds: &'store Holds,
     journal: &'store Journal,
 }
 
@@ -1842,9 +1856,10 @@ impl<'store> Db<'store> {
     /// Takes the parts of a `Store`, not the `Store`: a transaction borrows its connection.
     const fn new(
         conn: &'store Connection,
+        holds: &'store Holds,
         journal: &'store Journal,
     ) -> Self {
-        return Self { conn, journal };
+        return Self { conn, holds, journal };
     }
 
     /// The only way to write to the table `nodes`: the journal gets the inodes of the rows.
@@ -2705,6 +2720,7 @@ fn keep_as_backup(
     new_parent: Inode,
     node: &Node,
 ) -> Result<(), StateError> {
+    keep_opened(db, node.inode).or_error()?;
     // As dirty, the content is never evicted, and a change on Drive does not replace it.
     db.write_nodes(
         "UPDATE nodes SET parent_inode = ?2, local_name = ?3, base_name = ?3, ignored = 1, \
@@ -2718,6 +2734,51 @@ fn keep_as_backup(
     )
     .or_error()?;
     return refresh_pinned(db, node.inode);
+}
+
+/// The content of `inode`, if it is open for writing, becomes local work with its own size: the row can
+/// have the size of a newer content of Drive.
+fn keep_opened(
+    db: &Db<'_>,
+    inode: Inode,
+) -> Result<(), StateError> {
+    let size = match db.holds.opened_size(inode) {
+        None => return Ok(()),
+        Some(size) => size,
+    };
+    db.write_nodes(
+        "UPDATE nodes SET size = ?2, last_write = ?3, write_number = write_number + 1, \
+         base_key = COALESCE(cached_key, md5, 'v' || version), dirty_content = 1 \
+         WHERE inode = ?1 AND kind = ?4 AND dirty_content = 0 AND local_only = 0",
+        params![
+            inode,
+            size,
+            WriteTime::now(),
+            NodeKind::File.to_db()
+        ],
+    )
+    .or_error()?;
+    return Ok(());
+}
+
+/// [`keep_opened`] for `top` and everything below it.
+fn keep_opened_below(
+    db: &Db<'_>,
+    top: Inode,
+) -> Result<(), StateError> {
+    for inode in db.holds.opened_inodes() {
+        let inside = db
+            .query_row(
+                &format!("{SUBTREE} SELECT EXISTS (SELECT 1 FROM sub WHERE inode = ?2)"),
+                [top, inode],
+                |row| return row.get(0),
+            )
+            .or_error()?;
+        if inside {
+            keep_opened(db, inode).or_error()?;
+        }
+    }
+    return Ok(());
 }
 
 /// Takes `top` and its subtree out of Drive: the uploader moves them to the Drive trash.
@@ -2773,6 +2834,7 @@ fn leave_drive(
             add_tombstone(db, file_id, name).or_error()?;
         }
     }
+    keep_opened_below(db, top).or_error()?;
     for node in &subtree {
         let local_id = new_local_id(db).or_error()?;
         db.write_nodes(
@@ -3037,6 +3099,7 @@ fn remove(
     if node.inode == ROOT_INODE || node.edits.local_only {
         return Ok(());
     }
+    keep_opened_below(db, node.inode).or_error()?;
     // Removed on Drive while holding local work: keep it, it will be uploaded as new.
     let pending_work = has_pending_work(db, node.inode).or_error()?;
     if pending_work {
@@ -3481,7 +3544,12 @@ fn upgrade_schema(
         }
     }
     if version < 4 {
-        trash_ignored_folders(&Db::new(&tx, journal)).or_error()?;
+        trash_ignored_folders(&Db::new(
+            &tx,
+            &Holds::default(),
+            journal,
+        ))
+        .or_error()?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION).or_error()?;
     return tx.commit().map_err(Into::into);

@@ -142,6 +142,9 @@ deletions.
   the item. When the answer is lost, the next try looks for the item by this ID: no duplicate.
 - When the two sides changed, the local version becomes a conflict copy. The same md5 on the two
   sides is no conflict: the answer to the upload was lost.
+- While a program has a file open for writing, its content here is the content for all the programs
+  (`holds.rs`). A new version of Drive waits for the last close. A write then makes a conflict copy.
+  When Drive removes the file during this time, the file stays here and goes back to Drive as new.
 - The uploader notes the md5 of a content (`sent_md5`) before it sends it. When the answer is lost
   and the file changes again, the next try knows that the content on Drive is its own: no conflict.
 - A file larger than 5 MiB uses a resumable session (`resumable.rs`). After a failure, the next

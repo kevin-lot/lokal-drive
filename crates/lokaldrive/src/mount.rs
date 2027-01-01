@@ -185,6 +185,10 @@ struct DaemonHooks {
 }
 
 impl Hooks for DaemonHooks {
+    fn closed_for_writing(&self) {
+        self.keeper.wake();
+    }
+
     fn local_change(&self) {
         match &self.uploader {
             None => {}

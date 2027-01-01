@@ -39,6 +39,7 @@ use crate::api::RemoteDrive;
 use crate::api::RemoteError;
 use crate::connectivity::Connectivity;
 use crate::connectivity::after;
+use crate::holds::Holds;
 use crate::store::CachedEntry;
 use crate::store::Inode;
 use crate::store::Node;
@@ -63,6 +64,8 @@ const OFFLINE_WAIT: Duration = Duration::from_secs(15);
 pub enum Content {
     /// Still downloading: wait on the transfer before reading.
     Downloading { file: File, transfer: Reader },
+    /// Open for writing, and not the content that Drive has now.
+    Edited(File),
     /// Fully cached: plain reads.
     Local(File),
 }
@@ -171,6 +174,10 @@ impl<R: RemoteDrive> Downloads<R> {
                 Err(error) => return Err(error),
                 Ok(false) => {}
                 Ok(true) => return Ok(()),
+            }
+            // Its writer comes first: the content of Drive comes after the close.
+            if self.holds.opened(node.inode).is_some() {
+                return Ok(());
             }
             self.transfer(&mut inflight, Join::Keep, key, node).or_error()?
         };
@@ -319,13 +326,14 @@ impl<R: RemoteDrive> Downloads<R> {
                 fs::remove_file(path).or_error()?;
             }
         }
+        let holds = lock(&store).holds();
         return Ok(Self {
             cancel_grace: DEFAULT_CANCEL_GRACE,
             #[cfg(test)]
             commit_gate: None,
             dir,
             handle,
-            holds: Arc::default(),
+            holds,
             inflight: Arc::default(),
             max_bytes: AtomicU64::new(max_bytes),
             next_part: AtomicU64::new(0),
@@ -359,6 +367,11 @@ impl<R: RemoteDrive> Downloads<R> {
             let opened = File::open(self.blob_path(node.inode)).or_error()?;
             return Ok(Content::Local(opened));
         }
+        // One file has one content: a reader sees the one of the writer.
+        match self.holds.opened(node.inode) {
+            None => {}
+            Some(file) => return file.try_clone().map(Content::Edited).map_err(Into::into),
+        }
         // A `Reader` at once: its drop gives the count back if the part file does not open.
         let transfer = self.transfer(&mut inflight, Join::Read, key, node).or_error()?;
         let transfer = Reader(transfer);
@@ -366,6 +379,18 @@ impl<R: RemoteDrive> Downloads<R> {
         // Not before: the end of the download moves the part file under this lock.
         drop(inflight);
         return Ok(Content::Downloading { file, transfer });
+    }
+
+    /// The size of the content of `node` that is open for writing, when Drive has another content now.
+    #[must_use = "it only reads the size"]
+    pub fn opened_size(
+        &self,
+        node: &Node,
+    ) -> Option<u64> {
+        if node.has_local_content() || node.is_cached() {
+            return None;
+        }
+        return self.holds.opened_size(node.inode);
     }
 
     /// Reads a byte range straight from Drive, bypassing the cache (FUSE worker threads only).
@@ -568,6 +593,7 @@ impl<R: RemoteDrive> Downloads<R> {
         self.holds.add(inode);
         return Hold {
             holds: Arc::clone(&self.holds),
+            inflight: Arc::clone(&self.inflight),
             inode,
             path: self.blob_path(inode),
         };
@@ -585,9 +611,9 @@ impl<R: RemoteDrive> Downloads<R> {
             () = transfer.cancel.notified() => Err(cancelled()),
         };
         let mut inflight = self.inflight();
-        // Forgotten (`hold_empty`) or replaced by a newer version: the open files keep its bytes,
-        // but it never takes the place of the content.
-        let current = inflight.remove(&transfer);
+        // Forgotten (`hold_empty`), replaced by a newer version, or too late for a writer: the open
+        // files keep its bytes, but it never takes the place of the content.
+        let current = inflight.remove(&transfer) && self.holds.opened(node.inode).is_none();
         let outcome = match (result, current) {
             (Err(error), _) => Err(error),
             (Ok(_), false) => {
@@ -688,17 +714,23 @@ impl<R: RemoteDrive> Downloads<R> {
 #[must_use = "the cache can delete the content as soon as this value is dropped"]
 pub struct Hold {
     holds: Arc<Holds>,
+    inflight: Arc<Mutex<Inflight>>,
     inode: Inode,
     path: PathBuf,
 }
 
 impl Hold {
-    /// Opens the content for reading and writing.
+    /// Opens the content for reading and writing. From here, and until the last hold goes away, no
+    /// content of Drive replaces it.
     ///
     /// # Errors
     /// Fails when the file cannot be opened in the cache directory.
-    pub fn open(&self) -> io::Result<File> {
-        return OpenOptions::new().read(true).write(true).open(&self.path);
+    pub fn open(&self) -> io::Result<Arc<File>> {
+        // A download takes its place under this lock: before the opening, or never.
+        let inflight = lock(&self.inflight);
+        let file = self.holds.open(self.inode, &self.path);
+        drop(inflight);
+        return file;
     }
 }
 
@@ -861,44 +893,6 @@ enum Join {
     Keep,
     /// Reads during the download: a [`Reader`] gives the count back.
     Read,
-}
-
-/// The inodes of the contents that are held, with their number of [`Hold`].
-#[derive(Debug, Default)]
-struct Holds(Mutex<HashMap<Inode, usize>>);
-
-impl Holds {
-    fn add(
-        &self,
-        inode: Inode,
-    ) {
-        let mut holds = lock(&self.0);
-        let count = holds.entry(inode).or_default();
-        *count = count.saturating_add(1);
-        drop(holds);
-    }
-
-    fn has(
-        &self,
-        inode: Inode,
-    ) -> bool {
-        return lock(&self.0).contains_key(&inode);
-    }
-
-    fn remove(
-        &self,
-        inode: Inode,
-    ) {
-        let mut holds = lock(&self.0);
-        let count = match holds.get_mut(&inode) {
-            None => return,
-            Some(count) => count,
-        };
-        *count = count.saturating_sub(1);
-        if *count == 0 {
-            holds.remove(&inode);
-        }
-    }
 }
 
 /// The current download of each inode.
@@ -1080,7 +1074,7 @@ mod tests {
                     file.read_exact_at(&mut out, 0).unwrap();
                     return out;
                 }
-                Content::Local(mut file) => {
+                Content::Edited(mut file) | Content::Local(mut file) => {
                     self.transfers.lock().unwrap().remove(name);
                     let mut out = Vec::new();
                     io::copy(&mut file, &mut out).unwrap();
@@ -1251,6 +1245,50 @@ mod tests {
     }
 
     #[test]
+    fn a_download_does_not_replace_a_content_open_for_writing() {
+        let gate = Arc::new(Semaphore::new(10));
+        let fixture = fixture(
+            FakeDrive::with_gate(Arc::clone(&gate), 4),
+            &[file("a", b"first")],
+            1 << 20,
+        );
+        fixture.read_all("a");
+        fixture.wait_done("a");
+        // The writer comes between the start of the download and its end.
+        let node = fixture.node("a");
+        let hold = fixture.downloads.hold(node.inode).unwrap();
+        gate.forget_permits(10);
+        fixture.drive.update_content(b"of the phone", &node.file_id);
+        fixture
+            .runtime
+            .block_on(poll_changes(
+                &*fixture.drive,
+                &fixture.store,
+            ))
+            .unwrap();
+        let newer = fixture.node("a");
+        let reader = downloading(fixture.downloads.open(&newer).unwrap()).transfer;
+        let writer = hold.open().unwrap();
+        gate.add_permits(10);
+        fixture.end_of(&reader).unwrap();
+
+        writer.write_all_at(b"F", 0).unwrap();
+        assert_eq!(
+            fs::read(fixture.downloads.blob_path(node.inode)).unwrap(),
+            b"First"
+        );
+        // A pinned file waits for the close too.
+        fixture
+            .runtime
+            .block_on(fixture.downloads.ensure_cached(&newer))
+            .unwrap();
+        assert!(!fixture.node("a").is_cached());
+        drop((hold, reader));
+        assert_eq!(fixture.read_all("a"), b"of the phone");
+        fixture.wait_done("a");
+    }
+
+    #[test]
     fn a_range_read_waits_for_the_network() {
         let fixture = fixture(
             FakeDrive::default(),
@@ -1379,7 +1417,7 @@ mod tests {
     fn downloading(content: Content) -> OpenDownload {
         match content {
             Content::Downloading { file, transfer } => return OpenDownload { file, transfer },
-            Content::Local(_) => panic!("expected a download"),
+            Content::Edited(_) | Content::Local(_) => panic!("expected a download"),
         }
     }
 
