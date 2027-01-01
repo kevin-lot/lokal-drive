@@ -498,7 +498,7 @@ async fn next_click(clicks: &mut Option<SignalStream<'static>>) -> InvokedAction
     return future::pending().await;
 }
 
-/// Whether the server reads markup. Without an answer, yes: a file name then never becomes a link.
+/// Whether the server reads markup.
 async fn reads_markup(server: &Proxy<'static>) -> bool {
     let capabilities = server.call("GetCapabilities", &());
     match time::timeout(ANSWER_LIMIT, capabilities).await {
@@ -506,11 +506,7 @@ async fn reads_markup(server: &Proxy<'static>) -> bool {
             tracing::debug!("the desktop does not tell what it can do");
             return true;
         }
-        Ok(answer) => {
-            return answer.is_ok_and(|names: Vec<String>| {
-                return names.iter().any(|name| return name == "body-markup");
-            });
-        }
+        Ok(answer) => return tells_markup(&answer),
     }
 }
 
@@ -571,6 +567,14 @@ fn start_login(running: &mut Option<Child>) {
     }
 }
 
+/// An error is not a "no": at login, the server can start after the daemon. Then the names are
+/// escaped, so that a file name never becomes a link.
+fn tells_markup(capabilities: &Result<Vec<String>, zbus::Error>) -> bool {
+    return capabilities.as_ref().map_or(true, |names| {
+        return names.iter().any(|name| return name == "body-markup");
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -608,6 +612,20 @@ mod tests {
             "a &lt;a href=\"https://example.com\"&gt;b&lt;/a&gt; &amp; c.txt"
         );
         assert_eq!(body_text(body, false), body);
+    }
+
+    #[test]
+    fn a_desktop_that_is_not_there_yet_can_read_markup() {
+        assert!(tells_markup(&Err(
+            zbus::Error::InvalidReply
+        )));
+        assert!(!tells_markup(&Ok(vec![
+            "body".to_owned()
+        ])));
+        assert!(tells_markup(&Ok(vec![
+            "body".to_owned(),
+            "body-markup".to_owned()
+        ])));
     }
 
     #[test]

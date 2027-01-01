@@ -41,6 +41,6 @@ A stop at once corrects them, but it cuts the open files: an application can los
 ## Consequences
 
 - While the daemon waits, the work of the stopped task is not done. After one hour, a notification
-  tells it. Without the bus, only the log tells it.
+  tells it. Without the bus, or when the events or the notifications stopped, only the log tells it.
 - A bug that comes at each start gives one restart each 5 minutes or more, not a tight loop.
 - A new part of the daemon is a `Task`, not a `tokio::spawn`.

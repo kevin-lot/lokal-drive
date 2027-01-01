@@ -471,7 +471,7 @@ struct Served {
     session: fuser::BackgroundSession,
 }
 
-/// Ctrl+C and the stop of systemd. The signals are kept from `new`, also before `wait`.
+/// Ctrl+C and the stop of systemd. The signals are kept from `new`, also before `received`.
 struct StopSignals {
     interrupt: Signal,
     terminate: Signal,
