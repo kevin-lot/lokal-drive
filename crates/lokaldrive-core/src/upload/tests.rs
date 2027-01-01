@@ -22,6 +22,7 @@ use crate::testing::ROOT_ID;
 use crate::testing::file_id;
 use crate::testing::local_names;
 use crate::values::DriveName;
+use crate::values::DriveVersion;
 
 /// Longer than the wait after a lost network (10 s): it ends only in a test that fails.
 const LIMIT: Duration = Duration::from_secs(30);
@@ -990,6 +991,34 @@ async fn an_item_deleted_on_drive_after_a_lost_answer_is_sent_as_new() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_rename_of_another_device_during_an_upload_stays() {
+    let fixture = fixture().await;
+    let docs = fixture.inode(&["Documents"]);
+    let new = fixture.create(NodeKind::File, "new.txt", docs);
+    fixture.write(b"mine", new);
+    let drive = Arc::clone(&fixture.drive);
+    let folder = fixture.docs_id.clone();
+    let store = Arc::clone(&fixture.store);
+    fixture.drive.before_next_answer(move || {
+        let sent = drive
+            .children(&folder)
+            .into_iter()
+            .find(|i| return i.name.as_str() == "new.txt");
+        drive.rename(&sent.unwrap().id, "phone.txt");
+        poll_changes(&*drive, &store).now_or_never().unwrap().unwrap();
+    });
+    fixture.uploader.pass().await;
+    assert_eq!(
+        fixture.node(&["Documents", "phone.txt"]).inode,
+        new
+    );
+    assert_eq!(
+        fixture.pending(),
+        PendingStats::default()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_older_answer_does_not_hide_a_change_of_another_device() {
     let fixture = fixture().await;
     fixture.cache(&["Documents", "a.txt"]).await;
@@ -1029,6 +1058,29 @@ async fn an_older_answer_does_not_hide_a_change_of_another_device() {
             PendingStats::default()
         );
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_that_stays_older_waits_for_the_next_pass() {
+    let fixture = fixture().await;
+    fixture.cache(&["Documents", "a.txt"]).await;
+    let node = fixture.node(&["Documents", "a.txt"]);
+    // A poll read a newer state than the one that the next answers give.
+    let newer = RemoteItem {
+        version: Some(DriveVersion::new(1_000)),
+        ..fixture.drive.item(&node.file_id).unwrap()
+    };
+    locked(&fixture.store, |store| {
+        return store.apply_remote(&[RemoteChange::Changed(newer)]);
+    })
+    .unwrap();
+    fixture.write(b"mine", node.inode);
+    fixture.uploader.pass().await;
+    assert_eq!(
+        fixture.uploader.report().failures.len(),
+        1
+    );
+    assert_eq!(fixture.pending().uploads, 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -54,6 +54,13 @@ use crate::values::Md5Sum;
 const MAX_REPORTED: usize = 20;
 /// Longest wait for a burst of writes to settle before uploading what is already idle.
 const MAX_SETTLE: Duration = Duration::from_secs(10);
+/// The waits before the next tries, when the answer of Drive is older than the store. Drive can
+/// give an older state for some time.
+const OUTDATED_WAITS: [Duration; 3] = [
+    Duration::ZERO,
+    Duration::from_secs(1),
+    Duration::from_secs(3),
+];
 /// Uploads and deletions in flight at once: each is mostly network latency.
 const PARALLEL: usize = 8;
 /// Bytes read at once for the md5 of a local content.
@@ -359,6 +366,7 @@ impl<R: RemoteDrive> Uploader<R> {
         write_number: Option<WriteNumber>,
     ) -> Result<ApplyOutcome, SendError> {
         let mut now = None;
+        let mut waits = OUTDATED_WAITS.into_iter();
         let outcome = loop {
             let recorded = locked(&self.store, |store| {
                 return store.finish_upload(
@@ -373,6 +381,7 @@ impl<R: RemoteDrive> Uploader<R> {
                 None => {}
                 Some(outcome) => break outcome,
             }
+            time::sleep(waits.next().ok_or(SendError::Outdated).or_error()?).await;
             let found = self.remote.get_item(&item.id).await.or_error()?;
             now = Some(found.map_or_else(
                 || {
@@ -396,6 +405,7 @@ impl<R: RemoteDrive> Uploader<R> {
         })
         .or_error()?;
         let parent = parent_id.ok_or(SendError::ParentPending).or_error()?;
+        let mut waits = OUTDATED_WAITS.into_iter();
         loop {
             let on_drive = self.remote.get_item(&node.file_id).await.or_error()?;
             let remote = match on_drive {
@@ -423,6 +433,7 @@ impl<R: RemoteDrive> Uploader<R> {
                 break;
             }
             // Another device changed the item after this rename.
+            time::sleep(waits.next().ok_or(SendError::Outdated).or_error()?).await;
         }
         tracing::info!(
             name = node.name.as_str(),
@@ -773,6 +784,8 @@ pub struct UploaderConfig {
 enum SendError {
     #[error("deleted on Drive before its first upload ended: sent again as new")]
     GoneFromDrive,
+    #[error("another device changes it at the same time: the next try comes soon")]
+    Outdated,
     #[error("waiting for its folder to be created on Drive")]
     ParentPending,
     #[error("cannot read the local content: {0}")]

@@ -870,9 +870,11 @@ impl Store {
         let key = item.content_key();
         // A backup copy keeps its content here.
         let still_dirty = is_file && (ignored || inode != sent_inode || Some(last_number) != write_number);
-        // Renamed or moved locally while the request was in flight.
-        let latest = known.unwrap_or(item);
-        let meta_changed = name != latest.name || parent_file_id.as_ref() != latest.parents.first();
+        // Renamed or moved locally while the request was in flight: a place that Drive never had.
+        let is_place_of = |state: &RemoteItem| {
+            return name == state.name && parent_file_id.as_ref() == state.parents.first();
+        };
+        let meta_changed = !is_place_of(item) && !known.is_some_and(is_place_of);
         db.write_nodes(
             "UPDATE nodes SET md5 = ?3, version = ?4, mime_type = ?5, \
              created_ns = ?6, local_only = 0, dirty_content = ?7, dirty_meta = ?8, \
