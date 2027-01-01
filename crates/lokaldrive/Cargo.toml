@@ -3,7 +3,7 @@ clap = { features = ["env"], version = "4" }
 fuser = "0.23"
 futures-util = { default-features = false, version = "0.3" }
 jiff = "1"
-ksni = { default-features = false, features = ["tokio"], version = "0.3" }
+ksni = { default-features = false, features = ["tokio"], version = "0.4" }
 lokaldrive-api = { path = "../lokaldrive-api" }
 lokaldrive-core = { path = "../lokaldrive-core" }
 lokaldrive-exit = { path = "../lokaldrive-exit" }

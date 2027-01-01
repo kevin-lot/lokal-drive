@@ -92,6 +92,7 @@ impl ksni::Tray for Tray {
         &mut self,
         _x: i32,
         _y: i32,
+        _xdg_token: Option<String>,
     ) {
         Self::open_window();
     }
@@ -123,14 +124,14 @@ impl ksni::Tray for Tray {
             .into(),
             ksni::MenuItem::Separator,
             StandardItem {
-                activate: Box::new(|_: &mut Self| Self::open_window()),
+                activate: Box::new(|_: &mut Self, _token: Option<String>| Self::open_window()),
                 icon_name: "folder-remote-symbolic".to_owned(),
                 label: self.text("Open Lokal Drive", "Ouvrir Lokal Drive"),
                 ..StandardItem::default()
             }
             .into(),
             StandardItem {
-                activate: Box::new(|tray: &mut Self| tray.open_folder()),
+                activate: Box::new(|tray: &mut Self, _token: Option<String>| tray.open_folder()),
                 icon_name: "folder-open-symbolic".to_owned(),
                 label: self.text(
                     "Open the Drive folder",
@@ -159,18 +160,6 @@ impl ksni::Tray for Tray {
             title: "Lokal Drive".to_owned(),
             ..ksni::ToolTip::default()
         };
-    }
-
-    fn watcher_offline(
-        &self,
-        reason: ksni::OfflineReason,
-    ) -> bool {
-        tracing::info!("no tray host yet, the icon waits for it: {reason:?}");
-        return true;
-    }
-
-    fn watcher_online(&self) {
-        tracing::info!("tray host ready: the icon shows");
     }
 }
 
