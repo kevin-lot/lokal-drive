@@ -1998,3 +1998,32 @@ async fn text_of_the_desktop_trash_goes_to_drive_with_the_restored_file() {
         }
     }
 }
+
+/// An editor that writes a new file, then renames it over the old one.
+#[tokio::test(flavor = "multi_thread")]
+async fn text_saved_in_a_trashed_folder_goes_to_drive_with_the_restored_folder() {
+    let fixture = fixture().await;
+    fixture.cache(&["Documents", "a.txt"]).await;
+    let file_a = fixture.node(&["Documents", "a.txt"]);
+    let docs = fixture.inode(&["Documents"]);
+    fixture.move_to_trash(&["Documents"]).unwrap();
+    let saved = fixture.create(NodeKind::File, "a.txt.tmp", docs);
+    fixture.write(b"edited", saved);
+    locked(&fixture.store, |store| {
+        return store.replace_content(saved, file_a.inode);
+    })
+    .unwrap();
+    fixture.uploader.pass().await;
+    fixture.drive.untrash(&fixture.docs_id);
+    fixture.poll().await;
+    fixture.uploader.pass().await;
+
+    assert_eq!(
+        fixture.remote_names(&fixture.docs_id),
+        ["a.txt"]
+    );
+    assert_eq!(
+        fixture.drive.content(&file_a.file_id).unwrap(),
+        b"edited"
+    );
+}

@@ -1420,6 +1420,13 @@ impl Store {
         }
         let base = edit_base(&dst);
         keep_content(&db, source).or_error()?;
+        // In the desktop trash, the new file stands for the same item of Drive.
+        db.write_nodes(
+            "UPDATE nodes SET trashed_from = COALESCE( \
+                 (SELECT trashed_from FROM nodes WHERE inode = ?2), trashed_from) WHERE inode = ?1",
+            [source, target],
+        )
+        .or_error()?;
         db.write_nodes(
             "DELETE FROM nodes WHERE inode = ?1",
             [target],
