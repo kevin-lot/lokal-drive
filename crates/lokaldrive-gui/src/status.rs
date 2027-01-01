@@ -9,6 +9,7 @@ use std::time::UNIX_EPOCH;
 
 use adw::prelude::*;
 use gtk::glib;
+use lokaldrive_api::DeletionList;
 use lokaldrive_api::FailedItem;
 use lokaldrive_api::Login;
 use lokaldrive_api::Status;
@@ -151,6 +152,7 @@ impl StatusPage {
     fn deletions_row(
         &self,
         count: usize,
+        list: &DeletionList,
     ) -> adw::ActionRow {
         let row = problem_row(
             "user-trash-symbolic",
@@ -175,14 +177,16 @@ impl StatusPage {
             .css_classes(["destructive-action"])
             .build();
         let daemon = self.daemon.clone();
+        let shown = list.clone();
         let toasts = self.toasts.clone();
         send.connect_clicked(move |button| {
             button.set_sensitive(false);
             let button = button.clone();
             let daemon = daemon.clone();
+            let confirmed = shown.clone();
             let toasts = toasts.clone();
             glib::spawn_future_local(async move {
-                match daemon.confirm_deletions(count).await {
+                match daemon.confirm_deletions(&confirmed).await {
                     Err(error) => {
                         button.set_sensitive(true);
                         toast::show(&error.to_string(), &toasts);
@@ -212,10 +216,10 @@ impl StatusPage {
         let group = adw::PreferencesGroup::builder()
             .title(tr("Needs attention", "À regarder"))
             .build();
-        match attention.deletions_paused {
+        match attention.deletions_paused.zip(attention.deletions_paused_list.as_ref()) {
             None => {}
-            Some(count) => {
-                group.add(&self.deletions_row(count));
+            Some((count, list)) => {
+                group.add(&self.deletions_row(count, list));
             }
         }
         for copy in &attention.conflicts {

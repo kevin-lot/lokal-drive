@@ -9,6 +9,7 @@ use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
 use lokaldrive_api::BUS_NAME;
+use lokaldrive_api::DeletionList;
 use lokaldrive_api::FailedItem;
 use lokaldrive_api::INTERFACE;
 use lokaldrive_api::OBJECT_PATH;
@@ -24,6 +25,7 @@ use serde::de::DeserializeOwned;
 use crate::console::log;
 
 const DBUS: &str = "org.freedesktop.DBus";
+const DELETED_PER_CALL: usize = 50;
 /// The signals that the window follows.
 const SIGNALS: [Signal; 4] = [
     Signal {
@@ -115,6 +117,7 @@ impl StatusError {
 pub(crate) struct Attention {
     pub conflicts: Vec<String>,
     pub deletions_paused: Option<usize>,
+    pub deletions_paused_list: Option<DeletionList>,
     pub pin_failures: Vec<FailedItem>,
     pub upload_failures: Vec<FailedItem>,
 }
@@ -139,6 +142,7 @@ impl From<&Status> for Attention {
         return Self {
             conflicts: status.conflicts.clone(),
             deletions_paused: status.deletions_paused,
+            deletions_paused_list: status.deletions_paused_list.clone(),
             pin_failures: status.pin_failures.clone(),
             upload_failures: status.upload_failures.clone(),
         };
@@ -151,17 +155,16 @@ pub(crate) struct Daemon {
 }
 
 impl Daemon {
-    /// Sends the deletions held back by the safety limit to the Drive trash: `count`, the
-    /// number shown. More deletions that came since stay paused.
+    /// Sends the deletions held back by the safety limit to the Drive trash: those of `list`, the
+    /// one shown. It fails when another deletion came since.
     pub(crate) async fn confirm_deletions(
         &self,
-        count: usize,
+        list: &DeletionList,
     ) -> Result<(), CallError> {
-        let count = u64::try_from(count).unwrap_or(u64::MAX);
         return self
             .call(
                 "ConfirmDeletions",
-                Some(&(count,).to_variant()),
+                Some(&(list.as_str(),).to_variant()),
                 None,
                 10_000,
             )
@@ -175,25 +178,23 @@ impl Daemon {
             .map(|bus| return Self { bus });
     }
 
-    /// Irreversible: confirmed by the user first.
+    /// Irreversible: confirmed by the user first. Only these items go.
     pub(crate) async fn delete_forever(
         &self,
         ids: &[TrashId],
     ) -> Result<(), CallError> {
-        return self
-            .call(
+        // A call has a time limit: a large trash goes in parts.
+        for part in ids.chunks(DELETED_PER_CALL) {
+            self.call(
                 "DeleteForever",
-                Some(&ids_variant(ids)),
+                Some(&ids_variant(part)),
                 None,
                 60_000,
             )
             .await
-            .map(drop);
-    }
-
-    /// Irreversible: confirmed by the user first.
-    pub(crate) async fn empty_trash(&self) -> Result<(), CallError> {
-        return self.call("EmptyTrash", None, None, 120_000).await.map(drop);
+            .or_error()?;
+        }
+        return Ok(());
     }
 
     /// Follows the daemon from now on. Subscribe first, then read the state: no change is lost.
