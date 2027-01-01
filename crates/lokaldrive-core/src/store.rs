@@ -140,7 +140,9 @@ const SCHEMA_5: &str = "ALTER TABLE nodes ADD COLUMN trashed_from TEXT;
 const SCHEMA_6: &str = "ALTER TABLE nodes ADD COLUMN sent_md5 TEXT;";
 /// The number of the last write.
 const SCHEMA_7: &str = "ALTER TABLE nodes ADD COLUMN write_number INTEGER NOT NULL DEFAULT 0;";
-const SCHEMA_VERSION: i64 = 7;
+/// The deletions sent: a tombstone with a version stays until a newer state of the item comes.
+const SCHEMA_8: &str = "ALTER TABLE tombstones ADD COLUMN version INTEGER;";
+const SCHEMA_VERSION: i64 = 8;
 /// SQL prefix: the table `sub` holds the inode `?1` and every inode below it.
 const SUBTREE: &str = "WITH RECURSIVE sub(inode) AS (SELECT ?1 UNION ALL \
      SELECT n.inode FROM nodes n JOIN sub ON n.parent_inode = sub.inode)";
@@ -472,7 +474,7 @@ impl Store {
             match apply_change(change, &db, &mut applied) {
                 Err(error) => {
                     tracing::warn!(
-                        file_id = %change_file_id(change),
+                        file_id = %change.state().0,
                         "a remote change is left out: {error}"
                     );
                     tx.execute_batch("ROLLBACK TO change; RELEASE change").or_error()?;
@@ -632,23 +634,6 @@ impl Store {
         return Ok(());
     }
 
-    /// Forgets a local deletion: Drive has it now.
-    ///
-    /// # Errors
-    /// Fails when the database cannot be written.
-    pub fn clear_tombstone(
-        &self,
-        file_id: &FileId,
-    ) -> Result<(), StateError> {
-        self.conn
-            .execute(
-                "DELETE FROM tombstones WHERE file_id = ?1",
-                [file_id],
-            )
-            .or_error()?;
-        return Ok(());
-    }
-
     /// Creates a file or folder under `parent` with the exact name typed locally.
     ///
     /// # Errors
@@ -737,15 +722,45 @@ impl Store {
             .map_err(Into::into);
     }
 
-    /// Records that a rename or move was applied on Drive, unless it changed again meanwhile.
+    /// Records that Drive has the item `file_id` in its trash, in the state `version`. An older
+    /// state, that a poll read before, does not bring the item back. `None`: Drive has no item.
     ///
     /// # Errors
     /// Fails when the database cannot be written.
+    pub fn finish_deletion(
+        &self,
+        file_id: &FileId,
+        version: Option<DriveVersion>,
+    ) -> Result<(), StateError> {
+        match version {
+            None => self.conn.execute(
+                "DELETE FROM tombstones WHERE file_id = ?1",
+                [file_id],
+            ),
+            Some(sent) => self.conn.execute(
+                "UPDATE tombstones SET version = ?2 WHERE file_id = ?1",
+                params![file_id, sent],
+            ),
+        }
+        .or_error()?;
+        return Ok(());
+    }
+
+    /// Records that a rename or move was applied on Drive, unless it changed again meanwhile.
+    /// Gives `false`, and records nothing, when the store has a newer state of the item: the
+    /// rename is to send again.
+    ///
+    /// # Errors
+    /// Fails when the database gives an error.
     pub fn finish_rename(
         &self,
         inode: Inode,
         item: &RemoteItem,
-    ) -> Result<(), StateError> {
+    ) -> Result<bool, StateError> {
+        let outdated = is_outdated(&self.conn, item).or_error()?;
+        if outdated {
+            return Ok(false);
+        }
         self.db()
             .write_nodes(
                 "UPDATE nodes SET dirty_meta = 0, version = ?4 \
@@ -758,7 +773,7 @@ impl Store {
                 ],
             )
             .or_error()?;
-        return Ok(());
+        return Ok(true);
     }
 
     /// Applies the differences of a full resync, as checked with Drive, and records it.
@@ -777,6 +792,13 @@ impl Store {
             );
         }
         let outcome = self.apply_changes(changes, change_token).or_error()?;
+        // The states read before these deletions are applied: the next ones are newer.
+        self.conn
+            .execute(
+                "DELETE FROM tombstones WHERE version IS NOT NULL",
+                [],
+            )
+            .or_error()?;
         set_meta(
             &self.conn,
             META_LAST_FULL_SYNC,
@@ -789,20 +811,35 @@ impl Store {
     /// Records that Drive has the content of `sent_inode`; a write after `write_number` stays dirty.
     /// An atomic save can give the Drive ID to another node during the request.
     ///
+    /// Gives `None`, and records nothing, when the store has a newer state: another device
+    /// changed the item. The caller then reads it again, and gives it in `now`.
+    ///
     /// # Errors
     /// Fails when the database gives an error.
     pub fn finish_upload(
         &mut self,
         sent_inode: Inode,
         item: &RemoteItem,
+        now: Option<&RemoteChange>,
         write_number: Option<WriteNumber>,
-    ) -> Result<(), StateError> {
+    ) -> Result<Option<ApplyOutcome>, StateError> {
         let tx = self.conn.transaction().or_error()?;
         let db = Db::new(&tx, &self.journal);
+        let mut outcome = ApplyOutcome::default();
+        let known = now.map_or(Some(item), |newer| {
+            return newer.state().1;
+        });
+        let outdated = match known {
+            None => false,
+            Some(state) => is_outdated(&tx, state).or_error()?,
+        };
+        if outdated {
+            return Ok(None);
+        }
         let found = tx
             .query_row(
-                "SELECT inode, name, parent_file_id, kind, ignored, write_number FROM nodes \
-                 WHERE file_id = ?1",
+                "SELECT inode, name, parent_file_id, kind, ignored, write_number, \
+                 local_only OR dirty_meta FROM nodes WHERE file_id = ?1",
                 [&item.id],
                 |row| {
                     return Ok(SentNode {
@@ -811,6 +848,7 @@ impl Store {
                         kind: row.get(3).or_error()?,
                         name: row.get(1).or_error()?,
                         parent_file_id: row.get(2).or_error()?,
+                        placed_here: row.get(6).or_error()?,
                         write_number: row.get(5).or_error()?,
                     });
                 },
@@ -823,18 +861,22 @@ impl Store {
             kind,
             name,
             parent_file_id,
+            placed_here,
             write_number: last_number,
         } = match found {
             // Deleted while the request was in flight: its tombstone waits.
-            None => return Ok(()),
+            None => return Ok(Some(outcome)),
             Some(row) => row,
         };
         let is_file = NodeKind::from_db(kind) == NodeKind::File;
         let key = item.content_key();
         // A backup copy keeps its content here.
         let still_dirty = is_file && (ignored || inode != sent_inode || Some(last_number) != write_number);
-        // Renamed or moved locally while the request was in flight.
-        let meta_changed = name != item.name || parent_file_id.as_ref() != item.parents.first();
+        // Renamed or moved locally: a place that the user chose here, and that Drive never had.
+        let is_place_of = |state: &RemoteItem| {
+            return name == state.name && parent_file_id.as_ref() == state.parents.first();
+        };
+        let meta_changed = placed_here && !is_place_of(item) && !known.is_some_and(is_place_of);
         db.write_nodes(
             "UPDATE nodes SET md5 = ?3, version = ?4, mime_type = ?5, \
              created_ns = ?6, local_only = 0, dirty_content = ?7, dirty_meta = ?8, \
@@ -858,8 +900,12 @@ impl Store {
             ],
         )
         .or_error()?;
+        match now {
+            None => {}
+            Some(newer) => apply_change(newer, &db, &mut outcome).or_error()?,
+        }
         tx.commit().or_error()?;
-        return Ok(());
+        return Ok(Some(outcome));
     }
 
     /// Drive no longer has the item `file_id`: it is to create again, with another ID.
@@ -1134,7 +1180,7 @@ impl Store {
         let deletions = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM tombstones",
+                "SELECT COUNT(*) FROM tombstones WHERE version IS NULL",
                 [],
                 |row| {
                     return row.get(0);
@@ -1612,7 +1658,7 @@ impl Store {
     pub fn tombstones(&self) -> Result<Vec<Tombstone>, StateError> {
         let mut stmt = self
             .conn
-            .prepare_cached("SELECT file_id, name FROM tombstones ORDER BY deleted_at, file_id")
+            .prepare_cached("SELECT file_id, name FROM tombstones WHERE version IS NULL ORDER BY deleted_at, file_id")
             .or_error()?;
         let rows = stmt
             .query_map([], |row| {
@@ -1973,6 +2019,8 @@ struct SentNode {
     kind: i64,
     name: DriveName,
     parent_file_id: Option<FileId>,
+    /// Created, renamed or moved on this device: its place is to send.
+    placed_here: bool,
     write_number: WriteNumber,
 }
 
@@ -2065,16 +2113,30 @@ fn adopt_orphans(
     return Ok(());
 }
 
-/// Applies one remote change to the store.
+/// The one entry of a state that Drive gives, whoever read it. A state older than the one of the
+/// store changes nothing: the answers of Drive do not come in the order of its changes.
 fn apply_change(
     change: &RemoteChange,
     db: &Db<'_>,
     outcome: &mut ApplyOutcome,
 ) -> Result<(), StateError> {
-    match change {
-        RemoteChange::Removed { file_id } => return remove(db, file_id, outcome),
-        RemoteChange::Changed(item) if item.trashed => return remove(db, &item.id, outcome),
-        RemoteChange::Changed(item) => return upsert(db, item, outcome),
+    let (file_id, state) = change.state();
+    let outdated = match state {
+        None => false,
+        Some(item) => is_outdated(db, item).or_error()?,
+    };
+    if outdated {
+        return Ok(());
+    }
+    // This state is newer than the deletion sent.
+    db.execute(
+        "DELETE FROM tombstones WHERE file_id = ?1 AND version IS NOT NULL",
+        [file_id],
+    )
+    .or_error()?;
+    match state.filter(|item| return !item.trashed) {
+        None => return remove(db, file_id, outcome),
+        Some(item) => return upsert(db, item, outcome),
     }
 }
 
@@ -2196,14 +2258,6 @@ fn cached_entry(row: &Row<'_>) -> rusqlite::Result<CachedEntry> {
         inode: row.get(0).or_error()?,
         size: row.get::<_, Option<u64>>(2).or_error()?.unwrap_or(0),
     });
-}
-
-/// The Drive ID of the item of `change`.
-const fn change_file_id(change: &RemoteChange) -> &FileId {
-    match change {
-        RemoteChange::Changed(item) => return &item.id,
-        RemoteChange::Removed { file_id } => return file_id,
-    }
 }
 
 /// A change for the commit of [`Store::sync`]. `SQLite` skips the write of a value that is the same.
@@ -2586,13 +2640,28 @@ fn is_moved_into_itself(
     }
 }
 
+/// Whether the store has a newer state of `item`: of its node, or of the deletion sent.
+fn is_outdated(
+    conn: &Connection,
+    item: &RemoteItem,
+) -> Result<bool, StateError> {
+    return conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM nodes WHERE file_id = ?1 AND version > ?2 \
+             UNION ALL SELECT 1 FROM tombstones WHERE file_id = ?1 AND version > ?2)",
+            params![item.id, item.version],
+            |row| return row.get(0),
+        )
+        .map_err(Into::into);
+}
+
 fn is_tombstoned(
     conn: &Connection,
     file_id: &FileId,
 ) -> Result<bool, StateError> {
     let found = conn
         .query_row(
-            "SELECT 1 FROM tombstones WHERE file_id = ?1",
+            "SELECT 1 FROM tombstones WHERE file_id = ?1 AND version IS NULL",
             [file_id],
             |_| return Ok(()),
         )
@@ -3405,6 +3474,7 @@ fn upgrade_schema(
         (5, SCHEMA_5),
         (6, SCHEMA_6),
         (7, SCHEMA_7),
+        (8, SCHEMA_8),
     ] {
         if version < target {
             tx.execute_batch(step).or_error()?;
@@ -3433,8 +3503,14 @@ fn upsert(
     if existing.as_ref().is_some_and(|n| return n.inode == ROOT_INODE) {
         return Ok(());
     }
-    // Its creation got no answer: the uploader finds it at its next try, with the content.
+    // Its creation got no answer: the uploader finds it at its next try, with the content. The
+    // version tells it that this state exists.
     if existing.as_ref().is_some_and(|n| return n.edits.local_only) {
+        db.write_nodes(
+            "UPDATE nodes SET version = ?2 WHERE file_id = ?1",
+            params![item.id, item.version],
+        )
+        .or_error()?;
         return Ok(());
     }
     let mut incoming = Incoming::new(db, item).or_error()?;

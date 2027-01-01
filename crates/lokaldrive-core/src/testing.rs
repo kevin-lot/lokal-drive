@@ -45,8 +45,13 @@ use crate::values::PageToken;
 pub const ROOT: &str = "root-id";
 pub static ROOT_ID: LazyLock<FileId> = LazyLock::new(|| return file_id(ROOT));
 
+/// What a test does at a precise moment.
+type Action = Box<dyn FnOnce() + Send>;
+
 /// A scriptable Drive. Every mutation is appended to its change log.
 pub struct FakeDrive {
+    /// Runs between the next upload and its answer.
+    before_answer: Mutex<Option<Action>>,
     /// When set, each download chunk waits for one permit.
     chunk_gate: Option<Arc<Semaphore>>,
     /// Bytes per download chunk.
@@ -65,6 +70,17 @@ impl FakeDrive {
         parent: &FileId,
     ) -> FileId {
         return self.insert(None, &MimeType::FOLDER, name, parent);
+    }
+
+    /// Runs `action` between the next upload and its answer: Drive has the content, and the
+    /// uploader does not know it yet.
+    pub fn before_next_answer<F>(
+        &self,
+        action: F,
+    ) where
+        F: FnOnce() + Send + 'static,
+    {
+        *self.before_answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(action));
     }
 
     /// Non-trashed children of a folder, by name.
@@ -263,6 +279,20 @@ impl FakeDrive {
         return self.state().writes.clone();
     }
 
+    /// [`Self::written`], after the action of the test: the answer is older than it.
+    fn answered(
+        &self,
+        file_id: &FileId,
+    ) -> Result<RemoteItem, RemoteError> {
+        let answer = self.written(file_id);
+        let action = self.before_answer.lock().unwrap_or_else(PoisonError::into_inner).take();
+        match action {
+            None => {}
+            Some(act) => act(),
+        }
+        return answer;
+    }
+
     fn answer_create_folder(
         &self,
         file_id: &FileId,
@@ -284,12 +314,12 @@ impl FakeDrive {
     fn answer_trash(
         &self,
         file_id: &FileId,
-    ) -> Result<(), RemoteError> {
+    ) -> Result<Option<DriveVersion>, RemoteError> {
         self.check_writable(format!("trash:{file_id}")).or_error()?;
         if self.item(file_id).is_some() {
             self.put_in_trash(file_id);
         }
-        return Ok(());
+        return Ok(self.item(file_id).and_then(|item| return item.version));
     }
 
     fn answer_update_metadata(
@@ -330,7 +360,7 @@ impl FakeDrive {
             return Err(RemoteError::permanent("File not found"));
         }
         self.update_content(&data, file_id);
-        return self.written(file_id);
+        return self.answered(file_id);
     }
 
     fn answer_upload_new(
@@ -353,7 +383,7 @@ impl FakeDrive {
             name.as_str(),
             parent_id,
         );
-        return self.written(file_id);
+        return self.answered(file_id);
     }
 
     fn changes_since(
@@ -569,6 +599,7 @@ impl FakeDrive {
 impl Default for FakeDrive {
     fn default() -> Self {
         return Self {
+            before_answer: Mutex::default(),
             chunk_gate: None,
             chunk_size: 4,
             connectivity: Connectivity::default(),
@@ -683,7 +714,7 @@ impl RemoteDrive for FakeDrive {
     fn trash(
         &self,
         file_id: &FileId,
-    ) -> impl Future<Output = Result<(), RemoteError>> + Send {
+    ) -> impl Future<Output = Result<Option<DriveVersion>, RemoteError>> + Send {
         return future::ready(self.answer_trash(file_id));
     }
 

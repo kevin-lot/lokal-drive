@@ -86,6 +86,12 @@ struct ApiItem {
     version: Option<TextNumber>,
 }
 
+/// The answer to a move to the trash.
+#[derive(Debug, Deserialize)]
+struct Trashed {
+    version: Option<TextNumber>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ChangeList {
@@ -402,21 +408,23 @@ impl RemoteDrive for DriveClient {
     async fn trash(
         &self,
         file_id: &FileId,
-    ) -> Result<(), RemoteError> {
+    ) -> Result<Option<DriveVersion>, RemoteError> {
         let url = self.api_url(&format!("files/{file_id}")).or_error()?;
-        match self
+        let response = match self
             .send(
                 Some(&serde_json::json!({ "trashed": true })),
                 Method::PATCH,
-                &[param("fields", "id")],
+                &[param("fields", "version")],
                 url,
             )
             .await
         {
-            Err(DriveError::Api(failure)) if failure.status == 404 => return Ok(()),
+            Err(DriveError::Api(failure)) if failure.status == 404 => return Ok(None),
             Err(error) => return Err(error.into()),
-            Ok(_) => return Ok(()),
-        }
+            Ok(response) => response,
+        };
+        let trashed: Trashed = response.json().await.map_err(DriveError::from).or_error()?;
+        return Ok(drive_version(trashed.version));
     }
 
     async fn update_metadata(
@@ -545,10 +553,7 @@ impl TryFrom<ApiItem> for RemoteItem {
                 .or_error()?,
             size: api.size.map(|size| return size.0),
             trashed: api.trashed,
-            version: api
-                .version
-                .and_then(|version| return i64::try_from(version.0).ok())
-                .map(DriveVersion::new),
+            version: drive_version(api.version),
         });
     }
 }
@@ -598,6 +603,12 @@ fn read_change(value: serde_json::Value) -> Option<ApiChange> {
         }
         Ok(change) => return Some(change),
     }
+}
+
+fn drive_version(number: Option<TextNumber>) -> Option<DriveVersion> {
+    return number
+        .and_then(|version| return i64::try_from(version.0).ok())
+        .map(DriveVersion::new);
 }
 
 /// The item in the JSON body of a successful answer.
@@ -1213,7 +1224,7 @@ mod tests {
             .and(body_json(
                 serde_json::json!({ "trashed": true }),
             ))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": "f"})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"version": "9"})))
             .expect(1)
             .mount(&server)
             .await;
@@ -1247,8 +1258,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(moved.name, DriveName::new("b.txt"));
-        drive.trash(&file_id("f")).await.unwrap();
-        drive.trash(&file_id("gone")).await.unwrap();
+        assert_eq!(
+            drive.trash(&file_id("f")).await.unwrap(),
+            Some(DriveVersion::new(9))
+        );
+        assert_eq!(
+            drive.trash(&file_id("gone")).await.unwrap(),
+            None
+        );
     }
 
     #[tokio::test]

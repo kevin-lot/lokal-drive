@@ -22,6 +22,7 @@ use crate::testing::ROOT_ID;
 use crate::testing::file_id;
 use crate::testing::local_names;
 use crate::values::DriveName;
+use crate::values::DriveVersion;
 
 /// Longer than the wait after a lost network (10 s): it ends only in a test that fails.
 const LIMIT: Duration = Duration::from_secs(30);
@@ -133,6 +134,26 @@ impl Fixture {
 
     fn pending(&self) -> PendingStats {
         return self.store.lock().unwrap().pending_stats().unwrap();
+    }
+
+    /// Another device writes `content` in the next file sent, and a poll reads it, before the
+    /// uploader has the answer of Drive.
+    fn overtake_next_upload(
+        &self,
+        content: &'static [u8],
+        name: &'static str,
+    ) {
+        let drive = Arc::clone(&self.drive);
+        let folder = self.docs_id.clone();
+        let store = Arc::clone(&self.store);
+        self.drive.before_next_answer(move || {
+            let sent = drive
+                .children(&folder)
+                .into_iter()
+                .find(|i| return i.name.as_str() == name);
+            drive.update_content(content, &sent.unwrap().id);
+            poll_changes(&*drive, &store).now_or_never().unwrap().unwrap();
+        });
     }
 
     async fn poll(&self) {
@@ -776,7 +797,7 @@ async fn a_save_during_an_upload_makes_no_conflict() {
     fixture.write(b"v3", temp);
     locked(&fixture.store, |store| {
         store.replace_content(temp, file_a.inode).unwrap();
-        store.finish_upload(file_a.inode, &sent, write_number).unwrap();
+        store.finish_upload(file_a.inode, &sent, None, write_number).unwrap();
     });
 
     fixture.uploader.pass().await;
@@ -806,7 +827,7 @@ async fn a_save_with_a_backup_copy_during_an_upload_makes_no_conflict() {
         let write_number = store.write_number(first).unwrap();
         store.rename_local(first, &LocalName::new("n.txt~"), docs).unwrap();
         // The answer comes between the two steps of the save.
-        store.finish_upload(first, &sent, write_number).unwrap();
+        store.finish_upload(first, &sent, None, write_number).unwrap();
     });
     let second = fixture.create(NodeKind::File, "n.txt", docs);
     fixture.write(b"v2", second);
@@ -839,7 +860,7 @@ async fn a_save_with_a_temporary_file_that_is_being_sent_keeps_the_drive_file() 
     let item = fixture.drive.item(&sent).unwrap();
     locked(&fixture.store, |store| {
         store.replace_content(temp, file_a.inode).unwrap();
-        store.finish_upload(temp, &item, None).unwrap();
+        store.finish_upload(temp, &item, None, None).unwrap();
     });
 
     fixture.uploader.pass().await;
@@ -967,6 +988,169 @@ async fn an_item_deleted_on_drive_after_a_lost_answer_is_sent_as_new() {
         fixture.remote_names(&fixture.docs_id),
         ["a.txt", "n.txt"]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rename_of_another_device_before_an_upload_stays() {
+    let fixture = fixture().await;
+    fixture.cache(&["Documents", "a.txt"]).await;
+    let node = fixture.node(&["Documents", "a.txt"]);
+    fixture.write(b"mine", node.inode);
+    // No poll read it yet.
+    fixture.drive.rename(&node.file_id, "phone.txt");
+    fixture.uploader.pass().await;
+    fixture.poll().await;
+    fixture.uploader.pass().await;
+    assert_eq!(
+        fixture.node(&["Documents", "phone.txt"]).inode,
+        node.inode
+    );
+    let item = fixture.drive.item(&node.file_id).unwrap();
+    assert_eq!(item.name, DriveName::new("phone.txt"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rename_of_another_device_during_an_upload_stays() {
+    let fixture = fixture().await;
+    let docs = fixture.inode(&["Documents"]);
+    let new = fixture.create(NodeKind::File, "new.txt", docs);
+    fixture.write(b"mine", new);
+    let drive = Arc::clone(&fixture.drive);
+    let folder = fixture.docs_id.clone();
+    let store = Arc::clone(&fixture.store);
+    fixture.drive.before_next_answer(move || {
+        let sent = drive
+            .children(&folder)
+            .into_iter()
+            .find(|i| return i.name.as_str() == "new.txt");
+        drive.rename(&sent.unwrap().id, "phone.txt");
+        poll_changes(&*drive, &store).now_or_never().unwrap().unwrap();
+    });
+    fixture.uploader.pass().await;
+    assert_eq!(
+        fixture.node(&["Documents", "phone.txt"]).inode,
+        new
+    );
+    assert_eq!(
+        fixture.pending(),
+        PendingStats::default()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_answer_does_not_hide_a_change_of_another_device() {
+    let fixture = fixture().await;
+    fixture.cache(&["Documents", "a.txt"]).await;
+    let docs = fixture.inode(&["Documents"]);
+    for name in ["a.txt", "new.txt"] {
+        // Created only now: two files to send go at the same time, in any order.
+        let known = fixture.find(&["Documents", name]);
+        let inode = known.map_or_else(
+            || return fixture.create(NodeKind::File, name, docs),
+            |node| return node.inode,
+        );
+        fixture.write(b"mine", inode);
+        fixture.overtake_next_upload(b"of the phone", name);
+        fixture.uploader.pass().await;
+
+        assert_eq!(fixture.uploader.report().failures, []);
+        let node = fixture.node(&["Documents", name]);
+        assert_eq!(
+            (node.size, node.md5),
+            (
+                12,
+                Some(testing::md5_sum(b"of the phone"))
+            ),
+            "{name}"
+        );
+        assert!(
+            !node.is_cached(),
+            "{name}: the content here is the older one"
+        );
+        assert_eq!(
+            fixture.pending(),
+            PendingStats::default()
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_that_stays_older_waits_for_the_next_pass() {
+    let fixture = fixture().await;
+    fixture.cache(&["Documents", "a.txt"]).await;
+    let node = fixture.node(&["Documents", "a.txt"]);
+    // A poll read a newer state than the one that the next answers give.
+    let newer = RemoteItem {
+        version: Some(DriveVersion::new(1_000)),
+        ..fixture.drive.item(&node.file_id).unwrap()
+    };
+    locked(&fixture.store, |store| {
+        return store.apply_remote(&[RemoteChange::Changed(newer)]);
+    })
+    .unwrap();
+    fixture.write(b"mine", node.inode);
+    fixture.uploader.pass().await;
+    assert_eq!(
+        fixture.uploader.report().failures.len(),
+        1
+    );
+    assert_eq!(fixture.pending().uploads, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_page_does_not_undo_what_was_sent() {
+    let fixture = fixture().await;
+    let kept = fixture.node(&["Documents", "a.txt"]);
+    let gone = fixture.drive.create_file(b"g", "gone.txt", &fixture.docs_id);
+    fixture.poll().await;
+    fixture.drive.update_content(b"v2", &kept.file_id);
+    fixture.drive.update_content(b"g2", &gone);
+    let token = locked(&fixture.store, |store| {
+        return store.change_token();
+    })
+    .unwrap()
+    .unwrap();
+    // The poll reads the page. Before it writes it, the uploader sends a rename and a deletion.
+    let page = fixture.drive.changes(&token).await.unwrap();
+    assert_eq!(page.changes.len(), 2);
+    let docs = fixture.inode(&["Documents"]);
+    let deleted = fixture.inode(&["Documents", "gone.txt"]);
+    locked(&fixture.store, |store| {
+        store
+            .rename_local(
+                kept.inode,
+                &LocalName::new("b.txt"),
+                docs,
+            )
+            .unwrap();
+        store.delete_local(deleted).unwrap();
+    });
+    fixture.uploader.pass().await;
+    locked(&fixture.store, |store| {
+        return store.apply_changes(
+            &page.changes,
+            &page.new_start_page_token.unwrap(),
+        );
+    })
+    .unwrap();
+    assert_eq!(
+        fixture.find(&["Documents", "a.txt"]),
+        None
+    );
+    assert_eq!(
+        fixture.node(&["Documents", "b.txt"]).inode,
+        kept.inode
+    );
+    assert_eq!(
+        fixture.find(&["Documents", "gone.txt"]),
+        None
+    );
+
+    // A restore on Drive is newer than the deletion.
+    fixture.poll().await;
+    fixture.drive.untrash(&gone);
+    fixture.poll().await;
+    assert!(fixture.find(&["Documents", "gone.txt"]).is_some());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1639,7 +1823,12 @@ async fn writes_during_an_upload_trigger_another_one() {
         fixture.docs_id.as_str(),
         99,
     );
-    fixture.store.lock().unwrap().finish_upload(new, &item, stale).unwrap();
+    fixture
+        .store
+        .lock()
+        .unwrap()
+        .finish_upload(new, &item, None, stale)
+        .unwrap();
     let node = fixture.node(&["Documents", "n.txt"]);
     assert!(
         node.edits.dirty_content,

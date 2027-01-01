@@ -95,11 +95,12 @@ pub trait RemoteDrive: Send + Sync + 'static {
         name: &DriveName,
     ) -> impl Future<Output = Result<RemoteItem, RemoteError>> + Send;
 
-    /// Moves an item to the Drive trash (recoverable for 30 days). Succeeds if it is gone.
+    /// Moves an item to the Drive trash (recoverable for 30 days), and gives its new version.
+    /// `None` if it no longer exists.
     fn trash(
         &self,
         file_id: &FileId,
-    ) -> impl Future<Output = Result<(), RemoteError>> + Send;
+    ) -> impl Future<Output = Result<Option<DriveVersion>, RemoteError>> + Send;
 
     fn quota(&self) -> impl Future<Output = Result<Quota, RemoteError>> + Send;
 }
@@ -168,6 +169,16 @@ pub enum RemoteChange {
     Changed(RemoteItem),
     /// Deleted, or no longer visible to the user.
     Removed { file_id: FileId },
+}
+
+impl RemoteChange {
+    /// The ID of the item, and its state if Drive still has it.
+    pub(crate) const fn state(&self) -> (&FileId, Option<&RemoteItem>) {
+        match self {
+            Self::Changed(item) => return (&item.id, Some(item)),
+            Self::Removed { file_id } => return (file_id, None),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
