@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
+use std::sync::Weak;
 
 use lokaldrive_exit::OrError as _;
 use lokaldrive_exit::OrNone as _;
@@ -45,13 +46,13 @@ impl Holds {
     ) -> io::Result<Arc<File>> {
         let mut contents = self.contents();
         let held = contents.entry(inode).or_default();
-        match &held.file {
+        match held.writers.upgrade() {
             None => {}
-            Some(file) => return Ok(Arc::clone(file)),
+            Some(file) => return Ok(file),
         }
         let opened = OpenOptions::new().read(true).write(true).open(path).or_error()?;
         let file = Arc::new(opened);
-        held.file = Some(Arc::clone(&file));
+        held.writers = Arc::downgrade(&file);
         drop(contents);
         return Ok(file);
     }
@@ -61,7 +62,10 @@ impl Holds {
         &self,
         inode: Inode,
     ) -> Option<Arc<File>> {
-        return self.contents().get(&inode).and_then(|held| return held.file.clone());
+        return self
+            .contents()
+            .get(&inode)
+            .and_then(|held| return held.writers.upgrade());
     }
 
     /// The inodes of all the contents that are open for writing.
@@ -69,7 +73,7 @@ impl Holds {
         return self
             .contents()
             .iter()
-            .filter(|(_, held)| return held.file.is_some())
+            .filter(|(_, held)| return held.writers.strong_count() > 0)
             .map(|(inode, _)| return *inode)
             .collect();
     }
@@ -106,6 +110,6 @@ impl Holds {
 #[derive(Debug, Default)]
 struct Held {
     count: usize,
-    /// Set by the first writer, until the last hold goes away.
-    file: Option<Arc<File>>,
+    /// The file that the writers share. It goes away with the last writer: another hold can stay longer.
+    writers: Weak<File>,
 }

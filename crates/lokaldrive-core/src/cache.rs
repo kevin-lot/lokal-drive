@@ -170,18 +170,21 @@ impl<R: RemoteDrive> Downloads<R> {
             if cached.is_some() {
                 return Ok(());
             }
-            match self.local_now(node.inode) {
-                Err(error) => return Err(error),
-                Ok(false) => {}
-                Ok(true) => return Ok(()),
-            }
-            // Its writer comes first: the content of Drive comes after the close.
-            if self.holds.opened(node.inode).is_some() {
+            if self.belongs_to_writer(node.inode).or_error()? {
                 return Ok(());
             }
             self.transfer(&mut inflight, Join::Keep, key, node).or_error()?
         };
-        return transfer.finished().await.map_err(ContentError::Download);
+        match transfer.finished().await {
+            // A writer stopped this download: its content is the one of the file now.
+            Err(error) if error.cause == RemoteCause::Cancelled => {
+                if self.belongs_to_writer(node.inode).or_error()? {
+                    return Ok(());
+                }
+                return Err(ContentError::Download(error));
+            }
+            result => return result.map_err(ContentError::Download),
+        }
     }
 
     /// Deletes the least recently used content that is not pinned, until the cache fits its budget.
@@ -472,6 +475,15 @@ impl<R: RemoteDrive> Downloads<R> {
         }
     }
 
+    /// The content of `inode` is local work, or open for writing: the content of Drive waits.
+    fn belongs_to_writer(
+        &self,
+        inode: Inode,
+    ) -> Result<bool, ContentError> {
+        let is_local = self.local_now(inode).or_error()?;
+        return Ok(is_local || self.holds.opened(inode).is_some());
+    }
+
     /// Deletes the contents of `entries` in their order, until `enough` accepts the bytes freed.
     /// A content that is held, or that Drive does not have, stays. The caller has the lock of the
     /// store: a hold that comes later finds that the content is not here, and downloads it.
@@ -740,8 +752,8 @@ pub struct Hold {
 }
 
 impl Hold {
-    /// Opens the content for reading and writing. From here, and until the last hold goes away, no
-    /// content of Drive replaces it.
+    /// Opens the content for reading and writing. While this file is open, no content of Drive
+    /// replaces it.
     ///
     /// # Errors
     /// Fails when the file cannot be opened in the cache directory.
@@ -1023,6 +1035,7 @@ mod tests {
     use std::os::unix::fs::FileExt as _;
     use std::thread;
     use std::thread::JoinHandle;
+    use std::time::Instant;
     use std::time::SystemTime;
 
     use tokio::runtime;
@@ -1305,9 +1318,11 @@ mod tests {
             .block_on(fixture.downloads.ensure_cached(&newer))
             .unwrap();
         assert!(!fixture.node("a").is_cached());
-        drop((hold, reader));
+        // The close of the writer is enough: another hold can stay.
+        drop((reader, writer));
         assert_eq!(fixture.read_all("a"), b"of the phone");
         fixture.wait_done("a");
+        drop(hold);
     }
 
     #[test]
@@ -1392,6 +1407,41 @@ mod tests {
     }
 
     #[test]
+    fn a_second_writer_gets_the_content_that_the_first_one_opens() {
+        let gate = Arc::new(Semaphore::new(10));
+        let fixture = fixture(
+            FakeDrive::with_gate(Arc::clone(&gate), 4),
+            &[file("a", b"first")],
+            1 << 20,
+        );
+        fixture.read_all("a");
+        fixture.wait_done("a");
+        let node = fixture.node("a");
+        let first = fixture.downloads.hold(node.inode).unwrap();
+        gate.forget_permits(10);
+        fixture.drive.update_content(b"of the phone", &node.file_id);
+        fixture
+            .runtime
+            .block_on(poll_changes(
+                &*fixture.drive,
+                &fixture.store,
+            ))
+            .unwrap();
+        let downloads = Arc::clone(&fixture.downloads);
+        let second = thread::spawn(move || return downloads.hold(node.inode));
+        // The second writer waits for the new version.
+        let start = Instant::now();
+        while fixture.downloads.inflight().get(node.inode).is_none() {
+            assert!(start.elapsed() < LIMIT);
+            thread::yield_now();
+        }
+        let written = first.open().unwrap();
+        written.write_all_at(b"F", 0).unwrap();
+        let shared = second.join().unwrap().unwrap().open().unwrap();
+        assert!(Arc::ptr_eq(&written, &shared));
+    }
+
+    #[test]
     fn a_smaller_budget_applies_at_once() {
         let fixture = fixture(
             FakeDrive::default(),
@@ -1446,10 +1496,10 @@ mod tests {
             1 << 20,
         );
         let node = fixture.node("a");
-        fixture
-            .runtime
-            .block_on(fixture.downloads.ensure_cached(&node))
-            .unwrap();
+        fixture.read_all("a");
+        fixture.wait_done("a");
+        // The end of the download holds the content too.
+        fixture.wait_evicted("a");
         let blob = fixture.downloads.blob_path(node.inode);
         let first = fixture.downloads.hold(node.inode).unwrap();
         let second = fixture.downloads.hold(node.inode).unwrap();
