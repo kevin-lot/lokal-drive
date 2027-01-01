@@ -22,6 +22,8 @@ use zbus::object_server::InterfaceRef;
 
 use crate::dbus;
 use crate::dbus::Api;
+use crate::tasks::Stop;
+use crate::tasks::Task;
 
 /// The changes of this period make one signal: a pin of a large folder writes many rows.
 const BATCH: Duration = Duration::from_millis(500);
@@ -47,34 +49,6 @@ pub(crate) struct Events {
 }
 
 impl Events {
-    /// Sends the events until the daemon stops.
-    pub(crate) async fn run(mut self) {
-        let mut shown = Shown::default();
-        let mut sent_status = String::new();
-        // The folder is mounted now: the clients that wait for a start get the status at once.
-        self.send_status(&mut sent_status).await;
-        let mut clock = StatusClock::new(Instant::now());
-        loop {
-            let due = clock.due;
-            let woken = tokio::select! {
-                () = self.changed.notified() => Wake::Changed,
-                changed = self.online.changed() => match changed {
-                    Err(_) => return,
-                    Ok(()) => Wake::Changed,
-                },
-                () = until(due) => Wake::StatusDue,
-            };
-            if woken == Wake::StatusDue {
-                self.send_status(&mut sent_status).await;
-                clock.sent(Instant::now());
-                continue;
-            }
-            time::sleep(BATCH).await;
-            self.send_states(&mut shown).await;
-            clock.changed(Instant::now());
-        }
-    }
-
     async fn send_states(
         &self,
         shown: &mut Shown,
@@ -114,6 +88,39 @@ impl Events {
             }
         }
         self.updated.send_replace(());
+    }
+}
+
+impl Task for Events {
+    fn name(&self) -> &'static str {
+        return "events";
+    }
+
+    async fn run(mut self) -> Option<Stop> {
+        let mut shown = Shown::default();
+        let mut sent_status = String::new();
+        // The folder is mounted now: the clients that wait for a start get the status at once.
+        self.send_status(&mut sent_status).await;
+        let mut clock = StatusClock::new(Instant::now());
+        loop {
+            let due = clock.due;
+            let woken = tokio::select! {
+                () = self.changed.notified() => Wake::Changed,
+                changed = self.online.changed() => match changed {
+                    Err(_) => return None,
+                    Ok(()) => Wake::Changed,
+                },
+                () = until(due) => Wake::StatusDue,
+            };
+            if woken == Wake::StatusDue {
+                self.send_status(&mut sent_status).await;
+                clock.sent(Instant::now());
+                continue;
+            }
+            time::sleep(BATCH).await;
+            self.send_states(&mut shown).await;
+            clock.changed(Instant::now());
+        }
     }
 }
 

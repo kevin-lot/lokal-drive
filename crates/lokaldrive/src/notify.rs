@@ -10,8 +10,6 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
@@ -31,6 +29,9 @@ use zbus::Variant;
 use zbus::proxy::SignalStream;
 
 use crate::dbus::SyncState;
+use crate::tasks::Restart;
+use crate::tasks::Stop;
+use crate::tasks::Task;
 use crate::upgrade;
 
 /// The start and the stop of the daemon give the desktop this long to answer.
@@ -110,22 +111,16 @@ impl Event {
     }
 }
 
-/// The notifications of the daemon, and the clicks on their buttons. Failures are only logged.
-pub(crate) struct Notifications {
-    /// The shown notifications with a button.
-    actions: HashMap<NotificationId, Action>,
-    /// The signal of a click. Without a notification server, it never comes.
-    clicks: Option<SignalStream<'static>>,
+/// The notification server of the desktop. Failures are only logged.
+pub(crate) struct Desktop {
     fr: bool,
-    /// The last `lokaldrive login` that a click started.
-    login: Option<Child>,
     /// The server reads markup in the body (`body-markup`), or did not tell.
     markup: bool,
-    /// The notification server of the desktop. The `proxy` macro of zbus does not pass the lints.
+    /// The `proxy` macro of zbus does not pass the lints.
     proxy: Option<Proxy<'static>>,
 }
 
-impl Notifications {
+impl Desktop {
     /// The daemon stopped because its folder was ejected from the file manager.
     pub(crate) async fn ejected(&self) {
         let shown = self.show(
@@ -165,89 +160,24 @@ impl Notifications {
             Ok(proxy) => Some(proxy),
         };
         return Self {
-            actions: HashMap::new(),
-            clicks: None,
             fr: french(),
-            login: None,
             markup: true,
             proxy,
         };
     }
 
-    /// Shows the new problems and does the actions of the clicks, until the daemon stops.
-    pub(crate) async fn run(
-        mut self,
-        mut sources: Sources,
-    ) {
-        self.meet_desktop().await;
-        let mut before = Snapshot::default();
-        loop {
-            tokio::select! {
-                changed = sources.updated.changed() => {
-                    if changed.is_err() {
-                        return;
-                    }
-                    let now = sources.snapshot();
-                    self.report(&before, &now).await;
-                    before = now;
-                }
-                click = next_click(&mut self.clicks) => self.act(&click).await,
-            }
-        }
-    }
-
-    /// Does the action of the button that the user clicked.
-    async fn act(
-        &mut self,
-        click: &InvokedAction,
-    ) {
-        let action = self
-            .actions
-            .get(&click.id)
-            .copied()
-            .filter(|action| return action.has(&click.key));
-        match action {
-            None => {}
-            Some(Action::Login) => {
-                start_login(&mut self.login);
-            }
-            Some(Action::Restart) => {
-                restart_service().await;
-            }
-        }
-    }
-
-    /// Follows the clicks, and asks what the desktop can do.
-    async fn meet_desktop(&mut self) {
-        let proxy = match &self.proxy {
-            None => return,
-            Some(proxy) => proxy,
-        };
-        match proxy.receive_signal("ActionInvoked").await {
+    /// Asks what the desktop can do, and gives the clicks on the notifications.
+    async fn meet(&mut self) -> Option<SignalStream<'static>> {
+        let proxy = self.proxy.as_ref().or_none()?;
+        let clicks = proxy.receive_signal("ActionInvoked").await;
+        self.markup = reads_markup(proxy).await;
+        match clicks {
             Err(error) => {
                 tracing::debug!("cannot follow notification actions: {error}");
+                return None;
             }
-            Ok(clicks) => self.clicks = Some(clicks),
+            Ok(clicks) => return Some(clicks),
         }
-        self.markup = reads_markup(proxy).await;
-    }
-
-    async fn report(
-        &mut self,
-        before: &Snapshot,
-        now: &Snapshot,
-    ) {
-        for event in events(before, self.fr, now) {
-            let buttons = event.action.map_or_default(|action| return action.buttons(self.fr));
-            let shown = self.show(buttons, &event.body, &event.summary).await;
-            match (shown, event.action) {
-                (Some(id), Some(action)) => {
-                    self.actions.insert(id, action);
-                }
-                (None, _) | (_, None) => {}
-            }
-        }
-        return;
     }
 
     /// Shows a notification; its id, when shown.
@@ -281,6 +211,95 @@ impl Notifications {
     }
 }
 
+/// The notifications of the daemon, and the clicks on their buttons.
+pub(crate) struct Notifications {
+    /// The shown notifications with a button.
+    actions: HashMap<NotificationId, Action>,
+    desktop: Desktop,
+    /// The last `lokaldrive login` that a click started.
+    login: Option<Child>,
+    sources: Sources,
+}
+
+impl Notifications {
+    pub(crate) fn new(
+        desktop: Desktop,
+        sources: Sources,
+    ) -> Self {
+        return Self {
+            actions: HashMap::new(),
+            desktop,
+            login: None,
+            sources,
+        };
+    }
+
+    /// Does the action of the button that the user clicked.
+    async fn act(
+        &mut self,
+        click: &InvokedAction,
+    ) {
+        let action = self
+            .actions
+            .get(&click.id)
+            .copied()
+            .filter(|action| return action.has(&click.key));
+        match action {
+            None => {}
+            Some(Action::Login) => {
+                start_login(&mut self.login);
+            }
+            Some(Action::Restart) => {
+                restart_service().await;
+            }
+        }
+    }
+
+    async fn report(
+        &mut self,
+        before: &Snapshot,
+        now: &Snapshot,
+    ) {
+        for event in events(before, self.desktop.fr, now) {
+            let buttons = event
+                .action
+                .map_or_default(|action| return action.buttons(self.desktop.fr));
+            let shown = self.desktop.show(buttons, &event.body, &event.summary).await;
+            match (shown, event.action) {
+                (Some(id), Some(action)) => {
+                    self.actions.insert(id, action);
+                }
+                (None, _) | (_, None) => {}
+            }
+        }
+        return;
+    }
+}
+
+impl Task for Notifications {
+    fn name(&self) -> &'static str {
+        return "notifications";
+    }
+
+    async fn run(mut self) -> Option<Stop> {
+        let mut clicks = self.desktop.meet().await;
+        let mut before = Snapshot::default();
+        loop {
+            tokio::select! {
+                changed = self.sources.updated.changed() => {
+                    if changed.is_err() {
+                        return None;
+                    }
+                    let now = self.sources.snapshot();
+                    self.report(&before, &now).await;
+                    before = now;
+                }
+                click = next_click(&mut clicks) => self.act(&click).await,
+            }
+        }
+    }
+}
+
 /// What the notifications compare between two checks.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct Snapshot {
@@ -289,18 +308,18 @@ pub(crate) struct Snapshot {
     /// Google revoked the login (7 days in Testing mode, or access removed).
     pub login_expired: bool,
     pub pin_failures: usize,
-    /// A new version is installed, and its start waits for the end of the use of the folder.
-    pub upgrade_waits: bool,
+    /// A restart waits for the end of the use of the folder, for too long.
+    pub restart_waits: Option<Restart>,
     pub upload_failures: usize,
 }
 
 /// Where the notifications read the problems of the daemon.
 pub(crate) struct Sources {
     pub keeper: Arc<PinKeeper<DriveClient>>,
+    pub restart_waits: Arc<Mutex<Option<Restart>>>,
     pub sync: Arc<Mutex<SyncState>>,
     /// Something changed in the status.
     pub updated: watch::Receiver<()>,
-    pub upgrade_waits: Arc<AtomicBool>,
     pub uploader: Option<Arc<Uploader<DriveClient>>>,
 }
 
@@ -316,7 +335,7 @@ impl Sources {
             deletions_paused: uploads.deletions_paused.map(|held| return held.count),
             login_expired: login == Login::Expired,
             pin_failures: self.keeper.report().failures.len(),
-            upgrade_waits: self.upgrade_waits.load(Ordering::Acquire),
+            restart_waits: *self.restart_waits.lock().unwrap_or_else(PoisonError::into_inner),
             upload_failures: uploads.failures.len(),
         };
     }
@@ -393,17 +412,9 @@ pub(crate) fn events(
             )
         });
     }
-    if !before.upgrade_waits && now.upgrade_waits {
-        out.push(Event {
-            action: Some(Action::Restart),
-            ..Event::new(
-                text(
-                    "Lokal Drive restarts when nothing uses its folder and no upload runs. Close its files and its terminals, or restart now: the open files stop working.",
-                    "Lokal Drive redémarre dès que rien n'utilise son dossier et qu'aucun envoi n'est en cours. Fermez ses fichiers et ses terminaux, ou redémarrez maintenant : les fichiers ouverts cessent de fonctionner.",
-                ),
-                text("New version installed", "Nouvelle version installée"),
-            )
-        });
+    match (before.restart_waits, now.restart_waits) {
+        (None, Some(restart)) => out.push(restart_event(fr, restart)),
+        (Some(_), _) | (_, None) => {}
     }
     if before.upload_failures == 0 && now.upload_failures > 0 {
         out.push(Event::new(
@@ -503,6 +514,34 @@ async fn reads_markup(server: &Proxy<'static>) -> bool {
     }
 }
 
+/// The restart waits for too long: the user can close the files, or restart at once.
+fn restart_event(
+    fr: bool,
+    restart: Restart,
+) -> Event {
+    let summary = match restart {
+        Restart::Crashed(_) => pick(
+            "Lokal Drive must restart: a part of it stopped",
+            fr,
+            "Lokal Drive doit redémarrer : une de ses parties s'est arrêtée",
+        ),
+        Restart::Upgraded => pick(
+            "New version installed",
+            fr,
+            "Nouvelle version installée",
+        ),
+    };
+    let body = pick(
+        "Lokal Drive restarts when nothing uses its folder and no upload runs. Close its files and its terminals, or restart now: the open files stop working.",
+        fr,
+        "Lokal Drive redémarre dès que rien n'utilise son dossier et qu'aucun envoi n'est en cours. Fermez ses fichiers et ses terminaux, ou redémarrez maintenant : les fichiers ouverts cessent de fonctionner.",
+    );
+    return Event {
+        action: Some(Action::Restart),
+        ..Event::new(body.to_owned(), summary.to_owned())
+    };
+}
+
 /// The same restart as the one of the *Preferences* tab.
 async fn restart_service() {
     match task::spawn_blocking(upgrade::restart).await {
@@ -581,7 +620,7 @@ mod tests {
             deletions_paused: Some(60),
             login_expired: true,
             pin_failures: 1,
-            upgrade_waits: true,
+            restart_waits: Some(Restart::Upgraded),
             upload_failures: 2,
         };
         let first = events(&quiet, false, &troubled);

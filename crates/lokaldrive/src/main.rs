@@ -8,11 +8,15 @@ mod config;
 mod console;
 mod dbus;
 mod events;
+mod folder;
 mod install;
 mod keyring;
 mod mount;
 mod notify;
+mod poll;
 mod settings;
+mod systemd;
+mod tasks;
 mod tray;
 mod upgrade;
 

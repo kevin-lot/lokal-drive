@@ -24,9 +24,12 @@ use crate::dbus;
 use crate::dbus::SyncState;
 use crate::notify::french;
 use crate::notify::pick;
+use crate::tasks::Stop;
+use crate::tasks::Task;
 
-/// What the tray reads, after each change.
-pub(crate) struct Sources {
+/// Shows the icon and keeps it up to date. At login, the tray host often starts after the service:
+/// the icon then waits for the host. Other errors, for example no session bus, are only logged.
+pub(crate) struct TrayIcon {
     pub keeper: Arc<PinKeeper<DriveClient>>,
     pub mount_point: MountPoint,
     pub remote: Arc<DriveClient>,
@@ -35,6 +38,39 @@ pub(crate) struct Sources {
     /// Changes after each batch of events (`events.rs`).
     pub updated: watch::Receiver<()>,
     pub uploader: Option<Arc<Uploader<DriveClient>>>,
+}
+
+impl Task for TrayIcon {
+    fn name(&self) -> &'static str {
+        return "tray";
+    }
+
+    async fn run(mut self) -> Option<Stop> {
+        let tray = Tray {
+            fr: french(),
+            mount_point: self.mount_point.clone(),
+            state: State::default(),
+        };
+        let handle = match tray.assume_sni_available(true).spawn().await {
+            Err(error) => {
+                tracing::info!("no system tray: {error}");
+                return None;
+            }
+            Ok(handle) => handle,
+        };
+        let mut shown = None;
+        loop {
+            let state = read(&self);
+            if shown.as_ref() != Some(&state) {
+                let next = state.clone();
+                handle.update(move |shown_tray| shown_tray.state = next).await;
+                shown = Some(state);
+            }
+            if self.updated.changed().await.is_err() {
+                return None;
+            }
+        }
+    }
 }
 
 /// What the icon shows.
@@ -221,36 +257,7 @@ impl ksni::Tray for Tray {
     }
 }
 
-/// Shows the icon and keeps it up to date. At login, the tray host often starts after the service:
-/// the icon then waits for the host. Other errors, for example no session bus, are only logged.
-pub(crate) async fn run(mut sources: Sources) {
-    let tray = Tray {
-        fr: french(),
-        mount_point: sources.mount_point.clone(),
-        state: State::default(),
-    };
-    let handle = match tray.assume_sni_available(true).spawn().await {
-        Err(error) => {
-            tracing::info!("no system tray: {error}");
-            return;
-        }
-        Ok(handle) => handle,
-    };
-    let mut shown = None;
-    loop {
-        let state = read(&sources);
-        if shown.as_ref() != Some(&state) {
-            let next = state.clone();
-            handle.update(move |shown_tray| shown_tray.state = next).await;
-            shown = Some(state);
-        }
-        if sources.updated.changed().await.is_err() {
-            return;
-        }
-    }
-}
-
-fn read(sources: &Sources) -> State {
+fn read(sources: &TrayIcon) -> State {
     let uploads = sources
         .uploader
         .as_ref()

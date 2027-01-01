@@ -14,7 +14,6 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
-use std::time::SystemTime;
 
 use lokaldrive_api::BUS_NAME;
 use lokaldrive_api::OBJECT_PATH;
@@ -23,16 +22,13 @@ use lokaldrive_core::api::RemoteDrive as _;
 use lokaldrive_core::cache::Downloads;
 use lokaldrive_core::pins::PinError;
 use lokaldrive_core::pins::PinKeeper;
-use lokaldrive_core::store::ApplyOutcome;
 use lokaldrive_core::store::Inode;
 use lokaldrive_core::store::Pin;
 use lokaldrive_core::store::StateError;
 use lokaldrive_core::store::Store;
 use lokaldrive_core::store::locked;
 use lokaldrive_core::sync::PullError;
-use lokaldrive_core::sync::full_resync;
 use lokaldrive_core::sync::initial_load;
-use lokaldrive_core::sync::poll_changes;
 use lokaldrive_core::upload::Uploader;
 use lokaldrive_core::upload::UploaderConfig;
 use lokaldrive_core::upload::device_name;
@@ -54,9 +50,7 @@ use tokio::signal::unix::signal;
 use tokio::sync::Notify;
 use tokio::sync::watch;
 use tokio::task;
-use tokio::task::AbortHandle;
 use tokio::task::JoinError;
-use tokio::task::JoinHandle;
 use tokio::time;
 use zbus::fdo::RequestNameFlags;
 use zbus::fdo::RequestNameReply;
@@ -66,34 +60,38 @@ use crate::config;
 use crate::config::Config;
 use crate::config::ConfigError;
 use crate::console;
-use crate::dbus;
 use crate::dbus::Api;
-use crate::dbus::SyncFailure;
 use crate::dbus::SyncState;
 use crate::events::Events;
+use crate::folder::Eject;
+use crate::folder::Folder;
+use crate::folder::Settled;
 use crate::install::InstallError;
 use crate::notify;
+use crate::notify::Desktop;
 use crate::notify::Notifications;
+use crate::poll;
+use crate::poll::Poll;
 use crate::settings;
-use crate::tray;
+use crate::systemd;
+use crate::systemd::Watchdog;
+use crate::tasks::Restart;
+use crate::tasks::Stop;
+use crate::tasks::Task;
+use crate::tasks::Tasks;
+use crate::tray::TrayIcon;
 use crate::upgrade;
+use crate::upgrade::Program;
+use crate::upgrade::Timing;
 use crate::upgrade::Upgrade;
 
 const ENOTCONN: i32 = 107;
-/// After a full resync that failed, the changes are polled, and the next full resync waits
-/// this long: a resync that fails at each cycle would stop the polling of the changes.
-const FULL_RESYNC_RETRY: Duration = Duration::from_hours(1);
 const FUSE_THREADS: usize = 8;
 /// Long kernel cache lifetime: remote changes are invalidated explicitly.
 const KERNEL_TTL: Duration = Duration::from_secs(3600);
 /// The type of Lokal Drive's mounts in `/proc/self/mountinfo` (FUSE, subtype `lokaldrive`).
 const LOKALDRIVE_FS_TYPE: &str = "fuse.lokaldrive";
-/// While Drive cannot be reached, the poll comes this often: when the network comes back, the
-/// uploads and the downloads start again soon, whatever the poll interval.
-const OFFLINE_PROBE: Duration = Duration::from_secs(10);
 const PINNED_DOWNLOADS: usize = 4;
-/// The quota is refreshed every this many polls.
-const QUOTA_EVERY: u32 = 20;
 /// A file is uploaded once it has not been written for this long.
 const UPLOAD_IDLE: Duration = Duration::from_secs(2);
 
@@ -106,6 +104,9 @@ pub(crate) enum MountError {
     CacheFolder(#[source] io::Error),
     #[error(transparent)]
     Config(#[from] ConfigError),
+    /// A task of the daemon panicked.
+    #[error("internal error: the task {0} stopped")]
+    Crashed(&'static str),
     #[error("cannot create {path}: {source}")]
     CreateFolder { path: MountPoint, source: io::Error },
     #[error("cannot run fusermount3 (is the fuse3 package installed?): {0}")]
@@ -157,18 +158,6 @@ impl MountError {
             Self::Config(_) | Self::NotDirectory(_) | Self::NotEmpty(_)
         );
     }
-}
-
-/// Why the daemon stops.
-enum End {
-    /// Something else unmounted the folder.
-    Ejected,
-    /// Ctrl+C, or the stop of systemd.
-    Signal,
-    /// The loop only ends on an internal failure.
-    SyncLoop(Result<Result<(), MountError>, JoinError>),
-    /// A new version is installed, and the folder is unmounted for its start.
-    Upgraded,
 }
 
 /// Writing or not: the mount option, and the word for the user.
@@ -226,6 +215,93 @@ struct Mounted {
     stop: StopSignals,
 }
 
+impl Mounted {
+    /// Starts the tasks of the daemon, and gives what stays for the stop.
+    async fn start(
+        self,
+        tasks: &mut Tasks,
+    ) -> Served {
+        let Self {
+            api,
+            bus,
+            full_resync_interval,
+            invalidator,
+            mount_point,
+            parts,
+            poll_interval_secs,
+            session,
+            stop,
+        } = self;
+        let notifier = session.notifier();
+        let (updated, _) = watch::channel(());
+        tasks.start(stop);
+        match Watchdog::new() {
+            None => {}
+            Some(watchdog) => tasks.start(watchdog),
+        }
+        tasks.start(Notifications::new(
+            Desktop::new(&bus).await,
+            notify::Sources {
+                keeper: Arc::clone(&parts.keeper),
+                restart_waits: parts.restart_waits,
+                sync: Arc::clone(&parts.sync),
+                updated: updated.subscribe(),
+                uploader: parts.uploader.clone(),
+            },
+        ));
+        tasks.start(TrayIcon {
+            keeper: Arc::clone(&parts.keeper),
+            mount_point: mount_point.clone(),
+            remote: Arc::clone(&parts.remote),
+            store: Arc::clone(&parts.store),
+            sync: Arc::clone(&parts.sync),
+            updated: updated.subscribe(),
+            uploader: parts.uploader.clone(),
+        });
+        tasks.start(Events {
+            api,
+            changed: Arc::clone(&parts.changed),
+            mount_point: mount_point.clone(),
+            online: parts.remote.connectivity().subscribe(),
+            store: Arc::clone(&parts.store),
+            updated,
+        });
+        tasks.start(Arc::clone(&parts.keeper));
+        match &parts.uploader {
+            None => {}
+            Some(uploader) => tasks.start(Uploads {
+                invalidator: invalidator.clone(),
+                notifier: notifier.clone(),
+                uploader: Arc::clone(uploader),
+            }),
+        }
+        tasks.start(poll::Quota {
+            changed: Arc::clone(&parts.changed),
+            invalidator: invalidator.clone(),
+            poll_interval_secs: Arc::clone(&poll_interval_secs),
+            remote: Arc::clone(&parts.remote),
+            value: parts.quota,
+        });
+        tasks.start(Poll {
+            changed: parts.changed,
+            full_resync_interval,
+            interval_secs: poll_interval_secs,
+            invalidator,
+            keeper: parts.keeper,
+            notifier,
+            remote: parts.remote,
+            state: parts.sync,
+            store: parts.store,
+            uploader: parts.uploader,
+        });
+        return Served {
+            bus,
+            mount_point,
+            session,
+        };
+    }
+}
+
 /// What runs inside the daemon, shared by the filesystem, the D-Bus interface, the tray icon
 /// and the loops.
 struct Parts {
@@ -235,10 +311,10 @@ struct Parts {
     keeper: Arc<PinKeeper<DriveClient>>,
     quota: Arc<Mutex<Option<Quota>>>,
     remote: Arc<DriveClient>,
+    /// A restart waits for too long: the user must know.
+    restart_waits: Arc<Mutex<Option<Restart>>>,
     store: Arc<Mutex<Store>>,
     sync: Arc<Mutex<SyncState>>,
-    /// The restart after an upgrade waits for too long.
-    upgrade_waits: Arc<AtomicBool>,
     /// `None` when mounted read-only.
     uploader: Option<Arc<Uploader<DriveClient>>>,
 }
@@ -327,9 +403,9 @@ impl Parts {
             keeper,
             quota: Arc::default(),
             remote,
+            restart_waits: Arc::default(),
             store,
             sync: Arc::default(),
-            upgrade_waits: Arc::default(),
             uploader,
         });
     }
@@ -361,69 +437,13 @@ impl Parts {
             .or_error()?;
         return server.interface(OBJECT_PATH).await.map_err(MountError::Publish);
     }
+}
 
-    /// The tasks that follow the changes: the D-Bus signals, the notifications and the tray.
-    async fn spawn_followers(
-        &self,
-        api: InterfaceRef<Api>,
-        bus: &zbus::Connection,
-        mount_point: &MountPoint,
-    ) -> Vec<AbortHandle> {
-        let (updated, _) = watch::channel(());
-        return vec![
-            tokio::spawn(
-                Notifications::new(bus).await.run(notify::Sources {
-                    keeper: Arc::clone(&self.keeper),
-                    sync: Arc::clone(&self.sync),
-                    updated: updated.subscribe(),
-                    upgrade_waits: Arc::clone(&self.upgrade_waits),
-                    uploader: self.uploader.clone(),
-                }),
-            )
-            .abort_handle(),
-            tokio::spawn(tray::run(tray::Sources {
-                keeper: Arc::clone(&self.keeper),
-                mount_point: mount_point.clone(),
-                remote: Arc::clone(&self.remote),
-                store: Arc::clone(&self.store),
-                sync: Arc::clone(&self.sync),
-                updated: updated.subscribe(),
-                uploader: self.uploader.clone(),
-            }))
-            .abort_handle(),
-            tokio::spawn(
-                Events {
-                    api,
-                    changed: Arc::clone(&self.changed),
-                    mount_point: mount_point.clone(),
-                    online: self.remote.connectivity().subscribe(),
-                    store: Arc::clone(&self.store),
-                    updated,
-                }
-                .run(),
-            )
-            .abort_handle(),
-        ];
-    }
-
-    /// The tasks that do the work: the downloads of the pinned files, the watchdog of systemd
-    /// and the uploads.
-    fn spawn_workers(
-        &self,
-        invalidator: &Invalidator<DriveClient>,
-        notifier: &fuser::Notifier,
-    ) -> Vec<AbortHandle> {
-        let mut tasks = vec![tokio::spawn(Arc::clone(&self.keeper).run()).abort_handle()];
-        tasks.extend(spawn_watchdog().map(|task| return task.abort_handle()));
-        tasks.extend(self.uploader.as_ref().map(|uploader| {
-            return spawn_uploader(
-                invalidator.clone(),
-                notifier.clone(),
-                uploader,
-            );
-        }));
-        return tasks;
-    }
+/// What the stop of the daemon needs, once the tasks have the rest.
+struct Served {
+    bus: zbus::Connection,
+    mount_point: MountPoint,
+    session: fuser::BackgroundSession,
 }
 
 /// Ctrl+C and the stop of systemd. The signals are kept from `new`, also before `wait`.
@@ -439,7 +459,7 @@ impl StopSignals {
         return Ok(Self { interrupt, terminate });
     }
 
-    async fn wait(&mut self) {
+    async fn received(&mut self) {
         tokio::select! {
             _ = self.interrupt.recv() => {}
             _ = self.terminate.recv() => {}
@@ -447,19 +467,65 @@ impl StopSignals {
     }
 }
 
-struct SyncLoop {
-    changed: Arc<Notify>,
-    full_resync_interval: Duration,
+impl Task for StopSignals {
+    fn name(&self) -> &'static str {
+        return "signals";
+    }
+
+    async fn run(mut self) -> Option<Stop> {
+        self.received().await;
+        return Some(Stop::Signal);
+    }
+}
+
+/// Sends the local changes to Drive.
+struct Uploads {
     invalidator: Invalidator<DriveClient>,
-    keeper: Arc<PinKeeper<DriveClient>>,
     notifier: fuser::Notifier,
-    /// Read before every wait: the preferences may change it.
-    poll_interval_secs: Arc<AtomicU64>,
-    quota: Arc<Mutex<Option<Quota>>>,
-    remote: Arc<DriveClient>,
-    state: Arc<Mutex<SyncState>>,
-    store: Arc<Mutex<Store>>,
-    uploader: Option<Arc<Uploader<DriveClient>>>,
+    uploader: Arc<Uploader<DriveClient>>,
+}
+
+impl Task for Uploads {
+    fn name(&self) -> &'static str {
+        return "uploader";
+    }
+
+    async fn run(self) -> Option<Stop> {
+        let Self {
+            invalidator,
+            notifier,
+            uploader,
+        } = self;
+        uploader
+            .run(
+                // Conflict copies renamed local files: the kernel must forget the old names.
+                // The replay waits for FUSE: it must not block a worker of the runtime.
+                move |outcome| {
+                    let invalidator = invalidator.clone();
+                    let notifier = notifier.clone();
+                    task::spawn_blocking(move || invalidator.apply(&notifier, &outcome));
+                },
+            )
+            .await;
+    }
+}
+
+impl Task for Arc<PinKeeper<DriveClient>> {
+    fn name(&self) -> &'static str {
+        return "keeper";
+    }
+
+    async fn run(self) -> Option<Stop> {
+        PinKeeper::run(self).await;
+    }
+}
+
+/// Whether `mountinfo` lists `path` as a FUSE mount point.
+pub(crate) fn is_mounted(
+    mountinfo: &str,
+    path: &MountPoint,
+) -> bool {
+    return mount_type(mountinfo, path).is_some_and(|kind| return kind.starts_with("fuse"));
 }
 
 pub(crate) async fn run(
@@ -510,7 +576,7 @@ pub(crate) async fn run(
     let session = mount(fs, &mount_point, writable).or_error()?;
     let announced = tokio::select! {
         result = announce_mount(&api, &invalidator, &mount_point) => Some(result),
-        () = stop.wait() => None,
+        () = stop.received() => None,
     };
     match announced {
         None => return unmount(&mount_point, session).await,
@@ -555,41 +621,10 @@ async fn announce_mount(
         .map_err(MountError::Task)
         .or_error()?;
     api.get().await.mounted.store(true, Ordering::Release);
-    systemd(&[
+    systemd::tell(&[
         sd_notify::NotifyState::Ready,
         sd_notify::NotifyState::Status(&format!("mounted at {mount_point}")),
     ]);
-    return Ok(());
-}
-
-async fn apply(
-    invalidator: &Invalidator<DriveClient>,
-    keeper: &PinKeeper<DriveClient>,
-    notifier: &fuser::Notifier,
-    outcome: ApplyOutcome,
-    uploader: Option<&Uploader<DriveClient>>,
-) -> Result<(), MountError> {
-    if outcome == ApplyOutcome::default() {
-        return Ok(());
-    }
-    tracing::info!(
-        count = outcome.invalidations.len(),
-        "remote changes applied"
-    );
-    let invalidator = invalidator.clone();
-    let notifier = notifier.clone();
-    // Kernel notifications are blocking writes to /dev/fuse.
-    task::spawn_blocking(move || invalidator.apply(&notifier, &outcome))
-        .await
-        .map_err(MountError::Task)
-        .or_error()?;
-    // New or edited files may be in pinned folders.
-    keeper.wake();
-    // A change of Drive can give local work back to send: a restored item, a file removed there.
-    match uploader {
-        None => {}
-        Some(sender) => sender.wake(),
-    }
     return Ok(());
 }
 
@@ -627,30 +662,6 @@ fn clear_stale_mount(path: &MountPoint) -> Result<(), MountError> {
     return Ok(());
 }
 
-/// A full resync when it is due, else a poll of the changes. A failed resync is followed
-/// by a poll in the same cycle, and is not tried again before `FULL_RESYNC_RETRY`.
-async fn fetch_changes(
-    ctx: &SyncLoop,
-    due: bool,
-    resync_failed_at: &mut Option<Instant>,
-) -> Result<ApplyOutcome, PullError> {
-    if !due {
-        return poll_changes(&*ctx.remote, &ctx.store).await;
-    }
-    tracing::info!("full resync");
-    match full_resync(&*ctx.remote, &ctx.store).await {
-        Err(error) => {
-            tracing::warn!("full resync failed, the changes are polled; next try in an hour: {error}");
-            *resync_failed_at = Some(Instant::now());
-            return poll_changes(&*ctx.remote, &ctx.store).await;
-        }
-        Ok(outcome) => {
-            *resync_failed_at = None;
-            return Ok(outcome);
-        }
-    }
-}
-
 /// Lists the whole Drive: minutes on a large one, so systemd's start timeout is pushed back
 /// meanwhile.
 async fn first_listing(
@@ -667,7 +678,7 @@ async fn first_listing(
                 "first start: listing My Drive ({}s)",
                 started.elapsed().as_secs()
             );
-            systemd(&[
+            systemd::tell(&[
                 sd_notify::NotifyState::ExtendTimeoutUsec(90_000_000),
                 sd_notify::NotifyState::Status(&status),
             ]);
@@ -689,30 +700,6 @@ fn follow_changes(
     store.notify_changes(Arc::clone(changed));
 }
 
-/// Whether a full resync is due: the last one is older than `interval`, or there is none.
-/// A failed resync waits `FULL_RESYNC_RETRY`. A clock that went back does not start a resync.
-fn full_resync_due(
-    failed_ago: Option<Duration>,
-    interval: Duration,
-    last: Option<SystemTime>,
-    now: SystemTime,
-) -> bool {
-    if failed_ago.is_some_and(|ago| return ago < FULL_RESYNC_RETRY) {
-        return false;
-    }
-    return last.is_none_or(|last| {
-        return now.duration_since(last).is_ok_and(|age| return age >= interval);
-    });
-}
-
-/// Whether `mountinfo` lists `path` as a FUSE mount point.
-fn is_mounted(
-    mountinfo: &str,
-    path: &MountPoint,
-) -> bool {
-    return mount_type(mountinfo, path).is_some_and(|kind| return kind.starts_with("fuse"));
-}
-
 /// Waits for the threads of a mount that is already gone.
 async fn join(session: fuser::BackgroundSession) -> Result<(), MountError> {
     let joined = task::spawn_blocking(move || return session.join())
@@ -729,14 +716,6 @@ fn left_by_dead_daemon(
     path: &MountPoint,
 ) -> bool {
     return mount_type(mountinfo, path) == Some(LOKALDRIVE_FS_TYPE);
-}
-
-/// The state of the network in the systemd status. An error answer of Drive is not offline.
-const fn link_status(online: bool) -> &'static str {
-    if online {
-        return "online";
-    }
-    return "offline";
 }
 
 /// What the preferences change while the daemon runs.
@@ -902,121 +881,73 @@ fn prepare_mount_point(path: &MountPoint) -> Result<(), MountError> {
     return Ok(());
 }
 
-/// Keeps the result of a poll for the status. `Connectivity` logs the changes of the network.
-fn record(
-    result: &Result<ApplyOutcome, PullError>,
-    state: &Mutex<SyncState>,
-) {
-    let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
-    match result {
-        Err(error) => {
-            record_failure(error, &mut state);
-            return;
-        }
-        Ok(_) => {}
-    }
-    state.last_sync = Some(SystemTime::now());
-    state.last_error = None;
-}
-
-/// Each failure is logged once until it changes: an offline laptop or a revoked login fails at
-/// every poll, and must not flood the log.
-fn record_failure(
-    error: &PullError,
-    state: &mut SyncState,
-) {
-    let failure = SyncFailure {
-        cause: error.remote_cause(),
-        message: error.to_string(),
-    };
-    if state.last_error.as_ref() == Some(&failure) {
-        return;
-    }
-    if error.is_transient() {
-        tracing::warn!(
-            "sync failed, will retry: {}",
-            failure.message
-        );
-    }
-    if !error.is_transient() {
-        tracing::error!("sync failed: {}", failure.message);
-    }
-    state.last_error = Some(failure);
-}
-
 /// Runs the daemon on a mounted folder until something stops it, then unmounts the folder.
 async fn serve_until_end(mounted: Mounted) -> Result<(), MountError> {
-    let Mounted {
-        api,
+    let program = Program::of_this_process().or_error()?;
+    let timing = Timing::new();
+    let folder = Arc::new(Folder::new(
+        mounted.invalidator.clone(),
+        mounted.mount_point.clone(),
+        program.clone(),
+        timing,
+        mounted.parts.uploader.clone(),
+    ));
+    let changed = Arc::clone(&mounted.parts.changed);
+    let replay = mounted.invalidator.clone();
+    let restart_waits = Arc::clone(&mounted.parts.restart_waits);
+    let mut tasks = Tasks::default();
+    tasks.start(Eject {
+        folder: Arc::clone(&folder),
+    });
+    tasks.start(Upgrade { program, timing });
+    let Served {
         bus,
-        full_resync_interval,
-        invalidator,
         mount_point,
-        parts,
-        poll_interval_secs,
         session,
-        mut stop,
-    } = mounted;
-    let notifier = session.notifier();
-    // Stopped with the daemon. The uploader's pending changes are in the local state: they
-    // are sent at the next start.
-    let mut tasks = parts.spawn_followers(api, &bus, &mount_point).await;
-    tasks.extend(parts.spawn_workers(&invalidator, &notifier));
-    let replay = invalidator.clone();
-    let upgrade = Upgrade::new(
-        Arc::clone(&parts.changed),
-        invalidator.clone(),
-        mount_point.clone(),
-        parts.uploader.clone(),
-        parts.upgrade_waits,
-    )
-    .or_error()?;
-    // In its own task so that a long full resync never delays shutdown.
-    let sync_task = tokio::spawn(sync_loop(SyncLoop {
-        changed: parts.changed,
-        full_resync_interval,
-        invalidator,
-        keeper: parts.keeper,
-        notifier,
-        poll_interval_secs,
-        quota: parts.quota,
-        remote: parts.remote,
-        state: parts.sync,
-        store: parts.store,
-        uploader: parts.uploader,
-    }));
-    let end = wait_for_end(
-        &mount_point,
-        &mut stop,
-        sync_task,
-        &upgrade,
+    } = mounted.start(&mut tasks).await;
+    let stop = wait_for_stop(
+        &changed,
+        &folder,
+        &restart_waits,
+        &mut tasks,
+        timing,
     )
     .await;
 
-    systemd(&[sd_notify::NotifyState::Stopping]);
-    for task in &tasks {
-        task.abort();
-    }
-    // An abort does not stop a replay that runs, and the replay keeps the mount busy.
+    systemd::tell(&[sd_notify::NotifyState::Stopping]);
+    // The pending changes are in the local state: they are sent at the next start.
+    tasks.stop().await;
+    // The end of a task does not stop a replay that runs, and the replay keeps the mount busy.
     task::spawn_blocking(move || replay.stop())
         .await
         .map_err(MountError::Task)
         .or_error()?;
-    match end {
-        End::Ejected => {
+    match stop {
+        Stop::Ejected => {
             // Unmounted from outside (the file manager's eject button): stop for good, with
             // success, so that systemd does not mount it again behind the user's back.
             console::line(&format!(
                 "{mount_point} was unmounted from outside: stopping.",
             ));
-            Notifications::new(&bus).await.ejected().await;
+            Desktop::new(&bus).await.ejected().await;
             drop(bus);
             return join(session).await;
         }
-        End::Signal | End::SyncLoop(Ok(Ok(()))) => {}
-        End::SyncLoop(Err(error)) => return Err(MountError::Task(error)),
-        End::SyncLoop(Ok(Err(error))) => return Err(error),
-        End::Upgraded => {
+        Stop::Failed(cause) => {
+            drop(bus);
+            match unmount(&mount_point, session).await {
+                Err(error) => tracing::warn!("{error}"),
+                Ok(()) => {}
+            }
+            return Err(cause);
+        }
+        Stop::Restart(Restart::Crashed(task)) => {
+            drop(bus);
+            join(session).await.or_error()?;
+            // systemd starts the service again after an error.
+            return Err(MountError::Crashed(task));
+        }
+        Stop::Restart(Restart::Upgraded) => {
             console::line("A new version is installed: restarting.");
             // Before the join: systemd kills this process if the join does not end.
             let restarted = task::spawn_blocking(upgrade::restart).await;
@@ -1025,109 +956,10 @@ async fn serve_until_end(mounted: Mounted) -> Result<(), MountError> {
             let outcome = restarted.map_err(MountError::Task).or_error()?;
             return outcome.map_err(MountError::Install);
         }
-    }
-    drop(bus);
-    return unmount(&mount_point, session).await;
-}
-
-/// Sends the local changes to Drive until the daemon stops.
-fn spawn_uploader(
-    invalidator: Invalidator<DriveClient>,
-    notifier: fuser::Notifier,
-    uploader: &Arc<Uploader<DriveClient>>,
-) -> AbortHandle {
-    return tokio::spawn(Arc::clone(uploader).run(
-        // Conflict copies renamed local files: the kernel must forget the old names.
-        // The replay waits for FUSE: it must not block a worker of the runtime.
-        move |outcome| {
-            let invalidator = invalidator.clone();
-            let notifier = notifier.clone();
-            task::spawn_blocking(move || invalidator.apply(&notifier, &outcome));
-        },
-    ))
-    .abort_handle();
-}
-
-/// Pings systemd's watchdog from the async runtime, when enabled: a stuck runtime gets the
-/// daemon restarted.
-fn spawn_watchdog() -> Option<JoinHandle<()>> {
-    return sd_notify::watchdog_enabled().map(|period| {
-        return tokio::spawn(async move {
-            let mut ticker = time::interval(period.checked_div(2).unwrap_or(period));
-            loop {
-                ticker.tick().await;
-                systemd(&[sd_notify::NotifyState::Watchdog]);
-            }
-        });
-    });
-}
-
-/// Polls the change log, with a complete listing when one is due.
-async fn sync_loop(ctx: SyncLoop) -> Result<(), MountError> {
-    let mut polls = 0_u32;
-    let mut resync_failed_at: Option<Instant> = None;
-    loop {
-        if polls > 0 {
-            wait_for_next_poll(&ctx).await;
+        Stop::Signal => {
+            drop(bus);
+            return unmount(&mount_point, session).await;
         }
-        if polls.is_multiple_of(QUOTA_EVERY) {
-            match ctx.remote.quota().await {
-                Err(error) => tracing::debug!("cannot read the quota: {error}"),
-                Ok(quota) => {
-                    *ctx.quota.lock().unwrap_or_else(PoisonError::into_inner) = Some(quota);
-                    ctx.invalidator.set_quota(quota);
-                    ctx.changed.notify_one();
-                }
-            }
-        }
-        polls = polls.wrapping_add(1);
-        let last = locked(&ctx.store, |store| {
-            return store.last_full_sync();
-        })
-        .or_error()?;
-        let due = full_resync_due(
-            resync_failed_at.map(|at| return at.elapsed()),
-            ctx.full_resync_interval,
-            last,
-            SystemTime::now(),
-        );
-        let result = fetch_changes(&ctx, due, &mut resync_failed_at).await;
-        let online = ctx.remote.connectivity().is_online();
-        record(&result, &ctx.state);
-        ctx.changed.notify_one();
-        let pending = locked(&ctx.store, |store| {
-            return store.pending_stats();
-        })
-        .or_error()?;
-        let waiting = dbus::pending_count(&pending);
-        let link = link_status(online);
-        systemd(&[sd_notify::NotifyState::Status(
-            &format!("{link}, {waiting} local changes to send"),
-        )]);
-        match result {
-            Err(_) => {}
-            Ok(outcome) => {
-                apply(
-                    &ctx.invalidator,
-                    &ctx.keeper,
-                    &ctx.notifier,
-                    outcome,
-                    ctx.uploader.as_deref(),
-                )
-                .await
-                .or_error()?;
-            }
-        }
-    }
-}
-
-/// Tells systemd about the daemon's state; a no-op outside systemd.
-fn systemd(states: &[sd_notify::NotifyState<'_>]) {
-    match sd_notify::notify(states) {
-        Err(error) => {
-            tracing::debug!("cannot notify systemd: {error}");
-        }
-        Ok(()) => {}
     }
 }
 
@@ -1170,45 +1002,36 @@ async fn unmount(
     return Ok(());
 }
 
-/// Waits for the reason to stop the daemon.
-async fn wait_for_end(
-    mount_point: &MountPoint,
-    stop: &mut StopSignals,
-    sync_task: JoinHandle<Result<(), MountError>>,
-    upgrade: &Upgrade,
-) -> End {
-    return tokio::select! {
-        () = stop.wait() => End::Signal,
-        () = wait_for_unmount(mount_point) => End::Ejected,
-        result = sync_task => End::SyncLoop(result),
-        () = upgrade.unmounted() => End::Upgraded,
+/// Waits for the reason to stop the daemon. A restart waits for a folder that nothing uses: a
+/// reason to stop at once can come before it.
+async fn wait_for_stop(
+    changed: &Notify,
+    folder: &Folder,
+    restart_waits: &Mutex<Option<Restart>>,
+    tasks: &mut Tasks,
+    timing: Timing,
+) -> Stop {
+    let restart = match tasks.next_stop().await {
+        Stop::Restart(restart) => restart,
+        stop @ (Stop::Ejected | Stop::Failed(_) | Stop::Signal) => return stop,
     };
-}
-
-/// Waits for the interval of the preferences while Drive answers. Offline: `OFFLINE_PROBE`.
-async fn wait_for_next_poll(ctx: &SyncLoop) {
-    let connectivity = ctx.remote.connectivity();
-    if !connectivity.is_online() {
-        time::sleep(OFFLINE_PROBE).await;
-        return;
-    }
-    let interval = Duration::from_secs(ctx.poll_interval_secs.load(Ordering::Relaxed));
-    tokio::select! {
-        () = time::sleep(interval) => {}
-        // A request elsewhere found Drive out of reach: probe from now on.
-        () = connectivity.offline() => {}
-    }
-}
-
-/// Returns once `mount_point` is no longer mounted (checked every 2 seconds).
-async fn wait_for_unmount(mount_point: &MountPoint) {
-    let mut ticker = time::interval(Duration::from_secs(2));
+    let mut settled = Settled::new();
+    let notice = time::sleep(timing.notice);
+    tokio::pin!(notice);
+    let mut told = false;
     loop {
-        ticker.tick().await;
-        match fs::read_to_string("/proc/self/mountinfo") {
-            Err(error) => tracing::debug!("cannot read the mount table: {error}"),
-            Ok(table) if !is_mounted(&table, mount_point) => return,
-            Ok(_) => {}
+        tokio::select! {
+            () = folder.release(&mut settled) => return Stop::Restart(restart),
+            () = &mut notice, if !told => {
+                told = true;
+                *restart_waits.lock().unwrap_or_else(PoisonError::into_inner) = Some(restart);
+                changed.notify_one();
+            }
+            stop = tasks.next_stop() => match stop {
+                // One restart is sufficient for the two.
+                Stop::Restart(_) => {}
+                Stop::Ejected | Stop::Failed(_) | Stop::Signal => return stop,
+            },
         }
     }
 }
@@ -1216,40 +1039,6 @@ async fn wait_for_unmount(mount_point: &MountPoint) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_failed_full_resync_waits_before_the_next_try() {
-        let day = Duration::from_hours(24);
-        let now = SystemTime::now();
-        let old = now - 2 * day;
-        assert!(
-            full_resync_due(None, day, None, now),
-            "never done"
-        );
-        assert!(
-            !full_resync_due(None, day, Some(now), now),
-            "just done"
-        );
-        assert!(
-            full_resync_due(None, day, Some(old), now),
-            "older than the interval"
-        );
-        let ten_minutes = Duration::from_secs(600);
-        assert!(
-            !full_resync_due(Some(ten_minutes), day, Some(old), now),
-            "failed just now"
-        );
-        assert!(full_resync_due(
-            Some(2 * FULL_RESYNC_RETRY),
-            day,
-            Some(old),
-            now
-        ));
-        assert!(
-            !full_resync_due(None, day, Some(now + day), now),
-            "clock went back"
-        );
-    }
 
     #[test]
     fn a_lokaldrive_mount_left_behind_is_recognised_whatever_its_root_says() {
@@ -1281,12 +1070,6 @@ mod tests {
             &covered,
             &MountPoint::new("/home/u/GoogleDrive")
         ));
-    }
-
-    #[test]
-    fn an_error_answer_of_drive_is_not_offline_in_the_status() {
-        assert_eq!(link_status(true), "online");
-        assert_eq!(link_status(false), "offline");
     }
 
     #[test]
