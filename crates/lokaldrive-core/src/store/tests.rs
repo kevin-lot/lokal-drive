@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::iter;
+use std::slice;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -210,8 +211,8 @@ fn a_folder_restored_on_drive_comes_back_with_its_content() {
         )
         .unwrap();
 
-    change(
-        RemoteChange::Changed(folder("projet", "Projet", ROOT, 4)),
+    restore(
+        folder("projet", "Projet", ROOT, 4),
         &mut store,
     );
 
@@ -365,8 +366,8 @@ fn an_item_restored_on_drive_leaves_the_desktop_trash() {
             Some(DriveVersion::new(1)),
         )
         .unwrap();
-    let outcome = change(
-        RemoteChange::Changed(file("apk", "app.apk", "docs", 4)),
+    let outcome = restore(
+        file("apk", "app.apk", "docs", 4),
         &mut store,
     );
 
@@ -1599,6 +1600,86 @@ fn state_survives_reopening_and_rejects_another_account() {
     ));
 }
 
+/// What the daemon does for an item restored on Drive: its state is in doubt, then read again.
+fn restore(
+    item: RemoteItem,
+    store: &mut Store,
+) -> ApplyOutcome {
+    let file_id = item.id.clone();
+    let doubted = change(
+        RemoteChange::Changed(item.clone()),
+        store,
+    );
+    assert_eq!(doubted, ApplyOutcome::default());
+    assert_eq!(
+        store.doubts().unwrap(),
+        slice::from_ref(&file_id)
+    );
+    let outcome = store
+        .settle_doubts(&[SettledDoubt {
+            change: Some(RemoteChange::Changed(item)),
+            file_id,
+        }])
+        .unwrap();
+    assert_eq!(store.doubts().unwrap(), []);
+    return outcome;
+}
+
+/// A content in the desktop trash of an older version can be local work: nothing says it.
+#[test]
+fn states_of_older_versions_keep_the_contents_of_the_desktop_trash_as_local_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.db");
+    let mut store = Store::open(&path).unwrap();
+    store
+        .load_initial(
+            &PageToken::at(0_u8),
+            vec![
+                file("here", "here.txt", ROOT, 1),
+                file("away", "away.txt", ROOT, 1),
+            ],
+            &ROOT_ID,
+        )
+        .unwrap();
+    let here = node("here", &store);
+    store
+        .set_cached(
+            here.inode,
+            &here.content_key().unwrap(),
+            3,
+        )
+        .unwrap();
+    let away = node("away", &store);
+    let files = desktop_trash(&mut store).files;
+    for item in [&here, &away] {
+        store
+            .rename_local(
+                item.inode,
+                &LocalName::new(item.name.as_str()),
+                files,
+            )
+            .unwrap();
+    }
+    // What version 9 recorded.
+    store
+        .conn
+        .execute_batch(
+            "DROP TABLE doubts;
+             UPDATE nodes SET base_key = NULL, md5 = NULL, version = NULL, dirty_content = 1
+                 WHERE trashed_from IS NOT NULL;
+             PRAGMA user_version = 9;",
+        )
+        .unwrap();
+    drop(store);
+
+    let upgraded = Store::open(&path).unwrap();
+    let kept = upgraded.get(here.inode).unwrap().unwrap();
+    assert!(kept.edits.dirty_content);
+    assert_eq!(kept.base_key, here.content_key());
+    let empty = upgraded.get(away.inode).unwrap().unwrap();
+    assert!(!empty.edits.dirty_content);
+}
+
 #[test]
 fn states_of_older_versions_send_the_desktop_trash_to_the_drive_trash() {
     let dir = tempfile::tempdir().unwrap();
@@ -1782,7 +1863,8 @@ fn write_version_3(path: &Path) {
     store
         .conn
         .execute_batch(&format!(
-            "UPDATE nodes SET ignored = 0 WHERE inode = {files};
+            "DROP TABLE doubts;
+             UPDATE nodes SET ignored = 0 WHERE inode = {files};
              UPDATE nodes SET parent_inode = {files}, parent_file_id = '{files_id}',
                  dirty_meta = 1 WHERE inode = {apk};
              DROP INDEX nodes_trashed_from;

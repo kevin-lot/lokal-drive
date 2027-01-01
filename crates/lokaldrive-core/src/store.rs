@@ -147,7 +147,16 @@ const SCHEMA_7: &str = "ALTER TABLE nodes ADD COLUMN write_number INTEGER NOT NU
 const SCHEMA_8: &str = "ALTER TABLE tombstones ADD COLUMN version INTEGER;";
 /// The deletions that the user confirmed.
 const SCHEMA_9: &str = "ALTER TABLE tombstones ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0;";
-const SCHEMA_VERSION: i64 = 9;
+/// The states to read again. A copy in the desktop trash says if its content is local work: for the
+/// older copies, each content that is here counts as local work.
+/// A file that left the trash kept its old item: it forgets it.
+const SCHEMA_10: &str = "CREATE TABLE doubts (file_id TEXT PRIMARY KEY);
+                 UPDATE nodes SET trashed_from = NULL WHERE ignored = 0;
+                 UPDATE nodes SET base_key = cached_key
+                     WHERE trashed_from IS NOT NULL AND cached_key IS NOT NULL;
+                 UPDATE nodes SET dirty_content = 0
+                     WHERE trashed_from IS NOT NULL AND cached_key IS NULL;";
+const SCHEMA_VERSION: i64 = 10;
 /// SQL prefix: the table `sub` holds the inode `?1` and every inode below it.
 const SUBTREE: &str = "WITH RECURSIVE sub(inode) AS (SELECT ?1 UNION ALL \
      SELECT n.inode FROM nodes n JOIN sub ON n.parent_inode = sub.inode)";
@@ -478,6 +487,14 @@ pub struct Roots {
     pub stored: FileId,
 }
 
+/// An item whose state was in doubt, as Drive has it now.
+#[derive(Debug)]
+pub struct SettledDoubt {
+    /// `None`: Drive gives a value that is not correct. The last known state stays.
+    pub change: Option<RemoteChange>,
+    pub file_id: FileId,
+}
+
 pub struct Store {
     conn: Connection,
     /// The contents in use: a change of Drive must not lose them.
@@ -502,26 +519,10 @@ impl Store {
         if root.is_none() {
             return Err(StateError::NotInitialised);
         }
-        let mut outcome = ApplyOutcome::default();
-        for change in changes {
-            // A change that fails is undone alone and left out, with a warning: the change log
-            // would give the same batch again at each poll. The next full resync tries it again.
-            tx.execute_batch("SAVEPOINT change").or_error()?;
-            let mut applied = ApplyOutcome::default();
-            match apply_change(change, &db, &mut applied) {
-                Err(error) => {
-                    tracing::warn!(
-                        file_id = %change.state().0,
-                        "a remote change is left out: {error}"
-                    );
-                    tx.execute_batch("ROLLBACK TO change; RELEASE change").or_error()?;
-                    continue;
-                }
-                Ok(()) => {}
-            }
-            tx.execute_batch("RELEASE change").or_error()?;
-            outcome.merge(applied);
-        }
+        let outcome = apply_each(apply_change, changes, &db, |change| {
+            return change.state().0;
+        })
+        .or_error()?;
         set_meta(
             &db,
             META_CHANGE_TOKEN,
@@ -762,6 +763,28 @@ impl Store {
         let node = delete_node(&db, inode).or_error()?;
         tx.commit().or_error()?;
         return Ok(node);
+    }
+
+    /// The Drive IDs of the states to read again, oldest first. The ones whose deletion is still to
+    /// send are left out: the deletion wins until Drive has it.
+    ///
+    /// # Errors
+    /// Fails when the database cannot be read.
+    pub fn doubts(&self) -> Result<Vec<FileId>, StateError> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT file_id FROM doubts ORDER BY rowid")
+            .or_error()?;
+        let rows = stmt.query_map([], |row| return row.get(0)).or_error()?;
+        let all: Vec<FileId> = rows.collect::<rusqlite::Result<_>>().or_error()?;
+        let mut ready = Vec::new();
+        for file_id in all {
+            let waiting = is_deletion_waiting(&self.conn, &file_id).or_error()?;
+            if !waiting {
+                ready.push(file_id);
+            }
+        }
+        return Ok(ready);
     }
 
     /// Bytes of evictable (not pinned) cached content: what the cache budget applies to.
@@ -1399,6 +1422,16 @@ impl Store {
         }
         let base = edit_base(&dst);
         keep_content(&db, source).or_error()?;
+        // In the desktop trash, the new file stands for the same item of Drive. A file that leaves
+        // the trash stands for no other item.
+        let in_trash = is_ignored_node(&db, parent).or_error()?;
+        db.write_nodes(
+            "UPDATE nodes SET trashed_from = CASE WHEN ?3 THEN COALESCE( \
+                 (SELECT trashed_from FROM nodes WHERE inode = ?2), trashed_from) ELSE NULL END \
+             WHERE inode = ?1",
+            params![source, target, in_trash],
+        )
+        .or_error()?;
         db.write_nodes(
             "DELETE FROM nodes WHERE inode = ?1",
             [target],
@@ -1628,6 +1661,24 @@ impl Store {
         refresh_pinned(&db, inode).or_error()?;
         tx.commit().or_error()?;
         return Ok(());
+    }
+
+    /// Applies the states read again, and ends their doubts.
+    ///
+    /// # Errors
+    /// Fails when the database gives an error. Then nothing changes.
+    pub fn settle_doubts(
+        &mut self,
+        settled: &[SettledDoubt],
+    ) -> Result<ApplyOutcome, StateError> {
+        let tx = self.conn.transaction().or_error()?;
+        let db = Db::new(&tx, &self.holds, &self.journal);
+        let outcome = apply_each(settle_doubt, settled, &db, |doubt| {
+            return &doubt.file_id;
+        })
+        .or_error()?;
+        tx.commit().or_error()?;
+        return Ok(outcome);
     }
 
     /// Conflict: the local edits of `inode` become a new local file named `conflict_name`.
@@ -2107,7 +2158,8 @@ struct SubtreeNode {
 
 struct TrashNode {
     inode: Inode,
-    is_from_drive: bool,
+    /// The ID from before the desktop trash. `None`: made there.
+    trashed_from: Option<FileId>,
 }
 
 /// The copy in the desktop trash of an item of the Drive trash.
@@ -2132,6 +2184,19 @@ where
 {
     let mut state = store.lock().unwrap_or_else(PoisonError::into_inner);
     return action(&mut state);
+}
+
+/// The state of `file_id` is to read again: the one that Drive gave can be older than a deletion.
+fn add_doubt(
+    conn: &Connection,
+    file_id: &FileId,
+) -> Result<(), StateError> {
+    conn.execute(
+        "INSERT OR IGNORE INTO doubts (file_id) VALUES (?1)",
+        [file_id],
+    )
+    .or_error()?;
+    return Ok(());
 }
 
 /// A local deletion for the uploader: it moves `file_id` to the Drive trash.
@@ -2196,14 +2261,58 @@ fn apply_change(
     db: &Db<'_>,
     outcome: &mut ApplyOutcome,
 ) -> Result<(), StateError> {
-    let (file_id, state) = change.state();
-    let outdated = match state {
-        None => false,
-        Some(item) => is_outdated(db, item).or_error()?,
-    };
-    if outdated {
-        return Ok(());
+    match change.state().1 {
+        None => {}
+        Some(item) => {
+            let outdated = is_outdated(db, item).or_error()?;
+            if outdated {
+                return Ok(());
+            }
+            let doubtful = !item.trashed && is_doubtful(db, &item.id).or_error()?;
+            if doubtful {
+                return add_doubt(db, &item.id);
+            }
+        }
     }
+    return apply_state(change, db, outcome);
+}
+
+/// Applies each change apart. A change that fails is undone alone and left out, with a warning:
+/// the change log would give the same batch again at each poll. The next full resync tries it again.
+fn apply_each<T>(
+    action: fn(&T, &Db<'_>, &mut ApplyOutcome) -> Result<(), StateError>,
+    changes: &[T],
+    db: &Db<'_>,
+    id: fn(&T) -> &FileId,
+) -> Result<ApplyOutcome, StateError> {
+    let mut outcome = ApplyOutcome::default();
+    for change in changes {
+        db.execute_batch("SAVEPOINT change").or_error()?;
+        let mut applied = ApplyOutcome::default();
+        match action(change, db, &mut applied) {
+            Err(error) => {
+                tracing::warn!(
+                    file_id = %id(change),
+                    "a remote change is left out: {error}"
+                );
+                db.execute_batch("ROLLBACK TO change; RELEASE change").or_error()?;
+                continue;
+            }
+            Ok(()) => {}
+        }
+        db.execute_batch("RELEASE change").or_error()?;
+        outcome.merge(applied);
+    }
+    return Ok(outcome);
+}
+
+/// Applies a state that is not older than the store, and that is not a doubt.
+fn apply_state(
+    change: &RemoteChange,
+    db: &Db<'_>,
+    outcome: &mut ApplyOutcome,
+) -> Result<(), StateError> {
+    let (file_id, state) = change.state();
     // This state is newer than the deletion sent.
     db.execute(
         "DELETE FROM tombstones WHERE file_id = ?1 AND version IS NOT NULL",
@@ -2686,6 +2795,22 @@ fn inside_ignored_folders(conn: &Connection) -> Result<Vec<Inode>, StateError> {
     return rows.collect::<rusqlite::Result<_>>().map_err(Into::into);
 }
 
+/// Whether the place of `inode` makes it ignored: its name, or its folder.
+fn is_ignored_here(
+    conn: &Connection,
+    inode: Inode,
+) -> Result<bool, StateError> {
+    let found = node_by_inode(conn, inode).or_error()?;
+    let node = found.ok_or(StateError::UnknownNode(inode)).or_error()?;
+    if node.local_name.as_ref().is_some_and(naming::is_ignored) {
+        return Ok(true);
+    }
+    match node.parent_inode {
+        None => return Ok(false),
+        Some(parent) => return is_ignored_node(conn, parent),
+    }
+}
+
 /// Whether `inode` is ignored (never sent to Drive), itself or through an ancestor.
 fn is_ignored_node(
     conn: &Connection,
@@ -2702,6 +2827,44 @@ fn is_ignored_node(
         .optional()
         .or_error()?;
     return Ok(found.unwrap_or(false));
+}
+
+/// Whether the deletion of `file_id` is still to send: its own, or the one of a folder that went to
+/// the desktop trash with it.
+fn is_deletion_waiting(
+    conn: &Connection,
+    file_id: &FileId,
+) -> Result<bool, StateError> {
+    return conn
+        .query_row(
+            "WITH RECURSIVE up(parent, file_id) AS (
+                 SELECT NULL, ?1
+                 UNION
+                 SELECT parent_inode, trashed_from FROM nodes WHERE trashed_from = ?1
+                 UNION
+                 SELECT n.parent_inode, n.trashed_from FROM nodes n JOIN up ON n.inode = up.parent
+             )
+             SELECT EXISTS (SELECT 1 FROM tombstones JOIN up USING (file_id) WHERE version IS NULL)",
+            [file_id],
+            |row| return row.get(0),
+        )
+        .map_err(Into::into);
+}
+
+/// Whether a state of `file_id` is to read again: its deletion is not sent, or its copy is in the
+/// desktop trash. The state can be the one from before the deletion.
+fn is_doubtful(
+    conn: &Connection,
+    file_id: &FileId,
+) -> Result<bool, StateError> {
+    return conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM tombstones WHERE file_id = ?1 AND version IS NULL \
+             UNION ALL SELECT 1 FROM nodes WHERE trashed_from = ?1)",
+            [file_id],
+            |row| return row.get(0),
+        )
+        .map_err(Into::into);
 }
 
 /// Whether the folder `existing` moves to `parent`, one of its own subfolders.
@@ -2729,21 +2892,6 @@ fn is_outdated(
             |row| return row.get(0),
         )
         .map_err(Into::into);
-}
-
-fn is_tombstoned(
-    conn: &Connection,
-    file_id: &FileId,
-) -> Result<bool, StateError> {
-    let found = conn
-        .query_row(
-            "SELECT 1 FROM tombstones WHERE file_id = ?1 AND version IS NULL",
-            [file_id],
-            |_| return Ok(()),
-        )
-        .optional()
-        .or_error()?;
-    return Ok(found.is_some());
 }
 
 /// Whether `inode` is reachable from the root (a node inside a detached folder keeps its
@@ -2853,7 +3001,8 @@ fn leave_drive(
                  SELECT n.inode, sub.depth + 1 FROM nodes n JOIN sub ON n.parent_inode = sub.inode
              )
              SELECT n.inode, n.parent_inode, n.file_id, n.name
-             FROM nodes n JOIN sub USING (inode) ORDER BY sub.depth, n.inode",
+             FROM nodes n JOIN sub USING (inode) WHERE n.trashed_from IS NULL
+             ORDER BY sub.depth, n.inode",
             )
             .or_error()?;
         let rows = stmt
@@ -2877,32 +3026,34 @@ fn leave_drive(
         parent,
     } in &subtree
     {
-        if !file_id.is_on_drive() {
-            continue;
-        }
-        on_drive.insert(*inode);
-        // What each copy stood for on Drive, to take it back if it is restored there.
+        // What each copy was before, to take it back if Drive restores it, or its folder.
         db.write_nodes(
             "UPDATE nodes SET trashed_from = ?2 WHERE inode = ?1",
             params![inode, file_id],
         )
         .or_error()?;
+        if !file_id.is_on_drive() {
+            continue;
+        }
+        on_drive.insert(*inode);
         if inode == &top || !parent.is_some_and(|folder| return on_drive.contains(&folder)) {
             add_tombstone(db, file_id, name).or_error()?;
         }
     }
     for node in &subtree {
+        let found = node_by_inode(db, node.inode).or_error()?;
+        let is_work = found.is_some_and(|before| return before.has_local_content());
         keep_content(db, node.inode).or_error()?;
         let local_id = new_local_id(db).or_error()?;
+        // The content, its base and the state of Drive stay: the way back needs them.
         db.write_nodes(
             "UPDATE nodes SET file_id = ?2, local_only = 1, ignored = 1, dirty_meta = 0, \
-             base_key = NULL, md5 = NULL, sent_md5 = NULL, version = NULL, pin = ?3, \
-             dirty_content = CASE WHEN kind = ?4 THEN 1 ELSE 0 END WHERE inode = ?1",
+             sent_md5 = NULL, pin = ?3, dirty_content = ?4 WHERE inode = ?1",
             params![
                 node.inode,
                 local_id,
                 Pin::Inherit.to_db(),
-                NodeKind::File.to_db()
+                is_work
             ],
         )
         .or_error()?;
@@ -3333,6 +3484,32 @@ fn set_meta(
     return Ok(());
 }
 
+/// Applies a state read again, and ends its doubt. The doubt stays when the item is deleted again
+/// meanwhile, or when Drive still gives a state from before the deletion.
+fn settle_doubt(
+    doubt: &SettledDoubt,
+    db: &Db<'_>,
+    outcome: &mut ApplyOutcome,
+) -> Result<(), StateError> {
+    let waiting = is_deletion_waiting(db, &doubt.file_id).or_error()?;
+    let outdated = match doubt.change.as_ref().and_then(|change| return change.state().1) {
+        None => false,
+        Some(item) => is_outdated(db, item).or_error()?,
+    };
+    if waiting || outdated {
+        return Ok(());
+    }
+    db.execute(
+        "DELETE FROM doubts WHERE file_id = ?1",
+        [&doubt.file_id],
+    )
+    .or_error()?;
+    match &doubt.change {
+        None => return Ok(()),
+        Some(change) => return apply_state(change, db, outcome),
+    }
+}
+
 /// The text of an SQLite error, with its extended code: the text alone is the same for many causes
 /// (`disk I/O error`).
 fn sqlite_text(error: &rusqlite::Error) -> String {
@@ -3343,7 +3520,8 @@ fn sqlite_text(error: &rusqlite::Error) -> String {
 }
 
 /// An item restored from the Drive trash: its copy in the desktop trash becomes the Drive item.
-/// Its `.trashinfo` goes. The items made in the desktop trash, never on Drive, go too.
+/// The local work inside stays, and goes to Drive. Its `.trashinfo` goes, and the items made in the
+/// desktop trash go too.
 fn take_back_from_desktop_trash(
     db: &Db<'_>,
     file_id: &FileId,
@@ -3374,15 +3552,21 @@ fn take_back_from_desktop_trash(
         (Some(files), Some(name)) => forget_trash_info(db, files, &name, outcome).or_error()?,
     }
     let subtree = trash_copies(db, top).or_error()?;
-    for TrashNode { inode, is_from_drive } in &subtree {
-        if *is_from_drive {
-            db.write_nodes(
-                "UPDATE nodes SET file_id = trashed_from, trashed_from = NULL, local_only = 0, \
-                 ignored = 0, dirty_content = 0, dirty_meta = 0 WHERE inode = ?1",
-                [inode],
-            )
-            .or_error()?;
-            continue;
+    for TrashNode { inode, trashed_from } in &subtree {
+        match trashed_from {
+            None => {}
+            Some(before) => {
+                let is_new = !before.is_on_drive();
+                let ignored = is_new && is_ignored_here(db, *inode).or_error()?;
+                db.write_nodes(
+                    "UPDATE nodes SET file_id = trashed_from, trashed_from = NULL, local_only = ?2, \
+                     ignored = ?3, dirty_meta = 0, \
+                     base_key = CASE WHEN dirty_content THEN base_key ELSE NULL END WHERE inode = ?1",
+                    params![inode, is_new, ignored],
+                )
+                .or_error()?;
+                continue;
+            }
         }
         // Already gone with a folder made here.
         let still_there = db
@@ -3401,6 +3585,16 @@ fn take_back_from_desktop_trash(
     }
     for node in subtree.iter().skip(1) {
         follow_parent_id(db, node.inode).or_error()?;
+        // Its size is the one of an older content, or its state is unknown.
+        db.execute(
+            &format!(
+                "INSERT OR IGNORE INTO doubts (file_id) SELECT file_id FROM nodes \
+                 WHERE inode = ?1 AND local_only = 0 AND dirty_content = 0 \
+                 AND (version IS NULL OR (cached_key IS NOT NULL AND {NOT_CURRENT}))"
+            ),
+            [node.inode],
+        )
+        .or_error()?;
     }
     return Ok(());
 }
@@ -3428,7 +3622,7 @@ fn trash_copies(
                  UNION ALL
                  SELECT n.inode, sub.depth + 1 FROM nodes n JOIN sub ON n.parent_inode = sub.inode
              )
-             SELECT n.inode, n.trashed_from IS NOT NULL FROM nodes n JOIN sub USING (inode)
+             SELECT n.inode, n.trashed_from FROM nodes n JOIN sub USING (inode)
              ORDER BY sub.depth, n.inode",
         )
         .or_error()?;
@@ -3436,7 +3630,7 @@ fn trash_copies(
         .query_map([top], |row| {
             return Ok(TrashNode {
                 inode: row.get(0).or_error()?,
-                is_from_drive: row.get(1).or_error()?,
+                trashed_from: row.get(1).or_error()?,
             });
         })
         .or_error()?;
@@ -3596,6 +3790,7 @@ fn upgrade_schema(
         (7, SCHEMA_7),
         (8, SCHEMA_8),
         (9, SCHEMA_9),
+        (10, SCHEMA_10),
     ] {
         if version < target {
             tx.execute_batch(step).or_error()?;
@@ -3619,11 +3814,6 @@ fn upsert(
     item: &RemoteItem,
     outcome: &mut ApplyOutcome,
 ) -> Result<(), StateError> {
-    let tombstoned = is_tombstoned(db, &item.id).or_error()?;
-    if tombstoned {
-        // Deleted locally, trash pending: do not bring it back.
-        return Ok(());
-    }
     take_back_from_desktop_trash(db, &item.id, outcome).or_error()?;
     let existing = node_by_file_id(db, &item.id).or_error()?;
     if existing.as_ref().is_some_and(|n| return n.inode == ROOT_INODE) {

@@ -16,6 +16,7 @@ use crate::api::RemoteError;
 use crate::api::RemoteItem;
 use crate::store::ApplyOutcome;
 use crate::store::ResyncDifferences;
+use crate::store::SettledDoubt;
 use crate::store::StateError;
 use crate::store::Store;
 use crate::store::locked;
@@ -84,10 +85,11 @@ where
     })
     .or_error()?;
     let changes = confirm(differences, remote, &root_id).await.or_error()?;
-    let outcome = locked(store, |state| {
+    let mut outcome = locked(store, |state| {
         return state.finish_resync(&token, &changes);
     })
     .or_error()?;
+    outcome.merge(settle_doubts(remote, store).await);
     tracing::info!(
         items = count,
         listing = ?listed,
@@ -155,10 +157,12 @@ where
                         "applying remote changes"
                     );
                 }
-                return locked(store, |state| {
+                let mut outcome = locked(store, |state| {
                     return state.apply_changes(&changes, &resume);
                 })
-                .map_err(Into::into);
+                .or_error()?;
+                outcome.merge(settle_doubts(remote, store).await);
+                return Ok(outcome);
             }
             (None, None) => {
                 return Err(RemoteError::permanent("change page without continuation token").into());
@@ -260,6 +264,59 @@ where
         .buffered(PARALLEL)
         .try_collect()
         .await;
+}
+
+/// Reads the states in doubt again, and applies them. An error leaves them for the next poll: the
+/// changes that are applied already must reach the kernel. Only the task of the polls calls it: a
+/// state read by another task could come between a page of changes and its application.
+async fn settle_doubts<R>(
+    remote: &R,
+    store: &Mutex<Store>,
+) -> ApplyOutcome
+where
+    R: RemoteDrive,
+{
+    match try_settle_doubts(remote, store).await {
+        Err(error) => {
+            tracing::warn!("some restored items wait for the next poll: {error}");
+            return ApplyOutcome::default();
+        }
+        Ok(outcome) => return outcome,
+    }
+}
+
+async fn try_settle_doubts<R>(
+    remote: &R,
+    store: &Mutex<Store>,
+) -> Result<ApplyOutcome, PullError>
+where
+    R: RemoteDrive,
+{
+    let doubts = locked(store, |state| {
+        return state.doubts();
+    })
+    .or_error()?;
+    if doubts.is_empty() {
+        return Ok(ApplyOutcome::default());
+    }
+    let found = read_all(doubts.into_iter(), remote).await.or_error()?;
+    let settled: Vec<SettledDoubt> = found
+        .into_iter()
+        .map(|FoundItem { file_id, now }| {
+            let change = match now {
+                ItemNow::Gone => Some(RemoteChange::Removed {
+                    file_id: file_id.clone(),
+                }),
+                ItemNow::Here(item) => Some(RemoteChange::Changed(*item)),
+                ItemNow::Unreadable => None,
+            };
+            return SettledDoubt { change, file_id };
+        })
+        .collect();
+    return locked(store, |state| {
+        return state.settle_doubts(&settled);
+    })
+    .map_err(Into::into);
 }
 
 #[cfg(test)]
