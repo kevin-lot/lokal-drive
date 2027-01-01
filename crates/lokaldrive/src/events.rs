@@ -102,7 +102,8 @@ impl Task for Events {
         // The folder is mounted now: the clients that wait for a start get the status at once.
         self.send_status(&mut sent_status).await;
         let mut clock = StatusClock::new(Instant::now());
-        loop {
+        // Without its bus, no client follows the daemon: each signal would be one more error in the log.
+        while !self.api.signal_emitter().connection().is_closed() {
             let due = clock.due;
             let woken = tokio::select! {
                 () = self.changed.notified() => Wake::Changed,
@@ -121,6 +122,7 @@ impl Task for Events {
             self.send_states(&mut shown).await;
             clock.changed(Instant::now());
         }
+        return None;
     }
 }
 

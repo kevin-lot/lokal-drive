@@ -520,7 +520,7 @@ fn restart_event(
     restart: Restart,
 ) -> Event {
     let summary = match restart {
-        Restart::Crashed(_) => pick(
+        Restart::BusClosed | Restart::Crashed(_) => pick(
             "Lokal Drive must restart: a part of it stopped",
             fr,
             "Lokal Drive doit redémarrer : une de ses parties s'est arrêtée",

@@ -1,6 +1,8 @@
 //! `lokaldrive mount`: the daemon.
 
 use std::fs;
+use std::fs::File;
+use std::fs::TryLockError;
 use std::io;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -100,6 +102,9 @@ const UPLOAD_IDLE: Duration = Duration::from_secs(2);
 pub(crate) enum MountError {
     #[error("Lokal Drive is already running (see `lokaldrive status`)")]
     AlreadyRunning,
+    /// The session bus closed while the daemon ran.
+    #[error("the D-Bus session bus closed")]
+    BusClosed,
     #[error("cannot open the cache: {0}")]
     CacheFolder(#[source] io::Error),
     #[error(transparent)]
@@ -120,6 +125,8 @@ pub(crate) enum MountError {
     /// The first listing of My Drive failed.
     #[error("{0}")]
     Listing(#[source] PullError),
+    #[error("cannot lock the local state: {0}")]
+    Lock(#[source] io::Error),
     #[error("cannot mount {path}: {source}")]
     Mount { path: MountPoint, source: io::Error },
     #[error("cannot reach the D-Bus session bus: {0}")]
@@ -164,6 +171,23 @@ impl MountError {
 struct Access {
     option: fuser::MountOption,
     word: &'static str,
+}
+
+/// Waits for the end of the session bus.
+struct BusEnd {
+    bus: zbus::Connection,
+}
+
+impl Task for BusEnd {
+    fn name(&self) -> &'static str {
+        return "bus";
+    }
+
+    async fn run(self) -> Option<Stop> {
+        self.bus.closed().await;
+        tracing::error!("the session bus closed: restarting when nothing uses the folder");
+        return Some(Stop::Restart(Restart::BusClosed));
+    }
 }
 
 /// The daemon side of the filesystem's requests.
@@ -235,6 +259,7 @@ impl Mounted {
         let notifier = session.notifier();
         let (updated, _) = watch::channel(());
         tasks.start(stop);
+        tasks.start(BusEnd { bus: bus.clone() });
         match Watchdog::new() {
             None => {}
             Some(watchdog) => tasks.start(watchdog),
@@ -542,6 +567,7 @@ pub(crate) async fn run(
     let full_resync_interval = config.full_resync_interval().or_error()?;
 
     let bus = claim_bus_name().await.or_error()?;
+    let lock = lock_state().or_error()?;
     // The mount table and the file managers give the real path: the checks and signals use it.
     let mount_point = config::real_path(&typed_mount_point);
     prepare_mount_point(&mount_point).or_error()?;
@@ -582,7 +608,7 @@ pub(crate) async fn run(
         None => return unmount(&mount_point, session).await,
         Some(result) => result.or_error()?,
     }
-    return serve_until_end(Mounted {
+    let ended = serve_until_end(Mounted {
         api,
         bus,
         full_resync_interval,
@@ -594,6 +620,9 @@ pub(crate) async fn run(
         stop,
     })
     .await;
+    // Now another daemon can use the folder and the local state.
+    drop(lock);
+    return ended;
 }
 
 const fn access(writable: bool) -> Access {
@@ -738,6 +767,32 @@ fn live_settings(
     });
 }
 
+/// Keeps a second daemon away from the folder and the local state. The name on the bus is not
+/// sufficient: it goes away with the bus, and the daemon stays while a file is open.
+fn lock_state() -> Result<File, MountError> {
+    let data_dir = config::data_dir().or_error()?;
+    lokaldrive_core::create_private_dir(&data_dir)
+        .map_err(|source| {
+            return MountError::CreateFolder {
+                path: MountPoint::new(data_dir.clone()),
+                source,
+            };
+        })
+        .or_error()?;
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(data_dir.join("daemon.lock"))
+        .map_err(MountError::Lock)
+        .or_error()?;
+    match file.try_lock() {
+        Err(TryLockError::Error(error)) => return Err(MountError::Lock(error)),
+        Err(TryLockError::WouldBlock) => return Err(MountError::AlreadyRunning),
+        Ok(()) => return Ok(file),
+    }
+}
+
 /// Mounts `fs` at `mount_point`, served by its own threads.
 fn mount(
     fs: impl fuser::Filesystem + 'static,
@@ -809,14 +864,6 @@ fn octal_escape(field: &[u8]) -> Option<DecodedByte<'_>> {
 /// The local state of the Drive, listed in full at the first start.
 async fn open_state(remote: &DriveClient) -> Result<Arc<Mutex<Store>>, MountError> {
     let data_dir = config::data_dir().or_error()?;
-    lokaldrive_core::create_private_dir(&data_dir)
-        .map_err(|source| {
-            return MountError::CreateFolder {
-                path: MountPoint::new(data_dir.clone()),
-                source,
-            };
-        })
-        .or_error()?;
     let opened = Store::open(&data_dir.join("state.db"))
         .map_err(MountError::OpenState)
         .or_error()?;
@@ -941,10 +988,14 @@ async fn serve_until_end(mounted: Mounted) -> Result<(), MountError> {
             }
             return Err(cause);
         }
+        // systemd starts the service again after an error.
+        Stop::Restart(Restart::BusClosed) => {
+            join(session).await.or_error()?;
+            return Err(MountError::BusClosed);
+        }
         Stop::Restart(Restart::Crashed(task)) => {
             drop(bus);
             join(session).await.or_error()?;
-            // systemd starts the service again after an error.
             return Err(MountError::Crashed(task));
         }
         Stop::Restart(Restart::Upgraded) => {

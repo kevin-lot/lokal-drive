@@ -28,6 +28,8 @@ pub(crate) trait Task: Send + 'static {
 /// Why the daemon starts again. It waits for a folder that nothing uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Restart {
+    /// The session bus closed: no client can reach the daemon.
+    BusClosed,
     /// This task panicked.
     Crashed(&'static str),
     /// A new version is installed.

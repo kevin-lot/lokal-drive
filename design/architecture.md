@@ -30,13 +30,15 @@ Google Drive ◄── uploader ◄── store (SQLite) ◄── filesystem (F
       └── downloads ──► cache ──► filesystem
 ```
 
-- **Start:** the daemon takes its name on the bus, lists the Drive at the first start, serves D-Bus,
-  mounts the folder, then starts its tasks. `Status` fails until the mount.
+- **Start:** the daemon takes its name on the bus and the lock of the local state. It lists the Drive
+  at the first start, serves D-Bus, mounts the folder, then starts its tasks. `Status` fails until
+  the mount.
 - **Tasks:** each part that runs until the stop is a `Task` (`tasks.rs`). It can give a `Stop`, the
   reason to stop the daemon. A panic is one too.
 - **Stop:** a restart waits until nothing uses the folder (`folder.rs`): the open files are not cut.
   An eject is a success, so systemd does not start the daemon again. See the decisions
-  [0008](decision/0008-restart-after-an-upgrade.md) for an upgrade and
+  [0008](decision/0008-restart-after-an-upgrade.md) for an upgrade,
+  [0011](decision/0011-restart-of-a-daemon-that-cannot-continue.md) for a part that stops, and
   [0009](decision/0009-restarts-after-a-failure.md) for a failure.
 
 ## Nothing is lost
