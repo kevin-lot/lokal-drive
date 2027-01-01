@@ -16,7 +16,7 @@ tokio = { features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"], v
 tokio-util = { features = ["io"], version = "0.7" }
 tracing = "0.1"
 url = "2"
-zbus-secret-service-keyring-store = { features = ["crypto-rust"], version = "1" }
+zbus-secret-service-keyring-store = { features = ["crypto-rust"], version = "2" }
 
 [dev-dependencies]
 lokaldrive-core = { features = ["testing"], path = "../lokaldrive-core" }
