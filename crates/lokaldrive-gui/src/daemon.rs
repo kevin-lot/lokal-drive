@@ -540,20 +540,6 @@ mod tests {
 
     use super::*;
 
-    /// Sends 120 IDs, and the first part fails: the size of each part sent, and the error.
-    fn send_parts(failure: fn() -> glib::Error) -> (Vec<usize>, CallError) {
-        let ids: Vec<TrashId> = (0_u8..120).map(|id| return TrashId::new(format!("id{id}"))).collect();
-        let sent = RefCell::new(Vec::new());
-        let done = glib::MainContext::new().block_on(in_parts(&ids, async |part| {
-            sent.borrow_mut().push(part.len());
-            if sent.borrow().len() == 1 {
-                return Err(CallError::Refused(failure()));
-            }
-            return Ok(());
-        }));
-        return (sent.into_inner(), done.unwrap_err());
-    }
-
     #[test]
     fn a_crashing_or_given_up_service_is_a_failure() {
         let unit = |active: &str, sub: &str| {
@@ -672,6 +658,20 @@ mod tests {
             readable("Timeout was reached"),
             "Timeout was reached"
         );
+    }
+
+    /// Sends 120 IDs, and the first part fails: the size of each part sent, and the error.
+    fn send_parts(failure: fn() -> glib::Error) -> (Vec<usize>, CallError) {
+        let ids: Vec<TrashId> = (0_u8..120).map(|id| return TrashId::new(format!("id{id}"))).collect();
+        let sent = RefCell::new(Vec::new());
+        let done = glib::MainContext::new().block_on(in_parts(&ids, async |part| {
+            sent.borrow_mut().push(part.len());
+            if sent.borrow().len() == 1 {
+                return Err(CallError::Refused(failure()));
+            }
+            return Ok(());
+        }));
+        return (sent.into_inner(), done.unwrap_err());
     }
 
     #[test]

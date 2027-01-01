@@ -582,12 +582,12 @@ impl<R: RemoteDrive> Uploader<R> {
             .await;
         for (file, result) in results {
             match result {
+                Err(error) => record(&error, &file, report),
                 Ok(sent) => {
                     report.sent = report.sent.saturating_add(1);
                     report.conflicts.splice(0..0, sent.conflict);
                     outcome.merge(sent.outcome);
                 }
-                Err(error) => record(&error, &file, report),
             }
         }
         return Ok(());
@@ -804,6 +804,13 @@ enum SendError {
     Store(#[from] StateError),
 }
 
+/// The md5 of a local content, of the write `write_number`.
+#[derive(Clone)]
+struct LocalSum {
+    md5: Md5Sum,
+    write_number: Option<WriteNumber>,
+}
+
 /// What sending one file did.
 struct Sent {
     /// Both sides had changed: the conflict copy that has the local version.
@@ -818,13 +825,6 @@ impl Sent {
             outcome,
         };
     }
-}
-
-/// The md5 of a local content, of the write `write_number`.
-#[derive(Clone)]
-struct LocalSum {
-    md5: Md5Sum,
-    write_number: Option<WriteNumber>,
 }
 
 /// Name of this machine, for conflict copies.

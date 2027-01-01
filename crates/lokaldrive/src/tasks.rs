@@ -166,21 +166,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_task_that_panics_restarts_the_daemon() {
-        let mut tasks = Tasks::default();
-        tasks.start(Endless(Arc::default()));
-        tasks.start(Ending(|| panic!("a bug")));
-        let stop = tasks.next_stop().await;
-        assert!(
-            matches!(
-                stop,
-                Stop::Restart(Restart::Crashed("ending"))
-            ),
-            "{stop:?}"
-        );
-    }
-
-    #[tokio::test]
     async fn a_task_that_is_done_does_not_stop_the_daemon() {
         let mut tasks = Tasks::default();
         tasks.start(Ending(|| return None));
@@ -194,6 +179,21 @@ mod tests {
         tasks.start(Ending(|| return Some(Stop::Signal)));
         let stop = tasks.next_stop().await;
         assert!(matches!(stop, Stop::Signal), "{stop:?}");
+    }
+
+    #[tokio::test]
+    async fn a_task_that_panics_restarts_the_daemon() {
+        let mut tasks = Tasks::default();
+        tasks.start(Endless(Arc::default()));
+        tasks.start(Ending(|| panic!("a bug")));
+        let stop = tasks.next_stop().await;
+        assert!(
+            matches!(
+                stop,
+                Stop::Restart(Restart::Crashed("ending"))
+            ),
+            "{stop:?}"
+        );
     }
 
     #[tokio::test]

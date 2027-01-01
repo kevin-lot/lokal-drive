@@ -41,12 +41,12 @@ use crate::values::Md5Sum;
 use crate::values::MimeType;
 use crate::values::PageToken;
 
+/// What a test does at a precise moment.
+type Action = Box<dyn FnOnce() + Send>;
+
 /// The text of [`ROOT_ID`].
 pub const ROOT: &str = "root-id";
 pub static ROOT_ID: LazyLock<FileId> = LazyLock::new(|| return file_id(ROOT));
-
-/// What a test does at a precise moment.
-type Action = Box<dyn FnOnce() + Send>;
 
 /// A scriptable Drive. Every mutation is appended to its change log.
 pub struct FakeDrive {
@@ -279,20 +279,6 @@ impl FakeDrive {
         return self.state().writes.clone();
     }
 
-    /// [`Self::written`], after the action of the test: the answer is older than it.
-    fn answered(
-        &self,
-        file_id: &FileId,
-    ) -> Result<RemoteItem, RemoteError> {
-        let answer = self.written(file_id);
-        let action = self.before_answer.lock().unwrap_or_else(PoisonError::into_inner).take();
-        match action {
-            None => {}
-            Some(act) => act(),
-        }
-        return answer;
-    }
-
     fn answer_create_folder(
         &self,
         file_id: &FileId,
@@ -384,6 +370,20 @@ impl FakeDrive {
             parent_id,
         );
         return self.answered(file_id);
+    }
+
+    /// [`Self::written`], after the action of the test: the answer is older than it.
+    fn answered(
+        &self,
+        file_id: &FileId,
+    ) -> Result<RemoteItem, RemoteError> {
+        let answer = self.written(file_id);
+        let action = self.before_answer.lock().unwrap_or_else(PoisonError::into_inner).take();
+        match action {
+            None => {}
+            Some(act) => act(),
+        }
+        return answer;
     }
 
     fn changes_since(

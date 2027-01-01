@@ -86,12 +86,6 @@ struct ApiItem {
     version: Option<TextNumber>,
 }
 
-/// The answer to a move to the trash.
-#[derive(Debug, Deserialize)]
-struct Trashed {
-    version: Option<TextNumber>,
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ChangeList {
@@ -120,6 +114,12 @@ struct ItemList {
 #[serde(rename_all = "camelCase")]
 struct ShortcutDetails {
     target_id: Option<DriveId>,
+}
+
+/// The answer to a move to the trash.
+#[derive(Debug, Deserialize)]
+struct Trashed {
+    version: Option<TextNumber>,
 }
 
 impl RemoteDrive for DriveClient {
@@ -577,6 +577,12 @@ const fn cause(error: &DriveError) -> RemoteCause {
     }
 }
 
+fn drive_version(number: Option<TextNumber>) -> Option<DriveVersion> {
+    return number
+        .and_then(|version| return i64::try_from(version.0).ok())
+        .map(DriveVersion::new);
+}
+
 /// Parses Drive's RFC 3339 timestamps (`2026-11-30T14:05:09.123Z`).
 fn parse_time(value: Option<&str>) -> SystemTime {
     return value
@@ -603,12 +609,6 @@ fn read_change(value: serde_json::Value) -> Option<ApiChange> {
         }
         Ok(change) => return Some(change),
     }
-}
-
-fn drive_version(number: Option<TextNumber>) -> Option<DriveVersion> {
-    return number
-        .and_then(|version| return i64::try_from(version.0).ok())
-        .map(DriveVersion::new);
 }
 
 /// The item in the JSON body of a successful answer.

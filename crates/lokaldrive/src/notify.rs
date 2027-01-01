@@ -84,27 +84,6 @@ impl Action {
     }
 }
 
-/// A notification to show.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Event {
-    pub action: Option<Action>,
-    pub body: String,
-    pub summary: String,
-}
-
-impl Event {
-    const fn new(
-        body: String,
-        summary: String,
-    ) -> Self {
-        return Self {
-            action: None,
-            body,
-            summary,
-        };
-    }
-}
-
 /// The notification server of the desktop. Failures are only logged.
 pub(crate) struct Desktop {
     fr: bool,
@@ -202,6 +181,27 @@ impl Desktop {
             }
             Ok(id) => return Some(NotificationId(id)),
         }
+    }
+}
+
+/// A notification to show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Event {
+    pub action: Option<Action>,
+    pub body: String,
+    pub summary: String,
+}
+
+impl Event {
+    const fn new(
+        body: String,
+        summary: String,
+    ) -> Self {
+        return Self {
+            action: None,
+            body,
+            summary,
+        };
     }
 }
 
@@ -561,16 +561,6 @@ mod tests {
     }
 
     #[test]
-    fn file_names_are_not_markup() {
-        let body = "a <a href=\"https://example.com\">b</a> & c.txt";
-        assert_eq!(
-            body_text(body, true),
-            "a &lt;a href=\"https://example.com\"&gt;b&lt;/a&gt; &amp; c.txt"
-        );
-        assert_eq!(body_text(body, false), body);
-    }
-
-    #[test]
     fn a_desktop_that_is_not_there_yet_can_read_markup() {
         assert!(tells_markup(&Err(
             zbus::Error::InvalidReply
@@ -582,6 +572,16 @@ mod tests {
             "body".to_owned(),
             "body-markup".to_owned()
         ])));
+    }
+
+    #[test]
+    fn file_names_are_not_markup() {
+        let body = "a <a href=\"https://example.com\">b</a> & c.txt";
+        assert_eq!(
+            body_text(body, true),
+            "a &lt;a href=\"https://example.com\"&gt;b&lt;/a&gt; &amp; c.txt"
+        );
+        assert_eq!(body_text(body, false), body);
     }
 
     #[test]

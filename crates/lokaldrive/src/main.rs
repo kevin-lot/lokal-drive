@@ -944,20 +944,6 @@ mod tests {
     }
 
     #[test]
-    fn the_connection_tells_the_login_before_the_network() {
-        let waiting = Status {
-            login: Login::Waiting,
-            ..Status::default()
-        };
-        assert!(connection(&waiting).starts_with("waiting for the session's keyring"));
-        let offline = Status {
-            last_error: Some("timeout".to_owned()),
-            ..Status::default()
-        };
-        assert!(connection(&offline).starts_with("OFFLINE (timeout)"));
-    }
-
-    #[test]
     fn durations_ago_read_as_before() {
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -1036,5 +1022,19 @@ mod tests {
             printable("Résumé\tété.txt"),
             "Résumé\\tété.txt"
         );
+    }
+
+    #[test]
+    fn the_connection_tells_the_login_before_the_network() {
+        let waiting = Status {
+            login: Login::Waiting,
+            ..Status::default()
+        };
+        assert!(connection(&waiting).starts_with("waiting for the session's keyring"));
+        let offline = Status {
+            last_error: Some("timeout".to_owned()),
+            ..Status::default()
+        };
+        assert!(connection(&offline).starts_with("OFFLINE (timeout)"));
     }
 }

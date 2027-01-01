@@ -126,19 +126,6 @@ mod tests {
     use super::classify_program;
     use super::has_deadly_signal;
 
-    /// The lines of `/proc/<pid>/status` for one signal that waits, and the signals handled.
-    fn status(
-        pending: u32,
-        caught: u64,
-    ) -> String {
-        let bit = 1_u64 << pending.checked_sub(1).unwrap();
-        return format!(
-            "Name:\tcat\nSigPnd:\t{bit:016x}\nShdPnd:\t{:016x}\nSigBlk:\t{:016x}\n\
-             SigIgn:\t{:016x}\nSigCgt:\t{caught:016x}\n",
-            0, 0, 0
-        );
-    }
-
     #[test]
     fn background_readers_are_recognised() {
         for program in [
@@ -197,5 +184,18 @@ mod tests {
         assert!(!has_deadly_signal(&status(child, 0)));
         assert!(!has_deadly_signal(&status(window, 0)));
         assert!(!has_deadly_signal(""));
+    }
+
+    /// The lines of `/proc/<pid>/status` for one signal that waits, and the signals handled.
+    fn status(
+        pending: u32,
+        caught: u64,
+    ) -> String {
+        let bit = 1_u64 << pending.checked_sub(1).unwrap();
+        return format!(
+            "Name:\tcat\nSigPnd:\t{bit:016x}\nShdPnd:\t{:016x}\nSigBlk:\t{:016x}\n\
+             SigIgn:\t{:016x}\nSigCgt:\t{caught:016x}\n",
+            0, 0, 0
+        );
     }
 }
