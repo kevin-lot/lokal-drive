@@ -9,15 +9,14 @@ use std::time::UNIX_EPOCH;
 
 use adw::prelude::*;
 use gtk::glib;
+use lokaldrive_api::Attention;
 use lokaldrive_api::DeletionList;
 use lokaldrive_api::FailedItem;
-use lokaldrive_api::Login;
+use lokaldrive_api::Link;
 use lokaldrive_api::Status;
 
-use crate::availability::either;
 use crate::availability::french;
 use crate::availability::tr;
-use crate::daemon::Attention;
 use crate::daemon::Daemon;
 use crate::toast;
 
@@ -138,7 +137,7 @@ impl StatusPage {
                 _ => tr("Unknown", "Inconnu").to_owned(),
             },
         );
-        let attention = Attention::from(status);
+        let attention = status.attention();
         if self.shown.borrow().as_ref() != Some(&attention) {
             self.show_attention(&attention);
             self.shown.replace(Some(attention));
@@ -322,23 +321,22 @@ fn kept(status: &Status) -> String {
 
 /// The state of the link to Google.
 fn link(status: &Status) -> &'static str {
-    if status.login == Login::Expired {
-        return tr(
-            "Google login expired",
-            "Connexion Google expirée",
-        );
+    match status.link() {
+        Link::Expired => {
+            return tr(
+                "Google login expired",
+                "Connexion Google expirée",
+            );
+        }
+        Link::Offline => return tr("Offline", "Hors ligne"),
+        Link::Online => return tr("Online", "En ligne"),
+        Link::Waiting => {
+            return tr(
+                "Waiting for the keyring",
+                "En attente du trousseau",
+            );
+        }
     }
-    if status.login == Login::Waiting {
-        return tr(
-            "Waiting for the keyring",
-            "En attente du trousseau",
-        );
-    }
-    return either(
-        status.online,
-        tr("Offline", "Hors ligne"),
-        tr("Online", "En ligne"),
-    );
 }
 
 fn now_secs() -> u64 {
@@ -394,24 +392,6 @@ fn to_send(status: &Status) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn attention_counts_every_problem() {
-        let status = Status {
-            conflicts: vec!["a (conflict).txt".into()],
-            deletions_paused: Some(60),
-            upload_failures: vec![FailedItem {
-                message: "quota".into(),
-                name: "b".into(),
-            }],
-            ..Status::default()
-        };
-        assert_eq!(Attention::from(&status).count(), 3);
-        assert_eq!(
-            Attention::from(&Status::default()).count(),
-            0
-        );
-    }
 
     #[test]
     fn pending_changes_and_kept_files_are_summed_up() {

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::future;
 use std::time::Duration;
 
+use lokaldrive_api::RestartCause;
 use lokaldrive_core::store::StateError;
 use tokio::task;
 use tokio::task::JoinError;
@@ -34,6 +35,16 @@ pub(crate) enum Restart {
     Crashed(&'static str),
     /// A new version is installed.
     Upgraded,
+}
+
+impl Restart {
+    /// What the clients of the daemon know.
+    pub(crate) const fn cause(self) -> RestartCause {
+        match self {
+            Self::BusClosed | Self::Crashed(_) => return RestartCause::Failure,
+            Self::Upgraded => return RestartCause::Upgrade,
+        }
+    }
 }
 
 /// Why the daemon stops.

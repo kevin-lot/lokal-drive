@@ -28,6 +28,7 @@ use lokaldrive_api::INTERFACE;
 use lokaldrive_api::Login;
 use lokaldrive_api::OBJECT_PATH;
 use lokaldrive_api::Prefs;
+use lokaldrive_api::RestartCause;
 use lokaldrive_api::Status;
 use lokaldrive_api::TrashId;
 use lokaldrive_api::TrashItem;
@@ -38,7 +39,6 @@ use lokaldrive_core::connectivity::ItemFailure;
 use lokaldrive_core::naming::LocalName;
 use lokaldrive_core::pins::PinKeeper;
 use lokaldrive_core::store::Inode;
-use lokaldrive_core::store::PendingStats;
 use lokaldrive_core::store::Pin;
 use lokaldrive_core::store::StateError;
 use lokaldrive_core::store::Store;
@@ -116,15 +116,6 @@ impl DaemonError {
     }
 }
 
-/// Why the daemon cannot give its status.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum SnapshotError {
-    #[error("{0}")]
-    Json(#[source] serde_json::Error),
-    #[error(transparent)]
-    Store(#[from] StateError),
-}
-
 pub(crate) struct Api {
     /// Wakes the events task: the preferences change the status.
     pub changed: Arc<Notify>,
@@ -136,6 +127,7 @@ pub(crate) struct Api {
     pub quota: Arc<Mutex<Option<Quota>>>,
     /// For the trash, which the sync engine does not handle.
     pub remote: Arc<DriveClient>,
+    pub restart_waits: Arc<Mutex<Option<RestartCause>>>,
     pub settings: Arc<Live>,
     pub store: Arc<Mutex<Store>>,
     pub sync: Arc<Mutex<SyncState>>,
@@ -275,7 +267,8 @@ impl Api {
     /// Current state of the daemon, as JSON (see `Status`).
     fn status(&self) -> fdo::Result<String> {
         refused_before_mount(&self.mounted).or_error()?;
-        return status_json(self).map_err(failed);
+        let status = current_status(self).map_err(failed).or_error()?;
+        return serde_json::to_string(&status).map_err(failed);
     }
 
     /// The new state of the daemon, as JSON (see `Status`), when it changes.
@@ -385,6 +378,57 @@ pub(crate) async fn connect() -> Result<Daemon, DaemonError> {
     return Ok(Daemon { proxy });
 }
 
+/// The state of the daemon now. It scans the whole store.
+pub(crate) fn current_status(api: &Api) -> Result<Status, StateError> {
+    let report = api.keeper.report();
+    let sync = api.sync.lock().unwrap_or_else(PoisonError::into_inner);
+    let store = api.store.lock().unwrap_or_else(PoisonError::into_inner);
+    let pins = store.pin_stats().or_error()?;
+    let pending = store.pending_stats().or_error()?;
+    let uploads = api
+        .uploader
+        .as_ref()
+        .map_or_default(|uploader| return uploader.report());
+    let quota = *api.quota.lock().unwrap_or_else(PoisonError::into_inner);
+    let cache_bytes = store.cache_usage().or_error()?;
+    let evictable_bytes = store.evictable_usage().or_error()?;
+    let items = store.attached_count().or_error()?;
+    let last_full_sync = store.last_full_sync().or_error()?;
+    drop(store);
+    return Ok(Status {
+        cache_bytes,
+        cache_max_bytes: api.settings.downloads.max_bytes(),
+        conflicts: uploads.conflicts.iter().map(ToString::to_string).collect(),
+        deletions_paused: uploads.deletions_paused.map(|held| return held.count),
+        deletions_paused_list: uploads
+            .deletions_paused
+            .map(|held| return DeletionList::new(held.list.to_string())),
+        evictable_bytes,
+        items,
+        last_error: sync.last_error.as_ref().map(|failure| return failure.message.clone()),
+        last_full_sync: last_full_sync.map(unix_secs),
+        last_sync: sync.last_sync.map(unix_secs),
+        login: sync.login(),
+        mount_point: api.mount_point.clone(),
+        online: api.remote.connectivity().is_online(),
+        pending_deletions: pending.deletions,
+        pending_folders: pending.folders,
+        pending_renames: pending.renames,
+        pending_upload_bytes: pending.upload_bytes,
+        pending_uploads: pending.uploads,
+        pin_failures: report.failures.into_iter().map(failed_item).collect(),
+        pinned_bytes: pins.bytes,
+        pinned_files: pins.files,
+        pinned_missing_bytes: pins.missing_bytes,
+        pinned_missing_files: pins.missing_files,
+        quota_limit: quota.and_then(|quota| return quota.limit),
+        quota_used: quota.map(|quota| return quota.used),
+        read_only: api.uploader.is_none(),
+        restart_waits: *api.restart_waits.lock().unwrap_or_else(PoisonError::into_inner),
+        upload_failures: uploads.failures.into_iter().map(failed_item).collect(),
+    });
+}
+
 /// Makes a path absolute and removes `.`/`..` without following symlinks (inside the mount,
 /// a symlink is a Drive shortcut: pinning it must not pin its target).
 pub(crate) fn normalise(path: &Path) -> Result<SyncedPath, DaemonError> {
@@ -413,21 +457,6 @@ pub(crate) fn normalise(path: &Path) -> Result<SyncedPath, DaemonError> {
         .into_string()
         .map(SyncedPath::new)
         .map_err(|text| return DaemonError::NotUtf8(text.into()));
-}
-
-/// The local changes that wait to be sent to Drive.
-pub(crate) const fn pending_count(stats: &PendingStats) -> u64 {
-    return stats
-        .folders
-        .saturating_add(stats.uploads)
-        .saturating_add(stats.renames)
-        .saturating_add(stats.deletions);
-}
-
-/// The current state of the daemon, as JSON (see `Status`).
-pub(crate) fn status_json(api: &Api) -> Result<String, SnapshotError> {
-    let snapshot = status_snapshot(api).or_error()?;
-    return serde_json::to_string(&snapshot).map_err(SnapshotError::Json);
 }
 
 /// [`CALL_TIMEOUT`], shortened in debug builds by `LOKALDRIVE_TEST_CALL_TIMEOUT_MS` (the
@@ -546,55 +575,6 @@ fn resolve_all(
         .iter()
         .map(|path| return resolve(api, &SyncedPath::new(path)))
         .collect();
-}
-
-fn status_snapshot(api: &Api) -> Result<Status, StateError> {
-    let report = api.keeper.report();
-    let sync = api.sync.lock().unwrap_or_else(PoisonError::into_inner);
-    let store = api.store.lock().unwrap_or_else(PoisonError::into_inner);
-    let pins = store.pin_stats().or_error()?;
-    let pending = store.pending_stats().or_error()?;
-    let uploads = api
-        .uploader
-        .as_ref()
-        .map_or_default(|uploader| return uploader.report());
-    let quota = *api.quota.lock().unwrap_or_else(PoisonError::into_inner);
-    let cache_bytes = store.cache_usage().or_error()?;
-    let evictable_bytes = store.evictable_usage().or_error()?;
-    let items = store.attached_count().or_error()?;
-    let last_full_sync = store.last_full_sync().or_error()?;
-    drop(store);
-    return Ok(Status {
-        cache_bytes,
-        cache_max_bytes: api.settings.downloads.max_bytes(),
-        conflicts: uploads.conflicts.iter().map(ToString::to_string).collect(),
-        deletions_paused: uploads.deletions_paused.map(|held| return held.count),
-        deletions_paused_list: uploads
-            .deletions_paused
-            .map(|held| return DeletionList::new(held.list.to_string())),
-        evictable_bytes,
-        items,
-        last_error: sync.last_error.as_ref().map(|failure| return failure.message.clone()),
-        last_full_sync: last_full_sync.map(unix_secs),
-        last_sync: sync.last_sync.map(unix_secs),
-        login: sync.login(),
-        mount_point: api.mount_point.clone(),
-        online: api.remote.connectivity().is_online(),
-        pending_deletions: pending.deletions,
-        pending_folders: pending.folders,
-        pending_renames: pending.renames,
-        pending_upload_bytes: pending.upload_bytes,
-        pending_uploads: pending.uploads,
-        pin_failures: report.failures.into_iter().map(failed_item).collect(),
-        pinned_bytes: pins.bytes,
-        pinned_files: pins.files,
-        pinned_missing_bytes: pins.missing_bytes,
-        pinned_missing_files: pins.missing_files,
-        quota_limit: quota.and_then(|quota| return quota.limit),
-        quota_used: quota.map(|quota| return quota.used),
-        read_only: api.uploader.is_none(),
-        upload_failures: uploads.failures.into_iter().map(failed_item).collect(),
-    });
 }
 
 fn trash_item(item: TrashedItem) -> TrashItem {
@@ -733,22 +713,6 @@ mod tests {
             trashed_time: Some("2026-11-20T10:00:00.000Z".to_owned()),
         };
         assert_eq!(sent, expected);
-    }
-
-    #[test]
-    fn every_kind_of_local_change_counts_as_pending() {
-        let stats = PendingStats {
-            deletions: 1,
-            folders: 2,
-            renames: 3,
-            upload_bytes: 100,
-            uploads: 4,
-        };
-        assert_eq!(
-            pending_count(&stats),
-            10,
-            "bytes are not changes"
-        );
     }
 
     #[test]

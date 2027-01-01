@@ -10,7 +10,6 @@ use gtk::glib;
 use gtk::prelude::*;
 use lokaldrive_api::BUS_NAME;
 use lokaldrive_api::DeletionList;
-use lokaldrive_api::FailedItem;
 use lokaldrive_api::INTERFACE;
 use lokaldrive_api::OBJECT_PATH;
 use lokaldrive_api::Prefs;
@@ -116,43 +115,6 @@ impl StatusError {
             return Self::NotResponding;
         }
         return Self::Stopped(CallError::Refused(error));
-    }
-}
-
-/// What needs the user: shown on top of the status page, and counted on its tab.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct Attention {
-    pub conflicts: Vec<String>,
-    pub deletions_paused: Option<usize>,
-    pub deletions_paused_list: Option<DeletionList>,
-    pub pin_failures: Vec<FailedItem>,
-    pub upload_failures: Vec<FailedItem>,
-}
-
-impl Attention {
-    /// Number of things to look at.
-    #[must_use = "it only counts the items"]
-    pub(crate) fn count(&self) -> usize {
-        return self
-            .conflicts
-            .len()
-            .saturating_add(usize::from(
-                self.deletions_paused.is_some(),
-            ))
-            .saturating_add(self.pin_failures.len())
-            .saturating_add(self.upload_failures.len());
-    }
-}
-
-impl From<&Status> for Attention {
-    fn from(status: &Status) -> Self {
-        return Self {
-            conflicts: status.conflicts.clone(),
-            deletions_paused: status.deletions_paused,
-            deletions_paused_list: status.deletions_paused_list.clone(),
-            pin_failures: status.pin_failures.clone(),
-            upload_failures: status.upload_failures.clone(),
-        };
     }
 }
 

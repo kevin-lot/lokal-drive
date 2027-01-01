@@ -8,17 +8,13 @@ use std::process::Child;
 use std::process::Command;
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::PoisonError;
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
-use lokaldrive_api::Login;
-use lokaldrive_core::naming::LocalName;
-use lokaldrive_core::pins::PinKeeper;
-use lokaldrive_core::upload::Uploader;
+use lokaldrive_api::Link;
+use lokaldrive_api::RestartCause;
+use lokaldrive_api::Status;
 use lokaldrive_exit::OrNone as _;
-use lokaldrive_gdrive::files::DriveClient;
 use serde::Deserialize;
 use tokio::sync::watch;
 use tokio::task;
@@ -28,8 +24,6 @@ use zbus::Type;
 use zbus::Variant;
 use zbus::proxy::SignalStream;
 
-use crate::dbus::SyncState;
-use crate::tasks::Restart;
 use crate::tasks::Stop;
 use crate::tasks::Task;
 use crate::upgrade;
@@ -218,19 +212,19 @@ pub(crate) struct Notifications {
     desktop: Desktop,
     /// The last `lokaldrive login` that a click started.
     login: Option<Child>,
-    sources: Sources,
+    status: watch::Receiver<Arc<Status>>,
 }
 
 impl Notifications {
     pub(crate) fn new(
         desktop: Desktop,
-        sources: Sources,
+        status: watch::Receiver<Arc<Status>>,
     ) -> Self {
         return Self {
             actions: HashMap::new(),
             desktop,
             login: None,
-            sources,
+            status,
         };
     }
 
@@ -257,8 +251,8 @@ impl Notifications {
 
     async fn report(
         &mut self,
-        before: &Snapshot,
-        now: &Snapshot,
+        before: &Status,
+        now: &Status,
     ) {
         for event in events(before, self.desktop.fr, now) {
             let buttons = event
@@ -283,61 +277,20 @@ impl Task for Notifications {
 
     async fn run(mut self) -> Option<Stop> {
         let mut clicks = self.desktop.meet().await;
-        let mut before = Snapshot::default();
+        let mut before = Arc::<Status>::default();
         loop {
             tokio::select! {
-                changed = self.sources.updated.changed() => {
+                changed = self.status.changed() => {
                     if changed.is_err() {
                         return None;
                     }
-                    let now = self.sources.snapshot();
+                    let now = Arc::clone(&self.status.borrow_and_update());
                     self.report(&before, &now).await;
                     before = now;
                 }
                 click = next_click(&mut clicks) => self.act(&click).await,
             }
         }
-    }
-}
-
-/// What the notifications compare between two checks.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct Snapshot {
-    pub conflicts: Vec<LocalName>,
-    pub deletions_paused: Option<usize>,
-    /// Google revoked the login (7 days in Testing mode, or access removed).
-    pub login_expired: bool,
-    pub pin_failures: usize,
-    /// A restart waits for the end of the use of the folder, for too long.
-    pub restart_waits: Option<Restart>,
-    pub upload_failures: usize,
-}
-
-/// Where the notifications read the problems of the daemon.
-pub(crate) struct Sources {
-    pub keeper: Arc<PinKeeper<DriveClient>>,
-    pub restart_waits: Arc<Mutex<Option<Restart>>>,
-    pub sync: Arc<Mutex<SyncState>>,
-    /// Something changed in the status.
-    pub updated: watch::Receiver<()>,
-    pub uploader: Option<Arc<Uploader<DriveClient>>>,
-}
-
-impl Sources {
-    fn snapshot(&self) -> Snapshot {
-        let uploads = self
-            .uploader
-            .as_ref()
-            .map_or_default(|uploader| return uploader.report());
-        let login = self.sync.lock().unwrap_or_else(PoisonError::into_inner).login();
-        return Snapshot {
-            conflicts: uploads.conflicts,
-            deletions_paused: uploads.deletions_paused.map(|held| return held.count),
-            login_expired: login == Login::Expired,
-            pin_failures: self.keeper.report().failures.len(),
-            restart_waits: *self.restart_waits.lock().unwrap_or_else(PoisonError::into_inner),
-            upload_failures: uploads.failures.len(),
-        };
     }
 }
 
@@ -355,9 +308,9 @@ struct NotificationId(u32);
 /// Notifications warranted by the change from `before` to `now`.
 #[must_use = "it shows nothing: the caller must send the notifications"]
 pub(crate) fn events(
-    before: &Snapshot,
+    before: &Status,
     fr: bool,
-    now: &Snapshot,
+    now: &Status,
 ) -> Vec<Event> {
     let text = |en: &str, fr_text: &str| return pick(en, fr, fr_text).to_owned();
     let mut out = Vec::new();
@@ -397,7 +350,7 @@ pub(crate) fn events(
         }
         (Some(_), _) | (_, None) => {}
     }
-    if !before.login_expired && now.login_expired {
+    if before.link() != Link::Expired && now.link() == Link::Expired {
         out.push(Event {
             action: Some(Action::Login),
             ..Event::new(
@@ -413,10 +366,10 @@ pub(crate) fn events(
         });
     }
     match (before.restart_waits, now.restart_waits) {
-        (None, Some(restart)) => out.push(restart_event(fr, restart)),
+        (None, Some(cause)) => out.push(restart_event(cause, fr)),
         (Some(_), _) | (_, None) => {}
     }
-    if before.upload_failures == 0 && now.upload_failures > 0 {
+    if before.upload_failures.is_empty() && !now.upload_failures.is_empty() {
         out.push(Event::new(
             text(
                 "They will be retried. Details: `lokaldrive status`.",
@@ -428,7 +381,7 @@ pub(crate) fn events(
             ),
         ));
     }
-    if before.pin_failures == 0 && now.pin_failures > 0 {
+    if before.pin_failures.is_empty() && !now.pin_failures.is_empty() {
         out.push(Event::new(
             text(
                 "They will be retried. Details: `lokaldrive status`.",
@@ -512,16 +465,16 @@ async fn reads_markup(server: &Proxy<'static>) -> bool {
 
 /// The restart waits for too long: the user can close the files, or restart at once.
 fn restart_event(
+    cause: RestartCause,
     fr: bool,
-    restart: Restart,
 ) -> Event {
-    let summary = match restart {
-        Restart::BusClosed | Restart::Crashed(_) => pick(
+    let summary = match cause {
+        RestartCause::Failure => pick(
             "Lokal Drive must restart: a part of it stopped",
             fr,
             "Lokal Drive doit redémarrer : une de ses parties s'est arrêtée",
         ),
-        Restart::Upgraded => pick(
+        RestartCause::Upgrade => pick(
             "New version installed",
             fr,
             "Nouvelle version installée",
@@ -577,6 +530,9 @@ fn tells_markup(capabilities: &Result<Vec<String>, zbus::Error>) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use lokaldrive_api::FailedItem;
+    use lokaldrive_api::Login;
+
     use super::*;
 
     #[test]
@@ -630,16 +586,23 @@ mod tests {
 
     #[test]
     fn only_new_problems_are_notified() {
-        let quiet = Snapshot::default();
+        let quiet = Status::default();
         assert_eq!(events(&quiet, false, &quiet), []);
 
-        let troubled = Snapshot {
-            conflicts: vec![LocalName::new("a (conflict x).txt")],
+        let failed = || {
+            return vec![FailedItem {
+                message: "quota".to_owned(),
+                name: "c.txt".to_owned(),
+            }];
+        };
+        let troubled = Status {
+            conflicts: vec!["a (conflict x).txt".to_owned()],
             deletions_paused: Some(60),
-            login_expired: true,
-            pin_failures: 1,
-            restart_waits: Some(Restart::Upgraded),
-            upload_failures: 2,
+            login: Login::Expired,
+            pin_failures: failed(),
+            restart_waits: Some(RestartCause::Upgrade),
+            upload_failures: failed(),
+            ..Status::default()
         };
         let first = events(&quiet, false, &troubled);
         assert_eq!(first.len(), 6);
@@ -659,12 +622,12 @@ mod tests {
         // The same situation is not notified again.
         assert_eq!(events(&troubled, false, &troubled), []);
 
-        let another = Snapshot {
+        let another = Status {
             conflicts: vec![
-                LocalName::new("b (conflict x).txt"),
-                LocalName::new("a (conflict x).txt"),
+                "b (conflict x).txt".to_owned(),
+                "a (conflict x).txt".to_owned(),
             ],
-            ..troubled
+            ..troubled.clone()
         };
         let next = events(&troubled, true, &another);
         assert_eq!(next.len(), 1);

@@ -26,7 +26,7 @@ interface and the extended attributes of the files.
 ```text
 Google Drive ◄── uploader ◄── store (SQLite) ◄── filesystem (FUSE) ◄── applications
       │                        ▲     │
-      ├── poll ────────────────┘     └── events ──► D-Bus signals, tray, notifications
+      ├── poll ────────────────┘     └── events ──► D-Bus signals, tray, notifications, systemd
       └── downloads ──► cache ──► filesystem
 ```
 
@@ -66,6 +66,7 @@ each new case:
 |---|---|---|
 | writes to the table `nodes` | use `Db::write_nodes`, and go into the test of the journal | [0003](decision/0003-change-signals.md) |
 | changes the status | wake the events task | [0003](decision/0003-change-signals.md) |
+| shows the state in the daemon | be a `Task` with a receiver of the `Status` | [0012](decision/0012-one-status-for-all-the-readers.md) |
 | is a client of the daemon | subscribe first, then read the state | [0003](decision/0003-change-signals.md) |
 | runs until the stop of the daemon | be a `Task`, started in `Mounted::start` | A panic in `tokio::spawn` is silent. |
 | sends a request to Drive | use `send_once` or `send_with` | [0002](decision/0002-connectivity.md) |

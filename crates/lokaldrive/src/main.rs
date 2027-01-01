@@ -31,7 +31,7 @@ use std::process::Stdio;
 use std::time::SystemTime;
 
 use lokaldrive_api::FailedItem;
-use lokaldrive_api::Login;
+use lokaldrive_api::Link;
 use lokaldrive_api::Status;
 use lokaldrive_exit::OrError as _;
 use lokaldrive_fs::mount_check;
@@ -244,15 +244,17 @@ async fn authorize(
 }
 
 fn connection(status: &Status) -> String {
-    if status.online {
-        return format!(
-            "online, last sync {}",
-            ago(status.last_sync)
-        );
-    }
+    let link = match status.link() {
+        Link::Expired => "login expired".to_owned(),
+        Link::Offline => format!(
+            "OFFLINE ({})",
+            status.last_error.as_deref().unwrap_or("unknown error")
+        ),
+        Link::Online => "online".to_owned(),
+        Link::Waiting => "waiting for the session's keyring".to_owned(),
+    };
     return format!(
-        "OFFLINE ({}), last sync {}",
-        status.last_error.as_deref().unwrap_or("unknown error"),
+        "{link}, last sync {}",
         ago(status.last_sync)
     );
 }
@@ -647,7 +649,7 @@ fn print_status(status: &Status) {
         "Connection   {}",
         connection(status)
     ));
-    if status.login == Login::Expired {
+    if status.link() == Link::Expired {
         console::line("LOGIN        Google login expired: run `lokaldrive login` to reconnect");
     }
     console::line(&format!(
@@ -910,6 +912,7 @@ fn uninstall_desktop() -> Result<(), CommandError> {
 mod tests {
     use std::fs;
 
+    use lokaldrive_api::Login;
     use lokaldrive_core::testing::file_id;
     use lokaldrive_core::values::DriveName;
     use lokaldrive_core::values::MimeType;
@@ -938,6 +941,20 @@ mod tests {
                 missing.display()
             )
         );
+    }
+
+    #[test]
+    fn the_connection_tells_the_login_before_the_network() {
+        let waiting = Status {
+            login: Login::Waiting,
+            ..Status::default()
+        };
+        assert!(connection(&waiting).starts_with("waiting for the session's keyring"));
+        let offline = Status {
+            last_error: Some("timeout".to_owned()),
+            ..Status::default()
+        };
+        assert!(connection(&offline).starts_with("OFFLINE (timeout)"));
     }
 
     #[test]

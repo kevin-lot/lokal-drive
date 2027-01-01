@@ -29,10 +29,8 @@ use tokio::sync::Notify;
 use tokio::task;
 use tokio::time;
 
-use crate::dbus;
 use crate::dbus::SyncFailure;
 use crate::dbus::SyncState;
-use crate::systemd;
 use crate::tasks::Stop;
 use crate::tasks::Task;
 
@@ -130,19 +128,8 @@ impl Poll {
             SystemTime::now(),
         );
         let result = self.fetch_changes(due, resync_failed_at).await;
-        let online = self.remote.connectivity().is_online();
         record(&result, &self.state);
         self.changed.notify_one();
-        let pending = locked(&self.store, |store| {
-            return store.pending_stats();
-        })
-        .map_err(Stop::state)
-        .or_error()?;
-        let waiting = dbus::pending_count(&pending);
-        let link = link_status(online);
-        systemd::tell(&[sd_notify::NotifyState::Status(
-            &format!("{link}, {waiting} local changes to send"),
-        )]);
         match result {
             Err(_) => return Ok(()),
             Ok(outcome) => return self.apply(outcome).await,
@@ -246,14 +233,6 @@ fn full_resync_due(
     });
 }
 
-/// The state of the network in the systemd status. An error answer of Drive is not offline.
-const fn link_status(online: bool) -> &'static str {
-    if online {
-        return "online";
-    }
-    return "offline";
-}
-
 /// Keeps the result of a poll for the status. `Connectivity` logs the changes of the network.
 fn record(
     result: &Result<ApplyOutcome, PullError>,
@@ -332,11 +311,5 @@ mod tests {
             !full_resync_due(None, day, Some(now + day), now),
             "clock went back"
         );
-    }
-
-    #[test]
-    fn an_error_answer_of_drive_is_not_offline_in_the_status() {
-        assert_eq!(link_status(true), "online");
-        assert_eq!(link_status(false), "offline");
     }
 }
