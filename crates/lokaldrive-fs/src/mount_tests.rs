@@ -1579,8 +1579,10 @@ where
 {
     fs::OpenOptions::new()
         .append(true)
-        .open(path("append"))?
-        .write_all(b"+")?;
+        .open(path("append"))
+        .or_error()?
+        .write_all(b"+")
+        .or_error()?;
     truncate(&path("cut"), 4).or_error()?;
     return fs::rename(path("from"), path("to"));
 }
