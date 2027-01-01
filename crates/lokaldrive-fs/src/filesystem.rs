@@ -890,9 +890,14 @@ impl<R: RemoteDrive> LokalFs<R> {
         discard: bool,
         node: &Node,
     ) -> Result<LocalCopy, Errno> {
-        if !discard {
+        if !discard || node.has_local_content() {
             let hold = self.hold(node).or_error()?;
-            return LocalCopy::open(hold, node.inode);
+            let copy = LocalCopy::open(hold, node.inode).or_error()?;
+            if discard {
+                // The caller records the new size after that: a failure here changes nothing.
+                copy.file.set_len(0).errno().or_error()?;
+            }
+            return Ok(copy);
         }
         // Local work first, so that no new download starts for it; then the empty content, which a
         // download still running never replaces.

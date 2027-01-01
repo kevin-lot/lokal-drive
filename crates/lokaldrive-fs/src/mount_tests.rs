@@ -1104,6 +1104,25 @@ fn an_unused_folder_is_unmounted_and_a_used_one_is_not() {
 
 #[test]
 #[ignore = "mounts a FUSE filesystem"]
+fn a_truncation_that_fails_changes_nothing() {
+    let mounted = Mounted::writable(FakeDrive::default());
+    let path = mounted.path("a.txt");
+    fs::write(&path, b"v1").unwrap();
+    let node = mounted.node("a.txt");
+    let blob = mounted.dir.path().join("blobs").join(node.inode.to_string());
+    let aside = mounted.dir.path().join("aside");
+    // A folder in the place of the content: it does not open for writing, also for root.
+    fs::rename(&blob, &aside).unwrap();
+    fs::create_dir_all(&blob).unwrap();
+    truncate(&path, 0).unwrap_err();
+    fs::remove_dir(&blob).unwrap();
+    fs::rename(&aside, &blob).unwrap();
+    assert_eq!(mounted.node("a.txt").size, node.size);
+    assert_eq!(read(&path), b"v1");
+}
+
+#[test]
+#[ignore = "mounts a FUSE filesystem"]
 fn atomic_saves_keep_the_drive_identity() {
     let drive = FakeDrive::default();
     let docs = drive.add_folder("Documents", &ROOT_ID);
