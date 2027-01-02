@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use lokaldrive_core::api::RemoteCause;
 use lokaldrive_exit::OrError as _;
 use lokaldrive_login::AccessToken;
 use lokaldrive_login::ClientId;
@@ -433,8 +434,9 @@ async fn token_request(
     // A failure of Google, not of the login: the callers try again later.
     if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
         return Err(DriveError::Api(ApiFailure {
+            // No request can go without a token: all of them wait.
+            cause: RemoteCause::RateLimited,
             message: "the sign-in service has a problem".to_owned(),
-            retryable: true,
             status: status.as_u16(),
         }));
     }

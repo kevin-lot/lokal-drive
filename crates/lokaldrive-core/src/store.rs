@@ -41,10 +41,12 @@ use self::journal::Journal;
 use self::local_entry::MAX_DEPTH;
 use self::node::Node;
 use self::node::PinStats;
+use self::pending_change::ChangeId;
 use self::pending_change::Deletion;
 use self::pending_change::HeldDeletions;
 use self::pending_change::PendingChange;
 use self::pending_change::PendingStats;
+use self::pending_change::QueuedChange;
 use self::tables::Tables;
 use self::user_actions::UserActions;
 use self::values::Inode;
@@ -56,6 +58,8 @@ use self::values::to_ns;
 use crate::api::NodeKind;
 use crate::api::RemoteChange;
 use crate::api::RemoteItem;
+use crate::diagnosis::FailureReason;
+use crate::diagnosis::ItemFailure;
 use crate::holds::Holds;
 use crate::naming::LocalName;
 use crate::values::ContentKey;
@@ -397,6 +401,14 @@ impl Store {
         });
     }
 
+    /// Forgets the failures of the changes: those given up go again.
+    ///
+    /// # Errors
+    /// Fails when the database gives an error.
+    pub fn forget_failures(&mut self) -> Result<(), StateError> {
+        return self.tables().pending.forget_failures();
+    }
+
     /// The item `inode`.
     ///
     /// # Errors
@@ -424,6 +436,14 @@ impl Store {
         return Arc::clone(&self.holds);
     }
 
+    /// The changes that the uploader does not send any more, and the number of those that wait for each.
+    ///
+    /// # Errors
+    /// Fails when the database cannot be read.
+    pub fn given_up(&self) -> Result<Vec<ItemFailure>, StateError> {
+        return self.tables().pending.given_up();
+    }
+
     /// Whether the initial listing has been loaded.
     ///
     /// # Errors
@@ -439,14 +459,6 @@ impl Store {
     /// Fails when the database cannot be read.
     pub fn last_full_sync(&self) -> Result<Option<SystemTime>, StateError> {
         return self.tables().state.last_full_sync();
-    }
-
-    /// Latest write among files waiting to be uploaded.
-    ///
-    /// # Errors
-    /// Fails when the database cannot be read.
-    pub fn last_pending_write(&self) -> Result<Option<WriteTime>, StateError> {
-        return self.tables().pending.last_write();
     }
 
     /// Loads the full listing of My Drive, and the position where the change log starts.
@@ -497,6 +509,33 @@ impl Store {
         parent: Inode,
     ) -> Result<Option<Node>, StateError> {
         return self.tables().nodes.lookup(local_name, parent);
+    }
+
+    /// The first write after `idle_since` among the files to send: when to read the queue again.
+    ///
+    /// # Errors
+    /// Fails when the database cannot be read.
+    pub fn next_write(
+        &self,
+        idle_since: SystemTime,
+    ) -> Result<Option<WriteTime>, StateError> {
+        return self.tables().pending.next_write(WriteTime::of(idle_since));
+    }
+
+    /// Counts a failure of `change`. Gives whether it is given up: at once when it `is_refused`, else
+    /// after the last attempt.
+    ///
+    /// # Errors
+    /// Fails when the database gives an error.
+    pub fn note_failure(
+        &mut self,
+        change: &QueuedChange,
+        is_refused: bool,
+        reason: FailureReason,
+    ) -> Result<bool, StateError> {
+        return self.atomically(|tables| {
+            return tables.pending.note_failure(change, is_refused, reason);
+        });
     }
 
     /// Before an upload to the item `file_id`: notes the md5 of the content to send, and the
@@ -572,60 +611,12 @@ impl Store {
         return Ok(Some(components));
     }
 
-    /// Folders to create on Drive, whose own folder is there. The creation of one makes the next ones ready.
-    ///
-    /// # Errors
-    /// Fails when the database cannot be read.
-    pub fn pending_folders(&self) -> Result<Vec<PendingChange>, StateError> {
-        let tables = self.tables();
-        return tables
-            .pending
-            .ready_folders()
-            .or_error()?
-            .into_iter()
-            .map(|change| return tables.pending_change(change))
-            .collect();
-    }
-
-    /// Items renamed or moved locally (already on Drive), that no other change must come before.
-    ///
-    /// # Errors
-    /// Fails when the database cannot be read.
-    pub fn pending_renames(&self) -> Result<Vec<PendingChange>, StateError> {
-        let tables = self.tables();
-        return tables
-            .pending
-            .ready_moves()
-            .or_error()?
-            .into_iter()
-            .map(|change| return tables.pending_change(change))
-            .collect();
-    }
-
     /// Counts the local work that waits for the uploader.
     ///
     /// # Errors
     /// Fails when the database cannot be read.
     pub fn pending_stats(&self) -> Result<PendingStats, StateError> {
         return self.tables().pending.stats();
-    }
-
-    /// Files whose local content must be uploaded, idle since `idle_since` (no write after it).
-    ///
-    /// # Errors
-    /// Fails when the database cannot be read.
-    pub fn pending_uploads(
-        &self,
-        idle_since: SystemTime,
-    ) -> Result<Vec<PendingChange>, StateError> {
-        let tables = self.tables();
-        return tables
-            .pending
-            .ready_uploads(idle_since)
-            .or_error()?
-            .into_iter()
-            .map(|change| return tables.pending_change(change))
-            .collect();
     }
 
     /// Counts the files kept on this device.
@@ -642,6 +633,35 @@ impl Store {
     /// Fails when the database cannot be read.
     pub fn pinned_missing(&self) -> Result<Vec<Node>, StateError> {
         return self.tables().nodes.missing();
+    }
+
+    /// The full form of the creation, the content or the move `id`, if it can still go now.
+    ///
+    /// # Errors
+    /// Fails when the database cannot be read.
+    pub fn ready_change(
+        &self,
+        id: ChangeId,
+        idle_since: SystemTime,
+    ) -> Result<Option<PendingChange>, StateError> {
+        let tables = self.tables();
+        let ready = tables.pending.ready(Some(id), WriteTime::of(idle_since)).or_error()?;
+        if ready.is_empty() {
+            return Ok(None);
+        }
+        return tables.pending_change(id);
+    }
+
+    /// The creations, the contents and the moves that no other change must come before, oldest first.
+    /// A file with a write after `idle_since` waits.
+    ///
+    /// # Errors
+    /// Fails when the database cannot be read.
+    pub fn ready_changes(
+        &self,
+        idle_since: SystemTime,
+    ) -> Result<Vec<QueuedChange>, StateError> {
+        return self.tables().pending.ready(None, WriteTime::of(idle_since));
     }
 
     /// Drive ID of the folder holding `inode`, once that folder exists on Drive.

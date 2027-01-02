@@ -15,6 +15,7 @@
 - [decision/0012-one-status-for-all-the-readers.md](decision/0012-one-status-for-all-the-readers.md)
 - [decision/0013-requests-as-tasks.md](decision/0013-requests-as-tasks.md)
 - [decision/0014-one-table-for-each-side.md](decision/0014-one-table-for-each-side.md)
+- [decision/0015-a-worker-for-each-queue.md](decision/0015-a-worker-for-each-queue.md)
 - [development.md](development.md)
 - [roadmap.md](roadmap.md)
 - [security-audit.md](security-audit.md)

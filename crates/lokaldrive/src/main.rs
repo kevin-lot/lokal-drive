@@ -599,6 +599,23 @@ fn pinned_missing(status: &Status) -> String {
     );
 }
 
+fn print_failures(
+    failures: &[FailedItem],
+    title: &str,
+) {
+    if failures.is_empty() {
+        return;
+    }
+    console::line(&format!("{title}:"));
+    for failure in failures {
+        console::line(&format!(
+            "  {}: {}",
+            printable(&failure.name),
+            failure.detail(false)
+        ));
+    }
+}
+
 /// What needs the attention of the user: conflicts, and changes that are not synchronized.
 fn print_problems(status: &Status) {
     if !status.conflicts.is_empty() {
@@ -607,22 +624,14 @@ fn print_problems(status: &Status) {
             console::line(&format!("  {}", printable(name)));
         }
     }
-    for FailedItem { message, name } in &status.upload_failures {
-        console::line(&format!(
-            "  not sent: {}: {}",
-            printable(name),
-            printable(message)
-        ));
-    }
-    if !status.pin_failures.is_empty() {
-        console::line("Problems:");
-        for FailedItem { message, name } in &status.pin_failures {
-            console::line(&format!(
-                "  {}: {}",
-                printable(name),
-                printable(message)
-            ));
-        }
+    print_failures(&status.send_failures, "Not sent");
+    print_failures(
+        &status.download_failures,
+        "Not downloaded",
+    );
+    let mut failures = status.send_failures.iter().chain(&status.download_failures);
+    if failures.any(|failure| return failure.needs_user) {
+        console::line("To try again: `lokaldrive retry`");
     }
 }
 
@@ -781,6 +790,14 @@ async fn resume() -> Result<(), CommandError> {
     return Ok(());
 }
 
+/// Starts again all that failed, also what nothing tries again alone.
+async fn retry() -> Result<(), CommandError> {
+    let daemon = dbus::connect().await.or_error()?;
+    daemon.retry().await.map_err(DaemonError::from_call).or_error()?;
+    console::line("A new try starts. See the result with `lokaldrive status`.");
+    return Ok(());
+}
+
 async fn run(command: Command) -> Result<(), CommandError> {
     match command {
         Command::Account { json } => return account(json).await,
@@ -800,6 +817,7 @@ async fn run(command: Command) -> Result<(), CommandError> {
         Command::Open { file } => return install::open_link(&file).map_err(CommandError::Install),
         Command::Pin { paths } => return set_pin(&paths, "pinned").await,
         Command::Resume => return resume().await,
+        Command::Retry => return retry().await,
         Command::Setup { mount_point, read_only } => return setup(&mount_point, read_only),
         Command::Start { open } => return start(open),
         Command::Status => return status().await,

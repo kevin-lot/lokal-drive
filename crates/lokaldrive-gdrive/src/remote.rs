@@ -509,7 +509,7 @@ impl From<DriveError> for RemoteError {
             | DriveError::NotTrashed(_)
             | DriveError::OAuth(_)
             | DriveError::Url(_) => false,
-            DriveError::Api(failure) => failure.retryable,
+            DriveError::Api(failure) => failure.is_retryable(),
             DriveError::Http(failure) => {
                 failure.is_timeout() || failure.is_connect() || failure.is_request() || failure.is_body()
             }
@@ -558,20 +558,18 @@ impl TryFrom<ApiItem> for RemoteItem {
     }
 }
 
-const fn cause(error: &DriveError) -> RemoteCause {
+fn cause(error: &DriveError) -> RemoteCause {
     match error {
-        DriveError::Api(failure) if failure.status == 409 => return RemoteCause::AlreadyExists,
+        DriveError::Api(failure) => return failure.cause,
+        DriveError::Credentials(_) | DriveError::NotLoggedIn | DriveError::OAuth(_) => return RemoteCause::LoginFailed,
+        DriveError::Http(_) if error.local_read().is_some() => return RemoteCause::LocalFile,
         DriveError::Ambiguous(_)
-        | DriveError::Api(_)
-        | DriveError::Credentials(_)
         | DriveError::Http(_)
-        | DriveError::Io(_)
         | DriveError::NotFound(_)
-        | DriveError::NotLoggedIn
         | DriveError::NotTrashed(_)
-        | DriveError::OAuth(_)
         | DriveError::Url(_) => return RemoteCause::Other,
         DriveError::InvalidValue(_) => return RemoteCause::InvalidValue,
+        DriveError::Io(_) => return RemoteCause::LocalFile,
         DriveError::LoginRefused(_) => return RemoteCause::LoginRefused,
         DriveError::NotYetAvailable(_) => return RemoteCause::LoginNotReady,
     }

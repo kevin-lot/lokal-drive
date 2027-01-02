@@ -248,6 +248,20 @@ impl FakeDrive {
         self.modify(|i| i.trashed = true, id);
     }
 
+    /// From now on, Drive answers `error` to the write operations that start with `write` (see
+    /// [`Self::writes`]). `None` ends it.
+    pub fn refuse(
+        &self,
+        error: Option<RemoteError>,
+        write: &str,
+    ) {
+        let mut state = self.state();
+        state.refusals.remove(write);
+        state
+            .refusals
+            .extend(error.map(|answer| return (write.to_owned(), answer)));
+    }
+
     pub fn rename(
         &self,
         id: &FileId,
@@ -332,7 +346,8 @@ impl FakeDrive {
         name: &DriveName,
     ) -> Result<RemoteItem, RemoteError> {
         if self.state().unmovable.contains(file_id) {
-            return Err(RemoteError::permanent(
+            return Err(RemoteError::refused(
+                RemoteCause::AccessDenied,
                 "insufficient permissions",
             ));
         }
@@ -459,9 +474,14 @@ impl FakeDrive {
         if state.failing_uploads {
             return Err(self.network_error());
         }
+        let refusal = state
+            .refusals
+            .iter()
+            .find(|(write, _)| return op.starts_with(*write))
+            .map(|(_, error)| return error.clone());
         state.writes.push(op);
         drop(state);
-        return Ok(());
+        return refusal.map_or(Ok(()), Err);
     }
 
     fn insert(
@@ -778,6 +798,8 @@ struct State {
     items: BTreeMap<FileId, RemoteItem>,
     log: Vec<RemoteChange>,
     losing_answers: bool,
+    /// The answers to the write operations that start with a text.
+    refusals: BTreeMap<String, RemoteError>,
     seq: u64,
     /// The items whose name and folder Drive does not change.
     unmovable: BTreeSet<FileId>,

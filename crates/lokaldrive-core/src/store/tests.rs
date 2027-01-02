@@ -14,6 +14,8 @@ use proptest::prelude::*;
 use rusqlite::params;
 
 use super::effects::Invalidation;
+use super::pending_change::Action;
+use super::pending_change::ChangeTarget;
 use super::pending_change::PENDING_STATS;
 use super::*;
 use crate::api::google_doc_content;
@@ -1295,7 +1297,8 @@ fn pending_items_give_the_errors_of_their_rows() {
             [file_a],
         )
         .unwrap();
-    store.pending_renames().unwrap_err();
+    let queue = store.ready_changes(SystemTime::now()).unwrap();
+    store.ready_change(queue[0].id, SystemTime::now()).unwrap_err();
 }
 
 #[test]
@@ -1323,14 +1326,15 @@ fn pending_renames_hold_the_drive_items_renamed_locally() {
             ROOT_INODE,
         )
         .unwrap();
-    let renames: Vec<Inode> = store
-        .pending_renames()
+    let renames: Vec<ChangeTarget> = store
+        .ready_changes(SystemTime::now())
         .unwrap()
-        .iter()
-        .map(|n| return n.node.inode)
+        .into_iter()
+        .filter(|change| return change.action == Action::Move)
+        .map(|change| return change.target)
         .collect();
     // A local-only file goes to Drive with its new name: it is an upload, not a rename.
-    assert_eq!(renames, [node_a]);
+    assert_eq!(renames, [ChangeTarget::Local(node_a)]);
 }
 
 #[test]
@@ -1343,22 +1347,24 @@ fn pending_uploads_wait_until_the_last_write_is_old_enough() {
             ROOT_INODE,
         )
         .unwrap();
-    let uploads = |idle_since: SystemTime| -> Vec<Inode> {
+    let uploads = |idle_since: SystemTime| -> Vec<ChangeTarget> {
         return store
-            .pending_uploads(idle_since)
+            .ready_changes(idle_since)
             .unwrap()
-            .iter()
-            .map(|n| return n.node.inode)
+            .into_iter()
+            .map(|change| return change.target)
             .collect();
     };
     let hour = Duration::from_secs(3600);
-    assert_eq!(
-        uploads(SystemTime::now() - hour),
-        Vec::<Inode>::new()
-    );
+    assert_eq!(uploads(SystemTime::now() - hour), []);
+    assert!(store.next_write(SystemTime::now() - hour).unwrap().is_some());
     assert_eq!(
         uploads(SystemTime::now() + hour),
-        [new.inode]
+        [ChangeTarget::Local(new.inode)]
+    );
+    assert_eq!(
+        store.next_write(SystemTime::now() + hour).unwrap(),
+        None
     );
 }
 

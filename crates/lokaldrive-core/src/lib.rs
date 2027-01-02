@@ -4,6 +4,7 @@
 pub mod api;
 pub mod cache;
 pub mod connectivity;
+pub mod diagnosis;
 pub mod naming;
 pub mod pins;
 pub mod store;
@@ -12,6 +13,7 @@ pub mod sync;
 pub mod testing;
 pub mod upload;
 pub mod values;
+pub mod worker;
 
 mod holds;
 

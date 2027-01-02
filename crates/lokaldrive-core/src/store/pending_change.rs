@@ -1,30 +1,56 @@
 //! The table `pending_change`: what the user did, and Drive does not have yet. A row stays until
 //! Drive accepts the change. The changes of an excluded item wait.
 
-use std::time::SystemTime;
-
 use lokaldrive_exit::OrError as _;
 use md5::Digest as _;
 use md5::Md5;
 use rusqlite::Connection;
 use rusqlite::OptionalExtension as _;
-use rusqlite::Params;
 use rusqlite::Row;
 use rusqlite::ToSql;
 use rusqlite::params;
 use rusqlite::types::Assign;
+use rusqlite::types::FromSql;
+use rusqlite::types::FromSqlError;
+use rusqlite::types::FromSqlResult;
+use rusqlite::types::ValueRef;
 
 use super::failure::StateError;
 use super::journal::Journal;
 use super::node::Node;
 use super::values::Inode;
+use super::values::WriteNumber;
 use super::values::WriteTime;
 use super::values::now_secs;
 use crate::api::NodeKind;
+use crate::diagnosis::FailureReason;
+use crate::diagnosis::ItemFailure;
+use crate::diagnosis::MAX_ATTEMPTS;
 use crate::values::DriveName;
 use crate::values::FileId;
 use crate::values::Md5Sum;
+use crate::worker::Job;
 
+/// SQL query: the changes given up, with the number of the changes that wait for each one. A creation or
+/// a move holds the new items and the moves below it. A move holds the deletions of the folders it leaves.
+const GIVEN_UP: &str = "WITH RECURSIVE above(id, inode) AS (
+         SELECT p.id, l.parent_inode FROM pending_change p JOIN local_entry l USING (inode)
+         WHERE p.action IN ('create', 'move') AND NOT EXISTS (SELECT 1 FROM excluded_entry x WHERE x.inode = p.inode)
+         UNION
+         SELECT above.id, l.parent_inode FROM above JOIN local_entry l ON l.inode = above.inode
+     ), left_folder(id, drive_file_id) AS (
+         SELECT p.id, d.drive_parent_id FROM pending_change p JOIN local_entry l USING (inode)
+         JOIN drive_entry d ON d.drive_file_id = l.drive_file_id WHERE p.action = 'move' AND p.error IS NOT NULL
+         UNION
+         SELECT left_folder.id, d.drive_parent_id FROM left_folder JOIN drive_entry d USING (drive_file_id)
+     )
+     SELECT COALESCE(l.name, p.drive_name, l.plain_name, d.name), p.error,
+         (SELECT COUNT(*) FROM above WHERE above.inode = p.inode AND p.action IN ('create', 'move'))
+         + (SELECT COUNT(*) FROM left_folder JOIN pending_change w USING (drive_file_id) WHERE left_folder.id = p.id)
+     FROM pending_change p LEFT JOIN local_entry l ON l.inode = p.inode
+     LEFT JOIN drive_entry d ON d.drive_file_id = p.drive_file_id
+     WHERE p.error IS NOT NULL AND NOT EXISTS (SELECT 1 FROM excluded_entry x WHERE x.inode = p.inode)
+     ORDER BY p.id";
 /// SQL table of a `WITH`: the items that leave their folder of Drive before its deletion. An excluded file
 /// (kind `?1`) does not: its content is here. An excluded folder can have items only on Drive.
 const MOVING: &str = "moving(drive_file_id) AS (
@@ -42,27 +68,53 @@ pub(super) const PENDING_STATS: &str = "SELECT \
      COALESCE(SUM(p.action = 'move' AND l.parent_inode IS NOT NULL), 0) \
      FROM pending_change p CROSS JOIN local_entry l ON l.inode = p.inode LEFT JOIN cache_entry c ON c.inode = p.inode \
      WHERE NOT EXISTS (SELECT 1 FROM excluded_entry x WHERE x.inode = p.inode)";
-/// SQL query: the moves that can go now, oldest first. A folder above that waits too goes first: Drive
-/// would refuse to put an item into its own child. The move of an excluded folder never goes: no wait.
-const READY_MOVES: &str = "WITH RECURSIVE above(id, inode) AS (
-         SELECT p.id, l.parent_inode FROM pending_change p JOIN local_entry l USING (inode) WHERE p.action = 'move'
+/// SQL query: the creations, the contents and the moves that can go now, oldest first. `?1`: the kind of a
+/// file. `?2`: the last write of a file before this time. `?3`: one change only, or all.
+/// - A creation waits for the folder above: Drive must have it. An edited file does not.
+/// - A move waits for the changes of the folders above: Drive refuses to put an item into its own child.
+///   The move of an excluded folder never goes: no wait.
+const READY: &str = "WITH RECURSIVE above(id, inode) AS (
+         SELECT p.id, l.parent_inode FROM pending_change p JOIN local_entry l USING (inode)
+         WHERE p.action = 'move' AND (?3 IS NULL OR p.id = ?3)
          UNION
          SELECT above.id, l.parent_inode FROM above JOIN local_entry l ON l.inode = above.inode
      )
-     SELECT p.inode, p.reserved_drive_id, p.sent_md5 FROM pending_change p JOIN local_entry l USING (inode)
-     WHERE p.action = 'move' AND l.parent_inode IS NOT NULL
+     SELECT p.id, p.action, p.inode, p.drive_name, l.parent_inode, c.write_number,
+         COALESCE(l.name, p.drive_name, l.plain_name) AS name,
+         CASE WHEN p.action != 'move' AND l.kind = ?1 THEN COALESCE(c.size, 0) END AS size
+     FROM pending_change p JOIN local_entry l USING (inode) LEFT JOIN local_entry f ON f.inode = l.parent_inode
+     LEFT JOIN cache_entry c ON c.inode = p.inode
+     WHERE (?3 IS NULL OR p.id = ?3) AND p.error IS NULL
      AND NOT EXISTS (SELECT 1 FROM excluded_entry x WHERE x.inode = p.inode)
-     AND p.id NOT IN (SELECT above.id FROM above JOIN pending_change w ON w.inode = above.inode
-         WHERE w.action = 'create'
-             OR (w.action = 'move' AND NOT EXISTS (SELECT 1 FROM excluded_entry x WHERE x.inode = w.inode)))
+     AND CASE p.action
+         WHEN 'create' THEN f.drive_file_id IS NOT NULL AND (c.last_write IS NULL OR c.last_write <= ?2)
+         WHEN 'upload' THEN c.last_write IS NULL OR c.last_write <= ?2
+         WHEN 'move' THEN l.parent_inode IS NOT NULL
+             AND p.id NOT IN (SELECT above.id FROM above JOIN pending_change w ON w.inode = above.inode
+                 WHERE w.action = 'create'
+                     OR (w.action = 'move' AND NOT EXISTS (SELECT 1 FROM excluded_entry x WHERE x.inode = w.inode)))
+         ELSE 0 END
      ORDER BY p.id";
 
 /// What the user did to an item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Action {
+pub enum Action {
     Create,
+    Delete,
     Move,
     Upload,
+}
+
+impl FromSql for Action {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        match value.as_str().or_error()? {
+            "create" => return Ok(Self::Create),
+            "delete" => return Ok(Self::Delete),
+            "move" => return Ok(Self::Move),
+            "upload" => return Ok(Self::Upload),
+            _ => return Err(FromSqlError::InvalidType),
+        }
+    }
 }
 
 impl ToSql for Action {
@@ -72,16 +124,45 @@ impl ToSql for Action {
     ) -> rusqlite::Result<()> {
         match self {
             Self::Create => return "create".to_sql(a),
+            Self::Delete => return "delete".to_sql(a),
             Self::Move => return "move".to_sql(a),
             Self::Upload => return "upload".to_sql(a),
         }
     }
 }
 
+/// The number of a change in the queue. A new change has a larger one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ChangeId(i64);
+
+impl FromSql for ChangeId {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        return i64::column_result(value).map(Self);
+    }
+}
+
+impl ToSql for ChangeId {
+    fn to_sql(
+        &self,
+        a: Assign,
+    ) -> rusqlite::Result<()> {
+        return self.0.to_sql(a);
+    }
+}
+
+/// The item of a change.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ChangeTarget {
+    /// A deleted item: only Drive has it.
+    Drive(FileId),
+    Local(Inode),
+}
+
 /// A local deletion that Drive does not have yet: the uploader moves the item to the Drive trash.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Deletion {
     pub file_id: FileId,
+    pub id: ChangeId,
     /// The user accepted it, above the safety limit.
     pub is_confirmed: bool,
     /// `false`: Drive still has an item in this folder that the user moved out of it.
@@ -130,15 +211,6 @@ pub struct PendingChange {
 }
 
 impl PendingChange {
-    /// The creation of `node`, not tried yet.
-    pub(crate) const fn creation(node: Node) -> Self {
-        return Self {
-            node,
-            reserved_id: None,
-            sent_md5: None,
-        };
-    }
-
     /// The item on Drive, or the one that a creation without an answer can have made there.
     pub(crate) fn drive_id(&self) -> Option<&FileId> {
         return self.node.file_id.as_ref().or(self.reserved_id.as_ref());
@@ -153,6 +225,72 @@ pub struct PendingStats {
     pub renames: u64,
     pub upload_bytes: u64,
     pub uploads: u64,
+}
+
+/// A change that can go now. Two readings are equal until the user changes the item again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueuedChange {
+    pub action: Action,
+    /// The new name for Drive.
+    pub drive_name: Option<DriveName>,
+    pub id: ChangeId,
+    pub name: String,
+    pub parent_inode: Option<Inode>,
+    /// The bytes of the content to send. `None` without a content.
+    pub size: Option<u64>,
+    pub target: ChangeTarget,
+    pub write_number: Option<WriteNumber>,
+}
+
+impl QueuedChange {
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        return Ok(Self {
+            action: row.get("action").or_error()?,
+            drive_name: row.get("drive_name").or_error()?,
+            id: row.get("id").or_error()?,
+            name: row.get("name").or_error()?,
+            parent_inode: row.get("parent_inode").or_error()?,
+            size: row.get("size").or_error()?,
+            target: ChangeTarget::Local(row.get("inode").or_error()?),
+            write_number: row.get("write_number").or_error()?,
+        });
+    }
+}
+
+impl From<Deletion> for QueuedChange {
+    fn from(deletion: Deletion) -> Self {
+        return Self {
+            action: Action::Delete,
+            drive_name: None,
+            id: deletion.id,
+            name: deletion.name.to_string(),
+            parent_inode: None,
+            size: None,
+            target: ChangeTarget::Drive(deletion.file_id),
+            write_number: None,
+        };
+    }
+}
+
+impl Job for QueuedChange {
+    type Id = ChangeId;
+    type Target = ChangeTarget;
+
+    fn id(&self) -> ChangeId {
+        return self.id;
+    }
+
+    fn name(&self) -> String {
+        return self.name.clone();
+    }
+
+    fn size(&self) -> Option<u64> {
+        return self.size;
+    }
+
+    fn target(&self) -> ChangeTarget {
+        return self.target.clone();
+    }
 }
 
 pub(super) struct PendingChanges<'store> {
@@ -186,7 +324,27 @@ impl<'store> PendingChanges<'store> {
         return Ok(());
     }
 
-    /// The deletions to send, oldest first, ready or not.
+    /// The row of the change `id`: what its request needs.
+    pub(super) fn details(
+        &self,
+        id: ChangeId,
+    ) -> Result<Option<ChangeDetails>, StateError> {
+        return self
+            .conn
+            .prepare_cached("SELECT inode, reserved_drive_id, sent_md5 FROM pending_change WHERE id = ?1")
+            .or_error()?
+            .query_row([id], |row| {
+                return Ok(ChangeDetails {
+                    inode: row.get(0).or_error()?,
+                    reserved_id: row.get(1).or_error()?,
+                    sent_md5: row.get(2).or_error()?,
+                });
+            })
+            .optional()
+            .map_err(Into::into);
+    }
+
+    /// The deletions to send, oldest first, ready or not, without those given up.
     pub(super) fn deletions(&self) -> Result<Vec<Deletion>, StateError> {
         // Drive deletes what is in a folder too: the deletion waits for the items that leave it.
         let mut stmt = self
@@ -202,15 +360,16 @@ impl<'store> PendingChanges<'store> {
                  SELECT d.drive_file_id, d.name, p.is_confirmed,
                      d.drive_file_id NOT IN (SELECT drive_file_id FROM above)
                      AND NOT EXISTS (SELECT 1 FROM moving JOIN drive_entry m USING (drive_file_id)
-                         WHERE m.is_doubtful = 1)
+                         WHERE m.is_doubtful = 1), p.id
                  FROM pending_change p JOIN drive_entry d USING (drive_file_id)
-                 WHERE p.action = 'delete' ORDER BY p.id"
+                 WHERE p.action = 'delete' AND p.error IS NULL ORDER BY p.id"
             ))
             .or_error()?;
         let rows = stmt
             .query_map([NodeKind::File.to_db()], |row| {
                 return Ok(Deletion {
                     file_id: row.get(0).or_error()?,
+                    id: row.get(4).or_error()?,
                     is_confirmed: row.get(2).or_error()?,
                     is_ready: row.get(3).or_error()?,
                     name: row.get(1).or_error()?,
@@ -247,6 +406,33 @@ impl<'store> PendingChanges<'store> {
             )
             .or_error()?;
         return Ok(());
+    }
+
+    /// Forgets all the failures: the changes given up go again.
+    pub(super) fn forget_failures(&self) -> Result<(), StateError> {
+        self.conn
+            .execute(
+                "UPDATE pending_change SET attempts = 0, error = NULL WHERE attempts > 0",
+                [],
+            )
+            .or_error()?;
+        return Ok(());
+    }
+
+    pub(super) fn given_up(&self) -> Result<Vec<ItemFailure>, StateError> {
+        let mut stmt = self.conn.prepare_cached(GIVEN_UP).or_error()?;
+        let rows = stmt
+            .query_map([], |row| {
+                let code: String = row.get(1).or_error()?;
+                return Ok(ItemFailure {
+                    name: row.get(0).or_error()?,
+                    needs_user: true,
+                    reason: FailureReason::from_code(&code),
+                    waiting: row.get(2).or_error()?,
+                });
+            })
+            .or_error()?;
+        return rows.collect::<rusqlite::Result<_>>().map_err(Into::into);
     }
 
     /// The changes of `from` become those of `to`: it takes its item of Drive.
@@ -325,26 +511,65 @@ impl<'store> PendingChanges<'store> {
             .map_err(Into::into);
     }
 
-    /// Latest write among the files that wait for their upload.
-    pub(super) fn last_write(&self) -> Result<Option<WriteTime>, StateError> {
-        return self
-            .conn
-            .query_row(
-                &format!(
-                    "SELECT MAX(c.last_write) FROM pending_change p JOIN cache_entry c USING (inode) \
-                     WHERE p.action IN ('create', 'upload') AND {NOT_EXCLUDED}"
-                ),
-                [],
-                |row| return row.get(0),
-            )
-            .map_err(Into::into);
-    }
-
     pub(super) const fn new(
         conn: &'store Connection,
         journal: &'store Journal,
     ) -> Self {
         return Self { conn, journal };
+    }
+
+    /// The first write after `idle_since` among the files to send.
+    pub(super) fn next_write(
+        &self,
+        idle_since: WriteTime,
+    ) -> Result<Option<WriteTime>, StateError> {
+        return self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT MIN(c.last_write) FROM pending_change p JOIN cache_entry c USING (inode) \
+                     WHERE p.action IN ('create', 'upload') AND c.last_write > ?1 AND p.error IS NULL AND {NOT_EXCLUDED}"
+                ),
+                [idle_since],
+                |row| return row.get(0),
+            )
+            .map_err(Into::into);
+    }
+
+    /// Counts a failure of `change`. Gives whether it is given up: at once when it `is_refused`, else
+    /// after [`MAX_ATTEMPTS`]. A new action of the user during the request starts again without it.
+    pub(super) fn note_failure(
+        &self,
+        change: &QueuedChange,
+        is_refused: bool,
+        reason: FailureReason,
+    ) -> Result<bool, StateError> {
+        let is_same = match &change.target {
+            ChangeTarget::Drive(_) => true,
+            ChangeTarget::Local(_) => {
+                let now = self.ready(Some(change.id), WriteTime::now()).or_error()?;
+                now.first() == Some(change)
+            }
+        };
+        if !is_same {
+            return Ok(false);
+        }
+        let given_up: Option<bool> = self
+            .conn
+            .query_row(
+                "UPDATE pending_change SET attempts = attempts + 1, \
+                 error = CASE WHEN ?2 OR attempts + 1 >= ?3 THEN ?4 END WHERE id = ?1 RETURNING error IS NOT NULL",
+                params![
+                    change.id,
+                    is_refused,
+                    MAX_ATTEMPTS,
+                    reason.code()
+                ],
+                |row| return row.get(0),
+            )
+            .optional()
+            .or_error()?;
+        return Ok(given_up.unwrap_or(false));
     }
 
     /// Notes the md5 of the content that an upload sends now.
@@ -363,42 +588,21 @@ impl<'store> PendingChanges<'store> {
         return Ok(());
     }
 
-    /// The creations of folders that can go now: Drive has the folder above.
-    pub(super) fn ready_folders(&self) -> Result<Vec<ReadyChange>, StateError> {
-        return self.ready(
-            &format!(
-                "SELECT p.inode, p.reserved_drive_id, p.sent_md5 FROM pending_change p \
-                 JOIN local_entry l USING (inode) JOIN local_entry f ON f.inode = l.parent_inode \
-                 WHERE p.action = 'create' AND l.kind = ?1 AND f.drive_file_id IS NOT NULL AND {NOT_EXCLUDED} \
-                 ORDER BY p.id"
-            ),
-            [NodeKind::Directory.to_db()],
-        );
-    }
-
-    pub(super) fn ready_moves(&self) -> Result<Vec<ReadyChange>, StateError> {
-        return self.ready(READY_MOVES, []);
-    }
-
-    /// The contents that can go now: no write since `idle_since`, and Drive has the folder of a new
-    /// file. An edited file can be in a folder of Drive that the store does not know.
-    pub(super) fn ready_uploads(
+    /// The creations, the contents and the moves that can go now, oldest first: all, or only `id`.
+    /// A file with a write after `idle_since` waits.
+    pub(super) fn ready(
         &self,
-        idle_since: SystemTime,
-    ) -> Result<Vec<ReadyChange>, StateError> {
-        return self.ready(
-            &format!(
-                "SELECT p.inode, p.reserved_drive_id, p.sent_md5 FROM pending_change p \
-                 JOIN local_entry l USING (inode) LEFT JOIN local_entry f ON f.inode = l.parent_inode \
-                 LEFT JOIN cache_entry c ON c.inode = p.inode \
-                 WHERE l.kind = ?1 AND (p.action = 'upload' OR (p.action = 'create' AND f.drive_file_id IS NOT NULL)) \
-                 AND (c.last_write IS NULL OR c.last_write <= ?2) AND {NOT_EXCLUDED} ORDER BY p.id"
-            ),
-            params![
-                NodeKind::File.to_db(),
-                WriteTime::of(idle_since)
-            ],
-        );
+        id: Option<ChangeId>,
+        idle_since: WriteTime,
+    ) -> Result<Vec<QueuedChange>, StateError> {
+        let mut stmt = self.conn.prepare_cached(READY).or_error()?;
+        let rows = stmt
+            .query_map(
+                params![NodeKind::File.to_db(), idle_since, id],
+                QueuedChange::from_row,
+            )
+            .or_error()?;
+        return rows.collect::<rusqlite::Result<_>>().map_err(Into::into);
     }
 
     /// Notes the ID of the creation of `inode`. Gives `false` when the item has no creation any more.
@@ -511,34 +715,11 @@ impl<'store> PendingChanges<'store> {
             .or_error()?;
         return Ok(());
     }
-
-    fn ready<P>(
-        &self,
-        sql: &str,
-        values: P,
-    ) -> Result<Vec<ReadyChange>, StateError>
-    where
-        P: Params,
-    {
-        let mut stmt = self.conn.prepare_cached(sql).or_error()?;
-        let rows = stmt.query_map(values, ReadyChange::from_row).or_error()?;
-        return rows.collect::<rusqlite::Result<_>>().map_err(Into::into);
-    }
 }
 
-/// The row of a change that can go now.
-pub(super) struct ReadyChange {
+/// What the request of a change needs.
+pub(super) struct ChangeDetails {
     pub inode: Inode,
     pub reserved_id: Option<FileId>,
     pub sent_md5: Option<Md5Sum>,
-}
-
-impl ReadyChange {
-    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
-        return Ok(Self {
-            inode: row.get(0).or_error()?,
-            reserved_id: row.get(1).or_error()?,
-            sent_md5: row.get(2).or_error()?,
-        });
-    }
 }

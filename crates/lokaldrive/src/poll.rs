@@ -12,7 +12,6 @@ use std::time::SystemTime;
 
 use lokaldrive_core::api;
 use lokaldrive_core::api::RemoteDrive as _;
-use lokaldrive_core::connectivity::PassFailures;
 use lokaldrive_core::connectivity::RetryDelay;
 use lokaldrive_core::pins::PinKeeper;
 use lokaldrive_core::store::Store;
@@ -180,18 +179,11 @@ pub(crate) struct Quota {
 impl Quota {
     async fn follow(self) -> ! {
         let mut delay = RetryDelay::default();
-        // Only the network and the delay end the wait after a failure.
-        let never = Notify::new();
         loop {
             match self.remote.quota().await {
                 Err(error) => {
                     tracing::debug!("cannot read the quota: {error}");
-                    let mut failures = PassFailures::default();
-                    failures.add(error.no_answer);
-                    self.remote
-                        .connectivity()
-                        .wait_for_retry(&mut delay, failures, &never)
-                        .await;
+                    self.remote.connectivity().wait_for_retry(&mut delay, &error).await;
                     continue;
                 }
                 Ok(quota) => {

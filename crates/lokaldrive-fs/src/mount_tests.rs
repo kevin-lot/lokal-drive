@@ -249,7 +249,10 @@ impl Mounted {
     fn push(&self) {
         let outcome = self.runtime.block_on(self.uploader.pass());
         self.invalidator.apply(&self.notifier, &outcome);
-        assert_eq!(self.uploader.report().failures, []);
+        assert_eq!(
+            self.uploader.report().unwrap().failures,
+            []
+        );
         self.sync();
     }
 

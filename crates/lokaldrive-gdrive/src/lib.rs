@@ -16,6 +16,7 @@ use std::error::Error as StdError;
 use std::io;
 use std::time::Duration;
 
+use lokaldrive_core::api::RemoteCause;
 use lokaldrive_core::values::DriveName;
 use lokaldrive_core::values::FileId;
 use lokaldrive_core::values::InvalidValue;
@@ -140,10 +141,18 @@ pub(crate) enum Reach {
 /// An error answer of Drive.
 #[derive(Debug)]
 pub struct ApiFailure {
+    pub cause: RemoteCause,
     pub message: String,
-    /// Drive asks for a new try later: a rate limit or a server error.
-    pub retryable: bool,
     pub status: u16,
+}
+
+impl ApiFailure {
+    /// Drive asks for a new try later: a rate limit, or a server error. A proxy in front of Drive can
+    /// send any of them.
+    #[must_use = "it only reads the failure"]
+    pub fn is_retryable(&self) -> bool {
+        return self.cause == RemoteCause::RateLimited || matches!(self.status, 500..=599);
+    }
 }
 
 /// Items with the same name in one folder: a path to them is not clear.

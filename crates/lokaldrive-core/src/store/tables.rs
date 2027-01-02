@@ -11,9 +11,9 @@ use super::failure::StateError;
 use super::journal::Journal;
 use super::local_entry::LocalEntries;
 use super::node::Nodes;
+use super::pending_change::ChangeId;
 use super::pending_change::PendingChange;
 use super::pending_change::PendingChanges;
-use super::pending_change::ReadyChange;
 use super::sync_state::SyncState;
 use crate::holds::Holds;
 
@@ -52,15 +52,19 @@ impl<'store> Tables<'store> {
         };
     }
 
-    /// The full form of a change that can go now.
+    /// The full form of the change `id`.
     pub(super) fn pending_change(
         &self,
-        change: ReadyChange,
-    ) -> Result<PendingChange, StateError> {
-        return Ok(PendingChange {
-            node: self.nodes.require(change.inode).or_error()?,
-            reserved_id: change.reserved_id,
-            sent_md5: change.sent_md5,
-        });
+        id: ChangeId,
+    ) -> Result<Option<PendingChange>, StateError> {
+        let details = match self.pending.details(id).or_error()? {
+            None => return Ok(None),
+            Some(details) => details,
+        };
+        return Ok(Some(PendingChange {
+            node: self.nodes.require(details.inode).or_error()?,
+            reserved_id: details.reserved_id,
+            sent_md5: details.sent_md5,
+        }));
     }
 }

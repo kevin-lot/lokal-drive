@@ -148,18 +148,30 @@ impl NodeKind {
 /// The failures that a caller handles apart. The text of an error is only for the user.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RemoteCause {
+    /// The account has no right to do this.
+    AccessDenied,
     /// Drive already has an item with the ID of the item to create.
     AlreadyExists,
     /// Nobody reads the download any more.
     Cancelled,
+    /// The account has no space for a content.
+    DriveFull,
+    /// The folder has too many items, or is too deep.
+    FolderLimit,
     /// Drive answered a value that is not correct: the item exists, and cannot be read.
     InvalidValue,
+    /// The local file of the request cannot be read.
+    LocalFile,
+    /// The request went without a correct login.
+    LoginFailed,
     /// The login cannot be read yet: the session's keyring is starting.
     LoginNotReady,
     /// Google refuses the login: the user must sign in again.
     LoginRefused,
     #[default]
     Other,
+    /// Too many requests: Drive asks to wait.
+    RateLimited,
 }
 
 /// One entry of the Drive change log.
@@ -240,6 +252,20 @@ impl RemoteError {
             message: message.into(),
             no_answer: false,
             transient: false,
+        };
+    }
+
+    /// Drive refuses the request for this `cause`.
+    pub fn refused<T>(
+        cause: RemoteCause,
+        message: T,
+    ) -> Self
+    where
+        T: Into<String>,
+    {
+        return Self {
+            cause,
+            ..Self::permanent(message)
         };
     }
 
