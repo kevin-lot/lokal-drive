@@ -314,10 +314,11 @@ impl<'store> PendingChanges<'store> {
         return Ok(());
     }
 
+    /// Confirms the deletions of [`Self::deletions`]. The user did not see those given up.
     pub(super) fn confirm_deletions(&self) -> Result<(), StateError> {
         self.conn
             .execute(
-                "UPDATE pending_change SET is_confirmed = 1 WHERE action = 'delete'",
+                "UPDATE pending_change SET is_confirmed = 1 WHERE action = 'delete' AND error IS NULL",
                 [],
             )
             .or_error()?;
@@ -450,6 +451,18 @@ impl<'store> PendingChanges<'store> {
             )
             .or_error()?;
         return Ok(());
+    }
+
+    pub(super) fn has(
+        &self,
+        inode: Inode,
+    ) -> Result<bool, StateError> {
+        return self
+            .conn
+            .prepare_cached("SELECT 1 FROM pending_change WHERE inode = ?1")
+            .or_error()?
+            .exists([inode])
+            .map_err(Into::into);
     }
 
     pub(super) fn is_deleted(

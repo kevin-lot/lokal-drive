@@ -18,6 +18,7 @@ use md5::Md5;
 use tokio::task;
 use tokio::time;
 
+use super::requests::InUse;
 use crate::api::RemoteChange;
 use crate::api::RemoteDrive;
 use crate::api::RemoteError;
@@ -100,6 +101,8 @@ pub(super) struct Sender<R> {
     /// Name of this device, in conflict copies.
     pub device: String,
     pub downloads: Arc<Downloads<R>>,
+    /// Locked after the store, when both are locked.
+    pub in_use: Mutex<InUse>,
     pub remote: Arc<R>,
     /// The md5 of the contents not on Drive yet: a retry does not read a large file again.
     pub sending: Mutex<HashMap<Inode, LocalSum>>,
@@ -136,10 +139,15 @@ impl<R: RemoteDrive> Sender<R> {
         }
         let id = self.remote.new_id().await.or_error()?;
         locked(&self.store, |store| {
+            self.in_use().add(&id, change.node.inode);
             return store.reserve_drive_id(&id, change.node.inode);
         })
         .or_error()?;
         return Ok(id);
+    }
+
+    pub(super) fn in_use(&self) -> MutexGuard<'_, InUse> {
+        return self.in_use.lock().unwrap_or_else(PoisonError::into_inner);
     }
 
     /// The md5 of the local content of `file`, of the write `write_number`.
@@ -197,13 +205,16 @@ impl<R: RemoteDrive> Sender<R> {
         }
     }
 
-    /// The folder of `inode` on Drive.
+    /// The folder of `inode` on Drive, for a request that puts the item into it.
     pub(super) fn parent_of(
         &self,
         inode: Inode,
     ) -> Result<FileId, SendError> {
         let parent_id = locked(&self.store, |store| {
-            return store.remote_parent(inode);
+            // With the lock of the store: a deletion of this folder starts before, or sees it.
+            return store
+                .remote_parent(inode)
+                .inspect(|found| found.iter().for_each(|folder| self.in_use().add(folder, inode)));
         })
         .or_error()?;
         return parent_id.ok_or(SendError::ParentPending);

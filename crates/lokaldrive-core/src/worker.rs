@@ -250,11 +250,16 @@ impl<W: Work> Worker<W> {
     ) -> Option<W::Output> {
         let Ended { job, result } = ended;
         // Read here: a return of the network before this failure must not end its wait.
+        let is_changed = network.has_changed().unwrap_or(false);
         let is_online = *network.borrow_and_update();
         let now = Instant::now();
         let (before, after, tried) = {
             let mut shift = self.shift();
             let before = shift.failures();
+            // `run` does not see this change any more.
+            if is_changed && is_online {
+                shift.reconnect();
+            }
             shift.leave(&job);
             let tried = match &result {
                 Err(failure) => shift.fail(failure.reason, is_online, &job, now),
@@ -915,8 +920,14 @@ mod tests {
             let mut state = self.state();
             match state.failing.get(&job.id) {
                 None => {}
-                Some(reason) => return Err(Failure::new(&"scripted", *reason)),
+                Some(reason) => {
+                    if *reason == FailureReason::Network {
+                        self.connectivity.set_offline();
+                    }
+                    return Err(Failure::new(&"scripted", *reason));
+                }
             }
+            self.connectivity.set_online();
             state.queue.retain(|other| return other.id != job.id);
             state.done.push(job.id);
             drop(state);
@@ -1127,6 +1138,22 @@ mod tests {
         running.worker.resume();
         time::sleep(Duration::from_secs(5)).await;
         assert_eq!(running.state().done, [1, 2]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_return_of_the_network_with_the_end_of_a_job_is_seen() {
+        let running = Running::start();
+        // The end of the job and the return come together: the worker sees them in any order.
+        for round in 0..20 {
+            let lost = round * 2;
+            running.fail(lost, FailureReason::Network);
+            running.add(lost, Some(1));
+            running.add(lost + 1, Some(LARGE + 1));
+            time::sleep(Duration::from_secs(5)).await;
+            running.state().failing.clear();
+            time::sleep(LONG + FIRST_RETRY).await;
+            assert!(running.state().done.contains(&lost));
+        }
     }
 
     #[tokio::test(start_paused = true)]

@@ -4,9 +4,11 @@
 //! it. A change is a state, not a log: ten saves of a file are one upload.
 
 mod change;
+mod requests;
 mod sender;
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::fs;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -27,6 +29,7 @@ use self::change::ContentUpload;
 use self::change::Creation;
 use self::change::Deletion;
 use self::change::Move;
+use self::sender::SendError;
 use self::sender::Sender;
 use crate::api::RemoteDrive;
 use crate::cache::Downloads;
@@ -44,8 +47,11 @@ use crate::store::pending_change::Action;
 use crate::store::pending_change::ChangeId;
 use crate::store::pending_change::ChangeTarget;
 use crate::store::pending_change::HeldDeletions;
+use crate::store::pending_change::PendingChange;
 use crate::store::pending_change::QueuedChange;
+use crate::store::values::Inode;
 use crate::store::values::WriteTime;
+use crate::values::FileId;
 use crate::values::Md5Sum;
 use crate::worker::Ready;
 use crate::worker::Work;
@@ -106,6 +112,7 @@ impl<R: RemoteDrive> Uploader<R> {
             sender: Sender {
                 device: config.device,
                 downloads,
+                in_use: Mutex::default(),
                 remote,
                 sending: Mutex::new(HashMap::new()),
                 store,
@@ -227,6 +234,21 @@ struct UploadWork<R> {
 }
 
 impl<R: RemoteDrive> UploadWork<R> {
+    /// The deletions that can go: no item leaves the folder first, no request at work uses what it has.
+    fn free_deletions(
+        &self,
+        deletions: Vec<pending_change::Deletion>,
+        store: &Store,
+    ) -> Result<Vec<pending_change::Deletion>, StateError> {
+        let is_held = self.held(&deletions).is_some();
+        let in_use = self.in_use(store).or_error()?;
+        return Ok(deletions
+            .into_iter()
+            .filter(|deletion| return deletion.is_ready && (deletion.is_confirmed || !is_held))
+            .filter(|deletion| return !in_use.contains(&deletion.file_id))
+            .collect());
+    }
+
     /// The deletions held back by the safety limit.
     fn held(
         &self,
@@ -241,6 +263,28 @@ impl<R: RemoteDrive> UploadWork<R> {
         return SystemTime::now()
             .checked_sub(self.idle)
             .unwrap_or(SystemTime::UNIX_EPOCH);
+    }
+
+    /// The items of Drive that the requests at work use, and all the folders above them.
+    fn in_use(
+        &self,
+        store: &Store,
+    ) -> Result<HashSet<FileId>, StateError> {
+        let mut requests = self.sender.in_use();
+        for inode in requests.unanswered() {
+            let is_waiting = store.has_change(inode).or_error()?;
+            // The change went away: nothing sends its request again.
+            if !is_waiting {
+                requests.remove(inode);
+            }
+        }
+        let items = requests.items();
+        drop(requests);
+        let mut found = HashSet::new();
+        for item in items {
+            found.extend(store.drive_lineage(&item).or_error()?);
+        }
+        return Ok(found);
     }
 
     fn note_held(
@@ -295,8 +339,12 @@ impl<R: RemoteDrive> UploadWork<R> {
         return locked(&self.sender.store, |store| {
             let file_id = match &job.target {
                 ChangeTarget::Drive(file_id) => file_id.clone(),
-                ChangeTarget::Local(_) => {
+                ChangeTarget::Local(inode) => {
                     let ready = store.ready_change(job.id, self.idle_since()).or_error()?;
+                    match &ready {
+                        None => {}
+                        Some(change) => self.start_request(change, *inode),
+                    }
                     return Ok(
                         ready.map(|change| -> Box<dyn Change<R>> {
                             match job.action {
@@ -309,14 +357,26 @@ impl<R: RemoteDrive> UploadWork<R> {
                 }
             };
             let deletions = store.deletions().or_error()?;
-            let is_held = self.held(&deletions).is_some();
-            let can_go = deletions.iter().any(|deletion| {
-                return deletion.id == job.id && deletion.is_ready && (deletion.is_confirmed || !is_held);
-            });
+            let free = self.free_deletions(deletions, store).or_error()?;
+            let can_go = free.iter().any(|deletion| return deletion.id == job.id);
             return Ok(can_go.then(|| -> Box<dyn Change<R>> {
                 return Box::new(Deletion { file_id });
             }));
         });
+    }
+
+    fn start_request(
+        &self,
+        change: &PendingChange,
+        inode: Inode,
+    ) {
+        let mut requests = self.sender.in_use();
+        requests.start(inode);
+        change
+            .drive_id()
+            .into_iter()
+            .for_each(|file_id| requests.add(file_id, inode));
+        drop(requests);
     }
 }
 
@@ -367,12 +427,8 @@ impl<R: RemoteDrive> Work for UploadWork<R> {
             // While the user deletes, the count can still grow: nothing goes, and nothing is asked.
             if settling.is_none() {
                 self.note_held(held);
-                jobs.extend(
-                    deletions
-                        .into_iter()
-                        .filter(|deletion| return deletion.is_ready && (deletion.is_confirmed || held.is_none()))
-                        .map(QueuedChange::from),
-                );
+                let free = self.free_deletions(deletions, store).or_error()?;
+                jobs.extend(free.into_iter().map(QueuedChange::from));
                 jobs.sort_by_key(|job| return job.id);
             }
             return Ok(Ready {
@@ -394,7 +450,15 @@ impl<R: RemoteDrive> Work for UploadWork<R> {
             None => return Ok(None),
             Some(change) => change,
         };
-        match change.send(&self.sender).await {
+        let result = change.send(&self.sender).await;
+        match &job.target {
+            ChangeTarget::Drive(_) => {}
+            ChangeTarget::Local(inode) => {
+                let is_answered = !matches!(&result, Err(SendError::Remote(error)) if error.no_answer);
+                self.sender.in_use().end(*inode, is_answered);
+            }
+        }
+        match result {
             Err(error) => {
                 tracing::debug!(name = job.name, "not sent: {error}");
                 return error.failure().map_or(Ok(None), Err);

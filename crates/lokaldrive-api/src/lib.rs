@@ -200,6 +200,8 @@ pub struct Status {
     pub deletions_paused: Option<usize>,
     /// What names these deletions, to confirm them.
     pub deletions_paused_list: Option<DeletionList>,
+    /// The pinned files that could not be downloaded.
+    pub download_failures: Vec<FailedItem>,
     /// Temporary copies (not kept), which the cache budget applies to.
     pub evictable_bytes: u64,
     pub items: u64,
@@ -214,8 +216,6 @@ pub struct Status {
     pub pending_renames: u64,
     pub pending_upload_bytes: u64,
     pub pending_uploads: u64,
-    /// The pinned files that could not be downloaded.
-    pub download_failures: Vec<FailedItem>,
     pub pinned_bytes: u64,
     pub pinned_files: u64,
     pub pinned_missing_bytes: u64,
@@ -497,6 +497,12 @@ mod tests {
             conflicts: vec!["a (conflict).txt".to_owned()],
             deletions_paused: Some(60),
             deletions_paused_list: Some(DeletionList::new("abc")),
+            download_failures: vec![FailedItem {
+                name: "a.txt".to_owned(),
+                needs_user: true,
+                reason: FailureReason::AccessDenied,
+                waiting: 3,
+            }],
             evictable_bytes: 3,
             items: 4,
             last_error: Some("timeout".to_owned()),
@@ -510,12 +516,6 @@ mod tests {
             pending_renames: 9,
             pending_upload_bytes: 10,
             pending_uploads: 11,
-            download_failures: vec![FailedItem {
-                name: "a.txt".to_owned(),
-                needs_user: true,
-                reason: FailureReason::AccessDenied,
-                waiting: 3,
-            }],
             pinned_bytes: 12,
             pinned_files: 13,
             pinned_missing_bytes: 14,
@@ -533,6 +533,9 @@ mod tests {
             "conflicts": ["a (conflict).txt"],
             "deletions_paused": 60,
             "deletions_paused_list": "abc",
+            "download_failures": [
+                { "name": "a.txt", "needs_user": true, "reason": "access_denied", "waiting": 3 }
+            ],
             "evictable_bytes": 3,
             "items": 4,
             "last_error": "timeout",
@@ -546,9 +549,6 @@ mod tests {
             "pending_renames": 9,
             "pending_upload_bytes": 10,
             "pending_uploads": 11,
-            "download_failures": [
-                { "name": "a.txt", "needs_user": true, "reason": "access_denied", "waiting": 3 }
-            ],
             "pinned_bytes": 12,
             "pinned_files": 13,
             "pinned_missing_bytes": 14,

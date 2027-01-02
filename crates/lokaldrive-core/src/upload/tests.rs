@@ -2425,6 +2425,78 @@ async fn a_move_during_the_reading_of_the_queue_stops_the_deletion() {
     assert!(fixture.drive.item(&sub_id).unwrap().trashed);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deletion_waits_for_the_requests_that_use_its_folder() {
+    let fixture = Arc::new(fixture().await);
+    let gone = fixture.create(NodeKind::Directory, "Gone", ROOT_INODE);
+    fixture.uploader.pass().await;
+    let docs = fixture.inode(&["Documents"]);
+    let new = fixture.create(NodeKind::File, "new.txt", gone);
+    fixture.write(b"new", new);
+    let during = Arc::clone(&fixture);
+    // Drive puts the file into the folder, and the user takes it out and deletes the folder.
+    fixture.drive.before_next_answer(move || {
+        during.rename(new, "new.txt", docs);
+        during.store.lock().unwrap().delete_local(gone).unwrap();
+        let ready = during.uploader.worker.work().ready().unwrap();
+        let is_going = ready.jobs.iter().any(|job| return job.action == Action::Delete);
+        assert!(!is_going, "the folder is in use");
+    });
+    fixture.uploader.pass().await;
+    assert_eq!(
+        fixture.remote_names(&fixture.docs_id),
+        ["a.txt", "new.txt"]
+    );
+    assert_eq!(
+        fixture.remote_names(&ROOT_ID),
+        ["Documents"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_deleted_during_its_creation_does_not_come_back() {
+    let fixture = Arc::new(fixture().await);
+    let docs = fixture.inode(&["Documents"]);
+    let new = fixture.create(NodeKind::File, "new.txt", docs);
+    fixture.write(b"new", new);
+    let during = Arc::clone(&fixture);
+    fixture.drive.before_next_answer(move || {
+        during.store.lock().unwrap().delete_local(new).unwrap();
+        let ready = during.uploader.worker.work().ready().unwrap();
+        assert_eq!(
+            ready.jobs,
+            [],
+            "the creation is not done"
+        );
+    });
+    fixture.uploader.pass().await;
+    assert_eq!(
+        fixture.remote_names(&fixture.docs_id),
+        ["a.txt"]
+    );
+    assert_eq!(
+        fixture.pending(),
+        PendingStats::default()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_confirmation_leaves_out_a_deletion_given_up() {
+    let fixture = fixture().await;
+    let refusal = RemoteError::refused(RemoteCause::AccessDenied, "no right");
+    fixture.drive.refuse(Some(refusal), "trash:");
+    let file = fixture.inode(&["Documents", "a.txt"]);
+    fixture.store.lock().unwrap().delete_local(file).unwrap();
+    fixture.uploader.pass().await;
+    assert_eq!(fixture.report().failures.len(), 1);
+
+    let none_shown = HeldDeletions::of(&[]);
+    assert!(fixture.uploader.confirm_deletions(none_shown.list).unwrap());
+    fixture.uploader.retry().unwrap();
+    let waiting = fixture.store.lock().unwrap().deletions().unwrap();
+    assert!(!waiting[0].is_confirmed);
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_deletions_wait_until_the_user_stops() {
     let fixture = fixture_idle(Duration::from_secs(2)).await;

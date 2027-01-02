@@ -658,8 +658,8 @@ mod tests {
         let troubled = Status {
             conflicts: vec!["a (conflict x).txt".to_owned()],
             deletions_paused: Some(60),
-            login: Login::Expired,
             download_failures: failed(),
+            login: Login::Expired,
             restart_waits: Some(RestartCause::Upgrade),
             send_failures: failed(),
             ..Status::default()

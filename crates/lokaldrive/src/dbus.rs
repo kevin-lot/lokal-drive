@@ -429,6 +429,7 @@ pub(crate) fn current_status(api: &Api) -> Result<Status, StateError> {
         deletions_paused_list: uploads
             .deletions_paused
             .map(|held| return DeletionList::new(held.list.to_string())),
+        download_failures: download_failures.into_iter().map(failed_item).collect(),
         evictable_bytes,
         items,
         last_error: sync.last_error.as_ref().map(|failure| return failure.message.clone()),
@@ -442,7 +443,6 @@ pub(crate) fn current_status(api: &Api) -> Result<Status, StateError> {
         pending_renames: pending.renames,
         pending_upload_bytes: pending.upload_bytes,
         pending_uploads: pending.uploads,
-        download_failures: download_failures.into_iter().map(failed_item).collect(),
         pinned_bytes: pins.bytes,
         pinned_files: pins.files,
         pinned_missing_bytes: pins.missing_bytes,

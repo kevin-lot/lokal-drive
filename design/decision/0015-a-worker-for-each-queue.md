@@ -35,6 +35,8 @@ The keeper of the kept files had a pass too. Each pass waited for the end of its
   2 seconds first, and the keeper does not wait.
 - Just before its request, a job is checked again in the store: a deletion must not go when a file left
   its folder since the reading.
+- A deletion waits for each request at work that uses the item or something in the folder (`InUse`): the
+  store knows a new place only after the answer. Without an answer, it waits for the next request.
 - The deletions wait for 2 seconds with no new deletion. Thus the safety limit counts them all.
 
 ### The changes

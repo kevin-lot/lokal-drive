@@ -164,6 +164,27 @@ impl<'store> DriveEntries<'store> {
         return Ok(());
     }
 
+    /// The item `file_id`, then the folders above it on Drive.
+    pub(super) fn lineage(
+        &self,
+        file_id: &FileId,
+    ) -> Result<Vec<FileId>, StateError> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "WITH RECURSIVE above(drive_file_id) AS (
+                     SELECT ?1
+                     UNION
+                     SELECT d.drive_parent_id FROM above JOIN drive_entry d USING (drive_file_id)
+                     WHERE d.drive_parent_id IS NOT NULL
+                 )
+                 SELECT drive_file_id FROM above",
+            )
+            .or_error()?;
+        let rows = stmt.query_map([file_id], |row| return row.get(0)).or_error()?;
+        return rows.collect::<rusqlite::Result<_>>().map_err(Into::into);
+    }
+
     pub(super) const fn new(conn: &'store Connection) -> Self {
         return Self { conn };
     }

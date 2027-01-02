@@ -297,6 +297,17 @@ impl Store {
         return Ok(ready);
     }
 
+    /// The item `file_id`, then the folders above it on Drive.
+    ///
+    /// # Errors
+    /// Fails when the database cannot be read.
+    pub fn drive_lineage(
+        &self,
+        file_id: &FileId,
+    ) -> Result<Vec<FileId>, StateError> {
+        return self.tables().drive.lineage(file_id);
+    }
+
     /// Bytes of evictable (not pinned) cached content: what the cache budget applies to.
     ///
     /// # Errors
@@ -442,6 +453,17 @@ impl Store {
     /// Fails when the database cannot be read.
     pub fn given_up(&self) -> Result<Vec<ItemFailure>, StateError> {
         return self.tables().pending.given_up();
+    }
+
+    /// Whether a change of `inode` waits for Drive.
+    ///
+    /// # Errors
+    /// Fails when the database cannot be read.
+    pub fn has_change(
+        &self,
+        inode: Inode,
+    ) -> Result<bool, StateError> {
+        return self.tables().pending.has(inode);
     }
 
     /// Whether the initial listing has been loaded.
