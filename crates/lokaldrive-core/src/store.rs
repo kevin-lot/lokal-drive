@@ -232,7 +232,7 @@ impl Store {
         shown: Md5Sum,
     ) -> Result<bool, StateError> {
         return self.atomically(|tables| {
-            let waiting = tables.pending.deletions().or_error()?;
+            let waiting = tables.pending.deletions(None).or_error()?;
             if HeldDeletions::of(&waiting).list != shown {
                 return Ok(false);
             }
@@ -272,12 +272,23 @@ impl Store {
         });
     }
 
+    /// The local deletion `id`, if it still waits for the uploader.
+    ///
+    /// # Errors
+    /// Fails when the database cannot be read.
+    pub fn deletion(
+        &self,
+        id: ChangeId,
+    ) -> Result<Option<Deletion>, StateError> {
+        return Ok(self.tables().pending.deletions(Some(id)).or_error()?.pop());
+    }
+
     /// The local deletions that wait for the uploader, oldest first. Some are not ready to send.
     ///
     /// # Errors
     /// Fails when the database cannot be read.
     pub fn deletions(&self) -> Result<Vec<Deletion>, StateError> {
-        return self.tables().pending.deletions();
+        return self.tables().pending.deletions(None);
     }
 
     /// The Drive IDs of the states to read again, oldest first. The ones whose deletion is still to
@@ -600,6 +611,19 @@ impl Store {
     pub fn open_in_memory() -> Result<Self, StateError> {
         let conn = Connection::open_in_memory().or_error()?;
         return Self::init(conn);
+    }
+
+    /// The entry that has the item `file_id` now, or whose creation uses this ID.
+    ///
+    /// # Errors
+    /// Fails when the database cannot be read.
+    pub fn owner_of(
+        &self,
+        file_id: &FileId,
+    ) -> Result<Option<Inode>, StateError> {
+        let tables = self.tables();
+        let found = DriveStates::new(&tables).sent_node(file_id).or_error()?;
+        return Ok(found.map(|node| return node.inode));
     }
 
     /// Local path from the root to `inode`, empty for the root. `None` if the node is detached.
@@ -968,6 +992,14 @@ impl Store {
         inode: Inode,
     ) -> Result<(), StateError> {
         return self.tables().cache.touch(inode);
+    }
+
+    /// The number of the deletions that the user did not confirm, without those given up.
+    ///
+    /// # Errors
+    /// Fails when the database cannot be read.
+    pub fn unconfirmed_deletions(&self) -> Result<usize, StateError> {
+        return self.tables().pending.unconfirmed();
     }
 
     /// The number of the last write of `inode`, to detect a write during an upload.

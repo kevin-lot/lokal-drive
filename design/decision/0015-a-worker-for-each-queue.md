@@ -37,6 +37,8 @@ The keeper of the kept files had a pass too. Each pass waited for the end of its
   its folder since the reading.
 - A deletion waits for each request at work that uses the item or something in the folder (`InUse`): the
   store knows a new place only after the answer. Without an answer, it waits for the next request.
+- An item of Drive has one request at a time. After an atomic save, the change of the new entry waits for
+  the request of the old one: Drive keeps the last content that it gets.
 - The deletions wait for 2 seconds with no new deletion. Thus the safety limit counts them all.
 
 ### The changes

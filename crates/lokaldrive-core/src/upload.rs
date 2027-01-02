@@ -29,6 +29,7 @@ use self::change::ContentUpload;
 use self::change::Creation;
 use self::change::Deletion;
 use self::change::Move;
+use self::requests::RunningItem;
 use self::sender::SendError;
 use self::sender::Sender;
 use crate::api::RemoteDrive;
@@ -47,7 +48,6 @@ use crate::store::pending_change::Action;
 use crate::store::pending_change::ChangeId;
 use crate::store::pending_change::ChangeTarget;
 use crate::store::pending_change::HeldDeletions;
-use crate::store::pending_change::PendingChange;
 use crate::store::pending_change::QueuedChange;
 use crate::store::values::Inode;
 use crate::store::values::WriteTime;
@@ -238,9 +238,9 @@ impl<R: RemoteDrive> UploadWork<R> {
     fn free_deletions(
         &self,
         deletions: Vec<pending_change::Deletion>,
+        is_held: bool,
         store: &Store,
     ) -> Result<Vec<pending_change::Deletion>, StateError> {
-        let is_held = self.held(&deletions).is_some();
         let in_use = self.in_use(store).or_error()?;
         return Ok(deletions
             .into_iter()
@@ -337,46 +337,77 @@ impl<R: RemoteDrive> UploadWork<R> {
         job: &QueuedChange,
     ) -> Result<Option<Box<dyn Change<R>>>, StateError> {
         return locked(&self.sender.store, |store| {
-            let file_id = match &job.target {
-                ChangeTarget::Drive(file_id) => file_id.clone(),
-                ChangeTarget::Local(inode) => {
-                    let ready = store.ready_change(job.id, self.idle_since()).or_error()?;
-                    match &ready {
-                        None => {}
-                        Some(change) => self.start_request(change, *inode),
-                    }
-                    return Ok(
-                        ready.map(|change| -> Box<dyn Change<R>> {
-                            match job.action {
-                                Action::Move => return Box::new(Move { node: change.node }),
-                                Action::Upload => return Box::new(ContentUpload { change }),
-                                Action::Create | Action::Delete => return Box::new(Creation { change }),
-                            }
-                        }),
-                    );
-                }
-            };
-            let deletions = store.deletions().or_error()?;
-            let free = self.free_deletions(deletions, store).or_error()?;
-            let can_go = free.iter().any(|deletion| return deletion.id == job.id);
-            return Ok(can_go.then(|| -> Box<dyn Change<R>> {
-                return Box::new(Deletion { file_id });
-            }));
+            match &job.target {
+                ChangeTarget::Drive(file_id) => return self.start_deletion(file_id, job.id, store),
+                ChangeTarget::Local(inode) => return self.start_local(*inode, job, store),
+            }
         });
     }
 
-    fn start_request(
+    fn start_deletion(
         &self,
-        change: &PendingChange,
+        file_id: &FileId,
+        id: ChangeId,
+        store: &Store,
+    ) -> Result<Option<Box<dyn Change<R>>>, StateError> {
+        let found = store.deletion(id).or_error()?;
+        let is_held = store.unconfirmed_deletions().or_error()? > self.max_delete.load(Ordering::Relaxed);
+        let free = self
+            .free_deletions(
+                found.into_iter().collect(),
+                is_held,
+                store,
+            )
+            .or_error()?;
+        return Ok(
+            free.first().map(|_| -> Box<dyn Change<R>> {
+                return Box::new(Deletion {
+                    file_id: file_id.clone(),
+                });
+            }),
+        );
+    }
+
+    fn start_local(
+        &self,
         inode: Inode,
-    ) {
-        let mut requests = self.sender.in_use();
-        requests.start(inode);
-        change
-            .drive_id()
-            .into_iter()
-            .for_each(|file_id| requests.add(file_id, inode));
-        drop(requests);
+        job: &QueuedChange,
+        store: &Store,
+    ) -> Result<Option<Box<dyn Change<R>>>, StateError> {
+        let taken = self.taken(store).or_error()?;
+        // An atomic save can give the change to another entry.
+        let ready = store
+            .ready_change(job.id, self.idle_since())
+            .or_error()?
+            .filter(|change| return change.node.inode == inode && !taken.contains(&inode));
+        match &ready {
+            None => {}
+            Some(change) => self.sender.in_use().start(inode, change.drive_id()),
+        }
+        return Ok(
+            ready.map(|change| -> Box<dyn Change<R>> {
+                match job.action {
+                    Action::Move => return Box::new(Move { node: change.node }),
+                    Action::Upload => return Box::new(ContentUpload { change }),
+                    Action::Create | Action::Delete => return Box::new(Creation { change }),
+                }
+            }),
+        );
+    }
+
+    /// The entries whose item of Drive has a request at work for another entry, after an atomic save. Two
+    /// requests at the same time could leave the older content on Drive.
+    fn taken(
+        &self,
+        store: &Store,
+    ) -> Result<HashSet<Inode>, StateError> {
+        let running = self.sender.in_use().running();
+        let mut found = HashSet::new();
+        for RunningItem { file_id, inode } in running {
+            let owner = store.owner_of(&file_id).or_error()?;
+            found.extend(owner.filter(|other| return *other != inode));
+        }
+        return Ok(found);
     }
 }
 
@@ -423,11 +454,13 @@ impl<R: RemoteDrive> Work for UploadWork<R> {
                 // At most `idle`: the clock of the computer can go back.
                 return written_at.duration_since(idle_since).unwrap_or_default().min(self.idle);
             });
+            let taken = self.taken(store).or_error()?;
             let mut jobs = store.ready_changes(idle_since).or_error()?;
+            jobs.retain(|job| return !matches!(job.target, ChangeTarget::Local(inode) if taken.contains(&inode)));
             // While the user deletes, the count can still grow: nothing goes, and nothing is asked.
             if settling.is_none() {
                 self.note_held(held);
-                let free = self.free_deletions(deletions, store).or_error()?;
+                let free = self.free_deletions(deletions, held.is_some(), store).or_error()?;
                 jobs.extend(free.into_iter().map(QueuedChange::from));
                 jobs.sort_by_key(|job| return job.id);
             }

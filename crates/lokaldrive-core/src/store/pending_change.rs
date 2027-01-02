@@ -345,8 +345,11 @@ impl<'store> PendingChanges<'store> {
             .map_err(Into::into);
     }
 
-    /// The deletions to send, oldest first, ready or not, without those given up.
-    pub(super) fn deletions(&self) -> Result<Vec<Deletion>, StateError> {
+    /// The deletions to send, oldest first, ready or not, without those given up: all, or only `id`.
+    pub(super) fn deletions(
+        &self,
+        id: Option<ChangeId>,
+    ) -> Result<Vec<Deletion>, StateError> {
         // Drive deletes what is in a folder too: the deletion waits for the items that leave it.
         let mut stmt = self
             .conn
@@ -363,19 +366,22 @@ impl<'store> PendingChanges<'store> {
                      AND NOT EXISTS (SELECT 1 FROM moving JOIN drive_entry m USING (drive_file_id)
                          WHERE m.is_doubtful = 1), p.id
                  FROM pending_change p JOIN drive_entry d USING (drive_file_id)
-                 WHERE p.action = 'delete' AND p.error IS NULL ORDER BY p.id"
+                 WHERE p.action = 'delete' AND p.error IS NULL AND (?2 IS NULL OR p.id = ?2) ORDER BY p.id"
             ))
             .or_error()?;
         let rows = stmt
-            .query_map([NodeKind::File.to_db()], |row| {
-                return Ok(Deletion {
-                    file_id: row.get(0).or_error()?,
-                    id: row.get(4).or_error()?,
-                    is_confirmed: row.get(2).or_error()?,
-                    is_ready: row.get(3).or_error()?,
-                    name: row.get(1).or_error()?,
-                });
-            })
+            .query_map(
+                params![NodeKind::File.to_db(), id],
+                |row| {
+                    return Ok(Deletion {
+                        file_id: row.get(0).or_error()?,
+                        id: row.get(4).or_error()?,
+                        is_confirmed: row.get(2).or_error()?,
+                        is_ready: row.get(3).or_error()?,
+                        name: row.get(1).or_error()?,
+                    });
+                },
+            )
             .or_error()?;
         return rows.collect::<rusqlite::Result<_>>().map_err(Into::into);
     }
@@ -727,6 +733,18 @@ impl<'store> PendingChanges<'store> {
             )
             .or_error()?;
         return Ok(());
+    }
+
+    /// The number of the deletions of [`Self::deletions`] that the user did not confirm.
+    pub(super) fn unconfirmed(&self) -> Result<usize, StateError> {
+        return self
+            .conn
+            .prepare_cached(
+                "SELECT COUNT(*) FROM pending_change WHERE action = 'delete' AND error IS NULL AND is_confirmed = 0",
+            )
+            .or_error()?
+            .query_row([], |row| return row.get(0))
+            .map_err(Into::into);
     }
 }
 

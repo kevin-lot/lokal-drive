@@ -139,7 +139,7 @@ impl<R: RemoteDrive> Sender<R> {
         }
         let id = self.remote.new_id().await.or_error()?;
         locked(&self.store, |store| {
-            self.in_use().add(&id, change.node.inode);
+            self.in_use().set_item(&id, change.node.inode);
             return store.reserve_drive_id(&id, change.node.inode);
         })
         .or_error()?;
@@ -214,7 +214,7 @@ impl<R: RemoteDrive> Sender<R> {
             // With the lock of the store: a deletion of this folder starts before, or sees it.
             return store
                 .remote_parent(inode)
-                .inspect(|found| found.iter().for_each(|folder| self.in_use().add(folder, inode)));
+                .inspect(|found| found.iter().for_each(|folder| self.in_use().add_folder(folder, inode)));
         })
         .or_error()?;
         return parent_id.ok_or(SendError::ParentPending);

@@ -2481,6 +2481,61 @@ async fn a_file_deleted_during_its_creation_does_not_come_back() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_atomic_save_waits_for_the_upload_before_it() {
+    let fixture = Arc::new(fixture().await);
+    fixture.cache(&["Documents", "a.txt"]).await;
+    let file = fixture.inode(&["Documents", "a.txt"]);
+    fixture.write(b"first save", file);
+    let docs = fixture.inode(&["Documents"]);
+    let during = Arc::clone(&fixture);
+    fixture.drive.before_next_answer(move || {
+        let temp = during.create(NodeKind::File, "temp.txt", docs);
+        during.write(b"second save", temp);
+        during.store.lock().unwrap().replace_content(temp, file).unwrap();
+        let ready = during.uploader.worker.work().ready().unwrap();
+        assert_eq!(
+            ready.jobs,
+            [],
+            "one request at a time for an item"
+        );
+    });
+    fixture.uploader.pass().await;
+    let item = fixture.drive.children(&fixture.docs_id).pop().unwrap();
+    assert_eq!(item.size, Some(11));
+    assert_eq!(
+        fixture.pending(),
+        PendingStats::default()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_deletion_is_read_as_in_the_full_list() {
+    let fixture = fixture().await;
+    let store = || return fixture.store.lock().unwrap();
+    let docs = fixture.inode(&["Documents"]);
+    store().delete_local(docs).unwrap();
+    let all = store().deletions().unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(
+        store().deletion(all[0].id).unwrap().as_ref(),
+        all.first()
+    );
+    assert_eq!(
+        store().unconfirmed_deletions().unwrap(),
+        HeldDeletions::of(&all).count
+    );
+    fixture.uploader.pass().await;
+    assert_eq!(
+        store().deletion(all[0].id).unwrap(),
+        None
+    );
+    assert_eq!(
+        store().unconfirmed_deletions().unwrap(),
+        0
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_confirmation_leaves_out_a_deletion_given_up() {
     let fixture = fixture().await;
     let refusal = RemoteError::refused(RemoteCause::AccessDenied, "no right");
