@@ -265,6 +265,15 @@ impl Mounted {
             .find(|i| return i.name.as_str() == name);
     }
 
+    /// Waits for the end of the download of `name`: a reader has its bytes before it.
+    fn settle(
+        &self,
+        name: &str,
+    ) {
+        let inode = self.node(name).inode;
+        drop(self.runtime.block_on(self.downloads.hold_settled(&[inode])));
+    }
+
     /// One polling cycle of the daemon.
     fn sync(&self) {
         let outcome = self.runtime.block_on(poll_changes(&*self.drive, &self.store)).unwrap();
@@ -548,7 +557,7 @@ fn a_file_goes_to_the_desktop_trash_with_the_size_of_its_content() {
     let mounted = Mounted::writable(drive);
     fs::create_dir_all(mounted.path(".Trash-1000/files")).unwrap();
     read(&mounted.path("a.txt"));
-    drop(mounted.downloads.hold_settled(&[mounted.node("a.txt").inode]));
+    mounted.settle("a.txt");
     mounted.drive.update_content(b"of the phone", &id);
     mounted.sync();
     let trashed = mounted.path(".Trash-1000/files/a.txt");
@@ -1848,8 +1857,7 @@ fn pin_state_is_exposed_as_xattrs() {
     );
 
     read(&mounted.path("b.txt"));
-    // The reader has its bytes before the end of the download.
-    drop(mounted.downloads.hold_settled(&[mounted.node("b.txt").inode]));
+    mounted.settle("b.txt");
     assert_eq!(
         get("b.txt", "user.lokaldrive.state"),
         "cached"
