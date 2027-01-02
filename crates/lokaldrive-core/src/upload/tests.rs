@@ -8,11 +8,11 @@ use tokio::time;
 
 use super::*;
 use crate::api::NodeKind;
-use crate::store::Inode;
-use crate::store::Node;
-use crate::store::PendingStats;
-use crate::store::ROOT_INODE;
-use crate::store::StateError;
+use crate::store::failure::StateError;
+use crate::store::node::Node;
+use crate::store::pending_change::PendingStats;
+use crate::store::values::Inode;
+use crate::store::values::ROOT_INODE;
 use crate::sync;
 use crate::sync::initial_load;
 use crate::sync::poll_changes;
@@ -184,6 +184,31 @@ impl Fixture {
     }
 
     /// What the filesystem does on a write.
+    fn rename(
+        &self,
+        inode: Inode,
+        name: &str,
+        parent: Inode,
+    ) {
+        locked(&self.store, |store| {
+            return store.rename_local(inode, &LocalName::new(name), parent);
+        })
+        .unwrap();
+    }
+
+    /// The Drive ID of a creation that got no answer.
+    fn reserved_id(
+        &self,
+        inode: Inode,
+    ) -> FileId {
+        let uploads = locked(&self.store, |store| {
+            return store.pending_uploads(SystemTime::now());
+        })
+        .unwrap();
+        let creation = uploads.into_iter().find(|change| return change.node.inode == inode);
+        return creation.unwrap().reserved_id.unwrap();
+    }
+
     fn write(
         &self,
         data: &[u8],
@@ -218,7 +243,7 @@ async fn a_backup_copy_deleted_without_a_new_file_goes_to_the_trash() {
     .unwrap();
 
     fixture.uploader.pass().await;
-    assert!(fixture.drive.item(&file_a.file_id).unwrap().trashed);
+    assert!(fixture.drive.item(&file_a.drive_id()).unwrap().trashed);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -250,8 +275,8 @@ async fn a_backup_copy_renamed_back_is_the_same_drive_file() {
     );
     let back = fixture.node(&["Documents", "a.txt"]);
     assert_eq!(
-        (&back.file_id, back.ignored),
-        (&file_a.file_id, false)
+        (&back.drive_id(), back.is_excluded),
+        (&file_a.drive_id(), false)
     );
     assert_eq!(
         fixture.remote_names(&fixture.docs_id),
@@ -263,7 +288,7 @@ async fn a_backup_copy_renamed_back_is_the_same_drive_file() {
 async fn a_change_on_drive_leaves_the_backup_copy_as_it_is() {
     let fixture = fixture().await;
     let file_a = fixture.back_up().await;
-    fixture.drive.update_content(b"remote", &file_a.file_id);
+    fixture.drive.update_content(b"remote", &file_a.drive_id());
     fixture.poll().await;
     assert_eq!(
         fixture.find(&["Documents", "a.txt"]),
@@ -284,7 +309,7 @@ async fn a_change_on_drive_leaves_the_backup_copy_as_it_is() {
         "both changed"
     );
     assert_eq!(
-        fixture.drive.content(&file_a.file_id).unwrap(),
+        fixture.drive.content(&file_a.drive_id()).unwrap(),
         b"remote"
     );
 }
@@ -298,7 +323,7 @@ async fn a_confirmation_covers_only_the_deletions_shown() {
             .map(|name| {
                 let node = fixture.node(&["Documents", name]);
                 fixture.store.lock().unwrap().delete_local(node.inode).unwrap();
-                return node.file_id;
+                return node.drive_id();
             })
             .collect::<Vec<_>>();
     };
@@ -337,7 +362,10 @@ async fn a_deleted_item_is_not_resurrected_before_the_trash_is_sent() {
     let fixture = fixture().await;
     let file_a = fixture.node(&["Documents", "a.txt"]);
     fixture.store.lock().unwrap().delete_local(file_a.inode).unwrap();
-    fixture.drive.rename(&file_a.file_id, "renamed remotely.txt");
+    fixture.drive.rename(
+        &file_a.drive_id(),
+        "renamed remotely.txt",
+    );
     fixture.poll().await;
     sync::full_resync(&*fixture.drive, &fixture.store).await.unwrap();
     assert!(
@@ -345,9 +373,69 @@ async fn a_deleted_item_is_not_resurrected_before_the_trash_is_sent() {
             .store
             .lock()
             .unwrap()
-            .get_by_file_id(&file_a.file_id)
+            .get_by_file_id(&file_a.drive_id())
             .unwrap()
             .is_none()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deletion_waits_for_a_file_that_left_a_folder_below() {
+    let fixture = fixture().await;
+    let sub_id = fixture.drive.add_folder("Sub", &fixture.docs_id);
+    let kept_id = fixture.drive.create_file(b"kept", "kept.txt", &sub_id);
+    fixture.poll().await;
+    fixture.drive.make_unmovable(&kept_id);
+    let kept = fixture.inode(&["Documents", "Sub", "kept.txt"]);
+    fixture.rename(kept, "kept.txt", ROOT_INODE);
+    // One deletion, of the folder above the one that the file left.
+    fixture.move_to_trash(&["Documents"]).unwrap();
+    assert_eq!(fixture.pending().deletions, 1);
+
+    fixture.uploader.pass().await;
+    assert!(!fixture.drive.item(&fixture.docs_id).unwrap().trashed);
+    fixture.drive.make_movable(&kept_id);
+    fixture.uploader.pass().await;
+    assert!(fixture.drive.item(&fixture.docs_id).unwrap().trashed);
+    assert_eq!(
+        fixture.drive.item(&kept_id).unwrap().parents,
+        slice::from_ref(&*ROOT_ID)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deletion_waits_for_the_file_that_left_the_folder() {
+    // Drive deletes what a folder holds: the file that is still there would go with it.
+    let fixture = fixture().await;
+    let sub_id = fixture.drive.add_folder("Sub", &fixture.docs_id);
+    let kept_id = fixture.drive.create_file(b"kept", "kept.txt", &sub_id);
+    fixture.poll().await;
+    fixture.drive.make_unmovable(&kept_id);
+    let kept = fixture.inode(&["Documents", "Sub", "kept.txt"]);
+    fixture.rename(kept, "kept.txt", ROOT_INODE);
+    for path in [
+        &["Documents", "Sub"][..],
+        &["Documents", "a.txt"],
+    ] {
+        let inode = fixture.inode(path);
+        fixture.store.lock().unwrap().delete_local(inode).unwrap();
+    }
+
+    fixture.uploader.pass().await;
+    let is_trashed = |id: &FileId| return fixture.drive.item(id).unwrap().trashed;
+    assert!(!is_trashed(&sub_id) && !is_trashed(&kept_id));
+    assert_eq!(fixture.pending().deletions, 1);
+    assert_eq!(
+        fixture.uploader.report().failures.len(),
+        1
+    );
+
+    fixture.drive.make_movable(&kept_id);
+    fixture.uploader.pass().await;
+    assert!(is_trashed(&sub_id) && !is_trashed(&kept_id));
+    assert_eq!(
+        fixture.pending(),
+        PendingStats::default()
     );
 }
 
@@ -366,14 +454,14 @@ async fn a_drive_file_moved_to_the_name_of_a_backup_copy_stays_itself() {
 
     fixture.uploader.pass().await;
     assert_eq!(
-        fixture.node(&["Documents", "a.txt"]).file_id,
+        fixture.node(&["Documents", "a.txt"]).drive_id(),
         id_b
     );
     assert_eq!(
         fixture.remote_names(&fixture.docs_id),
         ["a.txt"]
     );
-    assert!(fixture.drive.item(&file_a.file_id).unwrap().trashed);
+    assert!(fixture.drive.item(&file_a.drive_id()).unwrap().trashed);
     assert!(fixture.find(&["Documents", "a.txt~"]).is_some());
 }
 
@@ -443,13 +531,63 @@ async fn a_file_changed_after_a_lost_answer_makes_no_conflict() {
         ["a.txt"]
     );
     assert_eq!(
-        fixture.drive.content(&file_a.file_id).unwrap(),
+        fixture.drive.content(&file_a.drive_id()).unwrap(),
         b"v4"
     );
-    let sent = fixture.node(&["Documents", "a.txt"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_moved_into_a_folder_removed_on_drive_stays() {
+    let fixture = fixture().await;
+    let old_id = fixture.drive.add_folder("Old", &ROOT_ID);
+    fixture.poll().await;
+    let file_a = fixture.node(&["Documents", "a.txt"]);
+    fixture.rename(
+        file_a.inode,
+        "a.txt",
+        fixture.inode(&["Old"]),
+    );
+    fixture.drive.put_in_trash(&old_id);
+    fixture.poll().await;
     assert_eq!(
-        sent.sent_md5, None,
-        "forgotten after the answer"
+        fixture.node(&["Old", "a.txt"]).inode,
+        file_a.inode
+    );
+
+    fixture.uploader.pass().await;
+    let folder = fixture.node(&["Old"]).drive_id();
+    assert_ne!(folder, old_id, "created again");
+    assert_eq!(fixture.remote_names(&folder), ["a.txt"]);
+    assert_eq!(
+        fixture.pending(),
+        PendingStats::default()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_goes_into_its_old_subfolder_after_it_left() {
+    // Drive refuses to put a folder into its own subfolder.
+    let fixture = fixture().await;
+    let sub_id = fixture.drive.add_folder("Sub", &fixture.docs_id);
+    fixture.poll().await;
+    let docs = fixture.inode(&["Documents"]);
+    let sub = fixture.inode(&["Documents", "Sub"]);
+    // The change of the folder is the oldest one.
+    fixture.rename(docs, "Docs", ROOT_INODE);
+    fixture.rename(sub, "Sub", ROOT_INODE);
+    fixture.rename(docs, "Docs", sub);
+
+    fixture.uploader.pass().await;
+    assert_eq!(
+        fixture.drive.writes(),
+        [
+            format!("meta:{sub_id}:Sub"),
+            format!("meta:{}:Docs", fixture.docs_id)
+        ]
+    );
+    assert_eq!(
+        fixture.pending(),
+        PendingStats::default()
     );
 }
 
@@ -463,7 +601,7 @@ async fn a_folder_moved_to_the_desktop_trash_counts_as_one_deletion() {
         fixture.write(name.as_bytes(), inode);
     }
     fixture.uploader.pass().await;
-    let project_id = fixture.node(&["Documents", "Projet"]).file_id;
+    let project_id = fixture.node(&["Documents", "Projet"]).drive_id();
 
     fixture.move_to_trash(&["Documents", "Projet"]).unwrap();
     fixture.uploader.pass().await;
@@ -471,7 +609,7 @@ async fn a_folder_moved_to_the_desktop_trash_counts_as_one_deletion() {
     assert_eq!(fixture.held(), None);
     assert!(fixture.drive.item(&project_id).unwrap().trashed);
     let inside = fixture.node(&[".Trash-1000", "files", "Projet", "x"]);
-    assert!(inside.ignored && inside.edits.local_only);
+    assert!(inside.is_excluded && inside.trashed_id.is_some());
     // New items in the desktop trash (its .trashinfo files) stay local too.
     let info = fixture.create(
         NodeKind::Directory,
@@ -529,7 +667,7 @@ async fn a_lost_answer_before_a_save_with_a_backup_copy_makes_no_conflict() {
         ["a.txt"]
     );
     assert_eq!(
-        fixture.drive.content(&file_a.file_id).unwrap(),
+        fixture.drive.content(&file_a.drive_id()).unwrap(),
         b"v3"
     );
 }
@@ -543,7 +681,7 @@ async fn a_lost_answer_does_not_hide_a_change_of_another_device() {
     fixture.drive.lose_answers(true);
     fixture.uploader.pass().await;
     fixture.drive.lose_answers(false);
-    fixture.drive.update_content(b"theirs", &file_a.file_id);
+    fixture.drive.update_content(b"theirs", &file_a.drive_id());
     fixture.write(b"v3", file_a.inode);
 
     fixture.uploader.pass().await;
@@ -552,7 +690,7 @@ async fn a_lost_answer_does_not_hide_a_change_of_another_device() {
         1
     );
     assert_eq!(
-        fixture.drive.content(&file_a.file_id).unwrap(),
+        fixture.drive.content(&file_a.drive_id()).unwrap(),
         b"theirs"
     );
 }
@@ -584,7 +722,7 @@ async fn a_lost_answer_of_a_change_makes_no_conflict() {
         ["a.txt"]
     );
     assert_eq!(
-        fixture.drive.content(&file_a.file_id).unwrap(),
+        fixture.drive.content(&file_a.drive_id()).unwrap(),
         b"v2"
     );
     assert_eq!(
@@ -603,7 +741,7 @@ async fn a_lost_answer_of_a_creation_keeps_the_change_of_another_device() {
     fixture.drive.lose_answers(true);
     fixture.uploader.pass().await;
     fixture.drive.lose_answers(false);
-    let id = fixture.node(&["Documents", "n.txt"]).file_id;
+    let id = fixture.reserved_id(new);
     fixture.drive.update_content(b"theirs", &id);
     fixture.poll().await;
 
@@ -621,7 +759,7 @@ async fn a_lost_answer_of_a_creation_keeps_the_change_of_another_device() {
         b"theirs"
     );
     assert_eq!(
-        fixture.node(&["Documents", "n.txt"]).file_id,
+        fixture.node(&["Documents", "n.txt"]).drive_id(),
         id
     );
     let copy = fixture.node(&[
@@ -633,7 +771,7 @@ async fn a_lost_answer_of_a_creation_keeps_the_change_of_another_device() {
         "the local version keeps its inode"
     );
     assert_eq!(
-        fixture.drive.content(&copy.file_id).unwrap(),
+        fixture.drive.content(&copy.drive_id()).unwrap(),
         b"mine"
     );
 }
@@ -674,7 +812,7 @@ async fn a_lost_answer_of_a_creation_makes_no_duplicate() {
         ]
     );
     let content = |path: &[&str]| {
-        let id = fixture.node(path).file_id;
+        let id = fixture.node(path).drive_id();
         return fixture.drive.content(&id).unwrap();
     };
     assert_eq!(
@@ -688,7 +826,7 @@ async fn a_lost_answer_of_a_creation_makes_no_duplicate() {
     let photos = fixture.node(&["Documents", "Photos"]);
     assert_eq!(photos.inode, folder);
     assert_eq!(
-        fixture.remote_names(&photos.file_id),
+        fixture.remote_names(&photos.drive_id()),
         ["inside.txt"]
     );
 }
@@ -716,7 +854,7 @@ async fn a_new_file_changed_after_two_lost_answers_makes_no_conflict() {
         fixture.remote_names(&fixture.docs_id),
         ["a.txt", "n.txt"]
     );
-    let id = fixture.node(&["Documents", "n.txt"]).file_id;
+    let id = fixture.node(&["Documents", "n.txt"]).drive_id();
     assert_eq!(
         fixture.drive.content(&id).unwrap(),
         b"v3"
@@ -762,7 +900,7 @@ async fn a_pending_local_rename_wins_over_a_remote_one() {
             file_a.parent_inode.unwrap(),
         )
         .unwrap();
-    fixture.drive.rename(&file_a.file_id, "remote.txt");
+    fixture.drive.rename(&file_a.drive_id(), "remote.txt");
     fixture.poll().await;
     assert_eq!(
         fixture.node(&["Documents", "local.txt"]).inode,
@@ -770,7 +908,7 @@ async fn a_pending_local_rename_wins_over_a_remote_one() {
     );
     fixture.uploader.pass().await;
     assert_eq!(
-        fixture.drive.item(&file_a.file_id).unwrap().name,
+        fixture.drive.item(&file_a.drive_id()).unwrap().name,
         DriveName::new("local.txt")
     );
 }
@@ -782,12 +920,12 @@ async fn a_return_to_an_answered_content_is_a_change_of_another_device() {
     let file_a = fixture.node(&["Documents", "a.txt"]);
     fixture.write(b"v2", file_a.inode);
     fixture.uploader.pass().await;
-    fixture.drive.update_content(b"theirs", &file_a.file_id);
+    fixture.drive.update_content(b"theirs", &file_a.drive_id());
     fixture.poll().await;
     fixture.cache(&["Documents", "a.txt"]).await;
     fixture.write(b"v3", file_a.inode);
     // Another device puts the old version back.
-    fixture.drive.update_content(b"v2", &file_a.file_id);
+    fixture.drive.update_content(b"v2", &file_a.drive_id());
 
     fixture.uploader.pass().await;
     assert_eq!(
@@ -795,7 +933,7 @@ async fn a_return_to_an_answered_content_is_a_change_of_another_device() {
         1
     );
     assert_eq!(
-        fixture.drive.content(&file_a.file_id).unwrap(),
+        fixture.drive.content(&file_a.drive_id()).unwrap(),
         b"v2"
     );
 }
@@ -811,8 +949,8 @@ async fn a_save_during_an_upload_makes_no_conflict() {
         return store.write_number(file_a.inode).unwrap();
     });
     // The upload of `v2` runs, and an editor saves `v3` with a temporary file.
-    fixture.drive.update_content(b"v2", &file_a.file_id);
-    let sent = fixture.drive.item(&file_a.file_id).unwrap();
+    fixture.drive.update_content(b"v2", &file_a.drive_id());
+    let sent = fixture.drive.item(&file_a.drive_id()).unwrap();
     let temp = fixture.create(NodeKind::File, ".a.txt.tmp", docs);
     fixture.write(b"v3", temp);
     locked(&fixture.store, |store| {
@@ -827,7 +965,7 @@ async fn a_save_during_an_upload_makes_no_conflict() {
         ["a.txt"]
     );
     assert_eq!(
-        fixture.drive.content(&file_a.file_id).unwrap(),
+        fixture.drive.content(&file_a.drive_id()).unwrap(),
         b"v3"
     );
 }
@@ -841,7 +979,7 @@ async fn a_save_with_a_backup_copy_during_an_upload_makes_no_conflict() {
     fixture.drive.lose_answers(true);
     fixture.uploader.pass().await;
     fixture.drive.lose_answers(false);
-    let id = fixture.node(&["Documents", "n.txt"]).file_id;
+    let id = fixture.reserved_id(first);
     let sent = fixture.drive.item(&id).unwrap();
     locked(&fixture.store, |store| {
         let write_number = store.write_number(first).unwrap();
@@ -876,7 +1014,7 @@ async fn a_save_with_a_temporary_file_that_is_being_sent_keeps_the_drive_file() 
     fixture.drive.lose_answers(true);
     fixture.uploader.pass().await;
     fixture.drive.lose_answers(false);
-    let sent = fixture.node(&["Documents", ".a.txt.tmp"]).file_id;
+    let sent = fixture.reserved_id(temp);
     let item = fixture.drive.item(&sent).unwrap();
     locked(&fixture.store, |store| {
         store.replace_content(temp, file_a.inode).unwrap();
@@ -885,9 +1023,9 @@ async fn a_save_with_a_temporary_file_that_is_being_sent_keeps_the_drive_file() 
 
     fixture.uploader.pass().await;
     let saved = fixture.node(&["Documents", "a.txt"]);
-    assert_eq!(saved.file_id, file_a.file_id);
+    assert_eq!(saved.drive_id(), file_a.drive_id());
     assert_eq!(
-        fixture.drive.content(&file_a.file_id).unwrap(),
+        fixture.drive.content(&file_a.drive_id()).unwrap(),
         b"v2"
     );
     assert_eq!(
@@ -941,11 +1079,11 @@ async fn an_atomic_save_from_a_drive_file_trashes_the_source() {
 
     fixture.uploader.pass().await;
     assert_eq!(
-        fixture.drive.content(&file_a.file_id).unwrap(),
+        fixture.drive.content(&file_a.drive_id()).unwrap(),
         b"new content"
     );
     assert!(
-        fixture.drive.item(&file_b.file_id).unwrap().trashed,
+        fixture.drive.item(&file_b.drive_id()).unwrap().trashed,
         "the source goes to the Drive trash"
     );
     assert_eq!(
@@ -989,7 +1127,7 @@ async fn an_item_deleted_on_drive_after_a_lost_answer_is_sent_as_new() {
     fixture.drive.lose_answers(true);
     fixture.uploader.pass().await;
     fixture.drive.lose_answers(false);
-    let first = fixture.node(&["Documents", "n.txt"]).file_id;
+    let first = fixture.reserved_id(new);
     fixture.drive.put_in_trash(&first);
 
     fixture.uploader.pass().await;
@@ -998,7 +1136,7 @@ async fn an_item_deleted_on_drive_after_a_lost_answer_is_sent_as_new() {
         1
     );
     fixture.uploader.pass().await;
-    let second = fixture.node(&["Documents", "n.txt"]).file_id;
+    let second = fixture.node(&["Documents", "n.txt"]).drive_id();
     assert_ne!(first, second);
     assert_eq!(
         fixture.drive.content(&second).unwrap(),
@@ -1017,7 +1155,7 @@ async fn a_rename_of_another_device_before_an_upload_stays() {
     let node = fixture.node(&["Documents", "a.txt"]);
     fixture.write(b"mine", node.inode);
     // No poll read it yet.
-    fixture.drive.rename(&node.file_id, "phone.txt");
+    fixture.drive.rename(&node.drive_id(), "phone.txt");
     fixture.uploader.pass().await;
     fixture.poll().await;
     fixture.uploader.pass().await;
@@ -1025,7 +1163,7 @@ async fn a_rename_of_another_device_before_an_upload_stays() {
         fixture.node(&["Documents", "phone.txt"]).inode,
         node.inode
     );
-    let item = fixture.drive.item(&node.file_id).unwrap();
+    let item = fixture.drive.item(&node.drive_id()).unwrap();
     assert_eq!(item.name, DriveName::new("phone.txt"));
 }
 
@@ -1102,7 +1240,7 @@ async fn an_answer_that_stays_older_waits_for_the_next_pass() {
     // A poll read a newer state than the one that the next answers give.
     let newer = RemoteItem {
         version: Some(DriveVersion::new(1_000)),
-        ..fixture.drive.item(&node.file_id).unwrap()
+        ..fixture.drive.item(&node.drive_id()).unwrap()
     };
     locked(&fixture.store, |store| {
         return store.apply_remote(&[RemoteChange::Changed(newer)]);
@@ -1123,7 +1261,7 @@ async fn an_older_page_does_not_undo_what_was_sent() {
     let kept = fixture.node(&["Documents", "a.txt"]);
     let gone = fixture.drive.create_file(b"g", "gone.txt", &fixture.docs_id);
     fixture.poll().await;
-    fixture.drive.update_content(b"v2", &kept.file_id);
+    fixture.drive.update_content(b"v2", &kept.drive_id());
     fixture.drive.update_content(b"g2", &gone);
     let token = locked(&fixture.store, |store| {
         return store.change_token();
@@ -1194,18 +1332,19 @@ async fn atomic_saves_update_the_original_file() {
         "the name now designates the temporary file's inode"
     );
     assert_eq!(
-        saved.file_id, file_a.file_id,
+        saved.drive_id(),
+        file_a.drive_id(),
         "with the original Drive identity"
     );
 
     fixture.uploader.pass().await;
     assert_eq!(
-        fixture.drive.content(&file_a.file_id).unwrap(),
+        fixture.drive.content(&file_a.drive_id()).unwrap(),
         b"saved atomically"
     );
     assert_eq!(
         fixture.drive.writes(),
-        [format!("update:{}", file_a.file_id)],
+        [format!("update:{}", file_a.drive_id())],
         "no temporary file on Drive"
     );
     assert_eq!(
@@ -1226,7 +1365,7 @@ async fn deletions_go_to_the_trash_and_mass_deletions_wait_for_confirmation() {
     fixture.uploader.pass().await;
     for name in ["x", "y", "z"] {
         let node = fixture.node(&["Documents", name]);
-        ids.push(node.file_id);
+        ids.push(node.drive_id());
         fixture.store.lock().unwrap().delete_local(node.inode).unwrap();
     }
     fixture.uploader.pass().await;
@@ -1293,7 +1432,7 @@ async fn edits_of_a_file_moved_out_of_the_tree_are_sent() {
     fixture.write(b"precious", file.inode);
     // On the web, the file goes to a folder that My Drive does not show.
     fixture.drive.move_to(
-        &file.file_id,
+        &file.drive_id(),
         &file_id("unknown-folder"),
     );
     fixture.poll().await;
@@ -1309,7 +1448,7 @@ async fn edits_of_a_file_moved_out_of_the_tree_are_sent() {
 
     fixture.uploader.pass().await;
     assert_eq!(
-        fixture.drive.content(&file.file_id).unwrap(),
+        fixture.drive.content(&file.drive_id()).unwrap(),
         b"precious",
         "the edit follows the file"
     );
@@ -1331,12 +1470,12 @@ async fn edits_of_a_file_that_left_the_tree_are_kept_at_the_root() {
     let file = fixture.node(&["Documents", "a.txt"]);
     fixture.write(b"precious", file.inode);
     fixture.drive.move_to(
-        &file.file_id,
+        &file.drive_id(),
         &file_id("unknown-folder"),
     );
     fixture.poll().await;
     // Gone from Drive before the upload: no folder can receive the edit.
-    fixture.drive.delete(&file.file_id);
+    fixture.drive.delete(&file.drive_id());
     fixture.poll().await;
     assert_eq!(
         fixture.node(&["a.txt"]).inode,
@@ -1346,7 +1485,7 @@ async fn edits_of_a_file_that_left_the_tree_are_kept_at_the_root() {
     fixture.uploader.pass().await;
     let sent = fixture.node(&["a.txt"]);
     assert_eq!(
-        fixture.drive.content(&sent.file_id).unwrap(),
+        fixture.drive.content(&sent.drive_id()).unwrap(),
         b"precious"
     );
     assert_eq!(
@@ -1362,15 +1501,15 @@ async fn edits_on_both_sides_of_a_file_that_left_the_tree_are_kept_at_the_root()
     let file = fixture.node(&["Documents", "a.txt"]);
     fixture.write(b"precious", file.inode);
     fixture.drive.move_to(
-        &file.file_id,
+        &file.drive_id(),
         &file_id("unknown-folder"),
     );
-    fixture.drive.update_content(b"theirs", &file.file_id);
+    fixture.drive.update_content(b"theirs", &file.drive_id());
     fixture.poll().await;
 
     fixture.uploader.pass().await;
     assert_eq!(
-        fixture.drive.content(&file.file_id).unwrap(),
+        fixture.drive.content(&file.drive_id()).unwrap(),
         b"theirs"
     );
     let names = fixture.remote_names(&ROOT_ID);
@@ -1378,7 +1517,7 @@ async fn edits_on_both_sides_of_a_file_that_left_the_tree_are_kept_at_the_root()
     let sent = fixture.node(&[copy.as_str()]);
     assert_eq!(sent.inode, file.inode);
     assert_eq!(
-        fixture.drive.content(&sent.file_id).unwrap(),
+        fixture.drive.content(&sent.drive_id()).unwrap(),
         b"precious"
     );
 }
@@ -1389,7 +1528,7 @@ async fn edits_on_both_sides_produce_a_conflict_copy() {
     fixture.cache(&["Documents", "a.txt"]).await;
     let file_a = fixture.node(&["Documents", "a.txt"]);
     fixture.write(b"local edit", file_a.inode);
-    fixture.drive.update_content(b"remote edit", &file_a.file_id);
+    fixture.drive.update_content(b"remote edit", &file_a.drive_id());
     fixture.poll().await;
     // The pending local content is still what the filesystem shows.
     assert_eq!(
@@ -1419,7 +1558,7 @@ async fn edits_on_both_sides_produce_a_conflict_copy() {
 
     // The original keeps the remote edit, the copy holds the local one: nothing lost.
     assert_eq!(
-        fixture.drive.content(&file_a.file_id).unwrap(),
+        fixture.drive.content(&file_a.drive_id()).unwrap(),
         b"remote edit"
     );
     let copy = fixture.node(&["Documents", copy_name.as_str()]);
@@ -1428,11 +1567,11 @@ async fn edits_on_both_sides_produce_a_conflict_copy() {
         "the local file keeps its inode"
     );
     assert_eq!(
-        fixture.drive.content(&copy.file_id).unwrap(),
+        fixture.drive.content(&copy.drive_id()).unwrap(),
         b"local edit"
     );
     let original = fixture.node(&["Documents", "a.txt"]);
-    assert_eq!(original.file_id, file_a.file_id);
+    assert_eq!(original.drive_id(), file_a.drive_id());
     assert_ne!(original.inode, file_a.inode);
     assert_eq!(original.size, 11);
     let mut names = fixture.remote_names(&fixture.docs_id);
@@ -1461,20 +1600,20 @@ async fn files_deleted_remotely_with_local_edits_are_kept() {
     fixture.cache(&["Documents", "a.txt"]).await;
     let file_a = fixture.node(&["Documents", "a.txt"]);
     fixture.write(b"precious", file_a.inode);
-    fixture.drive.delete(&file_a.file_id);
+    fixture.drive.delete(&file_a.drive_id());
     fixture.poll().await;
     let kept = fixture.node(&["Documents", "a.txt"]);
     assert!(
-        kept.edits.local_only,
+        kept.edits.is_new,
         "kept locally, to be uploaded as new"
     );
 
     fixture.uploader.pass().await;
     let uploaded = fixture.node(&["Documents", "a.txt"]);
-    assert!(!uploaded.edits.local_only);
-    assert_ne!(uploaded.file_id, file_a.file_id);
+    assert!(!uploaded.edits.is_new);
+    assert_ne!(uploaded.drive_id(), file_a.drive_id());
     assert_eq!(
-        fixture.drive.content(&uploaded.file_id).unwrap(),
+        fixture.drive.content(&uploaded.drive_id()).unwrap(),
         b"precious"
     );
 }
@@ -1529,13 +1668,13 @@ async fn folders_deleted_remotely_with_local_work_are_recreated() {
     fixture.write(b"draft", new);
     fixture.drive.delete(&fixture.docs_id);
     fixture.poll().await;
-    assert!(fixture.node(&["Documents"]).edits.local_only);
+    assert!(fixture.node(&["Documents"]).edits.is_new);
 
     fixture.uploader.pass().await;
     let docs_node = fixture.node(&["Documents"]);
-    assert_ne!(docs_node.file_id, fixture.docs_id);
+    assert_ne!(docs_node.drive_id(), fixture.docs_id);
     assert_eq!(
-        fixture.remote_names(&docs_node.file_id),
+        fixture.remote_names(&docs_node.drive_id()),
         ["new.txt"]
     );
 }
@@ -1548,16 +1687,16 @@ async fn local_edits_become_new_revisions() {
     fixture.write(b"v2 local", file_a.inode);
     fixture.uploader.pass().await;
     assert_eq!(
-        fixture.drive.content(&file_a.file_id).unwrap(),
+        fixture.drive.content(&file_a.drive_id()).unwrap(),
         b"v2 local"
     );
     assert_eq!(
         fixture.drive.writes(),
-        [format!("update:{}", file_a.file_id)]
+        [format!("update:{}", file_a.drive_id())]
     );
     assert_eq!(
-        fixture.node(&["Documents", "a.txt"]).file_id,
-        file_a.file_id,
+        fixture.node(&["Documents", "a.txt"]).drive_id(),
+        file_a.drive_id(),
         "same Drive file"
     );
 }
@@ -1574,8 +1713,8 @@ async fn new_folders_and_files_are_created_parents_first() {
 
     fixture.uploader.pass().await;
     assert_eq!(fixture.uploader.report().failures, []);
-    let project_id = fixture.node(&["Documents", "Projet"]).file_id;
-    let sub_id = fixture.node(&["Documents", "Projet", "Sub"]).file_id;
+    let project_id = fixture.node(&["Documents", "Projet"]).drive_id();
+    let sub_id = fixture.node(&["Documents", "Projet", "Sub"]).drive_id();
     assert_eq!(
         fixture.remote_names(&fixture.docs_id),
         ["Projet", "a.txt"]
@@ -1585,17 +1724,17 @@ async fn new_folders_and_files_are_created_parents_first() {
         ["Sub"]
     );
     let note_node = fixture.node(&["Documents", "Projet", "Sub", "note.txt"]);
-    assert!(!note_node.edits.local_only && !note_node.edits.dirty_content);
+    assert!(!note_node.edits.is_new && !note_node.edits.is_edited);
     assert!(
         note_node.is_cached(),
         "the uploaded content is the cached copy"
     );
     assert_eq!(
-        fixture.drive.content(&note_node.file_id).unwrap(),
+        fixture.drive.content(&note_node.drive_id()).unwrap(),
         b"hello"
     );
     assert_eq!(
-        fixture.drive.item(&note_node.file_id).unwrap().parents,
+        fixture.drive.item(&note_node.drive_id()).unwrap().parents,
         [sub_id]
     );
     assert_eq!(
@@ -1647,7 +1786,7 @@ async fn offline_changes_wait_and_are_sent_later() {
     assert_eq!(fixture.pending().uploads, 0);
     let node = fixture.node(&["Documents", "offline.txt"]);
     assert_eq!(
-        fixture.drive.content(&node.file_id).unwrap(),
+        fixture.drive.content(&node.drive_id()).unwrap(),
         b"written offline"
     );
 }
@@ -1668,7 +1807,7 @@ async fn renames_and_moves_are_sent() {
         .unwrap();
     assert_eq!(fixture.pending().renames, 1);
     fixture.uploader.pass().await;
-    let item = fixture.drive.item(&file_a.file_id).unwrap();
+    let item = fixture.drive.item(&file_a.drive_id()).unwrap();
     assert_eq!(item.name, DriveName::new("b.txt"));
     assert_eq!(item.parents, slice::from_ref(&*ROOT_ID));
     assert_eq!(fixture.pending().renames, 0);
@@ -1707,7 +1846,7 @@ async fn the_desktop_trash_sends_items_to_the_drive_trash_and_keeps_them_here() 
 
     fixture.uploader.pass().await;
     assert!(
-        fixture.drive.item(&file_a.file_id).unwrap().trashed,
+        fixture.drive.item(&file_a.drive_id()).unwrap().trashed,
         "in the Drive trash"
     );
     assert_eq!(
@@ -1825,9 +1964,8 @@ async fn writes_during_an_upload_trigger_another_one() {
     let stale = fixture.store.lock().unwrap().write_number(new).unwrap();
     fixture.write(b"second", new);
     // Simulate an upload that started before the second write.
-    let local_id = fixture.node(&["Documents", "n.txt"]).file_id;
     locked(&fixture.store, |store| {
-        return store.reserve_drive_id(&file_id("remote-n"), &local_id);
+        return store.reserve_drive_id(&file_id("remote-n"), new);
     })
     .unwrap();
     let item = testing::item(
@@ -1845,10 +1983,10 @@ async fn writes_during_an_upload_trigger_another_one() {
         .unwrap();
     let node = fixture.node(&["Documents", "n.txt"]);
     assert!(
-        node.edits.dirty_content,
+        node.edits.is_edited,
         "written again since: upload again"
     );
-    assert!(!node.edits.local_only);
+    assert!(!node.edits.is_new);
 }
 
 /// `mv -f` from the desktop trash over a file of Drive.
@@ -1868,14 +2006,14 @@ async fn a_file_that_leaves_the_desktop_trash_forgets_its_old_item() {
     .unwrap();
     fixture.uploader.pass().await;
 
-    fixture.drive.untrash(&file_a.file_id);
+    fixture.drive.untrash(&file_a.drive_id());
     fixture.poll().await;
     assert_eq!(
-        fixture.node(&["Documents", "a.txt"]).file_id,
-        file_a.file_id
+        fixture.node(&["Documents", "a.txt"]).drive_id(),
+        file_a.drive_id()
     );
     assert_eq!(
-        fixture.node(&["Documents", "b.txt"]).file_id,
+        fixture.node(&["Documents", "b.txt"]).drive_id(),
         id_b
     );
     fixture.move_to_trash(&["Documents", "b.txt"]).unwrap();
@@ -1889,7 +2027,7 @@ async fn an_older_page_leaves_a_trashed_folder_whole() {
     for sent_first in [false, true] {
         let fixture = fixture().await;
         let file_a = fixture.node(&["Documents", "a.txt"]);
-        fixture.drive.update_content(b"v2", &file_a.file_id);
+        fixture.drive.update_content(b"v2", &file_a.drive_id());
         let token = locked(&fixture.store, |store| {
             return store.change_token();
         })
@@ -1938,7 +2076,7 @@ async fn a_restored_folder_comes_back_with_its_contents_and_its_local_work() {
 
     assert!(fixture.node(&["Documents", "a.txt"]).is_cached());
     assert!(
-        fixture.node(&["Documents", ".~lock.new.txt"]).ignored,
+        fixture.node(&["Documents", ".~lock.new.txt"]).is_excluded,
         "never sent to Drive"
     );
     fixture.uploader.pass().await;
@@ -1948,7 +2086,7 @@ async fn a_restored_folder_comes_back_with_its_contents_and_its_local_work() {
     );
     let sent = fixture.node(&["Documents", "new.txt"]);
     assert_eq!(
-        fixture.drive.content(&sent.file_id).unwrap(),
+        fixture.drive.content(&sent.drive_id()).unwrap(),
         b"draft"
     );
 }
@@ -1961,8 +2099,8 @@ async fn an_item_restored_before_the_answer_to_its_deletion_comes_back() {
         return store.delete_local(file_a.inode);
     })
     .unwrap();
-    let answer = fixture.drive.trash(&file_a.file_id).await.unwrap();
-    fixture.drive.untrash(&file_a.file_id);
+    let answer = fixture.drive.trash(&file_a.drive_id()).await.unwrap();
+    fixture.drive.untrash(&file_a.drive_id());
     fixture.poll().await;
     assert_eq!(
         fixture.find(&["Documents", "a.txt"]),
@@ -1971,13 +2109,13 @@ async fn an_item_restored_before_the_answer_to_its_deletion_comes_back() {
     );
 
     locked(&fixture.store, |store| {
-        return store.finish_deletion(&file_a.file_id, answer);
+        return store.finish_deletion(&file_a.drive_id(), answer);
     })
     .unwrap();
     fixture.poll().await;
     assert_eq!(
-        fixture.node(&["Documents", "a.txt"]).file_id,
-        file_a.file_id
+        fixture.node(&["Documents", "a.txt"]).drive_id(),
+        file_a.drive_id()
     );
     assert_eq!(
         locked(&fixture.store, |store| {
@@ -2004,9 +2142,9 @@ async fn text_of_the_desktop_trash_goes_to_drive_with_the_restored_file() {
             }
             fixture.uploader.pass().await;
             if changed_on_drive {
-                fixture.drive.update_content(b"phone", &file_a.file_id);
+                fixture.drive.update_content(b"phone", &file_a.drive_id());
             }
-            fixture.drive.untrash(&file_a.file_id);
+            fixture.drive.untrash(&file_a.drive_id());
             fixture.poll().await;
             fixture.uploader.pass().await;
 
@@ -2055,7 +2193,7 @@ async fn text_saved_in_a_trashed_folder_goes_to_drive_with_the_restored_folder()
         ["a.txt"]
     );
     assert_eq!(
-        fixture.drive.content(&file_a.file_id).unwrap(),
+        fixture.drive.content(&file_a.drive_id()).unwrap(),
         b"edited"
     );
 }

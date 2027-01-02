@@ -39,12 +39,12 @@ use lokaldrive_core::cache::Downloads;
 use lokaldrive_core::cache::Reader;
 use lokaldrive_core::naming::LocalName;
 use lokaldrive_core::pins::PinError;
-use lokaldrive_core::store::Inode;
-use lokaldrive_core::store::Node;
-use lokaldrive_core::store::Pin;
-use lokaldrive_core::store::ROOT_INODE;
 use lokaldrive_core::store::Store;
 use lokaldrive_core::store::locked;
+use lokaldrive_core::store::node::Node;
+use lokaldrive_core::store::values::Inode;
+use lokaldrive_core::store::values::Pin;
+use lokaldrive_core::store::values::ROOT_INODE;
 use lokaldrive_core::sync::initial_load;
 use lokaldrive_core::sync::poll_changes;
 use lokaldrive_core::testing::FakeDrive;
@@ -1219,17 +1219,13 @@ fn a_sync_of_a_file_or_a_folder_saves_the_store() {
     let mounted = Mounted::writable(FakeDrive::default());
     let syncs = || return mounted.store.lock().unwrap().sync_count().unwrap();
     fs::write(mounted.path("a.txt"), b"content").unwrap();
-    assert_eq!(syncs(), None, "a write alone waits");
+    assert_eq!(syncs(), 0, "a write alone waits");
     let file = fs::OpenOptions::new().write(true).open(mounted.path("a.txt")).unwrap();
     file.sync_all().unwrap();
-    assert_eq!(syncs().as_deref(), Some("1"));
+    assert_eq!(syncs(), 1);
     let folder = fs::File::open(mounted.path("")).unwrap();
     folder.sync_all().unwrap();
-    assert_eq!(
-        syncs().as_deref(),
-        Some("2"),
-        "for the renames"
-    );
+    assert_eq!(syncs(), 2, "for the renames");
 }
 
 #[test]

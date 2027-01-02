@@ -17,12 +17,12 @@ use crate::cache::Downloads;
 use crate::connectivity::ItemFailure;
 use crate::connectivity::PassFailures;
 use crate::connectivity::RetryDelay;
-use crate::store::Inode;
-use crate::store::Node;
-use crate::store::Pin;
-use crate::store::StateError;
 use crate::store::Store;
+use crate::store::failure::StateError;
 use crate::store::locked;
+use crate::store::node::Node;
+use crate::store::values::Inode;
+use crate::store::values::Pin;
 
 /// Failures kept for `status`.
 const MAX_REPORTED_FAILURES: usize = 20;
@@ -448,7 +448,7 @@ mod tests {
             .resolve(&local_names(&["Documents"]))
             .unwrap()
             .unwrap()
-            .file_id;
+            .drive_id();
         fixture.drive.create_file(b"cccc", "c.txt", &docs_id);
         let a_id = fixture
             .store
@@ -457,7 +457,7 @@ mod tests {
             .resolve(&local_names(&["Documents", "a.txt"]))
             .unwrap()
             .unwrap()
-            .file_id;
+            .drive_id();
         fixture.drive.update_content(b"a2", &a_id);
         poll_changes(&*fixture.drive, &fixture.store).await.unwrap();
         assert!(!fixture.cached(&["Documents", "a.txt"]));

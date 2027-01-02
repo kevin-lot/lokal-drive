@@ -58,7 +58,6 @@ use fuser::asynchronous::WriteData;
 use lokaldrive_core::api::NodeKind;
 use lokaldrive_core::api::Quota;
 use lokaldrive_core::api::RemoteDrive;
-use lokaldrive_core::api::google_doc_content;
 use lokaldrive_core::cache::Content;
 use lokaldrive_core::cache::Downloads;
 use lokaldrive_core::cache::Hold;
@@ -66,15 +65,15 @@ use lokaldrive_core::cache::Reader;
 use lokaldrive_core::naming;
 use lokaldrive_core::naming::LocalName;
 use lokaldrive_core::pins::PinError;
-use lokaldrive_core::store::ApplyOutcome;
-use lokaldrive_core::store::Inode;
-use lokaldrive_core::store::Invalidation;
-use lokaldrive_core::store::Node;
-use lokaldrive_core::store::Pin;
-use lokaldrive_core::store::ROOT_INODE;
-use lokaldrive_core::store::StateError;
 use lokaldrive_core::store::Store;
+use lokaldrive_core::store::effects::ApplyOutcome;
+use lokaldrive_core::store::effects::Invalidation;
+use lokaldrive_core::store::failure::StateError;
 use lokaldrive_core::store::locked;
+use lokaldrive_core::store::node::Node;
+use lokaldrive_core::store::values::Inode;
+use lokaldrive_core::store::values::Pin;
+use lokaldrive_core::store::values::ROOT_INODE;
 use lokaldrive_core::values::ContentKey;
 use lokaldrive_exit::OrError as _;
 use lokaldrive_exit::OrNone as _;
@@ -978,7 +977,7 @@ impl<R: RemoteDrive> LokalFs<R> {
             NodeKind::File => return self.open_file(node),
             NodeKind::GoogleDoc => {
                 return Ok(Opened {
-                    file: OpenFile::Memory(google_doc_content(&node.file_id)),
+                    file: OpenFile::Memory(node.document_link().unwrap_or_default()),
                     flags: FopenFlags::FOPEN_KEEP_CACHE,
                 });
             }
@@ -2334,7 +2333,7 @@ fn entering_trash(
     store: &Store,
 ) -> Result<Vec<Inode>, Errno> {
     let found = store.get(newparent).eio().or_error()?;
-    if src.ignored || !found.is_some_and(|parent| return parent.ignored) {
+    if src.is_excluded || !found.is_some_and(|parent| return parent.is_excluded) {
         return Ok(Vec::new());
     }
     return store.subtree(src.inode).eio();
@@ -2456,7 +2455,8 @@ fn store_errno(error: &StateError) -> Errno {
         // Like moving to another filesystem: `mv` and file managers copy instead.
         StateError::InTrash => return Errno::EXDEV,
         StateError::NameTaken => return Errno::EEXIST,
-        StateError::NewerSchema(_)
+        StateError::Copy(_)
+        | StateError::NewerSchema(_)
         | StateError::NotInitialised
         | StateError::RootMismatch(_)
         | StateError::Sqlite(_) => return internal(error),

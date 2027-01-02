@@ -8,6 +8,7 @@ use std::fs;
 use std::future;
 use std::num::ParseIntError;
 use std::path::Path;
+use std::process;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::Mutex;
@@ -205,6 +206,22 @@ impl FakeDrive {
         }
     }
 
+    /// Ends [`Self::make_unmovable`].
+    pub fn make_movable(
+        &self,
+        id: &FileId,
+    ) {
+        self.state().unmovable.remove(id);
+    }
+
+    /// From now on, Drive refuses a new name or a new folder for `id`.
+    pub fn make_unmovable(
+        &self,
+        id: &FileId,
+    ) {
+        self.state().unmovable.insert(id.clone());
+    }
+
     /// From now on, Drive answers `id` with a value that is not correct.
     pub fn make_unreadable(
         &self,
@@ -279,20 +296,6 @@ impl FakeDrive {
         return self.state().writes.clone();
     }
 
-    /// [`Self::written`], after the action of the test: the answer is older than it.
-    fn answered(
-        &self,
-        file_id: &FileId,
-    ) -> Result<RemoteItem, RemoteError> {
-        let answer = self.written(file_id);
-        let action = self.before_answer.lock().unwrap_or_else(PoisonError::into_inner).take();
-        match action {
-            None => {}
-            Some(act) => act(),
-        }
-        return answer;
-    }
-
     fn answer_create_folder(
         &self,
         file_id: &FileId,
@@ -328,6 +331,11 @@ impl FakeDrive {
         moving: Option<FolderMove<'_>>,
         name: &DriveName,
     ) -> Result<RemoteItem, RemoteError> {
+        if self.state().unmovable.contains(file_id) {
+            return Err(RemoteError::permanent(
+                "insufficient permissions",
+            ));
+        }
         self.check_writable(format!("meta:{file_id}:{name}")).or_error()?;
         if self.item(file_id).is_none() {
             return Err(RemoteError::permanent("File not found"));
@@ -384,6 +392,20 @@ impl FakeDrive {
             parent_id,
         );
         return self.answered(file_id);
+    }
+
+    /// [`Self::written`], after the action of the test: the answer is older than it.
+    fn answered(
+        &self,
+        file_id: &FileId,
+    ) -> Result<RemoteItem, RemoteError> {
+        let answer = self.written(file_id);
+        let action = self.before_answer.lock().unwrap_or_else(PoisonError::into_inner).take();
+        match action {
+            None => {}
+            Some(act) => act(),
+        }
+        return answer;
     }
 
     fn changes_since(
@@ -757,6 +779,8 @@ struct State {
     log: Vec<RemoteChange>,
     losing_answers: bool,
     seq: u64,
+    /// The items whose name and folder Drive does not change.
+    unmovable: BTreeSet<FileId>,
     unreadable: BTreeSet<FileId>,
     /// Write operations received, for assertions (`"create:name"`, `"update:id"`…).
     writes: Vec<String>,
@@ -788,7 +812,8 @@ pub fn file_id(text: &str) -> FileId {
         None,
         "bad ID in a test"
     );
-    return id.unwrap_or_else(|_| return FileId::local(0));
+    // Never reached: the assertion stops the test.
+    return id.unwrap_or_else(|_| process::abort());
 }
 
 /// Builds a remote item with deterministic timestamps derived from `seq`.

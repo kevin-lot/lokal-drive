@@ -283,7 +283,7 @@ pub struct RemoteItem {
 }
 
 impl RemoteItem {
-    /// Identifies a content version, as [`crate::store::Node::content_key`] does.
+    /// Identifies a content version, as [`crate::store::node::Node::content_key`] does.
     pub(crate) fn content_key(&self) -> Option<ContentKey> {
         return ContentKey::of(self.md5, self.version);
     }
