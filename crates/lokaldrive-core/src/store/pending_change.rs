@@ -49,13 +49,12 @@ const READY_MOVES: &str = "WITH RECURSIVE above(id, inode) AS (
          WHERE w.action = 'create'
              OR (w.action = 'move' AND NOT EXISTS (SELECT 1 FROM excluded_entry x WHERE x.inode = w.inode)))
      ORDER BY p.id";
-/// SQL query: the deletions to send, oldest first. Drive deletes what is in the folder too: the
-/// deletion waits until the items that the user moved out of it are out. The folder of a move in doubt
-/// is not known: then all the deletions wait. The move of an excluded item never goes: no wait.
+/// SQL query: the deletions, oldest first. Drive deletes what is in a folder too: wait for the items moved out.
+/// An excluded file (kind `?1`) has its content here: no wait. An excluded folder can have items only on Drive.
 const DELETIONS: &str = "WITH RECURSIVE moving(inode, drive_file_id) AS (
          SELECT l.inode, l.drive_file_id FROM pending_change p JOIN local_entry l USING (inode)
          WHERE p.action = 'move' AND l.parent_inode IS NOT NULL
-             AND NOT EXISTS (SELECT 1 FROM excluded_entry x WHERE x.inode = p.inode)
+             AND NOT (l.kind = ?1 AND EXISTS (SELECT 1 FROM excluded_entry x WHERE x.inode = p.inode))
      ), above(drive_file_id) AS (
          SELECT d.drive_parent_id FROM moving JOIN drive_entry d USING (drive_file_id)
          WHERE d.drive_parent_id IS NOT NULL
@@ -200,7 +199,7 @@ impl<'store> PendingChanges<'store> {
     pub(super) fn deletions(&self) -> Result<Vec<Deletion>, StateError> {
         let mut stmt = self.conn.prepare_cached(DELETIONS).or_error()?;
         let rows = stmt
-            .query_map([], |row| {
+            .query_map([NodeKind::File.to_db()], |row| {
                 return Ok(Deletion {
                     file_id: row.get(0).or_error()?,
                     is_confirmed: row.get(2).or_error()?,

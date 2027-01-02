@@ -52,7 +52,9 @@ were different, one of them was lost:
 | `move` | the creation or the move of each folder above its new place |
 | `delete` | each move of an item that Drive still has below the folder |
 
-- The change of an excluded item is not sent, so no move and no deletion waits for its move.
+- The change of an excluded item is not sent, so no move waits for its move. A deletion does not wait
+  for an excluded file, because its content is here. It waits for an excluded folder: what the folder
+  has can be only on Drive.
 - When a move has an item whose state is in doubt, its folder on Drive is not known. All the deletions
   wait until the next poll reads the item.
 
