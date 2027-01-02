@@ -55,6 +55,8 @@ were different, one of them was lost:
 - The change of an excluded item is not sent, so no move waits for its move. A deletion does not wait
   for an excluded file, because its content is here. It waits for an excluded folder: what the folder
   has can be only on Drive.
+- The deletion of a folder takes what Drive has in it, so an item below has no deletion of its own. This
+  is not true below an item that leaves the folder first.
 - When a move has an item whose state is in doubt, its folder on Drive is not known. All the deletions
   wait until the next poll reads the item.
 

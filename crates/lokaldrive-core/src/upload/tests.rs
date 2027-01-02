@@ -589,6 +589,24 @@ async fn a_file_changed_after_a_lost_answer_makes_no_conflict() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_file_deleted_in_a_folder_that_left_goes_to_the_trash() {
+    // Its folder leaves first: the deletion of the old folder above does not take the file.
+    let fixture = fixture().await;
+    let sub_id = fixture.drive.add_folder("Sub", &fixture.docs_id);
+    let old_id = fixture.drive.create_file(b"old", "old.txt", &sub_id);
+    fixture.poll().await;
+    let sub = fixture.inode(&["Documents", "Sub"]);
+    fixture.rename(sub, "Sub", ROOT_INODE);
+    fixture.move_to_trash(&["Documents"]).unwrap();
+    fixture.move_to_trash(&["Sub", "old.txt"]).unwrap();
+
+    fixture.uploader.pass().await;
+    let is_trashed = |id: &FileId| return fixture.drive.item(id).unwrap().trashed;
+    assert!(is_trashed(&fixture.docs_id) && is_trashed(&old_id));
+    assert!(!is_trashed(&sub_id));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_file_moved_into_a_folder_removed_on_drive_stays() {
     let fixture = fixture().await;
     let old_id = fixture.drive.add_folder("Old", &ROOT_ID);

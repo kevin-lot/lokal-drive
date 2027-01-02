@@ -25,6 +25,13 @@ use crate::values::DriveName;
 use crate::values::FileId;
 use crate::values::Md5Sum;
 
+/// SQL table of a `WITH`: the items that leave their folder of Drive before its deletion. An excluded file
+/// (kind `?1`) does not: its content is here. An excluded folder can have items only on Drive.
+const MOVING: &str = "moving(drive_file_id) AS (
+         SELECT l.drive_file_id FROM pending_change p CROSS JOIN local_entry l ON l.inode = p.inode
+         WHERE p.action = 'move' AND l.parent_inode IS NOT NULL AND l.drive_file_id IS NOT NULL
+             AND NOT (l.kind = ?1 AND EXISTS (SELECT 1 FROM excluded_entry x WHERE x.inode = p.inode))
+     )";
 /// SQL condition on `p`: the item is not in the desktop trash, and has no name of a temporary file.
 const NOT_EXCLUDED: &str = "NOT EXISTS (SELECT 1 FROM excluded_entry x WHERE x.inode = p.inode)";
 /// SQL query: it starts from the pending rows. A large Drive has few of them.
@@ -49,22 +56,6 @@ const READY_MOVES: &str = "WITH RECURSIVE above(id, inode) AS (
          WHERE w.action = 'create'
              OR (w.action = 'move' AND NOT EXISTS (SELECT 1 FROM excluded_entry x WHERE x.inode = w.inode)))
      ORDER BY p.id";
-/// SQL query: the deletions, oldest first. Drive deletes what is in a folder too: wait for the items moved out.
-/// An excluded file (kind `?1`) has its content here: no wait. An excluded folder can have items only on Drive.
-const DELETIONS: &str = "WITH RECURSIVE moving(inode, drive_file_id) AS (
-         SELECT l.inode, l.drive_file_id FROM pending_change p JOIN local_entry l USING (inode)
-         WHERE p.action = 'move' AND l.parent_inode IS NOT NULL
-             AND NOT (l.kind = ?1 AND EXISTS (SELECT 1 FROM excluded_entry x WHERE x.inode = p.inode))
-     ), above(drive_file_id) AS (
-         SELECT d.drive_parent_id FROM moving JOIN drive_entry d USING (drive_file_id)
-         WHERE d.drive_parent_id IS NOT NULL
-         UNION
-         SELECT d.drive_parent_id FROM above JOIN drive_entry d USING (drive_file_id)
-         WHERE d.drive_parent_id IS NOT NULL
-     )
-     SELECT d.drive_file_id, d.name, p.is_confirmed, d.drive_file_id NOT IN (SELECT drive_file_id FROM above)
-         AND NOT EXISTS (SELECT 1 FROM moving JOIN drive_entry m USING (drive_file_id) WHERE m.is_doubtful = 1)
-     FROM pending_change p JOIN drive_entry d USING (drive_file_id) WHERE p.action = 'delete' ORDER BY p.id";
 
 /// What the user did to an item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,7 +188,25 @@ impl<'store> PendingChanges<'store> {
 
     /// The deletions to send, oldest first, ready or not.
     pub(super) fn deletions(&self) -> Result<Vec<Deletion>, StateError> {
-        let mut stmt = self.conn.prepare_cached(DELETIONS).or_error()?;
+        // Drive deletes what is in a folder too: the deletion waits for the items that leave it.
+        let mut stmt = self
+            .conn
+            .prepare_cached(&format!(
+                "WITH RECURSIVE {MOVING}, above(drive_file_id) AS (
+                     SELECT d.drive_parent_id FROM moving JOIN drive_entry d USING (drive_file_id)
+                     WHERE d.drive_parent_id IS NOT NULL
+                     UNION
+                     SELECT d.drive_parent_id FROM above JOIN drive_entry d USING (drive_file_id)
+                     WHERE d.drive_parent_id IS NOT NULL
+                 )
+                 SELECT d.drive_file_id, d.name, p.is_confirmed,
+                     d.drive_file_id NOT IN (SELECT drive_file_id FROM above)
+                     AND NOT EXISTS (SELECT 1 FROM moving JOIN drive_entry m USING (drive_file_id)
+                         WHERE m.is_doubtful = 1)
+                 FROM pending_change p JOIN drive_entry d USING (drive_file_id)
+                 WHERE p.action = 'delete' ORDER BY p.id"
+            ))
+            .or_error()?;
         let rows = stmt
             .query_map([NodeKind::File.to_db()], |row| {
                 return Ok(Deletion {
@@ -269,25 +278,28 @@ impl<'store> PendingChanges<'store> {
             .map_err(Into::into);
     }
 
-    /// Whether the deletion of a folder above `file_id` takes it to the Drive trash too, or did it.
+    /// Whether the deletion of a folder above `file_id` takes it to the Drive trash too, or did it. It does
+    /// not take what is in a folder that leaves before it.
     pub(super) fn is_deleted_above(
         &self,
         file_id: &FileId,
     ) -> Result<bool, StateError> {
         return self
             .conn
-            .prepare_cached(
-                "WITH RECURSIVE above(drive_file_id) AS (
-                     SELECT drive_parent_id FROM drive_entry WHERE drive_file_id = ?1
+            .prepare_cached(&format!(
+                "WITH RECURSIVE {MOVING}, above(drive_file_id) AS (
+                     SELECT drive_parent_id FROM drive_entry
+                     WHERE drive_file_id = ?2 AND drive_file_id NOT IN (SELECT drive_file_id FROM moving)
                      UNION
                      SELECT d.drive_parent_id FROM above JOIN drive_entry d USING (drive_file_id)
+                     WHERE d.drive_file_id NOT IN (SELECT drive_file_id FROM moving)
                  )
                  SELECT 1 FROM above JOIN drive_entry d USING (drive_file_id)
                  LEFT JOIN pending_change p ON p.drive_file_id = d.drive_file_id
-                 WHERE d.is_trashed = 1 OR p.id IS NOT NULL",
-            )
+                 WHERE d.is_trashed = 1 OR p.id IS NOT NULL"
+            ))
             .or_error()?
-            .exists([file_id])
+            .exists(params![NodeKind::File.to_db(), file_id])
             .map_err(Into::into);
     }
 
@@ -299,16 +311,17 @@ impl<'store> PendingChanges<'store> {
     ) -> Result<bool, StateError> {
         return self
             .conn
-            .prepare_cached(
-                "WITH RECURSIVE above(drive_file_id) AS (
-                     SELECT ?1
+            .prepare_cached(&format!(
+                "WITH RECURSIVE {MOVING}, above(drive_file_id) AS (
+                     SELECT ?2
                      UNION
                      SELECT d.drive_parent_id FROM above JOIN drive_entry d USING (drive_file_id)
+                     WHERE d.drive_file_id NOT IN (SELECT drive_file_id FROM moving)
                  )
-                 SELECT 1 FROM pending_change p JOIN above USING (drive_file_id)",
-            )
+                 SELECT 1 FROM pending_change p JOIN above USING (drive_file_id)"
+            ))
             .or_error()?
-            .exists([file_id])
+            .exists(params![NodeKind::File.to_db(), file_id])
             .map_err(Into::into);
     }
 
