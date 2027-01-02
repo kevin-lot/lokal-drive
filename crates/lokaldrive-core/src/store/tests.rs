@@ -287,6 +287,21 @@ fn a_new_duplicate_gets_the_suffix_and_the_existing_file_keeps_its_name() {
 }
 
 #[test]
+fn a_setting_above_a_kept_folder_notes_the_items_of_this_folder() {
+    let mut store = loaded(vec![
+        folder("a", "A", ROOT, 1),
+        folder("b", "B", "a", 2),
+        file("x", "x.txt", "b", 3),
+    ]);
+    store.set_pin(node("b", &store).inode, Pin::Pinned).unwrap();
+    store.take_changed();
+    store.set_pin(node("a", &store).inode, Pin::OnlineOnly).unwrap();
+    let file_x = node("x", &store);
+    assert!(!file_x.pinned);
+    assert!(store.take_changed().contains(&file_x.inode));
+}
+
+#[test]
 fn a_subtree_holds_a_folder_and_all_its_content() {
     let store = pinned_tree();
     let inode = |id| return node(id, &store).inode;

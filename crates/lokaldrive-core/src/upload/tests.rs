@@ -183,7 +183,6 @@ impl Fixture {
             .collect();
     }
 
-    /// What the filesystem does on a write.
     fn rename(
         &self,
         inode: Inode,
@@ -209,6 +208,7 @@ impl Fixture {
         return creation.unwrap().reserved_id.unwrap();
     }
 
+    /// What the filesystem does on a write.
     fn write(
         &self,
         data: &[u8],

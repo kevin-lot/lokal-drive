@@ -124,12 +124,9 @@ impl Store {
         });
     }
 
-    /// Applies changes learnt outside the change log (upload results, conflict resolution).
-    ///
-    /// # Errors
-    /// Fails when one change cannot be applied, or when the database gives an error. Then nothing
-    /// changes.
-    pub fn apply_remote(
+    /// Applies states of Drive without a change token, for the tests.
+    #[cfg(test)]
+    pub(crate) fn apply_remote(
         &mut self,
         changes: &[RemoteChange],
     ) -> Result<ApplyOutcome, StateError> {

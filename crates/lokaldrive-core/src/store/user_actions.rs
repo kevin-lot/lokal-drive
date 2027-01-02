@@ -318,7 +318,9 @@ impl<'store> UserActions<'store> {
         }
         self.tables.local.unpin_below(inode).or_error()?;
         self.tables.local.set_pin(inode, pin).or_error()?;
-        return self.note_kept(inode, lineage.is_kept());
+        // Below a setting that goes, the state can change when the one of `inode` does not.
+        self.tables.journal.note(&self.tables.local.subtree(inode).or_error()?);
+        return Ok(());
     }
 
     /// The user wrote the content of `inode`. The version of Drive that the edits start from is
