@@ -1,5 +1,5 @@
 //! The tables of the local state, for one transaction. Each table has one owner, and only this owner
-//! writes it. `edit` and `remote` call the owners.
+//! writes it. `UserActions` and `DriveStates` call the owners.
 
 use lokaldrive_exit::OrError as _;
 use rusqlite::Connection;

@@ -32,27 +32,26 @@ use rusqlite::Connection;
 use tokio::sync::Notify;
 
 use self::cache_entry::CachedEntry;
+use self::drive_states::DriveStates;
+use self::drive_states::SentItem;
 use self::effects::ApplyOutcome;
 use self::failure::Roots;
 use self::failure::StateError;
+use self::journal::Journal;
+use self::local_entry::MAX_DEPTH;
 use self::node::Node;
 use self::node::PinStats;
 use self::pending_change::Deletion;
 use self::pending_change::HeldDeletions;
 use self::pending_change::PendingChange;
 use self::pending_change::PendingStats;
+use self::tables::Tables;
+use self::user_actions::UserActions;
 use self::values::Inode;
 use self::values::Pin;
 use self::values::ROOT_INODE;
 use self::values::WriteNumber;
 use self::values::WriteTime;
-
-use self::drive_states::DriveStates;
-use self::drive_states::SentItem;
-use self::journal::Journal;
-use self::local_entry::MAX_DEPTH;
-use self::tables::Tables;
-use self::user_actions::UserActions;
 use self::values::to_ns;
 use crate::api::NodeKind;
 use crate::api::RemoteChange;
@@ -289,7 +288,7 @@ impl Store {
         let tables = self.tables();
         let mut ready = Vec::new();
         for file_id in tables.drive.in_doubt().or_error()? {
-            let is_waiting = tables.excluded.is_deletion_waiting(&file_id).or_error()?;
+            let is_waiting = tables.pending.is_deletion_waiting(&file_id).or_error()?;
             if !is_waiting {
                 ready.push(file_id);
             }
@@ -359,7 +358,7 @@ impl Store {
         });
     }
 
-    /// Records that Drive has the content of `sent_inode`; a write after `write_number` stays dirty.
+    /// Records that Drive has the content of `sent_inode`; a write after `write_number` stays to send.
     /// An atomic save can give the Drive ID to another node during the request.
     ///
     /// Gives `None`, and records nothing, when the store has a newer state: another device
@@ -867,8 +866,9 @@ impl Store {
         });
     }
 
-    /// Conflict: the local edits of `inode` become a new local file named `conflict_name`.
-    /// The caller then adds the remote original again with [`Self::apply_remote`].
+    /// Conflict: the local edits of `inode` become a new local file named `conflict_name`, and the
+    /// original comes back in the state `remote`.
+    /// Gives `None`, and records nothing, when the store has a newer state: it is to read again.
     ///
     /// # Errors
     /// Fails when the item is unknown, or when the database gives an error.
@@ -876,9 +876,10 @@ impl Store {
         &mut self,
         conflict_name: &LocalName,
         inode: Inode,
-    ) -> Result<ApplyOutcome, StateError> {
+        remote: &RemoteItem,
+    ) -> Result<Option<ApplyOutcome>, StateError> {
         return self.atomically(|tables| {
-            return DriveStates::new(tables).split_conflict(conflict_name, inode);
+            return DriveStates::new(tables).split_conflict(conflict_name, inode, remote);
         });
     }
 

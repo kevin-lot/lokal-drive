@@ -36,7 +36,7 @@ pub(super) const PENDING_STATS: &str = "SELECT \
      FROM pending_change p CROSS JOIN local_entry l ON l.inode = p.inode LEFT JOIN cache_entry c ON c.inode = p.inode \
      WHERE NOT EXISTS (SELECT 1 FROM excluded_entry x WHERE x.inode = p.inode)";
 /// SQL query: the moves that can go now, oldest first. A folder above that waits too goes first: Drive
-/// would refuse to put an item into its own child.
+/// would refuse to put an item into its own child. The move of an excluded folder never goes: no wait.
 const READY_MOVES: &str = "WITH RECURSIVE above(id, inode) AS (
          SELECT p.id, l.parent_inode FROM pending_change p JOIN local_entry l USING (inode) WHERE p.action = 'move'
          UNION
@@ -46,14 +46,16 @@ const READY_MOVES: &str = "WITH RECURSIVE above(id, inode) AS (
      WHERE p.action = 'move' AND l.parent_inode IS NOT NULL
      AND NOT EXISTS (SELECT 1 FROM excluded_entry x WHERE x.inode = p.inode)
      AND p.id NOT IN (SELECT above.id FROM above JOIN pending_change w ON w.inode = above.inode
-         WHERE w.action IN ('create', 'move'))
+         WHERE w.action = 'create'
+             OR (w.action = 'move' AND NOT EXISTS (SELECT 1 FROM excluded_entry x WHERE x.inode = w.inode)))
      ORDER BY p.id";
 /// SQL query: the deletions to send, oldest first. Drive deletes what is in the folder too: the
 /// deletion waits until the items that the user moved out of it are out. The folder of a move in doubt
-/// is not known: then all the deletions wait.
+/// is not known: then all the deletions wait. The move of an excluded item never goes: no wait.
 const DELETIONS: &str = "WITH RECURSIVE moving(inode, drive_file_id) AS (
          SELECT l.inode, l.drive_file_id FROM pending_change p JOIN local_entry l USING (inode)
          WHERE p.action = 'move' AND l.parent_inode IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM excluded_entry x WHERE x.inode = p.inode)
      ), above(drive_file_id) AS (
          SELECT d.drive_parent_id FROM moving JOIN drive_entry d USING (drive_file_id)
          WHERE d.drive_parent_id IS NOT NULL
@@ -284,6 +286,27 @@ impl<'store> PendingChanges<'store> {
                  SELECT 1 FROM above JOIN drive_entry d USING (drive_file_id)
                  LEFT JOIN pending_change p ON p.drive_file_id = d.drive_file_id
                  WHERE d.is_trashed = 1 OR p.id IS NOT NULL",
+            )
+            .or_error()?
+            .exists([file_id])
+            .map_err(Into::into);
+    }
+
+    /// Whether the deletion that takes `file_id` to the Drive trash is still to send: its own, or the
+    /// one of a folder above it ([`Self::is_deleted_above`]).
+    pub(super) fn is_deletion_waiting(
+        &self,
+        file_id: &FileId,
+    ) -> Result<bool, StateError> {
+        return self
+            .conn
+            .prepare_cached(
+                "WITH RECURSIVE above(drive_file_id) AS (
+                     SELECT ?1
+                     UNION
+                     SELECT d.drive_parent_id FROM above JOIN drive_entry d USING (drive_file_id)
+                 )
+                 SELECT 1 FROM pending_change p JOIN above USING (drive_file_id)",
             )
             .or_error()?
             .exists([file_id])

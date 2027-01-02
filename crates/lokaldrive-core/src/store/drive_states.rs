@@ -288,7 +288,7 @@ impl<'store> DriveStates<'store> {
         doubt: &SettledDoubt,
         outcome: &mut ApplyOutcome,
     ) -> Result<(), StateError> {
-        let is_waiting = self.tables.excluded.is_deletion_waiting(&doubt.file_id).or_error()?;
+        let is_waiting = self.tables.pending.is_deletion_waiting(&doubt.file_id).or_error()?;
         let is_outdated = match doubt.change.as_ref().and_then(|change| return change.state().1) {
             None => false,
             Some(item) => self.tables.drive.is_outdated(item).or_error()?,
@@ -321,12 +321,18 @@ impl<'store> DriveStates<'store> {
         return self.actions.note_kept(node.inode, false);
     }
 
-    /// The local edits of `inode` become a new file named `name`, next to the original of Drive.
+    /// The local edits of `inode` become a new file named `name`, next to the original `remote` of Drive.
+    /// Gives `None`, and records nothing, when the store has a newer state of the original.
     pub(super) fn split_conflict(
         &self,
         name: &LocalName,
         inode: Inode,
-    ) -> Result<ApplyOutcome, StateError> {
+        remote: &RemoteItem,
+    ) -> Result<Option<ApplyOutcome>, StateError> {
+        let is_outdated = self.tables.drive.is_outdated(remote).or_error()?;
+        if is_outdated {
+            return Ok(None);
+        }
         let node = self.tables.nodes.require(inode).or_error()?;
         let mut outcome = ApplyOutcome::default();
         let parent = node.parent_inode.unwrap_or(ROOT_INODE);
@@ -340,7 +346,12 @@ impl<'store> DriveStates<'store> {
             .show(inode, &mut outcome, parent, &plain_name)
             .or_error()?;
         self.actions.note_kept(inode, node.pinned).or_error()?;
-        return Ok(outcome);
+        self.apply_change(
+            &RemoteChange::Changed(remote.clone()),
+            &mut outcome,
+        )
+        .or_error()?;
+        return Ok(Some(outcome));
     }
 
     /// Inserts or updates an item, assigning or keeping its local name.

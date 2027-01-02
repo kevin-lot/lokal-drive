@@ -380,6 +380,25 @@ async fn a_deleted_item_is_not_resurrected_before_the_trash_is_sent() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_deletion_does_not_wait_for_a_backup_copy() {
+    let fixture = fixture().await;
+    let file_a = fixture.inode(&["Documents", "a.txt"]);
+    fixture.rename(file_a, "a.txt", ROOT_INODE);
+    // Its move is never sent.
+    fixture.rename(file_a, "a.txt~", ROOT_INODE);
+    fixture.move_to_trash(&["Documents"]).unwrap();
+
+    fixture.uploader.pass().await;
+    assert!(fixture.drive.item(&fixture.docs_id).unwrap().trashed);
+    fixture.poll().await;
+    assert_eq!(
+        fixture.node(&["a.txt~"]).inode,
+        file_a,
+        "the copy stays here"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_deletion_waits_for_a_file_that_left_a_folder_below() {
     let fixture = fixture().await;
     let sub_id = fixture.drive.add_folder("Sub", &fixture.docs_id);
@@ -832,6 +851,23 @@ async fn a_lost_answer_of_a_creation_makes_no_duplicate() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_move_in_a_folder_with_a_temporary_name_is_sent() {
+    let fixture = fixture().await;
+    let docs = fixture.inode(&["Documents"]);
+    let file_a = fixture.node(&["Documents", "a.txt"]);
+    fixture.rename(docs, "Docs", ROOT_INODE);
+    fixture.rename(file_a.inode, "b.txt", docs);
+    // The move of the folder is never sent now.
+    fixture.rename(docs, "Docs~", ROOT_INODE);
+
+    fixture.uploader.pass().await;
+    assert_eq!(
+        fixture.drive.item(&file_a.drive_id()).unwrap().name.as_str(),
+        "b.txt"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_new_file_changed_after_two_lost_answers_makes_no_conflict() {
     let fixture = fixture().await;
     let docs = fixture.inode(&["Documents"]);
@@ -1058,6 +1094,35 @@ async fn a_sent_deletion_wakes_the_events_task() {
         !woken(),
         "nothing sent: nothing new to show"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_trash_copy_stays_while_the_deletion_of_its_old_folder_waits() {
+    let fixture = fixture().await;
+    let kept_id = fixture.drive.create_file(b"kept", "kept.txt", &fixture.docs_id);
+    fixture.poll().await;
+    fixture.drive.make_unmovable(&kept_id);
+    let file_a = fixture.node(&["Documents", "a.txt"]);
+    for (inode, name) in [
+        (file_a.inode, "a.txt"),
+        (
+            fixture.inode(&["Documents", "kept.txt"]),
+            "kept.txt",
+        ),
+    ] {
+        fixture.rename(inode, name, ROOT_INODE);
+    }
+    fixture.move_to_trash(&["Documents"]).unwrap();
+    // The deletion of its old folder on Drive takes it too.
+    fixture.move_to_trash(&["a.txt"]).unwrap();
+    assert_eq!(fixture.pending().deletions, 1);
+
+    fixture.drive.update_content(b"of the phone", &file_a.drive_id());
+    fixture.poll().await;
+    fixture.poll().await;
+    let copy = fixture.node(&[".Trash-1000", "files", "a.txt"]);
+    assert_eq!(copy.inode, file_a.inode);
+    assert!(copy.is_excluded);
 }
 
 #[tokio::test(flavor = "multi_thread")]

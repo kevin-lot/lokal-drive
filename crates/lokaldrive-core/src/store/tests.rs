@@ -112,6 +112,41 @@ fn a_bad_item_does_not_stop_the_other_changes() {
 }
 
 #[test]
+fn a_conflict_with_an_older_state_of_the_original_changes_nothing() {
+    // A poll gives a newer state while the uploader reads the local content.
+    let at_version = |version: i64| {
+        let mut state = file("f", "f.txt", ROOT, 1);
+        state.version = Some(DriveVersion::new(version));
+        return state;
+    };
+    let mut store = loaded(vec![at_version(1)]);
+    let inode = node("f", &store).inode;
+    store.local_write(inode, SystemTime::now(), 3).unwrap();
+    store.apply_remote(&[RemoteChange::Changed(at_version(3))]).unwrap();
+    let conflict = LocalName::new("f (conflict).txt");
+    let before = store.get(inode).unwrap();
+    let older = at_version(2);
+    assert_eq!(
+        store.split_conflict(&conflict, inode, &older).unwrap(),
+        None
+    );
+    assert_eq!(store.get(inode).unwrap(), before);
+
+    let newest = at_version(3);
+    let split = store.split_conflict(&conflict, inode, &newest).unwrap();
+    assert!(split.is_some());
+    assert_ne!(
+        node("f", &store).inode,
+        inode,
+        "the original is there too"
+    );
+    assert_eq!(
+        store.get(inode).unwrap().unwrap().local_name,
+        Some(conflict)
+    );
+}
+
+#[test]
 fn a_database_error_gives_the_sqlite_code() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.db");
@@ -812,11 +847,14 @@ fn each_write_to_the_nodes_is_in_the_journal() {
         [file_g, new],
         "the target goes, the source takes its place"
     );
+    let original = file("f", "f.pdf", ROOT, 9);
     store
         .split_conflict(
             &LocalName::new("f (conflict).pdf"),
             file_f,
+            &original,
         )
+        .unwrap()
         .unwrap();
     assert!(store.take_changed().contains(&file_f));
     store.delete_local(new).unwrap();

@@ -58,30 +58,6 @@ impl<'store> ExcludedEntries<'store> {
         return Ok(());
     }
 
-    /// Whether the deletion of `file_id` is still to send: its own, or the one of a folder that went
-    /// to the desktop trash with it.
-    pub(super) fn is_deletion_waiting(
-        &self,
-        file_id: &FileId,
-    ) -> Result<bool, StateError> {
-        return self
-            .conn
-            .prepare_cached(
-                "WITH RECURSIVE up(inode, drive_file_id) AS (
-                     SELECT NULL, ?1
-                     UNION
-                     SELECT inode, drive_file_id FROM excluded_entry WHERE drive_file_id = ?1
-                     UNION
-                     SELECT l.parent_inode, x.drive_file_id FROM up JOIN local_entry l ON l.inode = up.inode
-                         JOIN excluded_entry x ON x.inode = l.parent_inode
-                 )
-                 SELECT 1 FROM pending_change p JOIN up ON p.drive_file_id = up.drive_file_id",
-            )
-            .or_error()?
-            .exists([file_id])
-            .map_err(Into::into);
-    }
-
     /// An item of the desktop trash was written there.
     pub(super) fn mark_written(
         &self,

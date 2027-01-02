@@ -644,7 +644,7 @@ impl<R: RemoteDrive> Uploader<R> {
     async fn split_conflict(
         &self,
         file: &Node,
-        remote: RemoteItem,
+        mut remote: RemoteItem,
     ) -> Result<Sent, SendError> {
         let date = jiff::ZonedDateTime::now().strftime("%Y-%m-%d %Hh%M").to_string();
         let local_name = file
@@ -658,13 +658,20 @@ impl<R: RemoteDrive> Uploader<R> {
             copy = conflict_name.as_str(),
             "edited on both sides"
         );
-        let mut outcome = {
-            let mut store = self.store();
-            let mut split = store.split_conflict(&conflict_name, file.inode).or_error()?;
-            let restored = store.apply_remote(&[RemoteChange::Changed(remote)]).or_error()?;
-            drop(store);
-            split.merge(restored);
-            split
+        let mut waits = OUTDATED_WAITS.into_iter();
+        let mut outcome = loop {
+            let split = locked(&self.store, |store| {
+                return store.split_conflict(&conflict_name, file.inode, &remote);
+            })
+            .or_error()?;
+            match split {
+                // A poll recorded a newer state of the original.
+                None => {}
+                Some(outcome) => break outcome,
+            }
+            time::sleep(waits.next().ok_or(SendError::Outdated).or_error()?).await;
+            let found = self.on_drive(Some(&remote.id)).await.or_error()?;
+            remote = found.ok_or(SendError::Outdated).or_error()?;
         };
         let node = locked(&self.store, |store| {
             return store.get(file.inode);
@@ -682,10 +689,6 @@ impl<R: RemoteDrive> Uploader<R> {
             conflict: Some(change.node.local_name.unwrap_or(conflict_name)),
             outcome,
         });
-    }
-
-    fn store(&self) -> MutexGuard<'_, Store> {
-        return self.store.lock().unwrap_or_else(PoisonError::into_inner);
     }
 
     async fn upload(
