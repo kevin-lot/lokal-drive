@@ -223,7 +223,7 @@ impl<'store> UserActions<'store> {
         let hides = self.is_excluded_in(name, parent).or_error()?;
         if hides {
             self.tables.local.place(inode, name, parent, name).or_error()?;
-            self.exclude(inode).or_error()?;
+            self.exclude(inode, name).or_error()?;
             return self.note_kept(inode, lineage.is_kept());
         }
         let drive_name = naming::drive_name(name);
@@ -391,12 +391,23 @@ impl<'store> UserActions<'store> {
     fn exclude(
         &self,
         inode: Inode,
+        name: &LocalName,
     ) -> Result<(), StateError> {
-        let is_excluded = self.tables.excluded.has(inode).or_error()?;
-        if is_excluded {
+        let node = self.tables.nodes.require(inode).or_error()?;
+        // What a folder has can be only on Drive: the deletion of its old folder waits for this move.
+        if node.kind != NodeKind::File && node.file_id.is_some() {
+            self.tables
+                .pending
+                .to_send(
+                    Action::Move,
+                    inode,
+                    Some(&naming::drive_name(name)),
+                )
+                .or_error()?;
+        }
+        if node.is_excluded {
             return Ok(());
         }
-        let node = self.tables.nodes.require(inode).or_error()?;
         let reserved_id = self.tables.pending.reserved_id(inode).or_error()?;
         if node.file_id.is_none() && reserved_id.is_none() {
             self.tables.pending.clear(inode).or_error()?;

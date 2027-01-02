@@ -424,24 +424,35 @@ async fn a_deletion_waits_for_a_file_that_left_a_folder_below() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_deletion_waits_for_a_folder_with_a_temporary_name() {
-    // What the folder has can be only on Drive.
-    let fixture = fixture().await;
-    let sub_id = fixture.drive.add_folder("Sub", &fixture.docs_id);
-    fixture.poll().await;
-    let sub = fixture.inode(&["Documents", "Sub"]);
-    fixture.rename(sub, "Sub", ROOT_INODE);
-    fixture.rename(sub, "Sub~", ROOT_INODE);
-    fixture.move_to_trash(&["Documents"]).unwrap();
+    // What the folder has can be only on Drive. The name and the folder can change in any order.
+    for first in [None, Some("Sub"), Some("Sub~")] {
+        let fixture = fixture().await;
+        let sub_id = fixture.drive.add_folder("Sub", &fixture.docs_id);
+        fixture.poll().await;
+        let sub = fixture.inode(&["Documents", "Sub"]);
+        match first {
+            None => {}
+            Some("Sub") => fixture.rename(sub, "Sub", ROOT_INODE),
+            Some(name) => {
+                fixture.rename(sub, name, fixture.inode(&["Documents"]));
+            }
+        }
+        fixture.rename(sub, "Sub~", ROOT_INODE);
+        fixture.move_to_trash(&["Documents"]).unwrap();
 
-    fixture.uploader.pass().await;
-    assert!(!fixture.drive.item(&fixture.docs_id).unwrap().trashed);
-    fixture.rename(sub, "Sub", ROOT_INODE);
-    fixture.uploader.pass().await;
-    assert!(fixture.drive.item(&fixture.docs_id).unwrap().trashed);
-    assert_eq!(
-        fixture.drive.item(&sub_id).unwrap().parents,
-        slice::from_ref(&*ROOT_ID)
-    );
+        fixture.uploader.pass().await;
+        assert!(
+            !fixture.drive.item(&fixture.docs_id).unwrap().trashed,
+            "{first:?}"
+        );
+        fixture.rename(sub, "Sub", ROOT_INODE);
+        fixture.uploader.pass().await;
+        assert!(fixture.drive.item(&fixture.docs_id).unwrap().trashed);
+        assert_eq!(
+            fixture.drive.item(&sub_id).unwrap().parents,
+            slice::from_ref(&*ROOT_ID)
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
