@@ -14,7 +14,7 @@ use std::sync::Weak;
 use lokaldrive_exit::OrError as _;
 use lokaldrive_exit::OrNone as _;
 
-use crate::store::Inode;
+use crate::store::values::Inode;
 
 /// The inodes of the contents that are held. Its lock is the last one: nothing else is locked under it.
 #[derive(Debug, Default)]

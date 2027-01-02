@@ -39,12 +39,12 @@ use lokaldrive_core::cache::Downloads;
 use lokaldrive_core::cache::Reader;
 use lokaldrive_core::naming::LocalName;
 use lokaldrive_core::pins::PinError;
-use lokaldrive_core::store::Inode;
-use lokaldrive_core::store::Node;
-use lokaldrive_core::store::Pin;
-use lokaldrive_core::store::ROOT_INODE;
 use lokaldrive_core::store::Store;
 use lokaldrive_core::store::locked;
+use lokaldrive_core::store::node::Node;
+use lokaldrive_core::store::values::Inode;
+use lokaldrive_core::store::values::Pin;
+use lokaldrive_core::store::values::ROOT_INODE;
 use lokaldrive_core::sync::initial_load;
 use lokaldrive_core::sync::poll_changes;
 use lokaldrive_core::testing::FakeDrive;
@@ -263,6 +263,15 @@ impl Mounted {
             .children(parent)
             .into_iter()
             .find(|i| return i.name.as_str() == name);
+    }
+
+    /// Waits for the end of the download of `name`: a reader has its bytes before it.
+    fn settle(
+        &self,
+        name: &str,
+    ) {
+        let inode = self.node(name).inode;
+        drop(self.runtime.block_on(self.downloads.hold_settled(&[inode])));
     }
 
     /// One polling cycle of the daemon.
@@ -548,7 +557,7 @@ fn a_file_goes_to_the_desktop_trash_with_the_size_of_its_content() {
     let mounted = Mounted::writable(drive);
     fs::create_dir_all(mounted.path(".Trash-1000/files")).unwrap();
     read(&mounted.path("a.txt"));
-    drop(mounted.downloads.hold_settled(&[mounted.node("a.txt").inode]));
+    mounted.settle("a.txt");
     mounted.drive.update_content(b"of the phone", &id);
     mounted.sync();
     let trashed = mounted.path(".Trash-1000/files/a.txt");
@@ -1219,17 +1228,13 @@ fn a_sync_of_a_file_or_a_folder_saves_the_store() {
     let mounted = Mounted::writable(FakeDrive::default());
     let syncs = || return mounted.store.lock().unwrap().sync_count().unwrap();
     fs::write(mounted.path("a.txt"), b"content").unwrap();
-    assert_eq!(syncs(), None, "a write alone waits");
+    assert_eq!(syncs(), 0, "a write alone waits");
     let file = fs::OpenOptions::new().write(true).open(mounted.path("a.txt")).unwrap();
     file.sync_all().unwrap();
-    assert_eq!(syncs().as_deref(), Some("1"));
+    assert_eq!(syncs(), 1);
     let folder = fs::File::open(mounted.path("")).unwrap();
     folder.sync_all().unwrap();
-    assert_eq!(
-        syncs().as_deref(),
-        Some("2"),
-        "for the renames"
-    );
+    assert_eq!(syncs(), 2, "for the renames");
 }
 
 #[test]
@@ -1852,8 +1857,7 @@ fn pin_state_is_exposed_as_xattrs() {
     );
 
     read(&mounted.path("b.txt"));
-    // The reader has its bytes before the end of the download.
-    drop(mounted.downloads.hold_settled(&[mounted.node("b.txt").inode]));
+    mounted.settle("b.txt");
     assert_eq!(
         get("b.txt", "user.lokaldrive.state"),
         "cached"

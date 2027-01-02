@@ -20,9 +20,9 @@ use std::sync::atomic::Ordering;
 
 use lokaldrive_core::api::NodeKind;
 use lokaldrive_core::naming::LocalName;
-use lokaldrive_core::store::Inode;
-use lokaldrive_core::store::Node;
-use lokaldrive_core::store::ROOT_INODE;
+use lokaldrive_core::store::node::Node;
+use lokaldrive_core::store::values::Inode;
+use lokaldrive_core::store::values::ROOT_INODE;
 use lokaldrive_exit::OrError as _;
 use lokaldrive_paths::MountPoint;
 use nix::fcntl::OFlag;

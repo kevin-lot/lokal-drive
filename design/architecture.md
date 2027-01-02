@@ -47,10 +47,11 @@ The folder and Drive change at the same time, and an answer can be late or lost.
 each new case:
 
 - **The store has the truth.** A local change is in the store before its request. The uploader sends
-  the state of an item, not a list of operations.
+  the state of an item, not a list of operations. A change waits for the ones that it needs
+  ([0014](decision/0014-one-table-for-each-side.md)).
 - **The newest state wins.** Each state of Drive has a version, and the store refuses an older one.
 - **A local deletion wins until Drive has it.** A state that can be older than a deletion is not
-  applied: the poll reads the item again after the deletion (`doubts`). The same rule protects the
+  applied: the poll reads the item again after the deletion (`is_doubtful`). The same rule protects the
   copies in the desktop trash.
 - **Local work stays.** Drive never replaces a content that is not sent, or that a program has open
   for writing (`holds.rs`). When the two sides changed, the local version becomes a conflict copy.
@@ -64,7 +65,7 @@ each new case:
 
 | When the code… | It must… | Reason |
 |---|---|---|
-| writes to the table `nodes` | use `Db::write_nodes`, and go into the test of the journal | [0003](decision/0003-change-signals.md) |
+| writes to the local state | use the owner of the table, and go into the test of the journal | [0014](decision/0014-one-table-for-each-side.md) |
 | changes the status | wake the events task | [0003](decision/0003-change-signals.md) |
 | shows the state in the daemon | be a `Task` with a receiver of the `Status` | [0012](decision/0012-one-status-for-all-the-readers.md) |
 | is a client of the daemon | subscribe first, then read the state | [0003](decision/0003-change-signals.md) |

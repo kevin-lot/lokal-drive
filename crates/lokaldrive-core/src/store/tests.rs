@@ -9,9 +9,14 @@ use std::thread;
 use std::time::Duration;
 
 use futures_util::FutureExt as _;
+use lokaldrive_exit::OrNone as _;
 use proptest::prelude::*;
+use rusqlite::params;
 
+use super::effects::Invalidation;
+use super::pending_change::PENDING_STATS;
 use super::*;
+use crate::api::google_doc_content;
 use crate::naming::derives_from;
 use crate::testing::ROOT;
 use crate::testing::ROOT_ID;
@@ -19,6 +24,8 @@ use crate::testing::file_id;
 use crate::testing::item;
 use crate::testing::local_names;
 use crate::testing::md5_sum;
+use crate::values::DriveName;
+use crate::values::MimeType;
 
 // Names and folders of the property tests of the naming rules.
 const FOLDERS: usize = 3; // root + 2 fixed folders
@@ -105,6 +112,41 @@ fn a_bad_item_does_not_stop_the_other_changes() {
 }
 
 #[test]
+fn a_conflict_with_an_older_state_of_the_original_changes_nothing() {
+    // A poll gives a newer state while the uploader reads the local content.
+    let at_version = |version: i64| {
+        let mut state = file("f", "f.txt", ROOT, 1);
+        state.version = Some(DriveVersion::new(version));
+        return state;
+    };
+    let mut store = loaded(vec![at_version(1)]);
+    let inode = node("f", &store).inode;
+    store.local_write(inode, SystemTime::now(), 3).unwrap();
+    store.apply_remote(&[RemoteChange::Changed(at_version(3))]).unwrap();
+    let conflict = LocalName::new("f (conflict).txt");
+    let before = store.get(inode).unwrap();
+    let older = at_version(2);
+    assert_eq!(
+        store.split_conflict(&conflict, inode, &older).unwrap(),
+        None
+    );
+    assert_eq!(store.get(inode).unwrap(), before);
+
+    let newest = at_version(3);
+    let split = store.split_conflict(&conflict, inode, &newest).unwrap();
+    assert!(split.is_some());
+    assert_ne!(
+        node("f", &store).inode,
+        inode,
+        "the original is there too"
+    );
+    assert_eq!(
+        store.get(inode).unwrap().unwrap().local_name,
+        Some(conflict)
+    );
+}
+
+#[test]
 fn a_database_error_gives_the_sqlite_code() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.db");
@@ -118,20 +160,6 @@ fn a_database_error_gives_the_sqlite_code() {
         shown,
         "database error: file is not a database (SQLite code 26)"
     );
-}
-
-#[test]
-fn a_failed_upgrade_starts_again_from_the_old_version() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("state.db");
-    write_version_3(&path);
-    let rename = |sql: &str| Connection::open(&path).unwrap().execute_batch(sql).unwrap();
-    // The step to 4 fails without this table, after the step to 5 added its column.
-    rename("ALTER TABLE tombstones RENAME TO hidden");
-    assert!(Store::open(&path).is_err());
-    rename("ALTER TABLE hidden RENAME TO tombstones");
-    let store = Store::open(&path).unwrap();
-    assert_eq!(store.tombstones().unwrap().len(), 1);
 }
 
 #[test]
@@ -232,7 +260,7 @@ fn a_folder_restored_on_drive_comes_back_with_its_content() {
     );
     let x = node("x", &store);
     assert_eq!(x.parent_inode, Some(sub.inode));
-    assert!(!x.ignored && !x.edits.local_only);
+    assert!(!x.is_excluded && !x.edits.is_new);
     assert_eq!(
         store.pending_stats().unwrap().uploads,
         0,
@@ -256,6 +284,21 @@ fn a_new_duplicate_gets_the_suffix_and_the_existing_file_keeps_its_name() {
         local_name("z", &store).unwrap(),
         "rapport (2).pdf"
     );
+}
+
+#[test]
+fn a_setting_above_a_kept_folder_notes_the_items_of_this_folder() {
+    let mut store = loaded(vec![
+        folder("a", "A", ROOT, 1),
+        folder("b", "B", "a", 2),
+        file("x", "x.txt", "b", 3),
+    ]);
+    store.set_pin(node("b", &store).inode, Pin::Pinned).unwrap();
+    store.take_changed();
+    store.set_pin(node("a", &store).inode, Pin::OnlineOnly).unwrap();
+    let file_x = node("x", &store);
+    assert!(!file_x.pinned);
+    assert!(store.take_changed().contains(&file_x.inode));
 }
 
 #[test]
@@ -292,8 +335,7 @@ fn a_sync_writes_the_log_and_leaves_the_fast_mode() {
     assert_eq!(mode, 1, "NORMAL");
     let count = store.sync_count().unwrap();
     assert_eq!(
-        count.as_deref(),
-        Some("2"),
+        count, 2,
         "each sync has a change to commit"
     );
 }
@@ -382,8 +424,8 @@ fn an_item_restored_on_drive_leaves_the_desktop_trash() {
         back.inode, apk,
         "the same file, with its cached content"
     );
-    assert!(!back.ignored && !back.edits.local_only && !back.edits.dirty_content);
-    assert_eq!(store.tombstones().unwrap(), []);
+    assert!(!back.is_excluded && !back.edits.is_new && !back.edits.is_edited);
+    assert_eq!(store.deletions().unwrap(), []);
     for (parent, name) in [
         (files, "app.apk"),
         (info, "app.apk.trashinfo"),
@@ -735,7 +777,7 @@ fn each_write_has_its_own_number_also_at_the_same_time() {
     numbers.push(store.write_number(source).unwrap());
     assert_eq!(
         numbers,
-        [0, 1, 2, 3].map(|n| return Some(WriteNumber(n)))
+        [0, 1, 2, 3].map(|n| return Some(WriteNumber::new(n)))
     );
     assert_eq!(
         store.write_number(target).unwrap(),
@@ -820,11 +862,14 @@ fn each_write_to_the_nodes_is_in_the_journal() {
         [file_g, new],
         "the target goes, the source takes its place"
     );
+    let original = file("f", "f.pdf", ROOT, 9);
     store
         .split_conflict(
             &LocalName::new("f (conflict).pdf"),
             file_f,
+            &original,
         )
+        .unwrap()
         .unwrap();
     assert!(store.take_changed().contains(&file_f));
     store.delete_local(new).unwrap();
@@ -1222,7 +1267,7 @@ fn pending_counts_read_only_the_pending_rows() {
             |row| return row.get("detail"),
         )
         .unwrap();
-    assert!(plan.contains("nodes_pending"), "{plan}");
+    assert!(plan.starts_with("SCAN p"), "{plan}");
 }
 
 #[test]
@@ -1246,7 +1291,7 @@ fn pending_items_give_the_errors_of_their_rows() {
     store
         .conn
         .execute(
-            "UPDATE nodes SET parent_inode = 'bad' WHERE inode = ?1",
+            "UPDATE pending_change SET sent_md5 = 'bad' WHERE inode = ?1",
             [file_a],
         )
         .unwrap();
@@ -1282,7 +1327,7 @@ fn pending_renames_hold_the_drive_items_renamed_locally() {
         .pending_renames()
         .unwrap()
         .iter()
-        .map(|n| return n.inode)
+        .map(|n| return n.node.inode)
         .collect();
     // A local-only file goes to Drive with its new name: it is an upload, not a rename.
     assert_eq!(renames, [node_a]);
@@ -1303,7 +1348,7 @@ fn pending_uploads_wait_until_the_last_write_is_old_enough() {
             .pending_uploads(idle_since)
             .unwrap()
             .iter()
-            .map(|n| return n.inode)
+            .map(|n| return n.node.inode)
             .collect();
     };
     let hour = Duration::from_secs(3600);
@@ -1335,7 +1380,7 @@ fn pinned_content_tracking_and_eviction_exclusion() {
         .pinned_missing()
         .unwrap()
         .into_iter()
-        .map(|n| return n.file_id.to_string())
+        .map(|n| return n.drive_id().to_string())
         .collect();
     missing.sort();
     assert_eq!(missing, ["deep", "top"]);
@@ -1360,7 +1405,7 @@ fn pinned_content_tracking_and_eviction_exclusion() {
         .pinned_missing()
         .unwrap()
         .into_iter()
-        .map(|n| return n.file_id.to_string())
+        .map(|n| return n.drive_id().to_string())
         .collect();
     assert_eq!(ids, ["top"]);
 
@@ -1374,7 +1419,7 @@ fn pinned_content_tracking_and_eviction_exclusion() {
         .cached_lru()
         .unwrap()
         .into_iter()
-        .map(|entry| return entry.file_id.to_string())
+        .map(|entry| return store.get(entry.inode).unwrap().unwrap().drive_id().to_string())
         .collect();
     assert_eq!(lru, ["outside"]);
 
@@ -1388,7 +1433,7 @@ fn pinned_content_tracking_and_eviction_exclusion() {
         .pinned_missing()
         .unwrap()
         .into_iter()
-        .map(|n| return n.file_id.to_string())
+        .map(|n| return n.drive_id().to_string())
         .collect();
     edited_missing.sort();
     assert_eq!(
@@ -1407,7 +1452,7 @@ fn pinned_content_tracking_and_eviction_exclusion() {
         .cached_in_subtree(docs)
         .unwrap()
         .into_iter()
-        .map(|entry| return entry.file_id.to_string())
+        .map(|entry| return store.get(entry.inode).unwrap().unwrap().drive_id().to_string())
         .collect();
     assert_eq!(subtree, ["deep"]);
 }
@@ -1512,7 +1557,7 @@ fn resolve_and_unknown_nodes() {
             ])
             .unwrap()
             .unwrap()
-            .file_id,
+            .drive_id(),
         file_id("deep")
     );
     assert!(
@@ -1553,7 +1598,7 @@ fn snapshot(store: &Store) -> BTreeMap<Inode, Placed> {
             if node.kind == NodeKind::Directory {
                 queue.push(node.inode);
             }
-            let base = node.base_name();
+            let base = node.plain_name;
             out.insert(
                 node.inode,
                 Placed {
@@ -1623,92 +1668,6 @@ fn restore(
         .unwrap();
     assert_eq!(store.doubts().unwrap(), []);
     return outcome;
-}
-
-/// A content in the desktop trash of an older version can be local work: nothing says it.
-#[test]
-fn states_of_older_versions_keep_the_contents_of_the_desktop_trash_as_local_work() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("state.db");
-    let mut store = Store::open(&path).unwrap();
-    store
-        .load_initial(
-            &PageToken::at(0_u8),
-            vec![
-                file("here", "here.txt", ROOT, 1),
-                file("away", "away.txt", ROOT, 1),
-            ],
-            &ROOT_ID,
-        )
-        .unwrap();
-    let here = node("here", &store);
-    store
-        .set_cached(
-            here.inode,
-            &here.content_key().unwrap(),
-            3,
-        )
-        .unwrap();
-    let away = node("away", &store);
-    let files = desktop_trash(&mut store).files;
-    for item in [&here, &away] {
-        store
-            .rename_local(
-                item.inode,
-                &LocalName::new(item.name.as_str()),
-                files,
-            )
-            .unwrap();
-    }
-    // What version 9 recorded.
-    store
-        .conn
-        .execute_batch(
-            "DROP TABLE doubts;
-             UPDATE nodes SET base_key = NULL, md5 = NULL, version = NULL, dirty_content = 1
-                 WHERE trashed_from IS NOT NULL;
-             PRAGMA user_version = 9;",
-        )
-        .unwrap();
-    drop(store);
-
-    let upgraded = Store::open(&path).unwrap();
-    let kept = upgraded.get(here.inode).unwrap().unwrap();
-    assert!(kept.edits.dirty_content);
-    assert_eq!(kept.base_key, here.content_key());
-    let empty = upgraded.get(away.inode).unwrap().unwrap();
-    assert!(!empty.edits.dirty_content);
-}
-
-#[test]
-fn states_of_older_versions_send_the_desktop_trash_to_the_drive_trash() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("state.db");
-    write_version_3(&path);
-    let store = Store::open(&path).unwrap();
-    let tombstones = store.tombstones().unwrap();
-    assert_eq!(tombstones.len(), 1);
-    assert_eq!(tombstones[0].file_id, file_id("apk"));
-    let apk = store
-        .resolve(&[
-            LocalName::new(".Trash-1000"),
-            LocalName::new("files"),
-            LocalName::new("app.apk"),
-        ])
-        .unwrap()
-        .unwrap();
-    assert!(
-        apk.ignored && apk.edits.local_only,
-        "kept here, never sent"
-    );
-    assert_eq!(
-        store.pending_stats().unwrap().folders,
-        0
-    );
-    assert_eq!(
-        store.pending_stats().unwrap().renames,
-        0
-    );
 }
 
 #[test]
@@ -1831,52 +1790,4 @@ fn trashed_and_restored_folders_recover_their_pin() {
         &mut store,
     );
     assert!(node("deep", &store).pinned);
-}
-
-/// A state of version 3, with a Drive file in the desktop trash.
-fn write_version_3(path: &Path) {
-    let mut store = Store::open(path).unwrap();
-    store
-        .load_initial(
-            &PageToken::at(0_u8),
-            vec![file("apk", "app.apk", ROOT, 1)],
-            &ROOT_ID,
-        )
-        .unwrap();
-    let trash = store
-        .create_local(
-            NodeKind::Directory,
-            &LocalName::new(".Trash-1000"),
-            ROOT_INODE,
-        )
-        .unwrap();
-    let files = store
-        .create_local(
-            NodeKind::Directory,
-            &LocalName::new("files"),
-            trash.inode,
-        )
-        .unwrap();
-    let apk = store.get_by_file_id(&file_id("apk")).unwrap().unwrap();
-    // What version 3 recorded: the folders inside the trash, and the moved file, waiting
-    // to be sent to Drive.
-    store
-        .conn
-        .execute_batch(&format!(
-            "DROP TABLE doubts;
-             UPDATE nodes SET ignored = 0 WHERE inode = {files};
-             UPDATE nodes SET parent_inode = {files}, parent_file_id = '{files_id}',
-                 dirty_meta = 1 WHERE inode = {apk};
-             DROP INDEX nodes_trashed_from;
-             ALTER TABLE nodes DROP COLUMN trashed_from;
-             ALTER TABLE nodes DROP COLUMN sent_md5;
-             ALTER TABLE nodes DROP COLUMN write_number;
-             ALTER TABLE tombstones DROP COLUMN confirmed;
-             ALTER TABLE tombstones DROP COLUMN version;
-             PRAGMA user_version = 3;",
-            files = files.inode,
-            files_id = files.file_id,
-            apk = apk.inode,
-        ))
-        .unwrap();
 }

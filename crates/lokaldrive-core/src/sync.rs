@@ -14,11 +14,11 @@ use crate::api::RemoteChange;
 use crate::api::RemoteDrive;
 use crate::api::RemoteError;
 use crate::api::RemoteItem;
-use crate::store::ApplyOutcome;
 use crate::store::ResyncDifferences;
 use crate::store::SettledDoubt;
-use crate::store::StateError;
 use crate::store::Store;
+use crate::store::effects::ApplyOutcome;
+use crate::store::failure::StateError;
 use crate::store::locked;
 use crate::values::FileId;
 
@@ -326,9 +326,9 @@ mod tests {
 
     use super::*;
     use crate::naming::LocalName;
-    use crate::store::Inode;
-    use crate::store::Invalidation;
-    use crate::store::ROOT_INODE;
+    use crate::store::effects::Invalidation;
+    use crate::store::values::Inode;
+    use crate::store::values::ROOT_INODE;
     use crate::testing;
     use crate::testing::FakeDrive;
     use crate::testing::ROOT_ID;

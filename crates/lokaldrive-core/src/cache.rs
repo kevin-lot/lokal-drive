@@ -41,13 +41,14 @@ use crate::api::RemoteError;
 use crate::connectivity::Connectivity;
 use crate::connectivity::after;
 use crate::holds::Holds;
-use crate::store::CachedEntry;
-use crate::store::Inode;
-use crate::store::Node;
-use crate::store::StateError;
 use crate::store::Store;
+use crate::store::cache_entry::CachedEntry;
+use crate::store::failure::StateError;
 use crate::store::locked;
+use crate::store::node::Node;
+use crate::store::values::Inode;
 use crate::values::ContentKey;
+use crate::values::FileId;
 use crate::values::Md5Sum;
 
 /// How long a download survives without readers (thumbnailers open and close files quickly).
@@ -193,7 +194,7 @@ impl<R: RemoteDrive> Downloads<R> {
     /// # Errors
     /// Fails when the store gives an error, or when a content cannot be deleted from the disk.
     pub fn evict(&self) -> Result<(), ContentError> {
-        let store = self.store();
+        let mut store = self.store();
         // Pinned content is not subject to the budget.
         let usage = store.evictable_usage().or_error()?;
         let fits = |freed: u64| return usage.saturating_sub(freed) <= self.max_bytes();
@@ -201,7 +202,7 @@ impl<R: RemoteDrive> Downloads<R> {
             return Ok(());
         }
         let entries = store.cached_lru().or_error()?;
-        let deleted = self.delete_contents(fits, entries, &store);
+        let deleted = self.delete_contents(fits, entries, &mut store);
         drop(store);
         return deleted;
     }
@@ -215,7 +216,7 @@ impl<R: RemoteDrive> Downloads<R> {
         inode: Inode,
     ) -> Result<(), ContentError> {
         let mut inflight = self.inflight();
-        let store = self.store();
+        let mut store = self.store();
         let subtree = store.subtree(inode).or_error()?;
         // The running downloads too: they would bring the content back.
         for running in subtree {
@@ -224,7 +225,7 @@ impl<R: RemoteDrive> Downloads<R> {
             }
         }
         let entries = store.cached_in_subtree(inode).or_error()?;
-        let deleted = self.delete_contents(|_| return false, entries, &store);
+        let deleted = self.delete_contents(|_| return false, entries, &mut store);
         drop(store);
         drop(inflight);
         return deleted;
@@ -416,9 +417,10 @@ impl<R: RemoteDrive> Downloads<R> {
         node: &Node,
         offset: u64,
     ) -> io::Result<Vec<u8>> {
+        let file_id = drive_id_of(node).or_error()?;
         let deadline = after(OFFLINE_WAIT);
         loop {
-            let error = match self.remote.read_range(&node.file_id, len, offset).await {
+            let error = match self.remote.read_range(file_id, len, offset).await {
                 Err(error) => error,
                 Ok(data) => return Ok(data),
             };
@@ -448,6 +450,15 @@ impl<R: RemoteDrive> Downloads<R> {
     ) -> Self {
         self.cancel_grace = grace;
         return self;
+    }
+
+    /// The content of `inode` is local work, or open for writing: the content of Drive waits.
+    fn belongs_to_writer(
+        &self,
+        inode: Inode,
+    ) -> Result<bool, ContentError> {
+        let is_local = self.local_now(inode).or_error()?;
+        return Ok(is_local || self.holds.opened(inode).is_some());
     }
 
     /// The cached content of `node`, if present and current.
@@ -482,15 +493,6 @@ impl<R: RemoteDrive> Downloads<R> {
         }
     }
 
-    /// The content of `inode` is local work, or open for writing: the content of Drive waits.
-    fn belongs_to_writer(
-        &self,
-        inode: Inode,
-    ) -> Result<bool, ContentError> {
-        let is_local = self.local_now(inode).or_error()?;
-        return Ok(is_local || self.holds.opened(inode).is_some());
-    }
-
     /// Deletes the contents of `entries` in their order, until `enough` accepts the bytes freed.
     /// A content that is held, or that Drive does not have, stays. The caller has the lock of the
     /// store: a hold that comes later finds that the content is not here, and downloads it.
@@ -499,7 +501,7 @@ impl<R: RemoteDrive> Downloads<R> {
         &self,
         enough: F,
         entries: Vec<CachedEntry>,
-        store: &Store,
+        store: &mut Store,
     ) -> Result<(), ContentError>
     where
         F: Fn(u64) -> bool,
@@ -517,7 +519,7 @@ impl<R: RemoteDrive> Downloads<R> {
             remove_if_exists(&self.blob_path(entry.inode)).or_error()?;
             store.clear_cached(entry.inode).or_error()?;
             freed = freed.saturating_add(entry.size);
-            tracing::debug!(file_id = %entry.file_id, "deleted from the cache");
+            tracing::debug!(inode = %entry.inode, "deleted from the cache");
         }
         return Ok(());
     }
@@ -530,6 +532,7 @@ impl<R: RemoteDrive> Downloads<R> {
         tx: &watch::Sender<Progress>,
         mut writer: File,
     ) -> Result<u64, RemoteError> {
+        let file_id = drive_id_of(node).map_err(local).or_error()?;
         let mut hasher = Md5::new();
         let mut written = 0_u64;
         let mut sink = |chunk: &[u8]| -> io::Result<()> {
@@ -552,7 +555,7 @@ impl<R: RemoteDrive> Downloads<R> {
         };
         let deadline = after(OFFLINE_WAIT);
         loop {
-            let error = match self.remote.download(&node.file_id, &mut sink).await {
+            let error = match self.remote.download(file_id, &mut sink).await {
                 Err(error) => error,
                 Ok(()) => break,
             };
@@ -605,7 +608,7 @@ impl<R: RemoteDrive> Downloads<R> {
             return store.get(node.inode);
         })
         .or_error()?;
-        let is_landed = found.is_some_and(|current| return current.cached_key == node.content_key());
+        let is_landed = found.is_some_and(|current| return current.drive_key == node.content_key());
         if is_landed {
             return Ok(true);
         }
@@ -625,7 +628,7 @@ impl<R: RemoteDrive> Downloads<R> {
         transfer: &Transfer,
     ) -> Result<bool, RemoteError> {
         // One lock for the check and the change: a rename can make the content local at any time.
-        let store = self.store();
+        let mut store = self.store();
         let found = store.get(inode).map_err(local).or_error()?;
         if found.is_none_or(|node| return node.has_local_content()) {
             return Ok(false);
@@ -1015,6 +1018,13 @@ fn cancelled() -> RemoteError {
     };
 }
 
+/// The item of Drive that has the content of `node`. A new item has none.
+fn drive_id_of(node: &Node) -> io::Result<&FileId> {
+    return node.file_id.as_ref().ok_or_else(|| {
+        return io::Error::other("the item is not on Drive");
+    });
+}
+
 /// An error of this device during a download: a new try does not help.
 fn local<E>(error: E) -> RemoteError
 where
@@ -1073,7 +1083,7 @@ mod tests {
 
     use super::*;
     use crate::naming::LocalName;
-    use crate::store::ROOT_INODE;
+    use crate::store::values::ROOT_INODE;
     use crate::sync::initial_load;
     use crate::sync::poll_changes;
     use crate::testing::FakeDrive;
@@ -1332,7 +1342,7 @@ mod tests {
         let node = fixture.node("a");
         let hold = fixture.runtime.block_on(fixture.downloads.hold(node.inode)).unwrap();
         gate.forget_permits(10);
-        fixture.drive.update_content(b"of the phone", &node.file_id);
+        fixture.drive.update_content(b"of the phone", &node.drive_id());
         fixture
             .runtime
             .block_on(poll_changes(
@@ -1387,7 +1397,7 @@ mod tests {
         for name in ["closed", "local"] {
             fixture.drive.update_content(
                 b"of the phone",
-                &fixture.node(name).file_id,
+                &fixture.node(name).drive_id(),
             );
         }
         fixture
@@ -1841,7 +1851,7 @@ mod tests {
         );
         assert_eq!(fixture.read_all("a"), b"v1");
         fixture.wait_done("a");
-        let id = fixture.node("a").file_id;
+        let id = fixture.node("a").drive_id();
         fixture.drive.update_content(b"version 2", &id);
         fixture
             .runtime
@@ -1917,7 +1927,7 @@ mod tests {
         let node = fixture.node("a");
         let first = fixture.runtime.block_on(fixture.downloads.hold(node.inode)).unwrap();
         gate.forget_permits(10);
-        fixture.drive.update_content(b"of the phone", &node.file_id);
+        fixture.drive.update_content(b"of the phone", &node.drive_id());
         fixture
             .runtime
             .block_on(poll_changes(

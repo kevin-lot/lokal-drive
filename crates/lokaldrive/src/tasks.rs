@@ -6,7 +6,7 @@ use std::future;
 use std::time::Duration;
 
 use lokaldrive_api::RestartCause;
-use lokaldrive_core::store::StateError;
+use lokaldrive_core::store::failure::StateError;
 use tokio::task;
 use tokio::task::JoinError;
 use tokio::task::JoinSet;

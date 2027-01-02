@@ -15,8 +15,6 @@ use rusqlite::types::FromSqlResult;
 use rusqlite::types::ValueRef;
 
 const GOOGLE_APPS_PREFIX: &str = "application/vnd.google-apps.";
-/// The start of the ID of an item that Drive does not have yet.
-const LOCAL_ID_PREFIX: &str = "local-";
 
 /// Identifies a version of a content: its md5 when Drive gives one, else its version (`v12`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -138,7 +136,7 @@ impl ToSql for DriveVersion {
     }
 }
 
-/// The ID of an item: the one of Drive, or a local one until the creation on Drive starts.
+/// The ID of an item of Drive.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FileId(String);
 
@@ -146,17 +144,6 @@ impl FileId {
     #[must_use = "it only gives the text of the ID"]
     pub fn as_str(&self) -> &str {
         return &self.0;
-    }
-
-    /// Whether Drive can have an item with this ID: its creation started, with or without an answer.
-    #[must_use = "Drive does not know an ID that is only local"]
-    pub fn is_on_drive(&self) -> bool {
-        return !self.0.starts_with(LOCAL_ID_PREFIX);
-    }
-
-    /// The ID of an item that Drive does not have yet.
-    pub(crate) fn local(number: i64) -> Self {
-        return Self(format!("{LOCAL_ID_PREFIX}{number}"));
     }
 
     /// Checks an ID: letters, digits, `-` and `_`, safe in the path of a URL.
@@ -392,12 +379,6 @@ mod tests {
         for text in ["", "../about", "a/b", "a?b", "a b", "é"] {
             FileId::new(text).unwrap_err();
         }
-    }
-
-    #[test]
-    fn a_local_id_is_not_on_drive() {
-        assert!(!FileId::local(3).is_on_drive());
-        assert!(FileId::new("1aB").unwrap().is_on_drive());
     }
 
     /// The sums that Drive gives: an update of the md5 crate must give the same.

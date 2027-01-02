@@ -10,9 +10,9 @@ use std::time::Duration;
 
 use lokaldrive_api::Status;
 use lokaldrive_core::naming::LocalName;
-use lokaldrive_core::store::Inode;
-use lokaldrive_core::store::StateError;
 use lokaldrive_core::store::Store;
+use lokaldrive_core::store::failure::StateError;
+use lokaldrive_core::store::values::Inode;
 use lokaldrive_exit::OrError as _;
 use lokaldrive_paths::MountPoint;
 use lokaldrive_paths::SyncedPath;
@@ -292,7 +292,7 @@ async fn until(due: Option<Instant>) {
 mod tests {
     use std::time::SystemTime;
 
-    use lokaldrive_core::store::Pin;
+    use lokaldrive_core::store::values::Pin;
     use lokaldrive_core::testing::ROOT;
     use lokaldrive_core::testing::ROOT_ID;
     use lokaldrive_core::testing::file_id;
