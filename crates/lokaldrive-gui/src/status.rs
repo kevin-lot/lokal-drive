@@ -11,7 +11,6 @@ use adw::prelude::*;
 use gtk::glib;
 use lokaldrive_api::Attention;
 use lokaldrive_api::DeletionList;
-use lokaldrive_api::FailedItem;
 use lokaldrive_api::Link;
 use lokaldrive_api::Status;
 
@@ -198,6 +197,32 @@ impl StatusPage {
         return row;
     }
 
+    /// Starts again all that failed. The next status shows the result.
+    fn retry_button(&self) -> gtk::Button {
+        let retry = gtk::Button::builder()
+            .label(tr("Try again", "Réessayer"))
+            .valign(gtk::Align::Center)
+            .build();
+        let daemon = self.daemon.clone();
+        let toasts = self.toasts.clone();
+        retry.connect_clicked(move |button| {
+            button.set_sensitive(false);
+            let button = button.clone();
+            let daemon = daemon.clone();
+            let toasts = toasts.clone();
+            glib::spawn_future_local(async move {
+                let result = daemon.retry().await;
+                // The same failures can come back: the button stays then.
+                button.set_sensitive(true);
+                match result {
+                    Err(error) => toast::show(&error.to_string(), &toasts),
+                    Ok(()) => {}
+                }
+            });
+        });
+        return retry;
+    }
+
     /// Puts the "Needs attention" group on top, or removes it.
     fn show_attention(
         &self,
@@ -234,24 +259,27 @@ impl StatusPage {
         let problems = [
             (
                 tr("Not sent yet:", "Pas encore envoyé :"),
-                &attention.upload_failures,
+                &attention.send_failures,
             ),
             (
                 tr(
                     "Not downloaded yet:",
                     "Pas encore téléchargé :",
                 ),
-                &attention.pin_failures,
+                &attention.download_failures,
             ),
         ];
         for (label, failures) in problems {
-            for FailedItem { message, name } in failures {
+            for failure in failures {
                 group.add(&problem_row(
                     "network-error-symbolic",
-                    &format!("{label} {message}"),
-                    name,
+                    &format!("{label} {}", failure.detail(french())),
+                    &failure.name,
                 ));
             }
+        }
+        if !attention.send_failures.is_empty() || !attention.download_failures.is_empty() {
+            group.set_header_suffix(Some(&self.retry_button()));
         }
         // Groups are shown in the order they were added: put this one first again.
         self.page.remove(&self.sync);

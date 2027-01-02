@@ -71,12 +71,12 @@ each new case:
 | is a client of the daemon | subscribe first, then read the state | [0003](decision/0003-change-signals.md) |
 | runs until the stop of the daemon | be a `Task`, started in `Mounted::start` | A panic in `tokio::spawn` is silent. |
 | sends a request to Drive | use `send_once` or `send_with` | [0002](decision/0002-connectivity.md) |
-| tries again after a failure | wait with `Connectivity::wait_for_retry` | [0002](decision/0002-connectivity.md) |
+| tries again after a failure | be a `Work` of a `Worker` | [0015](decision/0015-a-worker-for-each-queue.md) |
 | waits in a request of the kernel | use `Caller::wait`, before it reads the state to change | [0013](decision/0013-requests-as-tasks.md) |
 | syncs the disk, or uses the folder through the mount | use `spawn_blocking` | [0013](decision/0013-requests-as-tasks.md) |
 | changes names in a FUSE handler | check `Reveal::is_revealer` first | [0004](decision/0004-replay-through-the-mount.md) |
 | does a long batch in the store | free the lock between its parts | FUSE waits for this lock. |
-| handles a failure of Drive | read its `RemoteCause`, never its text | The text is only for the user. |
+| handles a failure of Drive | read its `RemoteCause`, never its text | The text is only for the logs. |
 | has the address of an upload session | keep it in memory, out of the disk and the logs | It is a credential. |
 
 ## Tests

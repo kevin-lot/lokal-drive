@@ -1,3 +1,5 @@
+use std::time::SystemTime;
+
 use rusqlite::types::FromSql;
 
 use super::*;
@@ -5,6 +7,7 @@ use crate::api::NodeKind;
 use crate::naming::LocalName;
 use crate::store::Store;
 use crate::store::node::Node;
+use crate::store::pending_change::ChangeTarget;
 use crate::store::pending_change::Deletion;
 use crate::store::values::Pin;
 use crate::testing::file_id;
@@ -209,6 +212,7 @@ fn the_desktop_trash_of_version_3_goes_to_the_drive_trash() {
         deletions,
         [Deletion {
             file_id: file_id("apk"),
+            id: deletions[0].id,
             is_confirmed: false,
             is_ready: true,
             name: DriveName::new("app.apk"),
@@ -335,10 +339,10 @@ fn the_waiting_changes_go_through_the_upgrade() {
         [file_id("docs")],
         "its folder on Drive is not known"
     );
-    let folders = store.pending_folders().unwrap();
+    let queue = store.ready_changes(SystemTime::now()).unwrap();
     assert_eq!(
-        folders[0].node.inode,
-        Inode::new(3),
+        queue[0].target,
+        ChangeTarget::Local(Inode::new(3)),
         "its folder is on Drive"
     );
     let new = at(&["Docs", "new", "n.txt"], &store);

@@ -16,7 +16,7 @@ use lokaldrive_paths::MountPoint;
 
 use crate::VERSION;
 
-const COMMANDS: [CommandHelp; 17] = [
+const COMMANDS: [CommandHelp; 18] = [
     CommandHelp {
         about: "Tell whether a Google client and login are stored (never shows them)",
         name: "account",
@@ -62,6 +62,10 @@ const COMMANDS: [CommandHelp; 17] = [
         name: "resume",
     },
     CommandHelp {
+        about: "Try again all that could not be sent or downloaded",
+        name: "retry",
+    },
+    CommandHelp {
         about: "Choose the folder and whether local changes are sent, before the first start",
         name: "setup",
     },
@@ -101,6 +105,7 @@ pub(crate) enum Command {
     Open { file: PathBuf },
     Pin { paths: Vec<PathBuf> },
     Resume,
+    Retry,
     Setup { mount_point: MountPoint, read_only: bool },
     Start { open: bool },
     Status,
@@ -181,6 +186,7 @@ where
             });
         }
         "resume" => return Ok(Command::Resume),
+        "retry" => return Ok(Command::Retry),
         "setup" => {
             let read_only = args.get_flag("read_only");
             return required(&mut args, &Id::from("mount_point")).map(|mount_point| {

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
+use lokaldrive_core::api::RemoteCause;
 use lokaldrive_core::connectivity::Connectivity;
 use lokaldrive_core::values::DriveName;
 use lokaldrive_core::values::FileId;
@@ -392,7 +393,7 @@ impl DriveClient {
             }
             // 501 and 505: the server does not take this request, so a try now gives the same
             // answer. They stay retryable: the uploader tries again later.
-            let retry_now = failure.retryable && !matches!(status, 501 | 505);
+            let retry_now = failure.is_retryable() && !matches!(status, 501 | 505);
             if !renew && (!retry_now || attempt >= MAX_ATTEMPTS) {
                 return Err(DriveError::Api(failure));
             }
@@ -681,36 +682,49 @@ struct ListedFile {
 pub(crate) async fn api_failure(response: reqwest::Response) -> ApiFailure {
     let status = response.status().as_u16();
     let body: Option<ApiErrorBody> = response.json().await.ok();
-    let retryable = is_retryable(body.as_ref(), status);
+    let cause = cause_of(body.as_ref(), status);
     let message = body.map_or_else(
         || format!("HTTP {status}"),
         |answer| return answer.error.message,
     );
-    return ApiFailure {
-        message,
-        retryable,
-        status,
-    };
+    return ApiFailure { cause, message, status };
 }
 
-fn is_retryable(
+/// What the reasons of Drive mean for the caller.
+fn cause_of(
     body: Option<&ApiErrorBody>,
     status: u16,
-) -> bool {
-    match status {
-        403 => {
-            return body.is_some_and(|answer| {
-                return answer.error.errors.iter().any(|detail| {
-                    return matches!(
-                        detail.reason.as_str(),
-                        "rateLimitExceeded" | "userRateLimitExceeded"
-                    );
-                });
-            });
-        }
-        // Each server error: a proxy in front of Drive can send any of them.
-        429 | 500..=599 => return true,
-        _ => return false,
+) -> RemoteCause {
+    let by_reason = body.and_then(|answer| {
+        return answer.error.errors.iter().find_map(|detail| {
+            return cause_of_reason(&detail.reason);
+        });
+    });
+    match (by_reason, status) {
+        (Some(cause), _) => return cause,
+        (None, 401) => return RemoteCause::LoginFailed,
+        (None, 409) => return RemoteCause::AlreadyExists,
+        (None, 429) => return RemoteCause::RateLimited,
+        (None, _) => return RemoteCause::Other,
+    }
+}
+
+/// The reasons of <https://developers.google.com/workspace/drive/api/guides/handle-errors>.
+fn cause_of_reason(reason: &str) -> Option<RemoteCause> {
+    match reason {
+        "appNotAuthorizedToFile"
+        | "cannotModifyInheritedTeamDrivePermission"
+        | "fileOwnerNotMemberOfTeamDrive"
+        | "fileWriterTeamDriveMoveInDisabled"
+        | "insufficientFilePermissions"
+        | "teamDriveMembershipRequired" => return Some(RemoteCause::AccessDenied),
+        "dailyLimitExceeded" | "rateLimitExceeded" | "userRateLimitExceeded" => return Some(RemoteCause::RateLimited),
+        "myDriveHierarchyDepthLimitExceeded"
+        | "numChildrenInNonRootLimitExceeded"
+        | "teamDriveFileLimitExceeded"
+        | "teamDriveHierarchyTooDeep" => return Some(RemoteCause::FolderLimit),
+        "storageQuotaExceeded" => return Some(RemoteCause::DriveFull),
+        _ => return None,
     }
 }
 
@@ -865,7 +879,7 @@ mod tests {
             .mount(&server)
             .await;
         let err = client.list_children(None).await.unwrap_err();
-        assert!(matches!(err, DriveError::Api(failure) if failure.retryable && failure.status == 501));
+        assert!(matches!(err, DriveError::Api(failure) if failure.is_retryable() && failure.status == 501));
     }
 
     #[tokio::test]
@@ -952,6 +966,50 @@ mod tests {
             "Doc",
         ));
         assert!(doc.is_google_app() && doc.size.is_none());
+    }
+
+    #[test]
+    fn reads_the_cause_in_the_reason_before_the_status() {
+        let cause = |reason: &str, status: u16| {
+            let body: ApiErrorBody = serde_json::from_value(serde_json::json!({
+                "error": { "errors": [{ "reason": reason }], "message": "m" }
+            }))
+            .unwrap();
+            return cause_of(Some(&body), status);
+        };
+        assert_eq!(
+            cause("insufficientFilePermissions", 403),
+            RemoteCause::AccessDenied
+        );
+        assert_eq!(
+            cause("numChildrenInNonRootLimitExceeded", 403),
+            RemoteCause::FolderLimit
+        );
+        assert_eq!(
+            cause("storageQuotaExceeded", 403),
+            RemoteCause::DriveFull
+        );
+        assert_eq!(
+            cause("userRateLimitExceeded", 403),
+            RemoteCause::RateLimited
+        );
+        assert_eq!(
+            cause("aNewReason", 403),
+            RemoteCause::Other
+        );
+        assert_eq!(
+            cause_of(None, 401),
+            RemoteCause::LoginFailed
+        );
+        assert_eq!(
+            cause_of(None, 409),
+            RemoteCause::AlreadyExists
+        );
+        assert_eq!(
+            cause_of(None, 429),
+            RemoteCause::RateLimited
+        );
+        assert_eq!(cause_of(None, 500), RemoteCause::Other);
     }
 
     #[tokio::test]

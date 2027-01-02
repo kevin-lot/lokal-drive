@@ -247,6 +247,11 @@ impl Daemon {
             .map(drop);
     }
 
+    /// Sends and downloads again all that failed.
+    pub(crate) async fn retry(&self) -> Result<(), CallError> {
+        return self.call("Retry", None, None, 10_000).await.map(drop);
+    }
+
     /// Checks or unchecks "Always keep on this device".
     pub(crate) async fn set_kept(
         &self,

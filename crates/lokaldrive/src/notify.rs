@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
+use lokaldrive_api::FailedItem;
 use lokaldrive_api::Link;
 use lokaldrive_api::RestartCause;
 use lokaldrive_api::Status;
@@ -369,30 +370,24 @@ pub(crate) fn events(
         (None, Some(cause)) => out.push(restart_event(cause, fr)),
         (Some(_), _) | (_, None) => {}
     }
-    if before.upload_failures.is_empty() && !now.upload_failures.is_empty() {
-        out.push(Event::new(
-            text(
-                "They will be retried. Details: `lokaldrive status`.",
-                "Elles seront renvoyées. Détails : `lokaldrive status`.",
-            ),
-            text(
-                "Changes not on Drive yet",
-                "Modifications pas encore sur Drive",
-            ),
-        ));
-    }
-    if before.pin_failures.is_empty() && !now.pin_failures.is_empty() {
-        out.push(Event::new(
-            text(
-                "They will be retried. Details: `lokaldrive status`.",
-                "Nouvel essai bientôt. Détails : `lokaldrive status`.",
-            ),
-            text(
-                "Pinned files not downloaded",
-                "Fichiers épinglés non téléchargés",
-            ),
-        ));
-    }
+    out.extend(failure_event(
+        &before.send_failures,
+        fr,
+        &now.send_failures,
+        text(
+            "Changes not on Drive yet",
+            "Modifications pas encore sur Drive",
+        ),
+    ));
+    out.extend(failure_event(
+        &before.download_failures,
+        fr,
+        &now.download_failures,
+        text(
+            "Pinned files not downloaded",
+            "Fichiers épinglés non téléchargés",
+        ),
+    ));
     return out;
 }
 
@@ -431,6 +426,37 @@ fn body_text(
         return body.to_owned();
     }
     return body.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+}
+
+/// Tells the first new item that waits for the user. An item that goes again alone is told only when
+/// nothing failed before it.
+fn failure_event(
+    before: &[FailedItem],
+    fr: bool,
+    now: &[FailedItem],
+    summary: String,
+) -> Option<Event> {
+    let is_new = |item: &&FailedItem| {
+        return before.is_empty()
+            || (item.needs_user
+                && !before
+                    .iter()
+                    .any(|old| return old.needs_user && old.name == item.name && old.reason == item.reason));
+    };
+    let mut new_items: Vec<&FailedItem> = now.iter().filter(is_new).collect();
+    new_items.sort_by_key(|item| return !item.needs_user);
+    return new_items.first().map(|item| {
+        let body = pick(
+            format!("“{}”: {}", item.name, item.detail(fr)),
+            fr,
+            format!(
+                "« {} » : {}",
+                item.name,
+                item.detail(fr)
+            ),
+        );
+        return Event::new(body, summary);
+    });
 }
 
 /// The next click on a button. A click that comes during another one waits in the stream.
@@ -530,7 +556,7 @@ fn tells_markup(capabilities: &Result<Vec<String>, zbus::Error>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use lokaldrive_api::FailedItem;
+    use lokaldrive_api::FailureReason;
     use lokaldrive_api::Login;
 
     use super::*;
@@ -558,6 +584,43 @@ mod tests {
         );
         assert!(Action::Restart.has("restart"));
         assert!(!Action::Restart.has("default"));
+    }
+
+    fn failed_item(
+        name: &str,
+        needs_user: bool,
+    ) -> FailedItem {
+        return FailedItem {
+            name: name.to_owned(),
+            needs_user,
+            reason: FailureReason::AccessDenied,
+            waiting: 0,
+        };
+    }
+
+    #[test]
+    fn a_failure_that_needs_the_user_is_told_also_after_another_one() {
+        let status = |failures: Vec<FailedItem>| {
+            return Status {
+                send_failures: failures,
+                ..Status::default()
+            };
+        };
+        let first = status(vec![failed_item("a", false)]);
+        let more = status(vec![
+            failed_item("a", false),
+            failed_item("b", false),
+        ]);
+        assert_eq!(events(&first, false, &more), []);
+
+        let refused = status(vec![
+            failed_item("a", false),
+            failed_item("b", true),
+        ]);
+        let told = events(&first, false, &refused);
+        assert_eq!(told.len(), 1);
+        assert!(told[0].body.contains("“b”"));
+        assert_eq!(events(&refused, false, &refused), []);
     }
 
     #[test]
@@ -590,18 +653,15 @@ mod tests {
         assert_eq!(events(&quiet, false, &quiet), []);
 
         let failed = || {
-            return vec![FailedItem {
-                message: "quota".to_owned(),
-                name: "c.txt".to_owned(),
-            }];
+            return vec![failed_item("c.txt", false)];
         };
         let troubled = Status {
             conflicts: vec!["a (conflict x).txt".to_owned()],
             deletions_paused: Some(60),
+            download_failures: failed(),
             login: Login::Expired,
-            pin_failures: failed(),
             restart_waits: Some(RestartCause::Upgrade),
-            upload_failures: failed(),
+            send_failures: failed(),
             ..Status::default()
         };
         let first = events(&quiet, false, &troubled);

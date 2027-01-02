@@ -97,9 +97,14 @@ window (on GNOME, install the AppIndicator extension).
 | `lokaldrive free PATH…` | Delete the local copies. The files stay online. |
 | `lokaldrive pin PATH…` | Keep on this computer, with all items added later. |
 | `lokaldrive resume --confirm` | Send the deletions that the safety limit stopped: those that the status shows, not the ones that come after. |
+| `lokaldrive retry` | Try again all that could not be sent or downloaded. |
 | `lokaldrive start [--open]` / `stop` | Start or stop the service. `--open` opens the folder. |
 | `lokaldrive status` | Show the connection, the changes to send, the conflicts and the space. |
 | `lokaldrive unpin PATH…` | Use the setting of the parent folder again. |
+
+**A change that cannot go.** The window and `lokaldrive status` show its name, the reason, and the
+number of changes that wait for it. The other changes go. When Lokal Drive does not try again alone,
+correct the cause, then use *Try again* in the window.
 
 **Trash.** *Move to Trash* in the file manager moves the item to the Drive trash. To restore
 the item, use the *Trash* tab of the window or drive.google.com. If you empty the desktop trash,

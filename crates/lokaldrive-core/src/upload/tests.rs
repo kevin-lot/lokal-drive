@@ -8,11 +8,16 @@ use tokio::time;
 
 use super::*;
 use crate::api::NodeKind;
+use crate::api::RemoteCause;
+use crate::api::RemoteChange;
+use crate::api::RemoteError;
+use crate::api::RemoteItem;
 use crate::store::failure::StateError;
 use crate::store::node::Node;
 use crate::store::pending_change::PendingStats;
 use crate::store::values::Inode;
 use crate::store::values::ROOT_INODE;
+use crate::store::values::WriteNumber;
 use crate::sync;
 use crate::sync::initial_load;
 use crate::sync::poll_changes;
@@ -23,6 +28,7 @@ use crate::testing::file_id;
 use crate::testing::local_names;
 use crate::values::DriveName;
 use crate::values::DriveVersion;
+use crate::values::FileId;
 
 /// Longer than the wait after a lost network (10 s): it ends only in a test that fails.
 const LIMIT: Duration = Duration::from_secs(30);
@@ -65,7 +71,7 @@ impl Fixture {
 
     /// The user confirms the deletions that the last report shows.
     fn confirm_shown(&self) -> bool {
-        let shown = self.uploader.report().deletions_paused.unwrap();
+        let shown = self.report().deletions_paused.unwrap();
         return self.uploader.confirm_deletions(shown.list).unwrap();
     }
 
@@ -100,7 +106,7 @@ impl Fixture {
 
     /// The number of deletions that wait for the user.
     fn held(&self) -> Option<usize> {
-        return self.uploader.report().deletions_paused.map(|held| return held.count);
+        return self.report().deletions_paused.map(|held| return held.count);
     }
 
     fn inode(
@@ -200,12 +206,19 @@ impl Fixture {
         &self,
         inode: Inode,
     ) -> FileId {
-        let uploads = locked(&self.store, |store| {
-            return store.pending_uploads(SystemTime::now());
+        let creation = locked(&self.store, |store| {
+            let now = SystemTime::now();
+            let queue = store.ready_changes(now).unwrap();
+            let target = ChangeTarget::Local(inode);
+            let found = queue.into_iter().find(|change| return change.target == target);
+            return store.ready_change(found.unwrap().id, now);
         })
         .unwrap();
-        let creation = uploads.into_iter().find(|change| return change.node.inode == inode);
         return creation.unwrap().reserved_id.unwrap();
+    }
+
+    fn report(&self) -> SendReport {
+        return self.uploader.report().unwrap();
     }
 
     /// What the filesystem does on a write.
@@ -304,7 +317,7 @@ async fn a_change_on_drive_leaves_the_backup_copy_as_it_is() {
     fixture.write(b"local", new);
     fixture.uploader.pass().await;
     assert_eq!(
-        fixture.uploader.report().conflicts.len(),
+        fixture.report().conflicts.len(),
         1,
         "both changed"
     );
@@ -414,6 +427,7 @@ async fn a_deletion_waits_for_a_file_that_left_a_folder_below() {
     fixture.uploader.pass().await;
     assert!(!fixture.drive.item(&fixture.docs_id).unwrap().trashed);
     fixture.drive.make_movable(&kept_id);
+    fixture.uploader.retry().unwrap();
     fixture.uploader.pass().await;
     assert!(fixture.drive.item(&fixture.docs_id).unwrap().trashed);
     assert_eq!(
@@ -477,12 +491,10 @@ async fn a_deletion_waits_for_the_file_that_left_the_folder() {
     let is_trashed = |id: &FileId| return fixture.drive.item(id).unwrap().trashed;
     assert!(!is_trashed(&sub_id) && !is_trashed(&kept_id));
     assert_eq!(fixture.pending().deletions, 1);
-    assert_eq!(
-        fixture.uploader.report().failures.len(),
-        1
-    );
+    assert_eq!(fixture.report().failures.len(), 1);
 
     fixture.drive.make_movable(&kept_id);
+    fixture.uploader.retry().unwrap();
     fixture.uploader.pass().await;
     assert!(is_trashed(&sub_id) && !is_trashed(&kept_id));
     assert_eq!(
@@ -526,6 +538,9 @@ async fn a_failed_upload_reads_the_file_again_only_after_a_change() {
     let blob = fixture.downloads.blob_path(file_a.inode);
     let first = fixture
         .uploader
+        .worker
+        .work()
+        .sender
         .local_md5(&file_a, Some(WriteNumber::new(1)))
         .await
         .unwrap();
@@ -533,12 +548,18 @@ async fn a_failed_upload_reads_the_file_again_only_after_a_change() {
     fs::write(&blob, b"v3").unwrap();
     let same = fixture
         .uploader
+        .worker
+        .work()
+        .sender
         .local_md5(&file_a, Some(WriteNumber::new(1)))
         .await
         .unwrap();
     assert_eq!(same, first, "not read again");
     let changed = fixture
         .uploader
+        .worker
+        .work()
+        .sender
         .local_md5(&file_a, Some(WriteNumber::new(2)))
         .await
         .unwrap();
@@ -546,7 +567,7 @@ async fn a_failed_upload_reads_the_file_again_only_after_a_change() {
 
     fixture.uploader.pass().await;
     assert!(
-        fixture.uploader.sending().is_empty(),
+        fixture.uploader.worker.work().sender.sending.lock().unwrap().is_empty(),
         "forgotten once sent"
     );
 }
@@ -573,7 +594,7 @@ async fn a_file_changed_after_a_lost_answer_makes_no_conflict() {
     .unwrap();
 
     fixture.uploader.pass().await;
-    assert_eq!(fixture.uploader.report().conflicts, []);
+    assert_eq!(fixture.report().conflicts, []);
     assert_eq!(
         fixture.pending(),
         PendingStats::default()
@@ -731,7 +752,7 @@ async fn a_lost_answer_before_a_save_with_a_backup_copy_makes_no_conflict() {
     fixture.write(b"v3", new);
 
     fixture.uploader.pass().await;
-    assert_eq!(fixture.uploader.report().conflicts, []);
+    assert_eq!(fixture.report().conflicts, []);
     assert_eq!(
         fixture.remote_names(&fixture.docs_id),
         ["a.txt"]
@@ -755,10 +776,7 @@ async fn a_lost_answer_does_not_hide_a_change_of_another_device() {
     fixture.write(b"v3", file_a.inode);
 
     fixture.uploader.pass().await;
-    assert_eq!(
-        fixture.uploader.report().conflicts.len(),
-        1
-    );
+    assert_eq!(fixture.report().conflicts.len(), 1);
     assert_eq!(
         fixture.drive.content(&file_a.drive_id()).unwrap(),
         b"theirs"
@@ -782,7 +800,7 @@ async fn a_lost_answer_of_a_change_makes_no_conflict() {
     fixture.poll().await;
 
     fixture.uploader.pass().await;
-    assert_eq!(fixture.uploader.report().conflicts, []);
+    assert_eq!(fixture.report().conflicts, []);
     assert_eq!(
         fixture.pending(),
         PendingStats::default()
@@ -816,10 +834,7 @@ async fn a_lost_answer_of_a_creation_keeps_the_change_of_another_device() {
     fixture.poll().await;
 
     fixture.uploader.pass().await;
-    assert_eq!(
-        fixture.uploader.report().conflicts.len(),
-        1
-    );
+    assert_eq!(fixture.report().conflicts.len(), 1);
     assert_eq!(
         fixture.pending(),
         PendingStats::default()
@@ -834,7 +849,7 @@ async fn a_lost_answer_of_a_creation_keeps_the_change_of_another_device() {
     );
     let copy = fixture.node(&[
         "Documents",
-        fixture.uploader.report().conflicts[0].as_str(),
+        fixture.report().conflicts[0].as_str(),
     ]);
     assert_eq!(
         copy.inode, new,
@@ -932,7 +947,7 @@ async fn a_new_file_changed_after_two_lost_answers_makes_no_conflict() {
     fixture.write(b"v3", new);
 
     fixture.uploader.pass().await;
-    assert_eq!(fixture.uploader.report().conflicts, []);
+    assert_eq!(fixture.report().conflicts, []);
     assert_eq!(
         fixture.pending(),
         PendingStats::default()
@@ -1015,10 +1030,7 @@ async fn a_return_to_an_answered_content_is_a_change_of_another_device() {
     fixture.drive.update_content(b"v2", &file_a.drive_id());
 
     fixture.uploader.pass().await;
-    assert_eq!(
-        fixture.uploader.report().conflicts.len(),
-        1
-    );
+    assert_eq!(fixture.report().conflicts.len(), 1);
     assert_eq!(
         fixture.drive.content(&file_a.drive_id()).unwrap(),
         b"v2"
@@ -1046,7 +1058,7 @@ async fn a_save_during_an_upload_makes_no_conflict() {
     });
 
     fixture.uploader.pass().await;
-    assert_eq!(fixture.uploader.report().conflicts, []);
+    assert_eq!(fixture.report().conflicts, []);
     assert_eq!(
         fixture.remote_names(&fixture.docs_id),
         ["a.txt"]
@@ -1078,7 +1090,7 @@ async fn a_save_with_a_backup_copy_during_an_upload_makes_no_conflict() {
     fixture.write(b"v2", second);
 
     fixture.uploader.pass().await;
-    assert_eq!(fixture.uploader.report().conflicts, []);
+    assert_eq!(fixture.report().conflicts, []);
     assert_eq!(
         fixture.remote_names(&fixture.docs_id),
         ["a.txt", "n.txt"]
@@ -1247,10 +1259,7 @@ async fn an_item_deleted_on_drive_after_a_lost_answer_is_sent_as_new() {
     fixture.drive.put_in_trash(&first);
 
     fixture.uploader.pass().await;
-    assert_eq!(
-        fixture.uploader.report().failures.len(),
-        1
-    );
+    assert_eq!(fixture.report().failures, []);
     fixture.uploader.pass().await;
     let second = fixture.node(&["Documents", "n.txt"]).drive_id();
     assert_ne!(first, second);
@@ -1327,7 +1336,7 @@ async fn an_older_answer_does_not_hide_a_change_of_another_device() {
         fixture.overtake_next_upload(b"of the phone", name);
         fixture.uploader.pass().await;
 
-        assert_eq!(fixture.uploader.report().failures, []);
+        assert_eq!(fixture.report().failures, []);
         let node = fixture.node(&["Documents", name]);
         assert_eq!(
             (node.size, node.md5),
@@ -1349,7 +1358,7 @@ async fn an_older_answer_does_not_hide_a_change_of_another_device() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_answer_that_stays_older_waits_for_the_next_pass() {
+async fn an_answer_that_stays_older_waits_for_the_next_try() {
     let fixture = fixture().await;
     fixture.cache(&["Documents", "a.txt"]).await;
     let node = fixture.node(&["Documents", "a.txt"]);
@@ -1364,10 +1373,7 @@ async fn an_answer_that_stays_older_waits_for_the_next_pass() {
     .unwrap();
     fixture.write(b"mine", node.inode);
     fixture.uploader.pass().await;
-    assert_eq!(
-        fixture.uploader.report().failures.len(),
-        1
-    );
+    assert_eq!(fixture.report().failures.len(), 1);
     assert_eq!(fixture.pending().uploads, 1);
 }
 
@@ -1572,11 +1578,6 @@ async fn edits_of_a_file_moved_out_of_the_tree_are_sent() {
         fixture.pending(),
         PendingStats::default()
     );
-    assert_eq!(
-        fixture.uploader.settle_delay(),
-        None,
-        "nothing waits"
-    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1653,7 +1654,7 @@ async fn edits_on_both_sides_produce_a_conflict_copy() {
     );
 
     let outcome = fixture.uploader.pass().await;
-    let report = fixture.uploader.report();
+    let report = fixture.report();
     assert_eq!(report.conflicts.len(), 1);
     let copy_name = &report.conflicts[0];
     // `a (conflict laptop 2026-12-03 14h05).txt`: the local date and time.
@@ -1697,8 +1698,7 @@ async fn edits_on_both_sides_produce_a_conflict_copy() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn files_being_written_wait_for_the_idle_delay() {
-    let mut fixture = fixture().await;
-    fixture.uploader.config.idle = Duration::from_secs(3600);
+    let fixture = fixture_idle(Duration::from_hours(1)).await;
     let docs = fixture.inode(&["Documents"]);
     let new = fixture.create(NodeKind::File, "busy.txt", docs);
     fixture.write(b"still typing", new);
@@ -1735,6 +1735,11 @@ async fn files_deleted_remotely_with_local_edits_are_kept() {
 }
 
 async fn fixture() -> Fixture {
+    return fixture_idle(Duration::ZERO).await;
+}
+
+/// A file goes to Drive after `idle` without a write.
+async fn fixture_idle(idle: Duration) -> Fixture {
     let drive = Arc::new(FakeDrive::default());
     let docs_id = drive.add_folder("Documents", &ROOT_ID);
     drive.create_file(b"v1", "a.txt", &docs_id);
@@ -1758,7 +1763,7 @@ async fn fixture() -> Fixture {
         Arc::clone(&changed),
         UploaderConfig {
             device: "laptop".to_owned(),
-            idle: Duration::ZERO,
+            idle,
             max_delete: 2,
         },
         Arc::clone(&downloads),
@@ -1828,7 +1833,7 @@ async fn new_folders_and_files_are_created_parents_first() {
     assert_eq!(fixture.pending().folders, 2);
 
     fixture.uploader.pass().await;
-    assert_eq!(fixture.uploader.report().failures, []);
+    assert_eq!(fixture.report().failures, []);
     let project_id = fixture.node(&["Documents", "Projet"]).drive_id();
     let sub_id = fixture.node(&["Documents", "Projet", "Sub"]).drive_id();
     assert_eq!(
@@ -1883,22 +1888,14 @@ async fn offline_changes_wait_and_are_sent_later() {
     fixture.drive.fail_uploads(true);
     fixture.uploader.pass().await;
     assert_eq!(
-        fixture.uploader.report().failures.len(),
-        1
+        fixture.report().failures,
+        [],
+        "the network is not a failure of the file"
     );
     assert_eq!(fixture.pending().uploads, 1);
-    let woken = || return fixture.changed.notified().now_or_never().is_some();
-    assert!(woken(), "a new failure is shown");
-    fixture.uploader.pass().await;
-    assert!(
-        !woken(),
-        "the same failure: nothing new to show"
-    );
 
     fixture.drive.fail_uploads(false);
     fixture.uploader.pass().await;
-    assert_eq!(fixture.uploader.report().failures, []);
-    assert!(woken(), "the failure is gone");
     assert_eq!(fixture.pending().uploads, 0);
     let node = fixture.node(&["Documents", "offline.txt"]);
     assert_eq!(
@@ -2005,7 +2002,7 @@ async fn the_desktop_trash_sends_items_to_the_drive_trash_and_keeps_them_here() 
 }
 
 #[tokio::test]
-async fn the_restart_of_the_daemon_waits_for_the_pass_and_stops_the_next_ones() {
+async fn the_restart_of_the_daemon_stops_the_uploads() {
     let fixture = fixture().await;
     fixture.create(NodeKind::Directory, "New", ROOT_INODE);
     assert!(fixture.uploader.pause());
@@ -2013,27 +2010,19 @@ async fn the_restart_of_the_daemon_waits_for_the_pass_and_stops_the_next_ones() 
         !fixture.uploader.pause(),
         "already stopped"
     );
-    let pass = fixture.uploader.pass();
-    tokio::pin!(pass);
-    assert!(
-        pass.as_mut().now_or_never().is_none(),
-        "no pass starts"
-    );
+    fixture.uploader.pass().await;
     assert_eq!(
         fixture.drive.children(&ROOT_ID).len(),
         1
     );
 
     fixture.uploader.resume();
-    pass.await;
+    fixture.uploader.pass().await;
     assert_eq!(
         fixture.drive.children(&ROOT_ID).len(),
         2
     );
-    assert!(
-        fixture.uploader.pause(),
-        "the pass gave its permit back"
-    );
+    assert!(fixture.uploader.pause(), "nothing runs");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2056,9 +2045,13 @@ async fn the_return_of_the_network_sends_the_waiting_changes() {
         Arc::clone(&fixture.store),
     ));
     let running = tokio::spawn(Arc::clone(&uploader).run(|_| {}));
-    // The end of the first pass: it could not send the file.
-    time::timeout(LIMIT, changed.notified()).await.unwrap();
-    assert!(!fixture.drive.connectivity().is_online());
+    // The first try could not send the file.
+    time::timeout(
+        LIMIT,
+        fixture.drive.connectivity().offline(),
+    )
+    .await
+    .unwrap();
     assert_eq!(fixture.pending().uploads, 1);
     // At once, or after `LOST_RETRY` when the network returns before the uploader waits for it.
     fixture.drive.fail_uploads(false);
@@ -2312,4 +2305,273 @@ async fn text_saved_in_a_trashed_folder_goes_to_drive_with_the_restored_folder()
         fixture.drive.content(&file_a.drive_id()).unwrap(),
         b"edited"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_that_drive_refuses_is_shown_until_a_new_try() {
+    let fixture = fixture().await;
+    fixture.drive.refuse(
+        Some(RemoteError::refused(
+            RemoteCause::AccessDenied,
+            "no right",
+        )),
+        "mkdir:Shared",
+    );
+    let docs = fixture.inode(&["Documents"]);
+    let shared = fixture.create(NodeKind::Directory, "Shared", docs);
+    let below = fixture.create(NodeKind::Directory, "Below", shared);
+    fixture.create(NodeKind::File, "n.txt", below);
+    fixture.uploader.pass().await;
+    let refused = ItemFailure {
+        name: "Shared".to_owned(),
+        needs_user: true,
+        reason: FailureReason::AccessDenied,
+        waiting: 2,
+    };
+    assert_eq!(fixture.report().failures, [refused]);
+    fixture.uploader.pass().await;
+    assert_eq!(
+        fixture.drive.writes(),
+        ["mkdir:Shared"],
+        "not tried again"
+    );
+
+    fixture.drive.refuse(None, "mkdir:Shared");
+    fixture.uploader.retry().unwrap();
+    fixture.uploader.pass().await;
+    assert_eq!(fixture.report().failures, []);
+    assert_eq!(
+        fixture.pending(),
+        PendingStats::default()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_name_starts_a_refused_change_again() {
+    let fixture = fixture().await;
+    let refusal = RemoteError::refused(RemoteCause::AccessDenied, "no right");
+    fixture.drive.refuse(Some(refusal), "mkdir:Bad");
+    let folder = fixture.create(NodeKind::Directory, "Bad", ROOT_INODE);
+    fixture.uploader.pass().await;
+    assert_eq!(fixture.report().failures.len(), 1);
+
+    fixture.rename(folder, "Good", ROOT_INODE);
+    fixture.uploader.pass().await;
+    assert_eq!(fixture.report().failures, []);
+    assert!(fixture.node(&["Good"]).file_id.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_drive_lets_the_folders_and_the_moves_go() {
+    let fixture = fixture().await;
+    let full = RemoteError::refused(RemoteCause::DriveFull, "quota");
+    fixture.drive.refuse(Some(full), "create:");
+    let docs = fixture.inode(&["Documents"]);
+    let new = fixture.create(NodeKind::File, "n.txt", docs);
+    fixture.write(b"new", new);
+    fixture.create(NodeKind::Directory, "Folder", docs);
+    let file_a = fixture.inode(&["Documents", "a.txt"]);
+    fixture.rename(file_a, "b.txt", docs);
+    fixture.uploader.pass().await;
+    assert_eq!(
+        fixture.pending(),
+        PendingStats {
+            upload_bytes: 3,
+            uploads: 1,
+            ..PendingStats::default()
+        }
+    );
+    assert_eq!(
+        fixture.report().failures[0].reason,
+        FailureReason::DriveFull
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conflict_is_shown_although_its_copy_cannot_go() {
+    let fixture = fixture().await;
+    fixture.cache(&["Documents", "a.txt"]).await;
+    let file_a = fixture.node(&["Documents", "a.txt"]);
+    fixture.write(b"local edit", file_a.inode);
+    fixture.drive.update_content(b"remote edit", &file_a.drive_id());
+    let full = RemoteError::refused(RemoteCause::DriveFull, "quota");
+    fixture.drive.refuse(Some(full), "create:");
+    let outcome = fixture.uploader.pass().await;
+    assert_ne!(outcome.invalidations, []);
+    assert_eq!(fixture.report().conflicts.len(), 1);
+    assert_eq!(fixture.pending().uploads, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_during_the_reading_of_the_queue_stops_the_deletion() {
+    let fixture = fixture().await;
+    let sub_id = fixture.drive.add_folder("Sub", &fixture.docs_id);
+    fixture.drive.create_file(b"kept", "kept.txt", &sub_id);
+    fixture.poll().await;
+    let sub = fixture.inode(&["Documents", "Sub"]);
+    let kept = fixture.inode(&["Documents", "Sub", "kept.txt"]);
+    fixture.rename(kept, "kept.txt", ROOT_INODE);
+    fixture.store.lock().unwrap().delete_local(sub).unwrap();
+    let work = fixture.uploader.worker.work();
+    let deletion = locked(&fixture.store, |store| {
+        return store.deletions();
+    })
+    .unwrap()
+    .remove(0);
+    let job = QueuedChange::from(deletion);
+    assert_eq!(work.run(&job).await, Ok(None));
+    assert!(!fixture.drive.item(&sub_id).unwrap().trashed);
+    fixture.uploader.pass().await;
+    assert!(fixture.drive.item(&sub_id).unwrap().trashed);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deletion_waits_for_the_requests_that_use_its_folder() {
+    let fixture = Arc::new(fixture().await);
+    let gone = fixture.create(NodeKind::Directory, "Gone", ROOT_INODE);
+    fixture.uploader.pass().await;
+    let docs = fixture.inode(&["Documents"]);
+    let new = fixture.create(NodeKind::File, "new.txt", gone);
+    fixture.write(b"new", new);
+    let during = Arc::clone(&fixture);
+    // Drive puts the file into the folder, and the user takes it out and deletes the folder.
+    fixture.drive.before_next_answer(move || {
+        during.rename(new, "new.txt", docs);
+        during.store.lock().unwrap().delete_local(gone).unwrap();
+        let ready = during.uploader.worker.work().ready().unwrap();
+        let is_going = ready.jobs.iter().any(|job| return job.action == Action::Delete);
+        assert!(!is_going, "the folder is in use");
+    });
+    fixture.uploader.pass().await;
+    assert_eq!(
+        fixture.remote_names(&fixture.docs_id),
+        ["a.txt", "new.txt"]
+    );
+    assert_eq!(
+        fixture.remote_names(&ROOT_ID),
+        ["Documents"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_deleted_during_its_creation_does_not_come_back() {
+    let fixture = Arc::new(fixture().await);
+    let docs = fixture.inode(&["Documents"]);
+    let new = fixture.create(NodeKind::File, "new.txt", docs);
+    fixture.write(b"new", new);
+    let during = Arc::clone(&fixture);
+    fixture.drive.before_next_answer(move || {
+        during.store.lock().unwrap().delete_local(new).unwrap();
+        let ready = during.uploader.worker.work().ready().unwrap();
+        assert_eq!(
+            ready.jobs,
+            [],
+            "the creation is not done"
+        );
+    });
+    fixture.uploader.pass().await;
+    assert_eq!(
+        fixture.remote_names(&fixture.docs_id),
+        ["a.txt"]
+    );
+    assert_eq!(
+        fixture.pending(),
+        PendingStats::default()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_atomic_save_waits_for_the_upload_before_it() {
+    let fixture = Arc::new(fixture().await);
+    fixture.cache(&["Documents", "a.txt"]).await;
+    let file = fixture.inode(&["Documents", "a.txt"]);
+    fixture.write(b"first save", file);
+    let docs = fixture.inode(&["Documents"]);
+    let during = Arc::clone(&fixture);
+    fixture.drive.before_next_answer(move || {
+        let temp = during.create(NodeKind::File, "temp.txt", docs);
+        during.write(b"second save", temp);
+        during.store.lock().unwrap().replace_content(temp, file).unwrap();
+        let ready = during.uploader.worker.work().ready().unwrap();
+        assert_eq!(
+            ready.jobs,
+            [],
+            "one request at a time for an item"
+        );
+    });
+    fixture.uploader.pass().await;
+    let item = fixture.drive.children(&fixture.docs_id).pop().unwrap();
+    assert_eq!(item.size, Some(11));
+    assert_eq!(
+        fixture.pending(),
+        PendingStats::default()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_deletion_is_read_as_in_the_full_list() {
+    let fixture = fixture().await;
+    let store = || return fixture.store.lock().unwrap();
+    let docs = fixture.inode(&["Documents"]);
+    store().delete_local(docs).unwrap();
+    let all = store().deletions().unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(
+        store().deletion(all[0].id).unwrap().as_ref(),
+        all.first()
+    );
+    assert_eq!(
+        store().unconfirmed_deletions().unwrap(),
+        HeldDeletions::of(&all).count
+    );
+    fixture.uploader.pass().await;
+    assert_eq!(
+        store().deletion(all[0].id).unwrap(),
+        None
+    );
+    assert_eq!(
+        store().unconfirmed_deletions().unwrap(),
+        0
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_confirmation_leaves_out_a_deletion_given_up() {
+    let fixture = fixture().await;
+    let refusal = RemoteError::refused(RemoteCause::AccessDenied, "no right");
+    fixture.drive.refuse(Some(refusal), "trash:");
+    let file = fixture.inode(&["Documents", "a.txt"]);
+    fixture.store.lock().unwrap().delete_local(file).unwrap();
+    fixture.uploader.pass().await;
+    assert_eq!(fixture.report().failures.len(), 1);
+
+    let none_shown = HeldDeletions::of(&[]);
+    assert!(fixture.uploader.confirm_deletions(none_shown.list).unwrap());
+    fixture.uploader.retry().unwrap();
+    let waiting = fixture.store.lock().unwrap().deletions().unwrap();
+    assert!(!waiting[0].is_confirmed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_deletions_wait_until_the_user_stops() {
+    let fixture = fixture_idle(Duration::from_secs(2)).await;
+    let work = fixture.uploader.worker.work();
+    let file = fixture.inode(&["Documents", "a.txt"]);
+    fixture.store.lock().unwrap().delete_local(file).unwrap();
+    let ready = work.ready().unwrap();
+    assert_eq!(ready.jobs, []);
+    assert_eq!(ready.next, Some(Duration::from_secs(2)));
+
+    time::sleep(Duration::from_secs(1)).await;
+    let docs = fixture.inode(&["Documents"]);
+    fixture.store.lock().unwrap().delete_local(docs).unwrap();
+    assert_eq!(
+        work.ready().unwrap().next,
+        Some(Duration::from_secs(2)),
+        "another deletion starts the wait again"
+    );
+    time::sleep(Duration::from_secs(2)).await;
+    let waiting = work.ready().unwrap();
+    assert_eq!(waiting.jobs.len(), 2);
+    assert_eq!(waiting.next, None);
 }

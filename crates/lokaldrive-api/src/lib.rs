@@ -10,6 +10,55 @@ pub const BUS_NAME: &str = "me.kevinlot.LokalDrive.Daemon";
 pub const INTERFACE: &str = "me.kevinlot.LokalDrive.Daemon1";
 pub const OBJECT_PATH: &str = "/me/kevinlot/LokalDrive/Daemon";
 
+/// Why an item could not be sent or downloaded.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureReason {
+    AccessDenied,
+    ChangedMeanwhile,
+    DriveFull,
+    FolderLimit,
+    LocalFile,
+    LocalState,
+    Login,
+    Network,
+    RateLimited,
+    /// An error of Drive, or a reason that only the other version knows.
+    #[serde(other)]
+    DriveError,
+}
+
+impl FailureReason {
+    #[must_use = "it only gives the text"]
+    pub const fn text(
+        self,
+        fr: bool,
+    ) -> &'static str {
+        match (self, fr) {
+            (Self::AccessDenied, false) => return "Your Google account has no right to do this",
+            (Self::AccessDenied, true) => return "Votre compte Google n'a pas le droit de faire ça",
+            (Self::ChangedMeanwhile, false) => return "Another device changes it at the same time",
+            (Self::ChangedMeanwhile, true) => return "Un autre appareil le modifie en même temps",
+            (Self::DriveError, false) => return "Google Drive answers with an error",
+            (Self::DriveError, true) => return "Google Drive répond par une erreur",
+            (Self::DriveFull, false) => return "Your Google Drive is full: free some space",
+            (Self::DriveFull, true) => return "Votre Google Drive est plein : libérez de la place",
+            (Self::FolderLimit, false) => return "Its folder on Google Drive has too many items, or is too deep",
+            (Self::FolderLimit, true) => return "Son dossier sur Google Drive a trop d'éléments, ou est trop profond",
+            (Self::LocalFile, false) => return "Its content on this computer cannot be read or written",
+            (Self::LocalFile, true) => return "Son contenu sur cet ordinateur ne peut pas être lu ou écrit",
+            (Self::LocalState, false) => return "The local database gives an error",
+            (Self::LocalState, true) => return "La base de données locale donne une erreur",
+            (Self::Login, false) => return "The Google login does not work",
+            (Self::Login, true) => return "La connexion Google ne marche pas",
+            (Self::Network, false) => return "Google Drive cannot be reached",
+            (Self::Network, true) => return "Google Drive est injoignable",
+            (Self::RateLimited, false) => return "Google Drive asks to slow down",
+            (Self::RateLimited, true) => return "Google Drive demande de ralentir",
+        }
+    }
+}
+
 /// The link to Google, as the clients show it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Link {
@@ -47,8 +96,8 @@ pub struct Attention {
     pub conflicts: Vec<String>,
     pub deletions_paused: Option<usize>,
     pub deletions_paused_list: Option<DeletionList>,
-    pub pin_failures: Vec<FailedItem>,
-    pub upload_failures: Vec<FailedItem>,
+    pub download_failures: Vec<FailedItem>,
+    pub send_failures: Vec<FailedItem>,
 }
 
 impl Attention {
@@ -61,8 +110,8 @@ impl Attention {
             .saturating_add(usize::from(
                 self.deletions_paused.is_some(),
             ))
-            .saturating_add(self.pin_failures.len())
-            .saturating_add(self.upload_failures.len());
+            .saturating_add(self.download_failures.len())
+            .saturating_add(self.send_failures.len());
     }
 }
 
@@ -84,17 +133,40 @@ impl DeletionList {
     }
 }
 
-/// An item that could not be sent or downloaded. In JSON it is `[name, message]`.
+/// An item that could not be sent or downloaded.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(from = "[String; 2]", into = "[String; 2]")]
 pub struct FailedItem {
-    pub message: String,
     pub name: String,
+    /// Nothing tries again before an action of the user.
+    pub needs_user: bool,
+    pub reason: FailureReason,
+    /// The number of the other changes that wait for this one.
+    pub waiting: u64,
 }
 
-impl From<[String; 2]> for FailedItem {
-    fn from([name, message]: [String; 2]) -> Self {
-        return Self { message, name };
+impl FailedItem {
+    /// The reason, and what occurs next.
+    #[must_use = "it only gives the text"]
+    pub fn detail(
+        &self,
+        fr: bool,
+    ) -> String {
+        let waiting = match (self.waiting, fr) {
+            (0, _) => String::new(),
+            (1, false) => " · 1 other change waits for it".to_owned(),
+            (1, true) => " · 1 autre modification attend derrière".to_owned(),
+            (count, false) => format!(" · {count} other changes wait for it"),
+            (count, true) => format!(" · {count} autres modifications attendent derrière"),
+        };
+        let next = match (self.needs_user, fr) {
+            (false, false) => " · a new try comes later",
+            (false, true) => " · nouvel essai plus tard",
+            (true, _) => "",
+        };
+        return format!(
+            "{}{waiting}{next}",
+            self.reason.text(fr)
+        );
     }
 }
 
@@ -128,6 +200,8 @@ pub struct Status {
     pub deletions_paused: Option<usize>,
     /// What names these deletions, to confirm them.
     pub deletions_paused_list: Option<DeletionList>,
+    /// The pinned files that could not be downloaded.
+    pub download_failures: Vec<FailedItem>,
     /// Temporary copies (not kept), which the cache budget applies to.
     pub evictable_bytes: u64,
     pub items: u64,
@@ -142,8 +216,6 @@ pub struct Status {
     pub pending_renames: u64,
     pub pending_upload_bytes: u64,
     pub pending_uploads: u64,
-    /// The pinned files that could not be downloaded.
-    pub pin_failures: Vec<FailedItem>,
     pub pinned_bytes: u64,
     pub pinned_files: u64,
     pub pinned_missing_bytes: u64,
@@ -154,7 +226,7 @@ pub struct Status {
     /// A restart waits for the end of the use of the folder, for too long.
     pub restart_waits: Option<RestartCause>,
     /// The local changes that could not be sent.
-    pub upload_failures: Vec<FailedItem>,
+    pub send_failures: Vec<FailedItem>,
 }
 
 impl Status {
@@ -164,8 +236,8 @@ impl Status {
             conflicts: self.conflicts.clone(),
             deletions_paused: self.deletions_paused,
             deletions_paused_list: self.deletions_paused_list.clone(),
-            pin_failures: self.pin_failures.clone(),
-            upload_failures: self.upload_failures.clone(),
+            download_failures: self.download_failures.clone(),
+            send_failures: self.send_failures.clone(),
         };
     }
 
@@ -227,12 +299,6 @@ pub struct TrashItem {
     pub trashed_time: Option<String>,
 }
 
-impl From<FailedItem> for [String; 2] {
-    fn from(item: FailedItem) -> Self {
-        return [item.name, item.message];
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::Value;
@@ -260,6 +326,35 @@ mod tests {
         };
         assert_eq!(status, expected);
         assert_eq!(status.pending(), 3);
+    }
+
+    #[test]
+    fn a_failure_tells_its_reason_and_what_occurs_next() {
+        let failure = FailedItem {
+            name: "a".to_owned(),
+            needs_user: true,
+            reason: FailureReason::AccessDenied,
+            waiting: 2,
+        };
+        assert_eq!(
+            failure.detail(false),
+            "Your Google account has no right to do this · 2 other changes wait for it"
+        );
+        let retried = FailedItem {
+            needs_user: false,
+            waiting: 0,
+            ..failure
+        };
+        assert_eq!(
+            retried.detail(true),
+            "Votre compte Google n'a pas le droit de faire ça · nouvel essai plus tard"
+        );
+    }
+
+    #[test]
+    fn a_reason_of_another_version_is_read() {
+        let reason: FailureReason = serde_json::from_value(Value::from("of_a_newer_version")).unwrap();
+        assert_eq!(reason, FailureReason::DriveError);
     }
 
     #[test]
@@ -298,15 +393,17 @@ mod tests {
     fn attention_counts_every_problem() {
         let failed = || {
             return vec![FailedItem {
-                message: "quota".to_owned(),
                 name: "b".to_owned(),
+                needs_user: false,
+                reason: FailureReason::DriveFull,
+                waiting: 0,
             }];
         };
         let status = Status {
             conflicts: vec!["a (conflict).txt".to_owned()],
             deletions_paused: Some(60),
-            pin_failures: failed(),
-            upload_failures: failed(),
+            download_failures: failed(),
+            send_failures: failed(),
             ..Status::default()
         };
         assert_eq!(status.attention().count(), 4);
@@ -400,6 +497,12 @@ mod tests {
             conflicts: vec!["a (conflict).txt".to_owned()],
             deletions_paused: Some(60),
             deletions_paused_list: Some(DeletionList::new("abc")),
+            download_failures: vec![FailedItem {
+                name: "a.txt".to_owned(),
+                needs_user: true,
+                reason: FailureReason::AccessDenied,
+                waiting: 3,
+            }],
             evictable_bytes: 3,
             items: 4,
             last_error: Some("timeout".to_owned()),
@@ -413,10 +516,6 @@ mod tests {
             pending_renames: 9,
             pending_upload_bytes: 10,
             pending_uploads: 11,
-            pin_failures: vec![FailedItem {
-                message: "quota exceeded".to_owned(),
-                name: "a.txt".to_owned(),
-            }],
             pinned_bytes: 12,
             pinned_files: 13,
             pinned_missing_bytes: 14,
@@ -425,7 +524,7 @@ mod tests {
             quota_used: Some(16),
             read_only: false,
             restart_waits: Some(RestartCause::Upgrade),
-            upload_failures: Vec::new(),
+            send_failures: Vec::new(),
         };
         let json = parsed(
             r#"{
@@ -434,6 +533,9 @@ mod tests {
             "conflicts": ["a (conflict).txt"],
             "deletions_paused": 60,
             "deletions_paused_list": "abc",
+            "download_failures": [
+                { "name": "a.txt", "needs_user": true, "reason": "access_denied", "waiting": 3 }
+            ],
             "evictable_bytes": 3,
             "items": 4,
             "last_error": "timeout",
@@ -447,7 +549,6 @@ mod tests {
             "pending_renames": 9,
             "pending_upload_bytes": 10,
             "pending_uploads": 11,
-            "pin_failures": [["a.txt", "quota exceeded"]],
             "pinned_bytes": 12,
             "pinned_files": 13,
             "pinned_missing_bytes": 14,
@@ -456,7 +557,7 @@ mod tests {
             "quota_used": 16,
             "read_only": false,
             "restart_waits": "upgrade",
-            "upload_failures": []
+            "send_failures": []
         }"#,
         );
         assert_eq!(

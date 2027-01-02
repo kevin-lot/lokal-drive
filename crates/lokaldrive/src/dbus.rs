@@ -24,6 +24,7 @@ use futures_util::stream::StreamExt as _;
 use lokaldrive_api::BUS_NAME;
 use lokaldrive_api::DeletionList;
 use lokaldrive_api::FailedItem;
+use lokaldrive_api::FailureReason as ClientReason;
 use lokaldrive_api::INTERFACE;
 use lokaldrive_api::Login;
 use lokaldrive_api::OBJECT_PATH;
@@ -35,7 +36,8 @@ use lokaldrive_api::TrashItem;
 use lokaldrive_core::api::Quota;
 use lokaldrive_core::api::RemoteCause;
 use lokaldrive_core::api::RemoteDrive as _;
-use lokaldrive_core::connectivity::ItemFailure;
+use lokaldrive_core::diagnosis::FailureReason;
+use lokaldrive_core::diagnosis::ItemFailure;
 use lokaldrive_core::naming::LocalName;
 use lokaldrive_core::pins::PinKeeper;
 use lokaldrive_core::store::Store;
@@ -187,6 +189,15 @@ impl Api {
         return Ok(());
     }
 
+    /// Sends and downloads again all that failed (`send_failures` and `download_failures` of `Status`).
+    fn retry(&self) -> fdo::Result<()> {
+        self.keeper.retry().map_err(failed).or_error()?;
+        match &self.uploader {
+            None => return Ok(()),
+            Some(uploader) => return uploader.retry().map_err(failed),
+        }
+    }
+
     /// Checks (`true`) or unchecks "Always keep on this device" for items given by absolute
     /// path; unchecking picks the setting that really stops keeping them.
     async fn set_kept(
@@ -299,6 +310,10 @@ impl Daemon {
         return self.proxy.call("ConfirmDeletions", &(list.as_str(),)).await;
     }
 
+    pub(crate) async fn retry(&self) -> zbus::Result<()> {
+        return self.proxy.call("Retry", &()).await;
+    }
+
     pub(crate) async fn set_pin(
         &self,
         paths: &[SyncedPath],
@@ -333,10 +348,17 @@ impl SyncState {
         match self.last_error.as_ref().map(|failure| return failure.cause) {
             None
             | Some(
-                RemoteCause::AlreadyExists | RemoteCause::Cancelled | RemoteCause::InvalidValue | RemoteCause::Other,
-            ) => {
-                return Login::Ready;
-            }
+                RemoteCause::AccessDenied
+                | RemoteCause::AlreadyExists
+                | RemoteCause::Cancelled
+                | RemoteCause::DriveFull
+                | RemoteCause::FolderLimit
+                | RemoteCause::InvalidValue
+                | RemoteCause::LocalFile
+                | RemoteCause::LoginFailed
+                | RemoteCause::Other
+                | RemoteCause::RateLimited,
+            ) => return Login::Ready,
             Some(RemoteCause::LoginNotReady) => return Login::Waiting,
             Some(RemoteCause::LoginRefused) => return Login::Expired,
         }
@@ -380,15 +402,19 @@ pub(crate) async fn connect() -> Result<Daemon, DaemonError> {
 
 /// The state of the daemon now. It scans the whole store.
 pub(crate) fn current_status(api: &Api) -> Result<Status, StateError> {
-    let report = api.keeper.report();
+    // Before the lock of the store: they take it too.
+    let download_failures = api.keeper.failures().or_error()?;
+    let uploads = api
+        .uploader
+        .as_ref()
+        .map(|uploader| return uploader.report())
+        .transpose()
+        .or_error()?
+        .unwrap_or_default();
     let sync = api.sync.lock().unwrap_or_else(PoisonError::into_inner);
     let store = api.store.lock().unwrap_or_else(PoisonError::into_inner);
     let pins = store.pin_stats().or_error()?;
     let pending = store.pending_stats().or_error()?;
-    let uploads = api
-        .uploader
-        .as_ref()
-        .map_or_default(|uploader| return uploader.report());
     let quota = *api.quota.lock().unwrap_or_else(PoisonError::into_inner);
     let cache_bytes = store.cache_usage().or_error()?;
     let evictable_bytes = store.evictable_usage().or_error()?;
@@ -403,6 +429,7 @@ pub(crate) fn current_status(api: &Api) -> Result<Status, StateError> {
         deletions_paused_list: uploads
             .deletions_paused
             .map(|held| return DeletionList::new(held.list.to_string())),
+        download_failures: download_failures.into_iter().map(failed_item).collect(),
         evictable_bytes,
         items,
         last_error: sync.last_error.as_ref().map(|failure| return failure.message.clone()),
@@ -416,7 +443,6 @@ pub(crate) fn current_status(api: &Api) -> Result<Status, StateError> {
         pending_renames: pending.renames,
         pending_upload_bytes: pending.upload_bytes,
         pending_uploads: pending.uploads,
-        pin_failures: report.failures.into_iter().map(failed_item).collect(),
         pinned_bytes: pins.bytes,
         pinned_files: pins.files,
         pinned_missing_bytes: pins.missing_bytes,
@@ -425,7 +451,7 @@ pub(crate) fn current_status(api: &Api) -> Result<Status, StateError> {
         quota_used: quota.map(|quota| return quota.used),
         read_only: api.uploader.is_none(),
         restart_waits: *api.restart_waits.lock().unwrap_or_else(PoisonError::into_inner),
-        upload_failures: uploads.failures.into_iter().map(failed_item).collect(),
+        send_failures: uploads.failures.into_iter().map(failed_item).collect(),
     });
 }
 
@@ -484,8 +510,10 @@ fn failed(error: impl Display) -> fdo::Error {
 
 fn failed_item(failure: ItemFailure) -> FailedItem {
     return FailedItem {
-        message: failure.message,
         name: failure.name,
+        needs_user: failure.needs_user,
+        reason: reason_for_clients(failure.reason),
+        waiting: u64::try_from(failure.waiting).unwrap_or(u64::MAX),
     };
 }
 
@@ -505,6 +533,21 @@ fn inside_mount<'path>(
         .strip_prefix(real.as_path())
         .or_else(|_| return path.strip_prefix(typed.as_path()))
         .ok();
+}
+
+const fn reason_for_clients(reason: FailureReason) -> ClientReason {
+    match reason {
+        FailureReason::AccessDenied => return ClientReason::AccessDenied,
+        FailureReason::ChangedMeanwhile => return ClientReason::ChangedMeanwhile,
+        FailureReason::DriveError => return ClientReason::DriveError,
+        FailureReason::DriveFull => return ClientReason::DriveFull,
+        FailureReason::FolderLimit => return ClientReason::FolderLimit,
+        FailureReason::LocalFile => return ClientReason::LocalFile,
+        FailureReason::LocalState => return ClientReason::LocalState,
+        FailureReason::Login => return ClientReason::Login,
+        FailureReason::Network => return ClientReason::Network,
+        FailureReason::RateLimited => return ClientReason::RateLimited,
+    }
 }
 
 /// Before the mount, a client that reads the status would see an empty folder.
